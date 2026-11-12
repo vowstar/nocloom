@@ -1962,6 +1962,11 @@ TEST_CASE("A window is an aligned block in the address space", "[error-log]") {
   REQUIRE(one_mib);
   CHECK(log_bank_outlet_profile(one_mib.value(), one_mib.value().target_index("csr")).window_bits ==
         20);
+  const auto non_pow2 = build_network_plan(window_of(1, 1, {0x1010000, 0x101000}));
+  REQUIRE(non_pow2);
+  CHECK(
+      log_bank_outlet_profile(non_pow2.value(), non_pow2.value().target_index("csr")).window_bits ==
+      21);
   const auto four_mib = build_network_plan(window_of(1, 1, {0x400000, 0x400000}));
   REQUIRE(four_mib);
   CHECK(

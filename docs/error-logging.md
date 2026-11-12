@@ -16,7 +16,8 @@ transactions. See the [register layout](error-log-registers.md#register-layout),
 
 | Size of the register window | Rule |
 | --- | --- |
-| 64 bytes or larger | Use a power of two within the network address space |
+| 64 to 2048 bytes | A power of two |
+| 4 KiB or larger | A multiple of 4 KiB within the network address space |
 
 The global base aligns to the window size. At 64 bytes per bank, 64 logs of
 32 loggers fit in 128 KiB.
