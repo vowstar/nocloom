@@ -387,7 +387,7 @@ def main():
     if a.only=='axi':
         # The AXI shaper and marker alone: their charges with unaligned and narrow bursts.
         (root/'result.json').write_text(json.dumps(dict(status='PASS',results=[dict(axi=axi(a.cli, root))]),indent=1)+'\n');return
-    results=[dict(ahb_fixed=ahb_fixed_levels.run(a.cli, root / 'ahb-fixed')),dict(ledger_inherited_level=ledger_inherited_level(a.cli, root / 'ledger-inherited-level')),dict(shaper=shaper(a.cli, root)),dict(marker=marker(a.cli, root)),
+    results=[dict(ahb_fixed=ahb_fixed_levels.run(a.cli, root / 'ahb-fixed', ('ahb_lite', 'ahb5'))),dict(ledger_inherited_level=ledger_inherited_level(a.cli, root / 'ledger-inherited-level')),dict(shaper=shaper(a.cli, root)),dict(marker=marker(a.cli, root)),
              dict(axi=axi(a.cli, root)),dict(inherited_level=inherited_level(a.cli, a.network_fixture, root))]
     for policy in (*Arbiter.POLICIES, "level_round_robin"):
         case=root/policy;case.mkdir();args=[a.fixture,str(case),'output',policy,'3','priority']
