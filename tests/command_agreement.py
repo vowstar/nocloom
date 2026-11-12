@@ -86,6 +86,7 @@ def check(cli, work, name, config, diagnostic=None, flags=()):
 
 OUTPUTS = {
     "--cdc-constraints": (".cdc.sdc", ".cdc_preserve.txt"),
+    "--c-header": (".addresses.h",),
     "--address-table": (".address_table.json", ".address_table.csv"),
     "--ipxact": (".ipxact.xml",),
 }
@@ -127,12 +128,18 @@ def output_definition(*, sources=("s",), target="t", widths=(), crossing=False):
 def check_output_options(cli, work):
     cdc = {"--cdc-constraints": "NCL_UNSUPPORTED_BACKEND"}
     ipxact = {"--ipxact": "NCL_ADDRESS_CONDITION"}
+    collision = {"--c-header": "NCL_C_HEADER_NAME"}
+    reserved = {"--c-header": "NCL_C_HEADER_RESERVED"}
     cases = [
         ("no_crossing", output_definition(), cdc),
         ("two_bit_selector", output_definition(widths=(2,)), cdc | ipxact),
         ("two_port_selector", output_definition(widths=(1, 1)), cdc | ipxact),
+        ("case_collision", output_definition(sources=("s", "S")), cdc | collision),
+        ("reserved_macro", output_definition(target="t_"), cdc | reserved),
         ("crossing", output_definition(crossing=True, widths=(1,)), {}),
         ("crossing_two_bit", output_definition(crossing=True, widths=(2,)), ipxact),
+        ("crossing_reserved", output_definition(crossing=True, target="t_", widths=(2,)),
+         reserved | ipxact),
     ]
     for name, config, errors in cases:
         for count in range(len(OUTPUTS) + 1):

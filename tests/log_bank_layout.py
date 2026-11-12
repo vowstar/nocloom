@@ -1,7 +1,7 @@
 """The register table of an error log bank, layout 2: the one place the tests take the layout from.
 
 The table is written out here and never read from the generator, so a test that compares the
-generated map or the simulated registers with it fails when the layout moves.
+generated map, the C header or the simulated registers with it fails when the layout moves.
 """
 
 LAYOUT = 2

@@ -2037,3 +2037,394 @@ TEST_CASE("The entry index of a record has a register word", "[error-log]") {
   }
 }
 
+namespace {
+struct DecodedRecord {
+  bool is_miss = false;
+  std::string initiator;
+  std::string target;
+  std::uint64_t full_address = 0;
+};
+
+// Reconstruct full address and miss status from a log's decode table (map or C header comment).
+DecodedRecord decode_error_record(const nlohmann::json &table, unsigned init_idx, unsigned tgt_idx,
+                                  unsigned entry_idx, std::uint64_t record_addr) {
+  DecodedRecord out;
+  const auto &inits = table.at("endpoint_values").at("initiator");
+  const auto &tgts = table.at("endpoint_values").at("target");
+  for (const auto &[name, idx] : inits.items())
+    if (idx.get<unsigned>() == init_idx)
+      out.initiator = name;
+  REQUIRE_FALSE(out.initiator.empty());
+  for (const auto &[name, idx] : tgts.items())
+    if (idx.get<unsigned>() == tgt_idx)
+      out.target = name;
+  const auto &reach = table.at("reachable_entries").at(out.initiator);
+  if (out.target.empty() || !reach.contains(out.target)) {
+    out.is_miss = true;
+    out.full_address = record_addr;
+    return out;
+  }
+  const auto &allowed = reach.at(out.target);
+  const bool hit = std::ranges::any_of(
+      allowed, [&](const nlohmann::json &v) { return v.get<unsigned>() == entry_idx; });
+  if (!hit) {
+    out.is_miss = true;
+    out.full_address = record_addr;
+    return out;
+  }
+  const auto &entry = table.at("entries").at(out.target).at(entry_idx);
+  const auto base = entry.at("base").get<std::uint64_t>();
+  const auto size = entry.at("size").get<std::uint64_t>();
+  out.is_miss = false;
+  out.full_address = base | (record_addr & (size - 1));
+  return out;
+}
+
+nlohmann::json header_decode_table(const ArtifactSet &files, const std::string &log_name) {
+  const auto it = std::ranges::find_if(
+      files, [](const Artifact &a) { return a.path.ends_with(".error_logs.h"); });
+  REQUIRE(it != files.end());
+  const std::string tag = "/* error_log " + log_name + ": ";
+  const auto pos = it->text.find(tag);
+  REQUIRE(pos != std::string::npos);
+  const auto start = pos + tag.size();
+  const auto end = it->text.find(" */", start);
+  REQUIRE(end != std::string::npos);
+  return nlohmann::json::parse(it->text.substr(start, end - start));
+}
+} // namespace
+
+TEST_CASE("Software reconstructs addresses and detects misses across D1, D2 and D3 cases",
+          "[error-log]") {
+  const auto run_yaml = [](const std::string &yaml) {
+    const auto parsed = config::parse(yaml);
+    REQUIRE(parsed);
+    const auto checked = validate(parsed.value().definition);
+    REQUIRE(checked);
+    const auto plan = build_network_plan(parsed.value().definition);
+    REQUIRE(plan);
+    const auto files = generate(parsed.value().definition, {.c_header = true});
+    REQUIRE(files);
+    const auto map_it = std::ranges::find_if(
+        files.value(), [](const Artifact &a) { return a.path.ends_with(".map.json"); });
+    REQUIRE(map_it != files.value().end());
+    return std::tuple{plan.value(), nlohmann::json::parse(map_it->text), files.value()};
+  };
+
+  // Case 1 (D1 same-target unreachable entry): narrow initiator sees entry 0 only, misses use
+  // (0,1).
+  {
+    const auto [plan, map, files] = run_yaml(
+        "schema_version: 10\nname: d1_narrow\naddress_width: 32\n"
+        "reset_ports: [{name: reset_n}]\ntest_ports: [{name: test}]\n"
+        "clock_domains: [{name: main, clock_port: clk, reset_port: reset_n, test_port: test}]\n"
+        "initiators:\n"
+        "  - {name: n_small, clock_domain: main, protocol: apb4, data_width: 32, "
+        "address_width: 16}\n"
+        "  - {name: w_cfg, clock_domain: main, protocol: apb4, data_width: 32}\n"
+        "targets:\n"
+        "  - name: ram0\n    clock_domain: main\n    protocol: apb4\n    data_width: 32\n"
+        "    attributes: amba\n"
+        "    mappings: [{base: '0x0', size: '0x1000'}, {base: '0x20000', size: '0x1000'}]\n"
+        "connectivity:\n  n_small: [ram0]\n  w_cfg: [ram0, csr]\n"
+        "error_logging:\n"
+        "  registers: {name: csr, base: '0x100000', size: '0x1000', clock_domain: main}\n"
+        "  capture_class: false\n"
+        "  logs: [{name: fault, watch: [ram0], target_address_bits: 12}]\n"
+        "output: {backend: verilog, language: verilog_2001}\n");
+    const auto &shape = plan.error_logs.at(0).logger.shape;
+    CHECK(shape.entry_bits == 1);
+    CHECK(shape.target_bits == 0);
+    CHECK(shape.initiator_bits == 1);
+    const auto &log_json = map.at("definition").at("error_logs").at("fault");
+    const auto hdr_json = header_decode_table(files, "fault");
+    CHECK(hdr_json.at("endpoint_values") == log_json.at("endpoint_values"));
+    CHECK(hdr_json.at("entries") == log_json.at("entries"));
+    CHECK(hdr_json.at("reachable_entries") == log_json.at("reachable_entries"));
+    CHECK(hdr_json.at("miss_values") == log_json.at("miss_values"));
+    CHECK(log_json.at("miss_values").at("n_small") == nlohmann::json{{"target", 0}, {"entry", 1}});
+    for (const auto &table : {log_json, hdr_json}) {
+      const auto h0 = decode_error_record(table, 0, 0, 0, 0x345);
+      CHECK_FALSE(h0.is_miss);
+      CHECK(h0.initiator == "n_small");
+      CHECK(h0.target == "ram0");
+      CHECK(h0.full_address == 0x345);
+      const auto m0 = decode_error_record(table, 0, 0, 1, 0x9044);
+      CHECK(m0.is_miss);
+      CHECK(m0.initiator == "n_small");
+      CHECK(m0.full_address == 0x9044);
+      const auto h1 = decode_error_record(table, 1, 0, 1, 0x234);
+      CHECK_FALSE(h1.is_miss);
+      CHECK(h1.initiator == "w_cfg");
+      CHECK(h1.full_address == 0x20234);
+    }
+  }
+
+  // Case 2 (D1 cross-target unreachable pair m ^ 1): two watched targets, zero extra entry bits.
+  {
+    const auto [plan, map, files] = run_yaml(
+        "schema_version: 10\nname: d1_cross\naddress_width: 32\n"
+        "reset_ports: [{name: reset_n}]\ntest_ports: [{name: test}]\n"
+        "clock_domains: [{name: main, clock_port: clk, reset_port: reset_n, test_port: test}]\n"
+        "initiators:\n"
+        "  - {name: cfg, clock_domain: main, protocol: apb4, data_width: 32}\n"
+        "  - {name: s0, clock_domain: main, protocol: apb4, data_width: 32}\n"
+        "  - {name: s1, clock_domain: main, protocol: apb4, data_width: 32}\n"
+        "targets:\n"
+        "  - {name: ram0, clock_domain: main, protocol: apb4, data_width: 32, attributes: amba, "
+        "mappings: [{base: '0x0', size: '0x1000'}]}\n"
+        "  - {name: ram1, clock_domain: main, protocol: apb4, data_width: 32, attributes: amba, "
+        "mappings: [{base: '0x20000', size: '0x1000'}]}\n"
+        "connectivity:\n  cfg: [csr]\n  s0: [ram0]\n  s1: [ram1]\n"
+        "error_logging:\n"
+        "  registers: {name: csr, base: '0x100000', size: '0x1000', clock_domain: main}\n"
+        "  capture_class: false\n"
+        "  logs: [{name: fault, watch: [ram0, ram1], target_address_bits: 12}]\n"
+        "output: {backend: verilog, language: verilog_2001}\n");
+    const auto &shape = plan.error_logs.at(0).logger.shape;
+    CHECK(shape.entry_bits == 0);
+    CHECK(shape.target_bits == 1);
+    CHECK(shape.initiator_bits == 1);
+    const auto &log_json = map.at("definition").at("error_logs").at("fault");
+    CHECK(log_json.at("miss_values").at("s0") == nlohmann::json{{"target", 1}, {"entry", 0}});
+    CHECK(log_json.at("miss_values").at("s1") == nlohmann::json{{"target", 0}, {"entry", 0}});
+    const auto s0_hit = decode_error_record(log_json, 0, 0, 0, 0x120);
+    CHECK_FALSE(s0_hit.is_miss);
+    CHECK(s0_hit.full_address == 0x120);
+    const auto s0_miss = decode_error_record(log_json, 0, 1, 0, 0x90040);
+    CHECK(s0_miss.is_miss);
+    CHECK(s0_miss.full_address == 0x90040);
+    const auto s1_hit = decode_error_record(log_json, 1, 1, 0, 0x240);
+    CHECK_FALSE(s1_hit.is_miss);
+    CHECK(s1_hit.full_address == 0x20240);
+    const auto s1_miss = decode_error_record(log_json, 1, 0, 0, 0x80040);
+    CHECK(s1_miss.is_miss);
+    CHECK(s1_miss.full_address == 0x80040);
+    CHECK(header_decode_table(files, "fault").at("miss_values") == log_json.at("miss_values"));
+  }
+
+  // Case 3 (D1 reserved-value fallback): multiple initiators reach all 2^k entries of one target.
+  {
+    const auto [plan, map, files] = run_yaml(
+        "schema_version: 10\nname: d1_fallback\naddress_width: 32\n"
+        "reset_ports: [{name: reset_n}]\ntest_ports: [{name: test}]\n"
+        "clock_domains: [{name: main, clock_port: clk, reset_port: reset_n, test_port: test}]\n"
+        "initiators:\n"
+        "  - {name: cfg, clock_domain: main, protocol: apb4, data_width: 32}\n"
+        "  - {name: m0, clock_domain: main, protocol: apb4, data_width: 32}\n"
+        "  - {name: m1, clock_domain: main, protocol: apb4, data_width: 32}\n"
+        "targets:\n"
+        "  - name: ram0\n    clock_domain: main\n    protocol: apb4\n    data_width: 32\n"
+        "    attributes: amba\n"
+        "    mappings: [{base: '0x0', size: '0x1000'}, {base: '0x20000', size: '0x1000'}]\n"
+        "connectivity:\n  cfg: [csr]\n  m0: [ram0]\n  m1: [ram0]\n"
+        "error_logging:\n"
+        "  registers: {name: csr, base: '0x100000', size: '0x1000', clock_domain: main}\n"
+        "  capture_class: false\n"
+        "  logs: [{name: fault, watch: [ram0], target_address_bits: 12}]\n"
+        "output: {backend: verilog, language: verilog_2001}\n");
+    const auto &shape = plan.error_logs.at(0).logger.shape;
+    CHECK(shape.entry_bits == 2);
+    CHECK(shape.target_bits == 0);
+    CHECK(shape.initiator_bits == 1);
+    const auto &log_json = map.at("definition").at("error_logs").at("fault");
+    CHECK(log_json.at("miss_values").at("m0") == nlohmann::json{{"target", 0}, {"entry", 2}});
+    CHECK(log_json.at("miss_values").at("m1") == nlohmann::json{{"target", 0}, {"entry", 2}});
+    const auto hit1 = decode_error_record(log_json, 1, 0, 1, 0x380);
+    CHECK_FALSE(hit1.is_miss);
+    CHECK(hit1.initiator == "m1");
+    CHECK(hit1.full_address == 0x20380);
+    const auto miss0 = decode_error_record(log_json, 0, 0, 2, 0x90040);
+    CHECK(miss0.is_miss);
+    CHECK(miss0.full_address == 0x90040);
+    CHECK(header_decode_table(files, "fault").at("miss_values") == log_json.at("miss_values"));
+  }
+
+  // Case 4 (D2 per-log compact numbering <= flow width): unwatched multi-flow initiator excluded.
+  {
+    const auto [plan, map, files] = run_yaml(
+        "schema_version: 10\nname: d2_compact\naddress_width: 32\n"
+        "reset_ports: [{name: reset_n}]\ntest_ports: [{name: test}]\n"
+        "clock_domains: [{name: main, clock_port: clk, reset_port: reset_n, test_port: test}]\n"
+        "initiators:\n"
+        "  - {name: a_cpu, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, "
+        "len_width: 8, route_classes: [c0, c1, c2, c3], default_class: c0, "
+        "id_ranges: [{first: 1, last: 1, class: c1}, {first: 2, last: 2, class: c2}, "
+        "{first: 3, last: 3, class: c3}]}\n"
+        "  - {name: b_dma, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, "
+        "len_width: 8}\n"
+        "  - {name: z_cfg, clock_domain: main, protocol: apb4, data_width: 32}\n"
+        "targets:\n"
+        "  - {name: a_mem, clock_domain: main, protocol: axi4, data_width: 32, id_width: 6, "
+        "len_width: 8, flows: 4, attributes: amba, "
+        "mappings: [{base: '0x10000', size: '0x1000'}, "
+        "{base: '0x11000', size: '0x1000', flow: 1}, "
+        "{base: '0x12000', size: '0x1000', flow: 2}, "
+        "{base: '0x13000', size: '0x1000', flow: 3}]}\n"
+        "  - {name: ram0, clock_domain: main, protocol: apb4, data_width: 32, "
+        "attributes: amba, mappings: [{base: '0x0', size: '0x1000'}]}\n"
+        "connectivity:\n"
+        "  a_cpu:\n"
+        "    - {target: a_mem, source_path: 0, target_path: 0}\n"
+        "    - {target: a_mem, source_path: 1, target_path: 1}\n"
+        "    - {target: a_mem, source_path: 2, target_path: 2}\n"
+        "    - {target: a_mem, source_path: 3, target_path: 3}\n"
+        "  b_dma: [ram0, {target: a_mem, target_path: 0}]\n"
+        "  z_cfg: [csr, ram0]\n"
+        "error_logging:\n"
+        "  registers: {name: csr, base: '0x100000', size: '0x1000', clock_domain: main}\n"
+        "  logs: [{name: fault, watch: [ram0]}]\n"
+        "output: {backend: verilog, language: verilog_2001}\n");
+    const auto &shape = plan.error_logs.at(0).logger.shape;
+    const auto &ids = plan.route_index.target_ids;
+    CHECK(shape.initiator_bits <= ids.initiator_bits);
+    CHECK(shape.target_bits <= ids.target_bits);
+    CHECK(shape.initiator_bits == 1);
+    CHECK(shape.target_bits == 0);
+    const auto &ev = map.at("definition").at("error_logs").at("fault").at("endpoint_values");
+    CHECK(ev.at("initiator") == nlohmann::json{{"b_dma", 0}, {"z_cfg", 1}});
+    CHECK(ev.at("target") == nlohmann::json{{"ram0", 0}});
+    (void)files;
+  }
+
+  // Case 5 (D3 native DECERR vs decode miss when capture_class=true and whole_record=true).
+  {
+    const auto [plan, map, files] = run_yaml(
+        "schema_version: 10\nname: d3_distinguish\naddress_width: 32\n"
+        "reset_ports: [{name: reset_n}]\ntest_ports: [{name: test}]\n"
+        "clock_domains: [{name: main, clock_port: clk, reset_port: reset_n, test_port: test}]\n"
+        "initiators:\n"
+        "  - {name: cfg, clock_domain: main, protocol: apb4, data_width: 32}\n"
+        "  - {name: data, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, "
+        "len_width: 4}\n"
+        "targets:\n"
+        "  - {name: ram, clock_domain: main, protocol: axi4, data_width: 32, id_width: 4, "
+        "len_width: 4, attributes: amba, mappings: [{base: '0x0', size: '0x1000'}]}\n"
+        "connectivity:\n  cfg: [csr]\n  data: [ram]\n"
+        "error_logging:\n"
+        "  registers: {name: csr, base: '0x100000', size: '0x1000', clock_domain: main}\n"
+        "  capture_class: true\n"
+        "  logs: [{name: fault, watch: [ram], whole_record: true}]\n"
+        "output: {backend: verilog, language: verilog_2001}\n");
+    const auto &log = plan.error_logs.at(0);
+    const auto &shape = log.logger.shape;
+    CHECK(shape.class_bits == 2);
+    CHECK(shape.entry_bits == 1);
+    REQUIRE(log.miss_values.contains("data"));
+    CHECK(log.miss_values.at("data") == std::pair{0U, 1U});
+    const auto &row = log.observed.at(0).sources.at(0);
+    CHECK(row.miss_target == 0);
+    CHECK(row.miss_entry == 1);
+    const auto &log_json = map.at("definition").at("error_logs").at("fault");
+    // Both native target DECERR and decode miss set record_class=ClassDecode; entry separates them.
+    const auto native_decerr = decode_error_record(log_json, 0, 0, 0, 0x40);
+    CHECK_FALSE(native_decerr.is_miss);
+    CHECK(native_decerr.target == "ram");
+    CHECK(native_decerr.full_address == 0x40);
+    const auto decode_miss = decode_error_record(log_json, 0, 0, 1, 0x90040);
+    CHECK(decode_miss.is_miss);
+    CHECK(decode_miss.full_address == 0x90040);
+    CHECK(header_decode_table(files, "fault").at("miss_values") == log_json.at("miss_values"));
+  }
+
+  // Case 6: entries follow target mappings declaration order and stored route fields pack
+  // low-to-high in register-table order (id, initiator, target, entry).
+  {
+    const auto [plan, map, files] = run_yaml(
+        "schema_version: 10\nname: decl_order\naddress_width: 32\n"
+        "reset_ports: [{name: reset_n}]\ntest_ports: [{name: test}]\n"
+        "clock_domains: [{name: main, clock_port: clk, reset_port: reset_n, test_port: test}]\n"
+        "initiators:\n"
+        "  - {name: cfg, clock_domain: main, protocol: apb4, data_width: 32}\n"
+        "  - {name: cpu, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, "
+        "len_width: 4}\n"
+        "  - {name: dma, clock_domain: main, protocol: axi4, data_width: 32, id_width: 1, "
+        "len_width: 4}\n"
+        "targets:\n"
+        "  - name: ram0\n    clock_domain: main\n    protocol: axi4\n    data_width: 32\n"
+        "    id_width: 4\n    len_width: 4\n    attributes: amba\n"
+        "    mappings: [{base: '0x20000', size: '0x1000'}, {base: '0x0', size: '0x1000'}]\n"
+        "  - name: ram1\n    clock_domain: main\n    protocol: axi4\n    data_width: 32\n"
+        "    id_width: 4\n    len_width: 4\n    attributes: amba\n"
+        "    mappings: [{base: '0x40000', size: '0x1000'}]\n"
+        "connectivity:\n  cfg: [csr]\n  cpu: [ram0, ram1]\n  dma: [ram0, ram1]\n"
+        "error_logging:\n"
+        "  registers: {name: csr, base: '0x100000', size: '0x1000', clock_domain: main}\n"
+        "  capture_class: false\n"
+        "  logs: [{name: fault, watch: [ram0, ram1], target_address_bits: 12}]\n"
+        "output: {backend: verilog, language: verilog_2001}\n");
+    const auto &shape = plan.error_logs.at(0).logger.shape;
+    CHECK(shape.id_bits == 2);
+    CHECK(shape.initiator_bits == 1);
+    CHECK(shape.target_bits == 1);
+    CHECK(shape.entry_bits == 1);
+    const auto &log_json = map.at("definition").at("error_logs").at("fault");
+    const auto &ram0_entries = log_json.at("entries").at("ram0");
+    REQUIRE(ram0_entries.size() == 2);
+    CHECK(ram0_entries.at(0).at("base").get<std::uint64_t>() == 0x20000);
+    CHECK(ram0_entries.at(1).at("base").get<std::uint64_t>() == 0x0);
+    std::vector<std::string> route_names;
+    std::vector<unsigned> route_lsbs;
+    for (const auto &field : log_json.at("record_fields")) {
+      const auto name = field.at("name").get<std::string>();
+      if (name == "id" || name == "initiator" || name == "target" || name == "entry") {
+        route_names.push_back(name);
+        route_lsbs.push_back(field.at("lsb").get<unsigned>());
+      }
+    }
+    CHECK(route_names == std::vector<std::string>{"id", "initiator", "target", "entry"});
+    REQUIRE(route_lsbs.size() == 4);
+    CHECK(route_lsbs[1] == route_lsbs[0] + shape.id_bits);
+    CHECK(route_lsbs[2] == route_lsbs[1] + shape.initiator_bits);
+    CHECK(route_lsbs[3] == route_lsbs[2] + shape.target_bits);
+    const auto hit0 = decode_error_record(log_json, 0, 0, 0, 0x120);
+    CHECK_FALSE(hit0.is_miss);
+    CHECK(hit0.full_address == 0x20120);
+    const auto hit1 = decode_error_record(log_json, 0, 0, 1, 0x340);
+    CHECK_FALSE(hit1.is_miss);
+    CHECK(hit1.full_address == 0x340);
+    (void)files;
+  }
+
+  // Case 7: cross-target miss prefers the smallest unmapped target index W when W < 2^target_bits.
+  {
+    const auto [plan, map, files] = run_yaml(
+        "schema_version: 10\nname: cross_unmapped\naddress_width: 32\n"
+        "reset_ports: [{name: reset_n}]\ntest_ports: [{name: test}]\n"
+        "clock_domains: [{name: main, clock_port: clk, reset_port: reset_n, test_port: test}]\n"
+        "initiators:\n"
+        "  - {name: all, clock_domain: main, protocol: apb4, data_width: 32}\n"
+        "  - {name: cfg, clock_domain: main, protocol: apb4, data_width: 32}\n"
+        "  - {name: solo, clock_domain: main, protocol: apb4, data_width: 32}\n"
+        "targets:\n"
+        "  - {name: ta, clock_domain: main, protocol: apb4, data_width: 32, attributes: amba, "
+        "mappings: [{base: '0x0', size: '0x1000'}]}\n"
+        "  - name: tb\n    clock_domain: main\n    protocol: apb4\n    data_width: 32\n"
+        "    attributes: amba\n"
+        "    mappings: [{base: '0x20000', size: '0x1000'}, {base: '0x30000', size: '0x1000'}]\n"
+        "  - {name: tc, clock_domain: main, protocol: apb4, data_width: 32, attributes: amba, "
+        "mappings: [{base: '0x40000', size: '0x1000'}]}\n"
+        "connectivity:\n  all: [ta, tb, tc]\n  cfg: [csr]\n  solo: [tb]\n"
+        "error_logging:\n"
+        "  registers: {name: csr, base: '0x100000', size: '0x1000', clock_domain: main}\n"
+        "  capture_class: false\n"
+        "  logs: [{name: fault, watch: [ta, tb, tc], target_address_bits: 12}]\n"
+        "output: {backend: verilog, language: verilog_2001}\n");
+    const auto &shape = plan.error_logs.at(0).logger.shape;
+    CHECK(shape.target_bits == 2);
+    CHECK(shape.entry_bits == 1);
+    const auto &log_json = map.at("definition").at("error_logs").at("fault");
+    CHECK(log_json.at("miss_values").at("solo") == nlohmann::json{{"target", 3}, {"entry", 0}});
+    const unsigned solo_idx =
+        log_json.at("endpoint_values").at("initiator").at("solo").get<unsigned>();
+    const auto hit = decode_error_record(log_json, solo_idx, 1, 0, 0x120);
+    CHECK_FALSE(hit.is_miss);
+    CHECK(hit.target == "tb");
+    CHECK(hit.full_address == 0x20120);
+    const auto miss = decode_error_record(log_json, solo_idx, 3, 0, 0x90040);
+    CHECK(miss.is_miss);
+    CHECK(miss.target.empty());
+    CHECK(miss.full_address == 0x90040);
+    CHECK(header_decode_table(files, "fault").at("miss_values") == log_json.at("miss_values"));
+  }
+}

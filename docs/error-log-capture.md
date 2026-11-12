@@ -81,7 +81,8 @@ two endpoints of that kind and `ceil(log2(n))` bits for `n >= 2`.
 
 `definition.error_logs.<log>` in the map publishes `endpoint_values`,
 `entries`, `reachable_entries` and optional `miss_values`. Programs read the
-map for decoding.
+map for decoding. The comment `/* error_log <log>: ... */` in
+`<top>.error_logs.h` repeats these tables for human inspection.
 
 A single-target initiator with address gaps keeps its full miss address on a
 decode miss. To mark that miss, the logger writes an unreachable

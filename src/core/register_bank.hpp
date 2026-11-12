@@ -73,6 +73,8 @@ inline constexpr unsigned error_log_layout = 2;
 inline constexpr unsigned error_log_state_word = 1;
 RegisterBankPlan error_logger_bank(std::string name, const ErrorRecordShape &shape,
                                    const ErrorLogPlace &place = {});
+// The fields of the layout at their full widths, for what describes the layout and not one bank.
+std::vector<RegisterField> error_log_layout_fields();
 // The bytes of an error logger's bank, as a power of two: eight fixed words and eight of user
 // flags.
 inline constexpr unsigned error_log_bank_address_bits = 6;

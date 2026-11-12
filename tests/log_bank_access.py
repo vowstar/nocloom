@@ -3,7 +3,8 @@
 One APB4 initiator reads and writes the registers of every bank, makes records by failed accesses
 to the watched targets, clears them, and reads addresses outside every bank and outside every
 mapping. The expected values come from the definition and from the table in log_bank_layout.py;
-the generated map must state the same before a simulation runs.
+the generated map and the C header must state the same before a simulation runs, and the header
+words are read once more at the addresses and with the values the C header gives.
 
   python3 tests/log_bank_access.py --cli CLI --work DIR [--case NAME ...]
 """
@@ -223,7 +224,7 @@ class Run:
         root.mkdir(parents=True, exist_ok=True)
         source = root / (name + ".yaml")
         source.write_text(text)
-        subprocess.run([cli, "generate", str(source), "--out-dir", str(self.folder)],
+        subprocess.run([cli, "generate", str(source), "--out-dir", str(self.folder), "--c-header"],
                        check=True, timeout=300, stdout=subprocess.DEVNULL)
         self.top, self.banks, self.clocks, self.wait = "nocloom_" + name, banks, clocks, wait
         self.classes = classes
@@ -239,6 +240,11 @@ class Run:
         record = self.map["definition"]["log_registers"]["csr"]
         self.records = {r["bank"]: r for r in record.get("banks", [record])}
         self.data = 1 if any(domain != "main" for domain, _, _ in clocks) else 0
+        self.given = revision is not None
+        self.macros = {}
+        for path in sorted(self.folder.glob("*.h")):
+            self.macros.update((k, int(v, 16)) for k, v in re.findall(
+                r"#define (\w+) \((0x[0-9a-f]+)U(?:LL)?\)", path.read_text()))
         if revision is None:
             version = subprocess.run([cli, "--version"], check=True, capture_output=True,
                                      text=True).stdout.strip()
@@ -301,6 +307,48 @@ class Run:
         assert whole["bank_bytes"] == layout.BANK_BYTES
         assert whole["error_classes"] == dict(decode=layout.CLASS_DECODE,
                                               target=layout.CLASS_TARGET)
+
+    def check_c_header(self):
+        """The C header against the table: the layout's macros, then each bank's place and
+        expected words."""
+        top = self.top.upper()
+        log = top + "_ERROR_LOG_"
+        wanted = {log + "LAYOUT": layout.LAYOUT, log + "BANK_BYTES": layout.BANK_BYTES,
+                  log + "CLASS_DECODE": layout.CLASS_DECODE,
+                  log + "CLASS_TARGET": layout.CLASS_TARGET}
+        for name, offset, lsb, width, _ in layout.FIELDS:
+            stem = log + name.upper()
+            wanted.update({stem + "_OFFSET": offset, stem + "_SHIFT": lsb,
+                           stem + "_MASK": ((1 << width) - 1) << lsb})
+        window = top + "_CFG_CSR_WINDOW_0_"
+        assert self.macros[window + "BASE"] == self.window
+        assert self.macros[window + "SIZE"] == self.window_size
+        for bank in self.banks:
+            stem = window + bank.name.upper()
+            words = self.header(bank)
+            wanted.update({stem + "_OFFSET": bank.base, stem + "_ID_VALUE": words[layout.ID]})
+            if self.given:
+                wanted[stem + "_REVISION_VALUE"] = words[layout.REVISION]
+        stated = {k: v for k, v in self.macros.items() if k.startswith((log, window))
+                  and not k.endswith(("_BASE", "_SIZE"))}
+        assert stated == wanted, sorted(set(stated.items()) ^ set(wanted.items()))[:8]
+
+    def by_c_header(self):
+        """Software's view: the address and the expected value of each constant word come from
+        the C header's macros alone."""
+        top = self.top.upper()
+        window = top + "_CFG_CSR_WINDOW_0_"
+        for bank in self.banks:
+            stem = window + bank.name.upper()
+            at = self.macros[window + "BASE"] + self.macros[stem + "_OFFSET"]
+            for word, field in (("ID", "LAYOUT"), ("REVISION", "REVISION")):
+                if stem + f"_{word}_VALUE" in self.macros:
+                    self.read(f"c header {word} {bank.name}",
+                              at + self.macros[f"{top}_ERROR_LOG_{field}_OFFSET"],
+                              self.macros[stem + f"_{word}_VALUE"])
+            held = self.macros[f"{top}_ERROR_LOG_RECORD_HELD_MASK"]
+            self.read(f"c header state {bank.name}",
+                      at + self.macros[f"{top}_ERROR_LOG_RECORD_HELD_OFFSET"], 0, held)
 
     # ---- Checks. ----
     def headers(self):
@@ -532,7 +580,9 @@ class Run:
 
 def full(run, beats=False, records=True):
     run.check_map()
+    run.check_c_header()
     run.headers()
+    run.by_c_header()
     run.controls()
     if beats:
         run.latency()

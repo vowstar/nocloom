@@ -162,6 +162,14 @@ RegisterBankPlan error_logger_bank(std::string name, const ErrorRecordShape &sha
   return plan;
 }
 
+std::vector<RegisterField> error_log_layout_fields() {
+  // Every part at the width its limit gives: 48 address bits, 32768 bytes, 256 user flags, 32
+  // audit flags, four classes, 256 endpoints a side, a 16-bit AxID and a 32-bit entry count.
+  auto fields = error_logger_bank("layout", {64, 48, 256, 32, 15, 4, 32, 8, 8, 16}).fields;
+  std::ranges::sort(fields, {}, [](const RegisterField &f) { return std::pair{f.word, f.lsb}; });
+  return fields;
+}
+
 namespace {
 // The parser selects an operation. A byte cursor drives its register access and response.
 class Bank {
