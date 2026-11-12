@@ -27,6 +27,7 @@ struct LogBankOutletProfile {
   // Offset bits of the target's window (at most transport_address_bits) and of the bank in it.
   unsigned window_bits = error_log_bank_address_bits, bank_bits = error_log_bank_address_bits;
   unsigned key = 0; // the bank's key
+  AddressMapping mapping{};
   // Several banks: where each sits, its key and its branch of the log bank switch. The window's
   // bank bits choose.
   struct Place {

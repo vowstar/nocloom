@@ -5,6 +5,7 @@
 #include "core/register_bank.hpp"
 #include "nocloom/config.hpp"
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <sstream>
 
 using namespace nocloom;
@@ -54,6 +55,42 @@ TEST_CASE("A log bank target takes the numbers an APB4 target of its shape takes
   CHECK(ids.targets.at("ram") == 1);
   CHECK(served.value().target("log_csr").log_bank.has_value());
   CHECK_FALSE(plain.value().target("log_csr").log_bank.has_value());
+}
+
+TEST_CASE("A log bank outlet carries its target mapping", "[log-bank]") {
+  auto d = definition();
+  const auto local = GENERATE(0, 0x1000);
+  d.targets.back().mappings.front().local_address = local;
+  SECTION("an unobstructed mapping") {}
+  SECTION("a smaller target covers the first page") {
+    d.targets.front().mappings = {{0x100000, 0x1000}};
+  }
+  SECTION("smaller targets split the mapping") {
+    d.targets.front().mappings = {{0x100000, 0x1000}, {0x108000, 0x1000}};
+  }
+  auto internal = logger();
+  const auto plan = build_network_plan(d, internal);
+  REQUIRE(plan);
+  const auto &p = plan.value();
+  const auto index = p.target_index("log_csr");
+  const auto profile = log_bank_outlet_profile(p, index);
+  CHECK(profile.mapping == d.targets.back().mappings.front());
+  CHECK(profile.key == 0);
+  CHECK(lower_log_bank_outlet(profile));
+  // A key past the five bits of a header, or a bank past its 16 words, is no outlet.
+  auto wide = profile;
+  wide.key = 1U << register_key_bits;
+  CHECK_FALSE(lower_log_bank_outlet(wide));
+  wide = profile;
+  wide.bank_bits = register_index_bits + 3;
+  CHECK_FALSE(lower_log_bank_outlet(wide));
+  // The window of 1 MiB has 20 offset bits; larger windows fit within transport_address_bits.
+  CHECK(profile.window_bits == 20);
+  wide = profile;
+  wide.window_bits = 22;
+  CHECK(lower_log_bank_outlet(wide));
+  wide.window_bits = wide.transport_address_bits + 1;
+  CHECK_FALSE(lower_log_bank_outlet(wide));
 }
 
 TEST_CASE("A log bank target serves one packet from APB4 sources", "[log-bank]") {
