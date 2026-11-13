@@ -7,7 +7,8 @@ import re
 import subprocess
 import tempfile
 
-from log_bank_access import definition as apb_definition, ports
+from log_bank_access import Run, definition as apb_definition, ports
+from log_bank_layout import ID
 from sim_engine import Simulation, generated_rtl
 
 
@@ -158,6 +159,19 @@ def run(args, work, crossed):
     assert result.returncode == 0, result.returncode
 
 
+def check_read_wake(cli, work):
+    """Read different bank IDs while the window clocks have time to stop between reads."""
+    clocks = (("main", "clk", None),)
+    # The first chain and the single-bank branch share the window's return path.
+    text, banks = apb_definition("read_wake", [[0, 0x400, 0x1000], [0x8000]])
+    run = Run(cli, work, "read_wake", text, banks, clocks, 24)
+    for bank in banks:
+        run.idle(8)
+        run.read(f"gated bank ID {bank.name}", run.address(bank, ID), run.header(bank)[ID])
+    checks = run.simulate()
+    print(f"read_wake: {checks} checks", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--cli", required=True)
@@ -168,6 +182,7 @@ def main():
     work = Path(tempfile.mkdtemp(prefix="run-", dir=args.work))
     run(args, work / "same_domain", crossed=False)
     run(args, work / "crossed", crossed=True)
+    check_read_wake(args.cli, work / "gated_window")
 
 
 if __name__ == "__main__":
