@@ -2179,9 +2179,10 @@ Result<NodeHardware> lower_lite_engine(const BurstOutletProfile &p) {
 // and the retirement/response sides so that every builder function stays
 // small; the sides share the packet contexts and the bus state.
 struct AhbOutlet {
-  explicit AhbOutlet(const BurstOutletProfile &profile);
+  AhbOutlet(const BurstOutletProfile &profile, bool tilelink);
   OutletBase o;
   const BurstOutletProfile &p;
+  const bool tilelink;
   logic::Logic &l;
   const ValueId zero, one, ok, target_error;
   const unsigned bits, word_bits, lanes, max_size;
@@ -2272,7 +2273,7 @@ struct AhbOutlet {
   ValueId r_burst_now = zero, r_seq_now = zero, r_left_now = zero;
   // The issued transfer and its shape.
   ValueId owes = zero, choose_w = zero, w_issue = zero, r_issue = zero, issue = zero;
-  ValueId submask = zero, address = zero;
+  ValueId peeled = zero, submask = zero, address = zero;
   ValueId bus_address = zero, bus_size = zero;
   ValueId split_read = zero, split_first = zero, split_last = zero, split_done = zero;
   ValueId split_pending = zero, split_cursor = zero, split_started = zero;
@@ -2312,8 +2313,8 @@ struct AhbOutlet {
   Result<NodeHardware> finish();
 };
 
-AhbOutlet::AhbOutlet(const BurstOutletProfile &profile)
-    : o(profile), p(profile), l(o.l), zero(o.zero), one(o.one), ok(o.ok),
+AhbOutlet::AhbOutlet(const BurstOutletProfile &profile, bool tilelink)
+    : o(profile), p(profile), tilelink(tilelink), l(o.l), zero(o.zero), one(o.one), ok(o.ok),
       target_error(o.target_error), bits(o.bits), word_bits(o.word_bits), lanes(o.lanes),
       max_size(o.max_size), wide_bus(o.wide_bus), space(o.space), timeout(o.timeout),
       monitored(o.monitored), report_only(o.report_only), failed(o.failed), cb(p.len_bits + 1) {}
@@ -2341,6 +2342,8 @@ void AhbOutlet::state() {
     for (const auto *name : {"valid", "closing", "partial", "seq", "exclusive", "fail"})
       fields[name] = l.state(prefix + "." + name, 1);
     fields["result"] = l.state(prefix + ".result", 2);
+    if (tilelink)
+      fields["start"] = l.state(prefix + ".start", max_size);
     fields["hburst"] = l.state(prefix + ".hburst", 3);
     fields["left"] = l.state(prefix + ".left", cb);
     if (p.hresp_width == 2)
@@ -2613,6 +2616,8 @@ void AhbOutlet::write_accept() {
   };
   for (const auto &[name, value] : wd)
     wd_now[name] = w.contains(name) ? wctx(name, w.at(name)) : value;
+  if (tilelink)
+    wd_now["start"] = wctx("start", l.b.slice(w.at("start_address"), 0, max_size));
   // Per direction: the packet's HBURST, whether SEQ is due, transfers left, whether a write word
   // was partial; bus.open holds the bus for an open burst of bus.open_write's direction.
   w_burst = wctx("hburst", l.b.select(l.eq(win, 2), head_burst[2],
@@ -2702,22 +2707,71 @@ void AhbOutlet::issue_transfers() {
 
   // A beat of a one-beat or FIXED packet covers the bytes from its start
   // address (the beat address is its AxSIZE container) to the container end;
-  // block tells whether they form an aligned power-of-two block.
+  // block tells whether they form an aligned power-of-two block of size.
   const unsigned lane_bits = max_size + 1;
   struct Shape {
-    ValueId single, offset, block;
+    ValueId single, offset, block, size;
   };
   const auto shape = [&](const Fields &f, ValueId skew) {
     const auto span = stride(l, f.at("size"), lane_bits, max_size);
     const auto offset = l.b.binary(Op::BitAnd, widen(skew, lane_bits), l.dec(span));
     const auto rest = l.b.binary(Op::Subtract, span, offset);
+    auto size = zero;
+    if (tilelink) {
+      size = l.b.constant(3, 0);
+      for (unsigned k = 1; k <= max_size; ++k)
+        size = l.b.select(l.b.slice(rest, k, 1), l.b.constant(3, k), size);
+    }
     return Shape{l.either(l.eq(f.at("length"), 0), l.eq(f.at("burst"), 0)), offset,
-                 l.eq(l.b.binary(Op::BitAnd, rest, l.dec(rest)), 0)};
+                 l.eq(l.b.binary(Op::BitAnd, rest, l.dec(rest)), 0), size};
   };
-  const auto block = ahb_write_block(l, wm_now, wd_now.at("size"));
-  submask = l.bind("bus.write_mask", block.mask);
-  const auto w_size = l.bind("bus.write_size", block.size);
-  const auto lane = l.bind("bus.lane", block.lane);
+  ValueId lane = zero, w_size = zero;
+  if (tilelink) {
+    // The TL-UL outlet uses these addresses and sizes to form its Put messages.
+    peeled = l.state("w.peeled", 1);
+    const auto peeled_now = l.b.select(enter_now, zero, peeled);
+    const auto w_size_in = wd_now.at("size");
+    const auto w_container = o.read_mask(wa_now, w_size_in);
+    const auto full_word = l.b.binary(Op::Equal, wm_now, w_container);
+    const auto lowest =
+        l.b.binary(Op::BitAnd, wm_now, l.b.binary(Op::Subtract, l.b.constant(lanes, 0), wm_now));
+    std::optional<ValueId> first_lane;
+    for (unsigned j = 0; j < max_size; ++j) {
+      const auto bit =
+          l.inv(l.eq(l.b.binary(Op::BitAnd, lowest,
+                                pattern(l, lanes, [&](unsigned i) { return (i >> j) & 1; })),
+                     0));
+      first_lane = first_lane ? l.b.concat(bit, *first_lane) : bit;
+    }
+    l.bind("bus.lane", *first_lane);
+    const auto ws = shape(wd_now, wd_now.at("start"));
+    const auto to_end =
+        l.b.binary(Op::BitAnd, w_container, l.b.unary(Op::BitNot, l.dec(lowest), lanes));
+    const auto start_lane =
+        l.b.binary(Op::BitOr, l.b.slice(wa_now, 0, max_size), l.b.slice(ws.offset, 0, max_size));
+    const auto start_block =
+        l.bind("bus.start_block", l.both(l.both(ws.single, ws.block),
+                                         l.both(l.b.binary(Op::Equal, *first_lane, start_lane),
+                                                l.b.binary(Op::Equal, wm_now, to_end))));
+    const auto lower = pattern(l, lanes, [&](unsigned i) { return i < lanes / 2; });
+    const auto half_word =
+        l.either(l.b.binary(Op::Equal, wm_now, lower),
+                 l.b.binary(Op::Equal, wm_now, l.b.unary(Op::BitNot, lower, lanes)));
+    const auto whole_word =
+        l.bind("bus.whole_word",
+               l.both(l.inv(peeled_now), l.either(l.either(full_word, start_block), half_word)));
+    submask = l.b.select(whole_word, wm_now, lowest);
+    w_size = l.b.select(whole_word,
+                        l.b.select(full_word, w_size_in,
+                                   l.b.select(start_block, ws.size, l.b.constant(3, max_size - 1))),
+                        l.b.constant(3, 0));
+    lane = *first_lane;
+  } else {
+    const auto block = ahb_write_block(l, wm_now, wd_now.at("size"));
+    submask = l.bind("bus.write_mask", block.mask);
+    w_size = l.bind("bus.write_size", block.size);
+    lane = l.bind("bus.lane", block.lane);
+  }
   const auto w_address =
       l.b.binary(Op::BitOr, l.b.binary(Op::BitAnd, wa_now, l.b.constant(bits, space - lanes)),
                  widen(lane, bits));
@@ -3125,6 +3179,10 @@ void AhbOutlet::update_write() {
   if (p.hresp_width == 2)
     next_wm = l.b.select(l.both(context("abort", wp_now), l.inv(wh)), l.num(lanes, 0), next_wm);
   l.b.update(wm, next_wm);
+  if (tilelink) {
+    const auto peels = l.both(w_issue, l.inv(l.eq(w_rest, 0)));
+    l.b.update(peeled, l.b.select(wt, peels, l.b.select(peels, one, peeled)));
+  }
   for (unsigned k = 0; k < 3; ++k) {
     const auto &q = contexts[k];
     const auto input_here = l.eq(win, k), word_here = l.eq(wp_now, k);
@@ -3154,6 +3212,9 @@ void AhbOutlet::update_write() {
         l.b.update(q.at(name), l.b.select(head, w.at(name), q.at(name)));
     if (p.ahb5)
       l.b.update(q.at("user"), l.b.select(head, w.at("user"), q.at("user")));
+    if (tilelink)
+      l.b.update(q.at("start"),
+                 l.b.select(head, l.b.slice(w.at("start_address"), 0, max_size), q.at("start")));
     l.b.update(q.at("hburst"), l.b.select(head, head_burst[k], q.at("hburst")));
     const auto partial = l.both(wt, l.both(input_here, not_full));
     l.b.update(q.at("partial"), l.b.select(head, not_full, l.either(q.at("partial"), partial)));
@@ -3339,17 +3400,21 @@ Result<NodeHardware> AhbOutlet::finish() { return l.finish("nocloom_ahb_outlet_"
 // passes an empty B register straight to the network). A read transfer reserves one of the two
 // response buffer entries with its metadata, so every completion finds room; the buffer, or a
 // completion passing an empty one, drives the response face.
-Result<NodeHardware> lower_ahb_engine(const BurstOutletProfile &p) {
+Result<NodeHardware> lower_ahb_engine(const BurstOutletProfile &p, bool tilelink) {
   if (auto bad = profile_error(p, Protocol::AhbLite))
     return Result<NodeHardware>::failure(*bad);
-  AhbOutlet engine(p);
+  AhbOutlet engine(p, tilelink);
   engine.build();
   return engine.finish();
 }
 } // namespace
 
 Result<NodeHardware> lower_ahb_outlet(const AhbOutletProfile &profile) {
-  return lower_ahb_engine(profile);
+  return lower_ahb_engine(profile, false);
+}
+
+Result<NodeHardware> lower_tl_ul_ahb_kernel(const AhbOutletProfile &profile) {
+  return lower_ahb_engine(profile, true);
 }
 
 unsigned apb_bus_address_bits(const BurstOutletProfile &p) {

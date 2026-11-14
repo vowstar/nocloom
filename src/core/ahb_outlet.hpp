@@ -162,4 +162,5 @@ Result<NodeHardware> lower_axi_lite_outlet(const BurstOutletProfile &profile);
 // (the next word is taken in that cycle); a separate B snapshot keeps its metadata and result
 // unless the B leaves as its packet closes.
 Result<NodeHardware> lower_ahb_outlet(const AhbOutletProfile &profile);
+Result<NodeHardware> lower_tl_ul_ahb_kernel(const AhbOutletProfile &profile);
 } // namespace nocloom::detail

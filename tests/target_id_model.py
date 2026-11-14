@@ -90,6 +90,8 @@ def source_id_bits(cfg, initiator):
     protocol = initiator.get('protocol', 'axi4')
     if protocol in ('axi4', 'axi3'):
         return initiator.get('id_width', 4)
+    if protocol == 'tl_ul':
+        return initiator.get('source_width', 4)
     return 0
 
 
