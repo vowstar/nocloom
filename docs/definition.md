@@ -118,18 +118,14 @@ CLI switches select optional output files. See [output files](outputs.md).
 
 ## TileLink endpoint fields
 
-`protocol: tl_ul` accepts 32-bit data on both endpoint roles. `protocol: tl_uh`
-accepts 32-bit initiators. Both use `source_width`, `size_width`, `sink_width`
-and `max_transfer_bytes`. See the [TL-UL table](tilelink.md#endpoint-fields) and
-[TL-UH table](tilelink-uh-initiators.md#tl-uh-initiators) for ranges and
-defaults. Other protocols reject these fields.
+TL-UL and TL-UH endpoints use 32-bit data and take `source_width`,
+`size_width`, `sink_width` and `max_transfer_bytes`. Other protocols reject
+these fields. C++ uses `Protocol::TlUl` and `Protocol::TlUh`.
 
-Initiator `max_outstanding` is 1 to 64, with the transport default. Target
-`max_outstanding` and `flows` must be 1. TL-UH targets are rejected. TL-UH
-`max_transfer_bytes` is a power of two from 4 to 4096, default 64.
-
-TL-UH `size_width` is 2 to 4, default 3, and must encode the maximum size.
-TL-UH source and sink widths use the TL-UL ranges and defaults.
+See [TL-UL fields](tilelink.md#endpoint-fields),
+[TL-UH initiators](tilelink-uh-initiators.md#tl-uh-initiators) and
+[TL-UH targets](tilelink-uh-targets.md#tl-uh-targets) for ranges, defaults
+and limits.
 
 ## AHB5 endpoint fields
 

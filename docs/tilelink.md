@@ -5,11 +5,21 @@ and D with 32-bit data. It supports single-beat Get, PutFullData and
 PutPartialData, with AccessAck and AccessAckData responses. The rules use
 [TileLink 1.8.1][spec], sections 3, 4, 6 and 7.
 
-For TL-UH initiators, see
-[TL-UH initiators](tilelink-uh-initiators.md#tl-uh-initiators).
+| Protocol value | Roles | Operations |
+| --- | --- | --- |
+| `tl_ul` | Initiator or target | Single-beat Get, PutFullData and PutPartialData of up to 4 bytes, with AccessAck and AccessAckData |
+| `tl_uh` | Initiator or target | Get, PutFullData and PutPartialData of up to `max_transfer_bytes`. Initiators also complete Intent locally and deny atomic operations |
 
-See [TL-UL details](tilelink-ul.md) and
-[TL-UH initiators](tilelink-uh-initiators.md).
+The field table and the Initiators, Targets and Mapping to other endpoints
+sections describe TL-UL. The clock, reset and port rules apply to both
+protocols. The option table covers both. See
+[TL-UH initiators](tilelink-uh-initiators.md#tl-uh-initiators) and
+[TL-UH targets](tilelink-uh-targets.md#tl-uh-targets) for their fields and
+behavior.
+
+See [TL-UL details](tilelink-ul.md),
+[TL-UH initiators](tilelink-uh-initiators.md) and
+[TL-UH targets](tilelink-uh-targets.md).
 
 ## Endpoint fields
 
@@ -123,10 +133,8 @@ Supported means implemented within the limits above. Rejected means that the
 definition has a diagnostic. Not applicable describes a constant or runtime
 response for behavior that has no matching network operation.
 
-`tl_uh` targets are
-rejected with `NCL_UNSUPPORTED_PROTOCOL`.
-
 TL-UH initiators deny atomic operations and do not conform to TL-UH.
+TL-UH targets send only Get, PutFullData and PutPartialData messages.
 
 | Level | Option | Class | Reason or behavior | Sections |
 | --- | --- | --- | --- | --- |
@@ -146,17 +154,18 @@ TL-UH initiators deny atomic operations and do not conform to TL-UH.
 | TL-UL | Multiple beats | Not applicable | Larger runtime requests are denied without access | 7.2 |
 | TL-UL | ArithmeticData, LogicalData | Not applicable | Runtime requests are denied without access | 8.2.1, 8.2.2 |
 | TL-UL | Intent, HintAck | Not applicable | Runtime Intent with any param is denied with HintAck without access | 8.2.3, 8.2.4 |
-| TL-UH | Get | Supported on initiators | One A beat and size-dependent D beats | 7.2.1, 8.3 |
-| TL-UH | PutFullData | Supported on initiators | Size-dependent A beats and one AccessAck | 7.2.2, 8.3 |
-| TL-UH | PutPartialData | Supported on initiators | Per-beat masks and one AccessAck | 7.2.3, 8.3 |
+| TL-UH | Get | Supported | One A beat and size-dependent D beats | 7.2.1, 8.3 |
+| TL-UH | PutFullData | Supported | Size-dependent A beats and one AccessAck | 7.2.2, 8.3 |
+| TL-UH | PutPartialData | Supported | Per-beat masks and one AccessAck | 7.2.3, 8.3 |
 | TL-UH | ArithmeticData | Not applicable | Local denied AccessAckData after all A beats | 8.2.1 |
 | TL-UH | LogicalData | Not applicable | Local denied AccessAckData after all A beats | 8.2.2 |
 | TL-UH | Intent | Supported on initiators | Local HintAck, param 0 or 1 succeeds | 8.2.3 |
-| TL-UH | AccessAck, AccessAckData, HintAck | Supported on initiators | One message owns D until its last handshake | 7.2.4, 7.2.5, 8.2.4 |
-| TL-UH | Source and size | Supported on initiators | Source is retained through the last D handshake | 6.4, 8.3 |
-| TL-UH | Mask | Supported on initiators | Per-beat byte mask, including zero on PutPartialData | 4.5, 8.3 |
-| TL-UH | Corrupt and denied | Supported on initiators | Network read errors use corrupt without denied | 4.4 |
-| TL-UH | Bursts | Supported on initiators | Naturally aligned power-of-two messages | 8.3 |
+| TL-UH | AccessAck, AccessAckData | Supported | One message owns D until its last handshake | 7.2.4, 7.2.5 |
+| TL-UH | HintAck | Supported on initiators | One response to a local Intent | 8.2.4 |
+| TL-UH | Source and size | Supported | Initiators retain source through the last D handshake. Targets retain source through packet retirement | 6.4, 8.3 |
+| TL-UH | Mask | Supported | Per-beat byte mask, including zero on PutPartialData | 4.5, 8.3 |
+| TL-UH | Corrupt and denied | Supported | Initiators map network read errors to corrupt without denied. Targets receive denied and corrupt as target errors | 4.4 |
+| TL-UH | Bursts | Supported | Naturally aligned power-of-two messages | 8.3 |
 | TL-C | B, C and E channels and coherent operations | Rejected | No protocol value or ports. Unknown fields are rejected | 9 |
 
 [spec]: https://sifive.cdn.prismic.io/sifive/7bef6f5c-ed3a-4712-866a-1a2e0c6b7b13_tilelink_spec_1.8.1.pdf

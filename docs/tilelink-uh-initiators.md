@@ -4,8 +4,9 @@ See [TileLink](tilelink.md) for endpoint fields and shared options.
 
 ## TL-UH initiators
 
-Set `protocol: tl_uh` on an initiator. The network and the port use 32-bit
-data. TL-UH targets are rejected with `NCL_UNSUPPORTED_PROTOCOL`.
+Set `protocol: tl_uh` on an initiator. The port and the network use 32-bit data.
+Use the shared [clock, reset and port rules](tilelink.md#clock-reset-and-ports).
+For target fields, see [TL-UH targets](tilelink-uh-targets.md#tl-uh-targets).
 
 | Field | Values | Default |
 | --- | --- | --- |
@@ -97,3 +98,4 @@ A 4096-byte message to one destination can issue four transactions without
 waiting for write responses. The transactions of one message complete in
 order. A change of destination can wait for earlier transactions to drain.
 A Get D message ends only after all its read beats have handshaken.
+

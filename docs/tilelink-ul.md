@@ -65,7 +65,7 @@ Packet formation can merge narrow AXI reads into a larger interval. To retain
 the original byte range of non-modifiable reads, set `read_side_effects: true`.
 See [read side effects](packets.md#read-side-effects).
 
-A param and corrupt are zero. Get data is zero. Unselected write data bytes
+`a_param` and `a_corrupt` are zero. Get data is zero. Unselected write data bytes
 are zero. Protection, cache, QoS and user information have no TileLink ports.
 The port accepts a response in the same cycle as its A handshake. D ready
 depends on local response storage, with no combinational dependency on A ready.
