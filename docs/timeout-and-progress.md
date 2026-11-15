@@ -45,7 +45,7 @@ single-beat handshakes, pipeline stages or short backpressure. The maximum uses
 the full range of a 20-bit counter that starts at zero. `on_expiry` is `report`
 or `error`, and defaults to `report`. APB2 targets reject timeouts.
 
-TL-UH targets use one watchdog for their packet context and continue work after
+TL-UH targets use a watchdog for each packet context and continue work after
 expiry. See [TL-UH targets](tilelink-uh-targets.md#tl-uh-targets) for those
 rules. The rest of this section describes other target protocols. All TileLink
 targets reject `on_expiry: error`.
