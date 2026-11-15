@@ -13,37 +13,8 @@ targets:
      address_unit: word, mappings: [{base: '0x1000', size: '0x1000'}]}
 ```
 
-## Pipelined cycles
-
-Set `cycles: pipelined` on each pipelined endpoint. Only these ports have
-STALL. Requests are accepted on rising edges with CYC and STB high and
-STALL low. Responses terminate requests in acceptance order. STB can be
-low when ACK or ERR arrives. ERR ends one request and the sequence continues.
-
-| Property | Initiator port | Target port |
-| --- | --- | --- |
-| Capacity | `max_outstanding`, 1 to 64, inherits `transport.max_outstanding` (default 1) | One accepted request |
-| Full capacity | STALL is high | No new STB until the response is stored |
-| Same-cycle response | The new request responds later. An older response can coincide with acceptance | ACK, ERR or enabled RTY can complete a request on its acceptance edge |
-| Direction or destination change | The held request waits for earlier network responses to drain | Direction changes after the accepted request completes |
-| Reset | STALL is high, ACK and ERR are low | CYC and STB are low |
-
-The initiator port holds one request before the network accepts it.
-`max_outstanding` counts this request and accepted requests in the network
-whose responses have not completed. Responses have no backpressure.
-Dropping STB inserts a request gap. Dropping CYC abandons responses and
-blocks new requests until the accepted work drains.
-
-A target timeout keeps CYC high until common reset and discards late responses.
-A request already blocked by STALL remains stable until acceptance.
-No further STB is issued. Error responses on expiry follow the target
-[timer rules](timeout-and-progress.md#target-timeouts).
-
-An external classic slave connects to a pipelined target through a wrapper.
-The wrapper holds its request until termination, asserts STALL while busy and
-returns one response per accepted request.
-An external slave can connect directly if each accepted request produces one
-response, including when STB is low.
+See [pipelined cycles](wishbone-pipelined.md) and
+[registered feedback bursts](wishbone-registered-feedback.md).
 
 ## Initiators
 
@@ -94,9 +65,12 @@ Include these paths in integration timing checks.
 
 This port is a Wishbone MASTER. In classic mode, each target word uses one
 transfer. STB stays high, with ADR, WE, SEL and write data stable, until ACK,
-ERR or an enabled RTY is sampled on a rising edge. It then stays low for at
-least one cycle. CYC remains high within a packet and falls when no work
-remains. There are no combinational paths from response inputs to outputs.
+ERR or an enabled RTY is sampled on a rising edge. There are no combinational
+paths from response inputs to outputs.
+
+Without burst tags, STB then stays low for at least one cycle. CYC stays high
+within a packet and falls when no work remains. For tagged targets, see
+[registered feedback bursts](wishbone-registered-feedback.md#registered-feedback-bursts).
 
 A classic target accepts combinational ACK, registered ACK and held ACK,
 as permitted by B4 RULE 3.55 and PERMISSION 3.30. Only a rising edge
@@ -144,9 +118,9 @@ any output is written.
 | Option | Class | Reason or behavior |
 | --- | --- | --- |
 | Classic SINGLE read and write | Supported | One request and one termination per target word |
-| Classic BLOCK read and write | Supported | Each phase is independent, with STB gaps at targets |
+| Classic BLOCK read and write | Supported | Each phase is independent. Targets without tags insert STB gaps |
 | Pipelined cycles and STALL | Supported | `cycles: pipelined`, ordered responses |
-| Registered feedback bursts, CTI and BTE | Rejected | `burst_tags`, `cti` and `bte` are unknown fields. There are no tag pins |
+| Registered feedback bursts, CTI and BTE | Supported | `burst_tags: true` in classic mode. A tagged target rejects its own timeout. Types and fallback rules are listed above |
 | SEL | Supported | Four byte enables on writes, requested byte lanes on reads |
 | ACK and wait states | Supported | Classic termination requires STB high. Pipelined termination completes the oldest accepted request |
 | ERR | Supported | Word failure becomes an error response. Later words continue |
@@ -181,7 +155,7 @@ This table supplies the interface information of RULE 2.00 and RULE 2.15.
 | ERR | Decode, target or local failure, zero read data | Ends the word with an error, continues the packet |
 | RTY | Absent | Optional input, handled as ERR |
 | Termination timing | Registered ACK and ERR gated by CYC, and by STB in classic mode | Response inputs are sampled on rising edges |
-| TAG signals | Absent | Absent |
+| TAG signals | Optional CTI and BTE | Optional CTI and BTE |
 | Port size | 32 bits | 32 bits |
 | Port granularity | 8 bits | 8 bits |
 | Maximum operand size | 32 bits | 32 bits per transfer |
@@ -197,7 +171,18 @@ IP-XACT lists Wishbone signals as plain model ports without a bus abstraction.
 
 The map and bundle record each address unit and enabled retry input under
 `definition.wishbone`. Pipelined endpoints also record `cycles: pipelined`.
-An omitted `cycles` means classic mode.
+An omitted `cycles` means classic mode. Tagged endpoints record `burst_tags:
+true`.
+
+Tagged targets also record these values at
+`definition.wishbone.targets.<name>.buffering` in the map and bundle.
+
+| Field | Value | Meaning |
+| --- | --- | --- |
+| `write_banks` | 2 | Complete write packets can wait in two banks |
+| `physical_words_per_bank` | 32 | Each bank holds at most 32 physical words, including zero-SEL words |
+| `read_response_slots` | 2 | A bus read reserves space before STB is asserted |
+| `active_packets` | 1 | One packet at a time owns the bus |
 
 | Suffix | Direction at network initiator | Direction at network target |
 | --- | --- | --- |
@@ -211,6 +196,8 @@ An omitted `cycles` means classic mode.
 | `ack` | Output to MASTER ACK_I | Input from SLAVE ACK_O |
 | `err` | Output to MASTER ERR_I | Input from SLAVE ERR_O |
 | `rty` | Absent | Optional SLAVE RTY_O input |
+| `cti` | Optional 3-bit input from MASTER CTI_O | Optional 3-bit output to SLAVE CTI_I |
+| `bte` | Optional 2-bit input from MASTER BTE_O | Optional 2-bit output to SLAVE BTE_I |
 | `stall` | Output to MASTER STALL_I, pipelined only | Input from SLAVE STALL_O, pipelined only |
 | Domain `clock_port` | MASTER CLK_I | SLAVE CLK_I |
 | Domain reset | External RST_I integration | External RST_I integration |
