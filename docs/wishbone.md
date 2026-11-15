@@ -233,3 +233,4 @@ synchronous network reset asserted for at least two rising edges. See
 | Exclusive or locked sequence | Only a network monitor can preserve AXI exclusive semantics | No atomic RMW | No atomic RMW |
 
 [wishbone-spec]: https://opencores.org/howto/wishbone
+[burst-example]: ../examples/wishbone_registered_feedback.yaml
