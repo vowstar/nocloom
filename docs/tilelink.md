@@ -1,11 +1,19 @@
-# TileLink TL-UL
+# TileLink
 
 Set `protocol: tl_ul` on an initiator or target. The interface has channels A
 and D with 32-bit data. It supports single-beat Get, PutFullData and
 PutPartialData, with AccessAck and AccessAckData responses. The rules use
 [TileLink 1.8.1][spec], sections 3, 4, 6 and 7.
 
+For TL-UH initiators, see
+[TL-UH initiators](tilelink-uh-initiators.md#tl-uh-initiators).
+
+See [TL-UL details](tilelink-ul.md) and
+[TL-UH initiators](tilelink-uh-initiators.md).
+
 ## Endpoint fields
+
+This table describes TL-UL endpoints.
 
 | Field | Meaning | Values | Default |
 | --- | --- | --- | --- |
@@ -51,69 +59,6 @@ targets:
   - {name: regs, clock_domain: main, protocol: tl_ul, data_width: 32,
      mappings: [{base: '0x0', size: '0x1000'}]}
 ```
-
-## Initiators
-
-The external master sends A requests and accepts D responses. The initiator
-captures each request before it enters the network. A request that has not
-handshaken can be withdrawn or changed, as section 4.1 permits.
-
-`a_source` maps to the network transaction ID and returns as `d_source`.
-Different sources can complete in any order. The external master must use a
-source only once until its D response is accepted, including that clock edge.
-Requests with different sources can remain in flight together. These rules
-follow sections 6.4 and 6.5.
-
-| Request field | Behavior |
-| --- | --- |
-| Get size and address | Select the read bytes. Get ignores its mask |
-| Put mask | Selects write bytes within the active lanes. Sparse masks are supported |
-| Data lanes | Little-endian byte order |
-| Get and Put A param | Reserved bits are ignored |
-| Attributes sent to other protocols | PROT `010`, CACHE `0000`, LOCK zero, no user or QoS information |
-
-TL-UL includes only Get and Put operations. An external master that sends any
-other opcode, including Intent, violates the TL-UL port protocol. The port
-returns denied without target access for every such opcode and param value.
-Sizes above 2 and writes marked `a_corrupt` are also denied without access.
-
-A rejected message is consumed before its response. The response size and
-source copy the request, and param is zero.
-
-| Rejected request | Response |
-| --- | --- |
-| Get, ArithmeticData or LogicalData | Denied AccessAckData with zero data and corrupt set on every beat |
-| PutFullData or PutPartialData | Denied AccessAck |
-| Intent, for param 0 through 7 | Denied HintAck |
-| Opcode 6 or 7 | One denied AccessAck. This is not a TL-C completion |
-
-## Targets
-
-The target sends A requests and accepts D responses. It keeps at most one
-TileLink message in flight, with source zero. It reuses source only after the
-response handshake. Increasing `source_width` does not increase capacity.
-The external slave must support Get, PutFullData and PutPartialData for sizes
-0 through 2 at every mapped address.
-
-A network packet becomes naturally aligned single-beat messages.
-
-| Packet content | Target behavior |
-| --- | --- |
-| Read byte interval | Split into aligned blocks |
-| Full target word write | One PutFullData |
-| Partial word write | Can use several smaller PutPartialData messages, in increasing byte order |
-| Zero-strobe write | No target access |
-| AXI packet with several TileLink writes | Write response combines their results |
-| FIXED burst | Rejected without access unless `fixed_bursts: single` is set |
-
-Packet formation can merge narrow AXI reads into a larger interval. To retain
-the original byte range of non-modifiable reads, set `read_side_effects: true`.
-See [read side effects](packets.md#read-side-effects).
-
-A param and corrupt are zero. Get data is zero. Unselected write data bytes
-are zero. Protection, cache, QoS and user information have no TileLink ports.
-The port accepts a response in the same cycle as its A handshake. D ready
-depends on local response storage, with no combinational dependency on A ready.
 
 ## Errors and progress
 
@@ -162,8 +107,9 @@ and reset rules. The domain clock can be gated through the endpoint's normal
 Ports use `nl_i_<name>_a_opcode` and `nl_t_<name>_a_opcode`. The same prefix
 applies to other A and D signals.
 
-All external outputs come from local state or constants. There is no
-combinational path between external handshake inputs and outputs.
+D outputs come from local state or constants. Handshake outputs have no
+combinational dependency on external handshake inputs. TL-UH A ready also
+uses the offered opcode, size and source to check admission.
 
 | Output | TileLink information |
 | --- | --- |
@@ -175,8 +121,12 @@ combinational path between external handshake inputs and outputs.
 
 Supported means implemented within the limits above. Rejected means that the
 definition has a diagnostic. Not applicable describes a constant or runtime
-response for behavior that has no matching network operation. `tl_uh` is
-rejected with `NCL_UNSUPPORTED_PROTOCOL` on both endpoint roles.
+response for behavior that has no matching network operation.
+
+`tl_uh` targets are
+rejected with `NCL_UNSUPPORTED_PROTOCOL`.
+
+TL-UH initiators deny atomic operations and do not conform to TL-UH.
 
 | Level | Option | Class | Reason or behavior | Sections |
 | --- | --- | --- | --- | --- |
@@ -196,49 +146,17 @@ rejected with `NCL_UNSUPPORTED_PROTOCOL` on both endpoint roles.
 | TL-UL | Multiple beats | Not applicable | Larger runtime requests are denied without access | 7.2 |
 | TL-UL | ArithmeticData, LogicalData | Not applicable | Runtime requests are denied without access | 8.2.1, 8.2.2 |
 | TL-UL | Intent, HintAck | Not applicable | Runtime Intent with any param is denied with HintAck without access | 8.2.3, 8.2.4 |
-| TL-UH | Get | Rejected | `tl_uh` is unsupported | 7.2.1, 8.3 |
-| TL-UH | PutFullData | Rejected | `tl_uh` is unsupported | 7.2.2, 8.3 |
-| TL-UH | PutPartialData | Rejected | `tl_uh` is unsupported | 7.2.3, 8.3 |
-| TL-UH | ArithmeticData | Rejected | Atomic operations have no network mapping | 8.2.1 |
-| TL-UH | LogicalData | Rejected | Atomic operations have no network mapping | 8.2.2 |
-| TL-UH | Intent | Rejected | `tl_uh` is unsupported | 8.2.3 |
-| TL-UH | AccessAck, AccessAckData, HintAck | Rejected | `tl_uh` is unsupported | 7.2.4, 7.2.5, 8.2.4 |
-| TL-UH | Source and size | Rejected | `tl_uh` is unsupported | 6.4, 8.3 |
-| TL-UH | Mask | Rejected | `tl_uh` is unsupported | 4.5, 8.3 |
-| TL-UH | Corrupt and denied | Rejected | `tl_uh` is unsupported | 4.4 |
-| TL-UH | Bursts | Rejected | `tl_uh` is unsupported | 8.3 |
+| TL-UH | Get | Supported on initiators | One A beat and size-dependent D beats | 7.2.1, 8.3 |
+| TL-UH | PutFullData | Supported on initiators | Size-dependent A beats and one AccessAck | 7.2.2, 8.3 |
+| TL-UH | PutPartialData | Supported on initiators | Per-beat masks and one AccessAck | 7.2.3, 8.3 |
+| TL-UH | ArithmeticData | Not applicable | Local denied AccessAckData after all A beats | 8.2.1 |
+| TL-UH | LogicalData | Not applicable | Local denied AccessAckData after all A beats | 8.2.2 |
+| TL-UH | Intent | Supported on initiators | Local HintAck, param 0 or 1 succeeds | 8.2.3 |
+| TL-UH | AccessAck, AccessAckData, HintAck | Supported on initiators | One message owns D until its last handshake | 7.2.4, 7.2.5, 8.2.4 |
+| TL-UH | Source and size | Supported on initiators | Source is retained through the last D handshake | 6.4, 8.3 |
+| TL-UH | Mask | Supported on initiators | Per-beat byte mask, including zero on PutPartialData | 4.5, 8.3 |
+| TL-UH | Corrupt and denied | Supported on initiators | Network read errors use corrupt without denied | 4.4 |
+| TL-UH | Bursts | Supported on initiators | Naturally aligned power-of-two messages | 8.3 |
 | TL-C | B, C and E channels and coherent operations | Rejected | No protocol value or ports. Unknown fields are rejected | 9 |
-
-## Mapping to other endpoints
-
-From a TL-UL initiator to another protocol's target:
-
-| TileLink request or result | AXI4 | APB | AHB-Lite |
-| --- | --- | --- | --- |
-| Get | One beat with AxSIZE equal to A size | A physical-word read | One or more aligned reads |
-| PutFullData, PutPartialData | One W beat with WSTRB from A mask | PSTRB on APB4. APB3 and APB2 reject partial physical words | Writes shaped to active bytes |
-| Source | Network transaction ID. Target IDs are assigned separately | No bus ID | No bus ID |
-| Target read error | RRESP error gives corrupt AccessAckData | PSLVERR gives corrupt AccessAckData | ERROR gives corrupt AccessAckData |
-| Target write error | BRESP error gives denied AccessAck | PSLVERR gives denied AccessAck | ERROR gives denied AccessAck |
-
-Requests supply PROT `010`, CACHE `0000` and LOCK zero to the target attribute
-mapping. With `attributes: amba`, these become the corresponding AXI, APB and
-AHB outputs. Other attribute mappings can change them.
-
-From another protocol's initiator to a TL-UL target:
-
-| Incoming behavior | TL-UL target behavior |
-| --- | --- |
-| AXI read or write burst | Aligned single-beat messages for each packet |
-| AXI WSTRB or APB4 PSTRB | Write only selected bytes. A sparse word can use several messages |
-| AHB-Lite transfer | Aligned Get or Put messages for its bytes |
-| Denied or corrupt read response | Source receives a target error, with zero read data |
-| Denied write response | Source receives a write error |
-| ID and attribute information | Target source is zero. Attribute information has no bus ports |
-
-A byte or halfword Get through an APB target still accesses its physical word.
-The external device must permit that read granularity. See
-[width conversion](width-conversion.md) for mixed endpoint widths and
-[AHB transfers](ahb.md#ahb-target-transfers) for partial-write shaping.
 
 [spec]: https://sifive.cdn.prismic.io/sifive/7bef6f5c-ed3a-4712-866a-1a2e0c6b7b13_tilelink_spec_1.8.1.pdf

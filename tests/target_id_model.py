@@ -92,6 +92,9 @@ def source_id_bits(cfg, initiator):
         return initiator.get('id_width', 4)
     if protocol == 'tl_ul':
         return initiator.get('source_width', 4)
+    if protocol == 'tl_uh':
+        capacity = initiator.get('max_outstanding', cfg.get('transport', {}).get('max_outstanding', 1))
+        return max(1, (capacity - 1).bit_length())
     return 0
 
 
