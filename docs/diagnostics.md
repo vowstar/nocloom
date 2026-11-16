@@ -185,7 +185,7 @@ See the [mesh topology helper](library.md#mesh-topology-helper).
 | --- | --- |
 | `NCL_TILELINK_PROFILE` | Invalid TileLink field, width, port option, target capacity or target flow count. TileLink targets reject `timeout.on_expiry: error`. TileLink fields on other protocols are rejected |
 
-TL-UH targets reject maxima above 1024 bytes, capacity outside 1 to 16,
+TL-UH targets reject maxima above 4096 bytes, capacity outside 1 to 16,
 insufficient source width, unaligned mappings and exclusive monitors with
 `NCL_TILELINK_PROFILE`.
 Unknown protocol options produce `NCL_SCHEMA_UNKNOWN_FIELD`.
