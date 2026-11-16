@@ -124,8 +124,8 @@ these fields. C++ uses `Protocol::TlUl` and `Protocol::TlUh`.
 
 See [TL-UL fields](tilelink.md#endpoint-fields),
 [TL-UH initiators](tilelink-uh-initiators.md#tl-uh-initiators) and
-[TL-UH targets](tilelink-uh-targets.md#tl-uh-targets) for ranges, defaults
-and limits.
+[TL-UH targets](tilelink-uh-targets.md#tl-uh-targets) for ranges, defaults and
+limits.
 
 ## AHB5 endpoint fields
 
