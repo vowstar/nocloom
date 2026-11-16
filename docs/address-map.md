@@ -23,12 +23,19 @@ There is no separate mapping count limit. YAML input still has the
 [size and node limits](definition.md#input-rules).
 
 Initiator `address_width` limits global addresses. Target `address_width` limits
-local addresses. Every connected target flow needs a mapping base within the
-initiator limit. Address tables clip windows to that limit. A routing window is
-the part of one mapping that one initiator decodes to its target.
+local addresses. Each target flow that connectivity admits for an initiator must
+have a mapping base below that initiator's limit. Address tables clip windows to
+that limit. A routing window is the part of one mapping that one initiator
+decodes to its target.
 
 An address in a sub-page tail hole returns an error without accessing a
 neighboring window.
+
+Within one 4 KiB page, each [route class](network.md#endpoint-flows) of an
+initiator that reaches any sub-page routing window must reach all such windows
+of the initiator. That class need not reach windows of the initiator's
+[default target](#decode-misses). This rule applies to [full AXI](protocols.md)
+initiators with `max_outstanding` above 1.
 
 ## Address selectors
 
@@ -62,8 +69,9 @@ Keep address inputs stable during affected traffic. See
 
 ## Decode misses
 
-A decode miss makes no target bus access. Set `default_target` to send misses
-to a connected target's response path.
+A miss reaches no data target. Each initiator can set `default_target` to a
+connected target's name. That target's response path completes the initiator's
+decode misses without a target bus access.
 
 Without an explicit selection, NocLoom selects the target of the smallest
 reached [aligned block](#overlap-and-packet-boundaries). A block counts only

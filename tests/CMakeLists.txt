@@ -149,6 +149,11 @@ foreach(capacity IN ITEMS 1 3)
     ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
 endforeach()
 add_executable(nocloom_unit unit/core.cpp unit/message.cpp unit/wishbone.cpp)
+target_sources(nocloom_unit PRIVATE unit/subpage_route_classes.cpp)
+add_test(NAME subpage_route_classes_structure COMMAND nocloom_unit "[subpage-route-classes]")
+set_tests_properties(subpage_route_classes_structure PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/unit TIMEOUT 120
+  LABELS "unit;quick;ci" PROCESSORS 1)
 target_sources(nocloom_unit PRIVATE unit/subpage_destinations.cpp)
 add_test(NAME subpage_destinations_structure COMMAND nocloom_unit "[subpage-destinations]")
 set_tests_properties(subpage_destinations_structure PROPERTIES
