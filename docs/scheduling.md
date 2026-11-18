@@ -48,6 +48,10 @@ select initiator AxQOS ports of 1, 2, 3 or 4 bits. Entry q is the level of a
 burst whose AWQOS or ARQOS is q. Entries must be nondecreasing integers from 0
 to 7. The initiator captures the level with the burst address.
 
+The port indexes the table directly, so each additional bit doubles the
+number of entries. Nondecreasing entries preserve the AMBA AXI4 AxQOS priority
+ordering (IHI 0022E, section A8.1), where higher values mean higher priority.
+
 A map cannot combine with fixed levels, a shaper or a marker on that
 initiator. Initiators without a map have no AxQOS input ports. The generated map
 file records scheduling configuration under
