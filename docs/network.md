@@ -201,9 +201,9 @@ reachable by at least one connected initiator.
 Flow indices must fit their endpoint. An explicit route for an unconnected flow
 pair is rejected. Connectivity entry order does not affect generation.
 
-A miss uses one flow pair for both routes, regardless of the original route
-class. Without a named default target, it takes the mapping that owns the
-selected aligned block. With a named default target, it takes that target's
+A miss sent to a target uses one flow pair for both routes, regardless of the
+original route class. Without a named default target, it takes the mapping that
+owns the selected aligned block. With a named default, it takes that target's
 smallest reached mapping. Both cases use that mapping's target flow and the
 lowest route class reaching it. The map lists admitted flow pairs and each
 route's `source_path` and `target_path`. See
