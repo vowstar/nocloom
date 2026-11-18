@@ -72,11 +72,10 @@ directions. Each response channel still shares its count across IDs, so
 continued responses on that channel can hide an unanswered request.
 
 TL-UH uses a watchdog for each packet context. Each A or D handshake of that
-context restarts its count. See
-[TL-UH targets](tilelink-uh-targets.md#tl-uh-targets) for shared D channel waits
-and responses after expiry. All TileLink targets reject `on_expiry: error`.
-Under `on_expiry: report`, TL-UH targets still let normal subordinate responses
-return after expiry.
+context restarts its count. See the [TL-UH watchdog](tilelink-uh-targets.md#watchdog)
+for shared D channel waits and responses after expiry. All TileLink targets
+reject `on_expiry: error`. Under `on_expiry: report`, TL-UH targets still let
+normal subordinate responses return after expiry.
 
 Expiry raises `nl_t_<target>_timed_out` until common reset. With the exception
 of TL-UH, the target adapter applies the following response rules.

@@ -35,27 +35,27 @@ A packet keeps its selected target and route. A burst can cross mapping
 boundaries and send later packets to another target. Before a packet changes
 target, it waits for all earlier packets of that burst to complete. For the same
 target, later packets need not wait for earlier responses when capacity and the
-[split-packet limit](#split-packet-limit) permit.
+[split-packet limit](#split-packet-limit) permit. A write still returns one B,
+and a read retains its original beat count and last beat.
 
-A write still returns one B, and a read retains its original beat count and last
-beat.
+The WRAP container of a burst is the aligned address block that the burst wraps
+in. Its size is the beat count times the beat size.
 
-WRAP packets follow the initiator and target wrap limits. A WRAP that needs
-decomposition becomes INCR runs in wrap address order. A narrow WRAP read folds
-only when its container fits one physical target word and one initiator word. A
-narrow WRAP write folds when its container fits one initiator word. Paths to
-[TL-UH targets](tilelink-uh-targets.md#tl-uh-targets) keep separate tail and
-head runs.
+WRAP packets follow the initiator WRAP limit and the target WRAP limit. A WRAP
+that needs decomposition becomes INCR runs in wrap address order. A narrow WRAP
+read folds only when its container fits one physical target word and one
+initiator word. A narrow WRAP write folds when its container fits one initiator
+word. Paths to [TL-UH targets](tilelink-uh-targets.md#tl-uh-targets) keep
+separate tail and head runs.
 
 An exclusive or locked burst stays in one packet. A shape beyond its packet
 or window boundary returns an error without target access.
 
 Narrow INCR transfers normally pack into the narrower endpoint word.
-`narrow_bursts: merge_modifiable` sends each narrow non-modifiable INCR beat
-as a separate packet when AxLOCK is clear. Modifiable bursts can still pack into
-words. This option changes non-modifiable
-transaction shapes beyond AXI A4.3 permissions. Use it only with targets that
-accept those transformations.
+`narrow_bursts: merge_modifiable` sends each narrow non-modifiable INCR beat as
+a separate packet when AxLOCK is clear. Modifiable bursts can still pack into
+words. This option changes non-modifiable transaction shapes beyond AXI A4.3
+permissions. Use it only with targets that accept those transformations.
 
 ## Split-packet limit
 
