@@ -5,6 +5,14 @@
   "project_license_file": "LICENSES/Apache-2.0.txt",
   "scope": "NocLoom supplied content only"
  },
+ "completion": {
+  "applies": true,
+  "theorems": [
+   "completes",
+   "delivered"
+  ],
+  "unmet": []
+ },
  "edges": [
   [
    0,
