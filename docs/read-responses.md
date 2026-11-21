@@ -2,7 +2,8 @@
 
 ## Interleaved read data
 
-Set these options to describe where the AXI4 target changes read response IDs.
+Set these options to describe where an AXI4 or AXI5 target changes read
+response IDs.
 
 | Value | Target promise |
 | --- | --- |
@@ -20,7 +21,7 @@ Explicit read interleaving options have these requirements.
 | Scope | Requirement |
 | --- | --- |
 | Network | No `topology`, clock gates, one clock domain and no `transport` configuration |
-| Endpoints | One or two AXI4 initiators and one or two AXI4 targets, each with 32 or 64 data bits |
+| Endpoints | One or two AXI4 or AXI5 initiators and targets, each with 32 or 64 data bits |
 | Endpoint fields | `len_width: 8`, at most four ID bits and capacity at most four |
 | Targets | Equal data widths and access modes. All omit `max_outstanding`, or all set it to the same value. Each has one flow and one mapping |
 | Target exclusions | No exclusives, timeouts, pipes, user fields or read side effects |

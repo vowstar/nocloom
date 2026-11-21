@@ -14,7 +14,7 @@ target's address width.
 | Window kind | Rules |
 | --- | --- |
 | Whole pages | Base and local address are 4 KiB aligned. Size is a multiple of 4 KiB |
-| Sub-page | Size is a power of two from 4 through 2048 bytes. Base and local address align to size. AXI4, AXI4-Lite and AHB mappings must contain at least one target data word |
+| Sub-page | Size is a power of two from 4 through 2048 bytes. Base and local address align to size. AXI5, AXI4, AXI4-Lite and AHB mappings must contain at least one target data word |
 | Conditional | Whole pages only |
 | Alias | Another mapping can reach overlapping local target addresses |
 

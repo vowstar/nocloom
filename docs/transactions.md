@@ -8,7 +8,7 @@ Related manuals: [Read response interleaving](read-responses.md),
 
 | Initiator | `max_outstanding` |
 | --- | --- |
-| AXI4, AXI3, AXI4-Lite | 1 to 64, reads and writes combined |
+| [Full AXI](protocols.md), AXI4-Lite | 1 to 64, reads and writes combined |
 | APB, AHB-Lite, AHB5, classic Wishbone | 1 |
 | Pipelined Wishbone | 1 to 64, includes the request held before network admission |
 
