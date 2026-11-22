@@ -1126,8 +1126,8 @@
   }
  ],
  "fingerprints": {
-  "plan": "fnv1a64:b4cc1a69818b6781",
-  "rtl": "fnv1a64:b483f18066e53e6c"
+  "plan": "",
+  "rtl": ""
  },
  "format": "nocloom.dependency",
  "format_version": 1,
@@ -1242,12 +1242,12 @@
    1
   ],
   "cross": [
+   2,
    3,
    4,
+   5,
    6,
-   7,
-   2,
-   5
+   7
   ],
   "destinations": [
    "target/t0",
@@ -1257,12 +1257,8 @@
   ],
   "endpoints": [
    0,
-   0,
-   1,
    1,
    2,
-   2,
-   5,
    5
   ],
   "hints": [],
@@ -2396,11 +2392,6 @@
  },
  "rules": [
   {
-   "id": "response_blocks_accept",
-   "level": "endpoint",
-   "name": "response.blocks_accept"
-  },
-  {
    "id": "request_path",
    "level": "endpoint",
    "name": "request.path"
@@ -2409,6 +2400,11 @@
    "id": "response_path",
    "level": "endpoint",
    "name": "response.path"
+  },
+  {
+   "id": "response_blocks_accept",
+   "level": "endpoint",
+   "name": "response.blocks_accept"
   },
   {
    "id": "external_wait",
@@ -2469,6 +2465,16 @@
    "id": "M16",
    "level": "micro",
    "name": "environment"
+  },
+  {
+   "id": "M17",
+   "level": "micro",
+   "name": "merge.replay_capacity"
+  },
+  {
+   "id": "M18",
+   "level": "micro",
+   "name": "merge.stored_word"
   },
   {
    "id": "E0",
