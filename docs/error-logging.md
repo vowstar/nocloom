@@ -48,9 +48,9 @@ clock domain and use APB4, and no observed target can be in the domain of the
 log. Both clocks need known periods. Whole records and other network link
 crossings are rejected in that configuration.
 
-This last configuration requires a common reset and non-divided clocks. Apply the
-[timing constraints](timing-constraints.md#cdc-constraints) to the generated
-crossing bindings.
+This last configuration requires a common reset and non-divided clocks. Apply
+the [timing constraints](timing-constraints.md#cdc-constraints) to the crossing
+bindings.
 
 ## Configuration
 
@@ -150,6 +150,8 @@ offsets in declaration order.
 | First logger of the first log | The name of the register window |
 | First logger of a later log | The name of the log |
 | A later logger of a log, with `logger_index` `n` | `<log>_<n>` |
+
+Bank names must be distinct (`NCL_NAME_OUTPUT_COLLISION`).
 
 `registers.local_address` is the target local byte address at the mapping base.
 It uses an [address string](address-map.md#target-mappings) and defaults to
