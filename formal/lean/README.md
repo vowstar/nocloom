@@ -20,6 +20,8 @@ differs from the pinned version.
 It writes beneath `.lake/build/checks`, or `--work DIR`, and does not clear
 that directory first.
 CTest registers it as `formal_lean` in tier `release`.
+`NetlistCheck` checks generated RTL against its
+[netlist](../../docs/netlist.md) (CTest `netlist_roundtrip`, tier `release`).
 
 `dependency_certificate_import` checks generated four-column edges without
 Lean and has the `quick` and `ci` labels.
