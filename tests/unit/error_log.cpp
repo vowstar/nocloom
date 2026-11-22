@@ -291,8 +291,8 @@ TEST_CASE("A record has room for user flags without keeping them", "[error-log]"
       "connectivity:\n  cfg: [csr]\n  data: [ram]\noutput: {backend: verilog, language: "
       "verilog_2001}\n");
   REQUIRE(parsed);
-  CHECK(rejection(build_network_plan(parsed.value().definition, logger())).find("Only AXI4") !=
-        std::string::npos);
+  CHECK(rejection(build_network_plan(parsed.value().definition, logger()))
+            .find("Only AXI4, AXI5 and ACE5-Lite") != std::string::npos);
 }
 
 TEST_CASE("A target that keeps a record's fields has sources of its protocol", "[error-log]") {
@@ -528,7 +528,7 @@ TEST_CASE("Audit flags outside their scope are rejected", "[error-log]") {
                                                         {"axi3", ", id_width: 1, len_width: 4"},
                                                         {"axi4_lite", ""},
                                                         {"ahb_lite", ""}})
-    CHECK(refused(text(protocol, options), secured()).find("Only APB4 and AXI4") !=
+    CHECK(refused(text(protocol, options), secured()).find("Only APB4, AXI4, AXI5 and ACE5-Lite") !=
           std::string::npos);
 }
 
@@ -2106,6 +2106,109 @@ TEST_CASE("Large front-blocked window places banks in milliseconds", "[error-log
   const auto profile = log_bank_outlet_profile(plan.value(), plan.value().target_index("csr"));
   CHECK(profile.window_bits == 30);
   CHECK(lower_log_bank_outlet(profile));
+}
+
+TEST_CASE("Error logs support 32-bit AXI5 and ACE5-Lite initiators and targets", "[error-log]") {
+  for (const auto *protocol : {"axi5", "ace5_lite"}) {
+    const auto yaml =
+        std::string("schema_version: 10\nname: ax5\naddress_width: 32\n"
+                    "transport: {user_flags: [u]}\n"
+                    "reset_ports: [{name: reset_n}]\ntest_ports: [{name: test}]\n"
+                    "clock_domains: [{name: main, clock_port: clk, reset_port: reset_n, "
+                    "test_port: test}]\n"
+                    "initiators:\n"
+                    "  - {name: cfg, clock_domain: main, protocol: apb4, data_width: 32, "
+                    "user_flags: {u: 0}, audit_flags: {a: 0}}\n"
+                    "  - {name: data, clock_domain: main, protocol: ") +
+        protocol +
+        ", data_width: 32, id_width: 4, len_width: 8, user_width: 1, "
+        "user_flags: {u: 'user[0]'}, audit_flags: {a: privileged}, "
+        "axi5: {nsaid: true}}\n"
+        "targets:\n"
+        "  - {name: ram, clock_domain: main, protocol: " +
+        protocol +
+        ", data_width: 32, id_width: 4, len_width: 8, attributes: amba, "
+        "user: [u], axi5: {nsaid: true}, "
+        "mappings: [{base: '0x0', size: '0x1000'}]}\n"
+        "error_logging:\n"
+        "  registers: {name: csr, base: '0x100000', size: '0x1000', "
+        "clock_domain: main}\n"
+        "  audit_flags: [a]\n"
+        "  logs:\n"
+        "    - {name: fault, watch: [ram], whole_record: true}\n"
+        "connectivity:\n  cfg: [csr]\n  data: [ram]\n"
+        "output: {backend: verilog, language: verilog_2001}\n";
+    INFO(protocol);
+    const auto parsed = config::parse(yaml);
+    REQUIRE(parsed);
+    REQUIRE(validate(parsed.value().definition));
+    const auto plan = build_network_plan(parsed.value().definition);
+    REQUIRE(plan);
+    CHECK(generate(parsed.value().definition));
+  }
+  // All four check_observed_target diagnostics name AXI4, AXI5 and ACE5-Lite.
+  const auto bad_target = config::parse(
+      "schema_version: 10\nname: bad\naddress_width: 32\n"
+      "reset_ports: [{name: reset_n}]\ntest_ports: [{name: test}]\n"
+      "clock_domains: [{name: main, clock_port: clk, reset_port: reset_n, test_port: test}]\n"
+      "initiators:\n"
+      "  - {name: cfg, clock_domain: main, protocol: apb4, data_width: 32}\n"
+      "  - {name: data, clock_domain: main, protocol: axi4, data_width: 32, id_width: 1, "
+      "len_width: 4}\n"
+      "targets:\n"
+      "  - {name: ram, clock_domain: main, protocol: axi4_lite, data_width: 32, "
+      "attributes: amba, mappings: [{base: '0x0', size: '0x1000'}]}\n"
+      "error_logging:\n"
+      "  registers: {name: csr, base: '0x100000', size: '0x1000', clock_domain: main}\n"
+      "  logs: [{name: fault, watch: [ram]}]\n"
+      "connectivity:\n  cfg: [csr]\n  data: [ram]\n"
+      "output: {backend: verilog, language: verilog_2001}\n");
+  REQUIRE(bad_target);
+  CHECK(rejection(build_network_plan(bad_target.value().definition))
+            .find("AXI4, AXI5 or ACE5-Lite target") != std::string::npos);
+
+  const auto bad_source = config::parse(
+      "schema_version: 10\nname: bad\naddress_width: 32\n"
+      "reset_ports: [{name: reset_n}]\ntest_ports: [{name: test}]\n"
+      "clock_domains: [{name: main, clock_port: clk, reset_port: reset_n, test_port: test}]\n"
+      "initiators:\n"
+      "  - {name: cfg, clock_domain: main, protocol: apb4, data_width: 32}\n"
+      "  - {name: data, clock_domain: main, protocol: axi4_lite, data_width: 32}\n"
+      "targets:\n"
+      "  - {name: ram, clock_domain: main, protocol: apb4, data_width: 32, "
+      "attributes: amba, mappings: [{base: '0x0', size: '0x1000'}]}\n"
+      "error_logging:\n"
+      "  registers: {name: csr, base: '0x100000', size: '0x1000', clock_domain: main}\n"
+      "  logs: [{name: fault, watch: [ram]}]\n"
+      "connectivity:\n  cfg: [csr]\n  data: [ram]\n"
+      "output: {backend: verilog, language: verilog_2001}\n");
+  REQUIRE(bad_source);
+  CHECK(rejection(build_network_plan(bad_source.value().definition))
+            .find("AXI4, AXI5 and ACE5-Lite sources reach an observed target") !=
+        std::string::npos);
+
+  const auto bad_flags_source = config::parse(
+      "schema_version: 10\nname: bad\naddress_width: 32\n"
+      "transport: {user_flags: [u]}\n"
+      "reset_ports: [{name: reset_n}]\ntest_ports: [{name: test}]\n"
+      "clock_domains: [{name: main, clock_port: clk, reset_port: reset_n, test_port: test}]\n"
+      "initiators:\n"
+      "  - {name: cfg, clock_domain: main, protocol: apb4, data_width: 32, user_flags: {u: 0}}\n"
+      "  - {name: data, clock_domain: main, protocol: apb4, data_width: 32, user_flags: {u: 1}}\n"
+      "targets:\n"
+      "  - {name: ram, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, "
+      "len_width: 4, attributes: amba, user: [u], mappings: [{base: '0x0', size: '0x1000'}]}\n"
+      "error_logging:\n"
+      "  registers: {name: csr, base: '0x100000', size: '0x1000', clock_domain: main}\n"
+      "  logs: [{name: fault, watch: [ram]}]\n"
+      "connectivity:\n  cfg: [csr]\n  data: [ram]\n"
+      "output: {backend: verilog, language: verilog_2001}\n");
+  REQUIRE(bad_flags_source);
+  CHECK(
+      rejection(build_network_plan(bad_flags_source.value().definition))
+          .find(
+              "AXI4, AXI5 and ACE5-Lite sources reach a target whose records keep their fields") !=
+      std::string::npos);
 }
 
 TEST_CASE("The entry index of a record has a register word", "[error-log]") {

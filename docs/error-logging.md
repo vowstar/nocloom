@@ -27,18 +27,19 @@ The global base aligns to the window size. At 64 bytes per bank, 64 logs of
 A network with error logs has one register window with one unconditional
 mapping. It requires a 32-bit network without scheduling levels. Access
 initiators use APB4 in one domain. A window has at most 64 logs. Logs observe
-supported 32-bit APB4 and AXI4 targets. Error logs exclude Wishbone and TL-UL initiators.
+32-bit APB4, AXI4, AXI5 and ACE5-Lite targets. Error logs exclude Wishbone and
+TL-UL initiators.
 
 Observed APB4 targets allow one packet in flight and reject back-to-back mode.
-AXI4 targets can allow several packets. Observed targets reject multiple target
-flows, one-direction access, timeouts, endpoint pipes, exclusive support and
-upsizing. Their initiators use 32-bit APB4 or AXI4 with one route class and no
-explicit default target. Link pipes and address selection mappings are
-rejected.
+AXI4, AXI5 and ACE5-Lite targets can allow several packets. Observed targets
+reject multiple target flows, one-direction access, timeouts, endpoint pipes,
+exclusive support and upsizing. Their initiators use 32-bit APB4, AXI4, AXI5 or
+ACE5-Lite with one route class and no explicit default target. Link pipes and
+address selection mappings are rejected.
 
-With user flags and no whole record, both the target and its reaching
-initiators must use AXI4. With a whole record, target and initiator protocols
-must match.
+With user flags and no whole record, both target and reaching initiators must
+use AXI4, AXI5 or ACE5-Lite. With a whole record, target and initiator protocol
+families must match.
 
 A log in the register window's domain can watch a target in another domain
 only when both clocks share one root. A log outside the window's domain can

@@ -732,9 +732,9 @@ void check_transport(Checks &c) {
         "A packet limit names a pair that the connectivity matrix does not carry");
     else if (detail::ahb_protocol(source->protocol))
       c("NCL_AXI4_PACKETS", field,
-        "AHB initiators take the target packet limits; a pair limit needs an AXI4 initiator");
+        "AHB initiators take the target packet limits; a pair limit needs a full AXI initiator");
     else if (!full_axi(source->protocol))
-      c("NCL_AXI4_PACKETS", field, "A packet limit requires an AXI4 or AXI3 initiator");
+      c("NCL_AXI4_PACKETS", field, "A packet limit requires a full AXI initiator");
     else if (!limited.emplace(limit.source, limit.target).second)
       c("NCL_AXI4_PACKETS", field, "A pair takes at most one packet limit");
     else if (!limit.max_bytes && !limit.boundary_bytes)
@@ -777,8 +777,7 @@ std::optional<Diagnostic> check_network(Checks &c) {
   if (d.address_width < 1 || d.address_width > 48)
     c("NCL_ADDRESS_WIDTH", "address_width", "Address width must be 2 to 48");
   if (d.address_width < 2)
-    c("NCL_ADDRESS_WIDTH", "address_width",
-      "Full AXI4 endpoints require at least two address bits");
+    c("NCL_ADDRESS_WIDTH", "address_width", "Full AXI endpoints require at least two address bits");
   if (c.clocked ? (d.clock_domains.empty() || d.clock_domains.size() > 64)
                 : d.clock_domains.size() != 1U)
     c("NCL_UNSUPPORTED_TOPOLOGY", "clock_domains",
@@ -1156,16 +1155,29 @@ constexpr Axi5Refusal axi5_refusals[] = {
      [](const Axi5Properties &p) { return p.flow_control != Axi5FlowControl::Ready; }},
     {"act", "ACT_Support, ACT_R_WIDTH and ACT_W_WIDTH",
      [](const Axi5Properties &p) { return p.act; }},
-    {"shareable", "Shareable_Transactions",
-     [](const Axi5Properties &p) { return p.shareable.value_or(false); }},
-    {"write_snoop_width", "AWSNOOP_WIDTH",
-     [](const Axi5Properties &p) { return p.write_snoop_width.value_or(0) != 0; }},
-    {"read_snoop_width", "ARSNOOP_WIDTH",
-     [](const Axi5Properties &p) { return p.read_snoop_width.value_or(0) != 0; }},
+    {"write_snoop_width", "AWSNOOP_WIDTH of 5 bits, which only refused opcodes need",
+     [](const Axi5Properties &p) { return p.write_snoop_width == 5U; }},
     {"cache_line_bytes", "Cache_Line_Size other than 64 bytes",
      [](const Axi5Properties &p) { return p.cache_line_bytes != 64; }},
     {"pas_width", "PAS_WIDTH above 1, which needs RME_Support or GDI_Support",
      [](const Axi5Properties &p) { return p.pas_width > 1; }}};
+// The ACE5-Lite constraints on the AXI5 properties (IHI 0022 Issue L, table B2.4, and the signal
+// presence of table B2.2): shareable transactions, no AxPRIV, AxINST or AxPAS, AxSNOOP on an
+// initiator port (a Subordinate interface) and AxPROT on a target port (a Manager interface).
+void check_ace5_lite(Checks &c, const Axi5Properties &p, const std::string &at, bool initiator) {
+  for (const auto &[key, bad, message] :
+       {std::tuple{"shareable", !p.shareable.value_or(true),
+                   "An ace5_lite endpoint has shareable transactions. Remove shareable: false"},
+        {"priv_inst", p.priv_inst, "ACE5-Lite has no AxPRIV or AxINST: priv_inst is false"},
+        {"pas_width", p.pas_width != 0, "ACE5-Lite has no AxPAS: pas_width is 0"},
+        {"prot", !initiator && !p.prot, "An ace5_lite target port drives AxPROT: prot is true"},
+        {"write_snoop_width", initiator && p.write_snoop_width.value_or(4) != 4,
+         "An ace5_lite initiator port takes AWSNOOP: write_snoop_width is 4"},
+        {"read_snoop_width", initiator && p.read_snoop_width.value_or(4) != 4,
+         "An ace5_lite initiator port takes ARSNOOP: read_snoop_width is 4"}})
+    if (bad)
+      c("NCL_AXI5_PROPERTIES", at + "." + key, message);
+}
 // The axi5 object of an endpoint (docs/axi5.md). Field checks that span connected pairs are in
 // check_axi5_pairs.
 void check_axi5(Checks &c, std::optional<Protocol> protocol,
@@ -1174,11 +1186,13 @@ void check_axi5(Checks &c, std::optional<Protocol> protocol,
   if (!properties)
     return;
   const auto at = field + ".axi5";
-  if (protocol != Protocol::Axi5) {
-    c("NCL_AXI5_PROPERTIES", at, "The axi5 object requires protocol: axi5");
+  if (!detail::axi5_port(protocol)) {
+    c("NCL_AXI5_PROPERTIES", at, "The axi5 object requires protocol: axi5 or ace5_lite");
     return;
   }
   const auto &p = *properties;
+  if (protocol == Protocol::Ace5Lite)
+    check_ace5_lite(c, p, at, initiator);
   const auto pow2 = [](unsigned value, unsigned low, unsigned high) {
     return std::has_single_bit(value) && value >= low && value <= high;
   };
@@ -1241,7 +1255,7 @@ void check_axi5(Checks &c, std::optional<Protocol> protocol,
 void check_axi5_pairs(Checks &c) {
   const auto &d = c.d;
   const auto declared = [](const auto &endpoint, bool Axi5Properties::*member) {
-    return endpoint.protocol == Protocol::Axi5 && endpoint.axi5 && (*endpoint.axi5).*member;
+    return detail::axi5_port(endpoint.protocol) && endpoint.axi5 && (*endpoint.axi5).*member;
   };
   // A mapping below one 64-byte cache line leaves a decode miss inside a line.
   const auto small = std::ranges::find_if(d.targets, [](const Target &t) {
@@ -1267,11 +1281,11 @@ void check_axi5_pairs(Checks &c) {
   // A target port holds the request attributes of each initiator that reaches it.
   for (std::size_t k = 0; k < d.targets.size(); ++k) {
     const auto &t = d.targets[k];
-    if (t.protocol != Protocol::Axi5 || !t.axi5)
+    if (!detail::axi5_port(t.protocol) || !t.axi5)
       continue;
     const auto at = "targets[" + std::to_string(k) + "].axi5.";
     for (const auto &s : d.initiators) {
-      if (s.protocol != Protocol::Axi5 || !s.axi5 || !connects(d, s.name, t.name))
+      if (!detail::axi5_port(s.protocol) || !s.axi5 || !connects(d, s.name, t.name))
         continue;
       const auto source_bits = std::max<unsigned>(s.axi5->subsystem_id_width,
                                                   std::bit_width(s.axi5->subsystem_id.value_or(0)));
@@ -1364,7 +1378,8 @@ void check_initiator_face(Checks &c, const Initiator &initiator, const std::stri
              !full_axi(initiator.protocol) &&
              !(*initiator.protocol == Protocol::Axi4Lite &&
                initiator.data_width.value_or(c.source_bits) == 64))
-      c("NCL_UNSUPPORTED_PROTOCOL", field + ".protocol", "Wide ingress requires full AXI4");
+      c("NCL_UNSUPPORTED_PROTOCOL", field + ".protocol",
+        "Wide ingress requires full AXI or 64-bit AXI4-Lite");
     else if (!detail::protocol_caps(*initiator.protocol).ingress)
       c("NCL_UNSUPPORTED_PROTOCOL", field + ".protocol",
         "Initiators support " + detail::supported_protocols(true));
@@ -1402,8 +1417,13 @@ bool check_initiator_bursts(Checks &c, const Initiator &initiator, const std::st
   // check_apb_initiator and check_ahb_initiator own the port and burst rules of their faces.
   const bool face_source = apb_initiator(initiator) || detail::ahb_protocol(initiator.protocol) ||
                            initiator.protocol == Protocol::Wishbone;
+  const auto protocol = initiator.protocol.value_or(Protocol::Axi4);
+  const std::string protocol_name = protocol == Protocol::Axi5       ? "AXI5"
+                                    : protocol == Protocol::Ace5Lite ? "ACE5-Lite"
+                                    : protocol == Protocol::Axi3     ? "AXI3"
+                                                                     : "AXI4";
   // An AXI3 AxLEN has four bits: bursts of at most 16 beats.
-  const bool axi3 = initiator.protocol == Protocol::Axi3;
+  const bool axi3 = protocol == Protocol::Axi3;
   for (const auto &[name, value, limit] :
        {std::tuple{"id_width", initiator.id_width, 16U},
         std::tuple{"len_width", initiator.len_width, axi3 ? 4U : 8U}}) {
@@ -1414,8 +1434,7 @@ bool check_initiator_bursts(Checks &c, const Initiator &initiator, const std::st
         "AXI4-Lite sources carry no ID or length ports");
     else if (*value > limit)
       c("NCL_ENDPOINT_TRANSACTION_WIDTH", field + "." + name,
-        std::string(axi3 ? "AXI3" : "AXI4") + " source " + name + " must be 0 to " +
-            std::to_string(limit));
+        protocol_name + " source " + name + " must be 0 to " + std::to_string(limit));
   }
   if (initiator.narrow_bursts && !face_source) {
     if (*initiator.narrow_bursts != NarrowBursts::Merge &&
@@ -1482,7 +1501,7 @@ void check_source_paths(Checks &c, const Initiator &initiator, const std::string
   }
   const unsigned width = initiator.id_width.value_or(4);
   if (!full_axi(initiator.protocol) || width > 16 || classes.size() > std::min(32U, 1U << width)) {
-    fail(at, "An AXI4 or AXI3 source has 1 to min(32, 2^id_width) route classes");
+    fail(at, "A full AXI source has 1 to min(32, 2^id_width) route classes");
     return;
   }
   std::set<std::string> names;
@@ -1551,7 +1570,7 @@ void check_initiators(Checks &c) {
     if (const auto &m = initiator.qos.axqos_map; !m.empty()) {
       const auto at = field + ".qos.axqos_map";
       if (!full_axi(initiator.protocol))
-        c("NCL_QOS_MAP", at, "An AxQOS map needs an axi4 or axi3 initiator");
+        c("NCL_QOS_MAP", at, "An AxQOS map needs a full AXI initiator");
       else if (m.size() > 16 || !std::has_single_bit(m.size()) ||
                std::ranges::any_of(m, [](unsigned v) { return v > 7; }) ||
                !std::ranges::is_sorted(m) || m.size() < 2)
@@ -1566,12 +1585,11 @@ void check_initiators(Checks &c) {
                                     std::pair{"response", &initiator.pipes.response}})
       check_endpoint_pipe(*pipe, field + ".pipes." + key, c);
     if (initiator.pipes.request != InitiatorPipes{}.request && !full_axi(initiator.protocol))
-      c("NCL_ENDPOINT_PIPE", field + ".pipes.request", "Port pipes need an axi4 or axi3 initiator");
+      c("NCL_ENDPOINT_PIPE", field + ".pipes.request", "Port pipes need a full AXI initiator");
     else if (initiator.pipes.request.slice == PipeSlice::None)
       c("NCL_ENDPOINT_PIPE", field + ".pipes.request", "Expected slice backward, forward or full");
     if (initiator.pipes.response != InitiatorPipes{}.response && !full_axi(initiator.protocol))
-      c("NCL_ENDPOINT_PIPE", field + ".pipes.response",
-        "Port pipes need an axi4 or axi3 initiator");
+      c("NCL_ENDPOINT_PIPE", field + ".pipes.response", "Port pipes need a full AXI initiator");
     if (initiator.pipes.response.slice != PipeSlice::Forward &&
         initiator.pipes.response.slice != PipeSlice::Full)
       c("NCL_ENDPOINT_PIPE", field + ".pipes.response", "Expected slice forward or full");
@@ -1588,8 +1606,8 @@ void check_initiators(Checks &c) {
   }
   if (d.transport && d.transport->id_table_entries && !multi_sources)
     c("NCL_AXI4_ID_CAPACITY", "transport.id_table_entries",
-      "An ID table needs an AXI4, AXI3 or AXI4-Lite initiator with more than one outstanding "
-      "transaction");
+      "An ID table needs an initiator with more than one outstanding transaction that is not APB, "
+      "AHB or Wishbone");
 }
 // The protocol profile, data width and transaction ports of a target.
 void check_target_face(Checks &c, const Target &t, const std::string &field) {
@@ -1625,7 +1643,7 @@ void check_target_face(Checks &c, const Target &t, const std::string &field) {
     else if (width != network_bits && width >= 32 && !full_axi(protocol) &&
              !detail::ahb_protocol(protocol) && !(protocol == Protocol::Axi4Lite && width <= 64))
       c("NCL_ENDPOINT_DATA_WIDTH", field + ".data_width",
-        "A target data width different from the network data width needs an AXI4, AHB "
+        "A target data width different from the network data width needs a full AXI, AHB, "
         "32/64-bit AXI4-Lite or 8/16-bit APB target");
   }
   // Ports of an AXI4 target; its AxLEN carries one beat of every source.
@@ -1637,9 +1655,10 @@ void check_target_face(Checks &c, const Target &t, const std::string &field) {
   const bool axi = full_axi(protocol);
   const bool bad_id = !axi ? t.id_width.has_value() : t.id_width > 31U;
   // The text names the protocol of the rejected port.
-  const std::string name = protocol == Protocol::Axi5   ? "AXI5"
-                           : protocol == Protocol::Axi3 ? "AXI3"
-                                                        : "AXI4";
+  const std::string name = protocol == Protocol::Axi5       ? "AXI5"
+                           : protocol == Protocol::Ace5Lite ? "ACE5-Lite"
+                           : protocol == Protocol::Axi3     ? "AXI3"
+                                                            : "AXI4";
   if (bad_id || (!axi ? t.len_width.has_value() : t.len_width.value_or(4) - 4 > 4))
     c("NCL_ENDPOINT_TRANSACTION_WIDTH", field + (bad_id ? ".id_width" : ".len_width"),
       !axi     ? "Only full AXI targets have ID ports, 0 to 31 bits, and length ports, 4 to 8 bits"
@@ -1661,7 +1680,7 @@ void check_target_attributes(Checks &c, const Target &t, const std::string &fiel
   const auto &caps = detail::protocol_caps(protocol);
   if (!t.attributes && caps.attributes)
     c("NCL_TARGET_ATTRIBUTES", field + ".attributes",
-      "AXI4, AXI3, AXI4-Lite, APB5, APB4 and AHB targets need attributes, for example amba");
+      "Full AXI, AXI4-Lite, APB5, APB4 and AHB targets need attributes, for example amba");
   if (!t.attributes)
     return;
   if (t.protocol == Protocol::Ahb5 && *t.attributes != TargetAttributes::amba())
@@ -1677,9 +1696,17 @@ void check_target_attributes(Checks &c, const Target &t, const std::string &fiel
   };
   const bool axi = full_axi(protocol), ahb = detail::ahb_protocol(protocol);
   // An AXI5 target can omit AxCACHE, and AxPROT with its AxPRIV, AxINST and AxPAS replacements.
-  const auto ports = detail::axi5_request_ports(protocol == Protocol::Axi5 ? t.axi5 : std::nullopt);
+  const auto ports = detail::axi5_request_ports(detail::axi5_properties(protocol, t.axi5));
   const bool cache_port = axi && ports.cache;
   const bool prot_port = !ahb && (ports.prot || ports.priv_inst || ports.pas);
+  // AxDOMAIN goes out unchanged, so AxCACHE keeps its memory type: Device and Non-cacheable stay
+  // System requests (IHI 0022 Issue L, A8.3.1 and A8.3.4).
+  if (ports.domain && cache_port &&
+      (t.attributes->read_cache != amba.read_cache ||
+       t.attributes->write_cache != amba.write_cache))
+    c("NCL_TARGET_ATTRIBUTES", field + ".attributes",
+      "A target with AxDOMAIN ports needs the amba AxCACHE mapping, so that AxCACHE and AxDOMAIN "
+      "agree");
   if (!caps.attributes)
     c("NCL_TARGET_ATTRIBUTES", field + ".attributes",
       protocol == Protocol::Wishbone ? "Wishbone targets have no protection or cache signals"
@@ -1709,14 +1736,15 @@ void check_target_options(Checks &c, const Target &t, const std::string &field) 
   if (const auto &m = t.axqos_levels; !m.empty()) {
     const auto at = field + ".axqos_levels";
     if (!axi4_port(t.protocol))
-      c("NCL_QOS_MAP", at, "AxQOS levels need an axi4 or axi5 target");
+      c("NCL_QOS_MAP", at, "AxQOS levels need an axi4, axi5 or ace5_lite target");
     else if (m.size() != 8 || std::ranges::any_of(m, [](unsigned v) { return v > 15; }) ||
              !std::ranges::is_sorted(m))
       c("NCL_QOS_MAP", at,
         "AxQOS levels list 8 values of 0..15, one per level, that never decrease");
   }
   if (t.region_port && !axi4_port(t.protocol))
-    c("NCL_TARGET_REGION", field + ".region_port", "AxREGION ports need an axi4 or axi5 target");
+    c("NCL_TARGET_REGION", field + ".region_port",
+      "AxREGION ports need an axi4, axi5 or ace5_lite target");
   if (t.protocol == Protocol::Ahb5 && t.hresp_width.value_or(1) != 1)
     c("NCL_TARGET_AHB_HRESP", field + ".hresp_width", "AHB5 requires one-bit HRESP");
   const auto &caps = detail::protocol_caps(t.protocol.value_or(Protocol::Axi4));
@@ -1730,7 +1758,7 @@ void check_target_options(Checks &c, const Target &t, const std::string &field) 
   // An outlet timer must see its target's handshakes.
   if (t.pipes.request != TargetPipes{}.request && (!full_axi(t.protocol) || t.timeout))
     c("NCL_ENDPOINT_PIPE", field + ".pipes.request",
-      "Port pipes need an axi4 or axi3 target without timeout");
+      "Port pipes need a full AXI target without timeout");
   if (t.pipes.request.slice != PipeSlice::Forward && t.pipes.request.slice != PipeSlice::Full)
     c("NCL_ENDPOINT_PIPE", field + ".pipes.request", "Expected slice forward or full");
   if (t.fixed_bursts && *t.fixed_bursts != FixedBursts::Reject &&
@@ -1738,8 +1766,8 @@ void check_target_options(Checks &c, const Target &t, const std::string &field) 
     c("NCL_TARGET_FIXED_BURSTS", field + ".fixed_bursts", "Expected reject or single");
   else if (t.fixed_bursts && !caps.fixed_single)
     c("NCL_TARGET_FIXED_BURSTS", field + ".fixed_bursts",
-      "AXI4 targets receive FIXED bursts unchanged; fixed_bursts applies to dedicated apb5, apb4, "
-      "apb3, apb2, axi4_lite and AHB targets");
+      "Full AXI targets receive FIXED bursts unchanged; fixed_bursts applies to dedicated apb5, "
+      "apb4, apb3, apb2, axi4_lite and AHB targets");
   if (t.undefined_length_bursts && !caps.ahb_shape)
     c("NCL_TARGET_AHB_BURSTS", field + ".undefined_length_bursts",
       "Burst shaping applies to AHB targets only");
@@ -1788,8 +1816,8 @@ void check_target_exclusive(Checks &c, const Target &t, const std::string &field
   else if (mode == ExclusiveAccess::Target &&
            !detail::protocol_caps(t.protocol.value_or(Protocol::Axi4)).lock)
     c("NCL_TARGET_EXCLUSIVE", at,
-      "Only AXI5, AXI4 and AXI3 targets have AxLOCK. APB, AHB, AXI4-Lite and Wishbone targets use "
-      "exclusive: network");
+      "Only AXI5, ACE5-Lite, AXI4 and AXI3 targets have AxLOCK. APB, AHB, AXI4-Lite and Wishbone "
+      "targets use exclusive: network");
   else if (t.access == Access::ReadOnly)
     c("NCL_TARGET_EXCLUSIVE", at, "A read-only target supports no exclusive access (AXI A10.2.2)");
   else if (t.access == Access::WriteOnly)
@@ -1798,8 +1826,8 @@ void check_target_exclusive(Checks &c, const Target &t, const std::string &field
       "read (AXI A7.2)");
   else if (keys == 0)
     c("NCL_TARGET_EXCLUSIVE", at,
-      "No read-write AXI5, AXI4 or AXI3 initiator reaches this target, so no exclusive access "
-      "can arrive");
+      "No read-write AXI5, ACE5-Lite, AXI4 or AXI3 initiator reaches this target, so no exclusive "
+      "access can arrive");
   else if (mode == ExclusiveAccess::Target && t.exclusive_owner_flags.empty())
     c("NCL_TARGET_EXCLUSIVE", field + ".exclusive_owner_flags",
       "exclusive: target requires exclusive_owner_flags to identify the owner");
@@ -1860,7 +1888,8 @@ void check_mapping(Checks &c, const Target &t, const AddressMapping &m, const st
             axi4_port(t.protocol)) &&
            m.size < t.data_width.value_or(c.network_bits) / 8)
     c("NCL_ADDRESS_RANGE", field,
-      "An AHB, AXI4-Lite or AXI4 target mapping must hold at least one target data word");
+      "An AHB, AXI4-Lite, AXI4, AXI5 or ACE5-Lite target mapping must hold at least one target "
+      "data word");
 }
 // The local address width, name, domain and mappings of a target.
 void check_target_place(Checks &c, const Target &t, const std::string &field,
@@ -1919,7 +1948,8 @@ void check_read_interleave(Checks &c, const Target &t, const std::string &field)
     c("NCL_TARGET_READ_INTERLEAVE", field + option, message);
   };
   if (!axi4_port(t.protocol))
-    return reject("Only AXI4 and AXI5 targets set read_interleaving_disabled or read_block_words");
+    return reject(
+        "Only AXI4, AXI5 and ACE5-Lite targets set read_interleaving_disabled or read_block_words");
   const auto word = t.data_width.value_or(c.network_bits) / 8;
   if (word != 4 && word != 8)
     return reject("A read interleaving option needs a 32- or 64-bit target");
@@ -1941,9 +1971,9 @@ void check_read_interleave(Checks &c, const Target &t, const std::string &field)
   for (const auto &i : d.initiators) {
     const auto width = source_engine_width(i, c.source_bits);
     if (!interleave_size_source(d, i, t, width))
-      return reject("Read interleaving options need every source to reach the target and be AXI4 "
-                    "of 32 or 64 bits like the others, with len_width 8, at most 4 ID bits and 4 "
-                    "bursts in flight, and no other option set: " +
+      return reject("Read interleaving options need every source to reach the target and be AXI4, "
+                    "AXI5 or ACE5-Lite of 32 or 64 bits like the others, with len_width 8, at "
+                    "most 4 ID bits and 4 bursts in flight, and no other option set: " +
                     i.name);
     if (bytes > word && width / 8 > bytes)
       return reject("A block above one word needs sources with words no wider: " + i.name);
@@ -1960,8 +1990,8 @@ void check_target_paths(Checks &c, const Target &t, const std::string &field) {
   const auto protocol = t.protocol.value_or(Protocol::Axi4);
   if (t.flows > 1 && full_axi(protocol) && !t.id_width.value_or(4)) {
     c("NCL_TARGET_PATH", field + ".flows",
-      "Several flows need an ID port at an axi4 or axi3 target (the flow in AxID); other "
-      "targets have an interface per flow");
+      "Several flows need an ID port at a full AXI target (the flow in AxID); other targets have "
+      "an interface per flow");
     return;
   }
   std::vector<bool> reached(t.flows);
@@ -2014,7 +2044,7 @@ void check_targets(Checks &c) {
                    r.size < t.data_width.value_or(c.network_bits) / 8;
           }))
         c("NCL_ADDRESS_RANGE", at({i, m}),
-          "Smaller mappings must leave whole target data words of an AHB, AXI4-Lite or AXI4 "
+          "Smaller mappings must leave whole target data words of an AHB, AXI4-Lite or full AXI "
           "target mapping");
   // A source with several bursts in flight records each burst's destination routing window.
   std::size_t windows = 0;

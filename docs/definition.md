@@ -61,8 +61,9 @@ The [clocks manual](clocks-and-resets.md) describes clock and reset fields. The
 
 Both `initiators[]` and `targets[]` accept a `clock_gating` object. It applies
 to all route classes or target flows of the endpoint. See
-[clock gates](clocks-and-resets.md#clock-gates) for fields and combinations.
-The corresponding C++ fields hold an optional `EndpointClockGates`.
+[clock gates](clocks-and-resets.md#clock-gates) for the fields and allowed
+combinations. The corresponding C++ fields hold an optional
+`EndpointClockGates`.
 
 ## Transport fields
 
@@ -85,10 +86,9 @@ APB and Wishbone endpoints require a 32-bit network. Endpoint widths can
 differ from the network width under the [protocol rules](protocols.md). The
 [transactions manual](transactions.md) describes capacity and ordering keys.
 
-APB5 uses endpoint `user_width`, `user_flags`, `user` and
-`response_user_width` for [user signals](user-signals.md#apb5-user-ports).
-The request port is at most 128 bits and the response port at most 16 bits.
-Both default to zero.
+APB5 uses endpoint `user_width`, `user_flags`, `user` and `response_user_width`
+for [user signals](user-signals.md#apb5-user-ports). The request port is at most
+128 bits and the response port at most 16 bits. Both default to zero.
 
 Endpoint `data_user_width` enables PWUSER and PRUSER. It defaults to 0. On APB5
 endpoints it is 0 or `transport.data_user_bits_per_byte * data_width / 8`.
@@ -116,67 +116,16 @@ Verilog-2001 and asynchronous reset.
 
 CLI switches select optional output files. See [output files](outputs.md).
 
-## TileLink endpoint fields
+## Protocol endpoint fields
 
-TL-UL and TL-UH endpoints use 32-bit data and take `source_width`,
-`size_width`, `sink_width` and `max_transfer_bytes`. Other protocols reject
-these fields. C++ uses `Protocol::TlUl` and `Protocol::TlUh`.
+Protocol-specific endpoint fields are rejected on other protocols.
 
-See [TL-UL fields](tilelink-ul.md),
-[TL-UH initiators](tilelink-uh-initiators.md#tl-uh-initiators) and
-[TL-UH targets](tilelink-uh-targets.md#tl-uh-targets) for ranges, defaults
-and limits.
-
-## AXI5 endpoint fields
-
-`protocol: axi5` takes the fields of `axi4`. The optional `axi5` object declares
-the AXI5 properties of the port. Other protocols reject the object. C++
-endpoints use `Protocol::Axi5` and optional `Axi5Properties axi5`. See
-[AXI5 interfaces](axi5.md) for each field, its values and its property name.
-
-## AHB5 endpoint fields
-
-`protocol: ahb5` has four-bit HPROT by default. The optional `ahb5` object
-accepts `hprot_width: 4` or `7`, `hnonsec: false` or `true`, and
-`hmaster_width` from 0 to 32. HNONSEC defaults to false and HMASTER width to 0.
-Use `exclusive: false` and zero for `hauser_width`, `hwuser_width`,
-`hruser_width` and `hbuser_width`. Other values produce `NCL_AHB5_PROPERTIES`.
-Other protocols reject the object, including explicit defaults.
-
-AHB5 targets require `attributes: amba` and `hresp_width: 1`, or an omitted
-`hresp_width`. See [AHB5 basic properties](ahb.md#ahb5-basic-properties).
-C++ endpoints use `Protocol::Ahb5` and optional `Ahb5Properties ahb5`.
-
-```yaml
-protocol: ahb5
-ahb5: {hprot_width: 7, hnonsec: true, hmaster_width: 32}
-```
-
-## Wishbone endpoint fields
-
-`protocol: wishbone` requires `address_unit: byte` or `word` on both endpoint
-roles. There is no default. Targets can set `retry: error` to add RTY as an
-error input. Its default is no RTY port. Other protocols reject both fields.
-
-C++ uses `Protocol::Wishbone`. Set both `Initiator::address_unit` and
-`Target::address_unit` to `AddressUnit::Byte` or `AddressUnit::Word`.
-Target `retry` optionally takes `WishboneRetry::Error`.
-
-Data and network widths must be 32 bits. `cycles` defaults to `classic` and
-also accepts `pipelined`. The C++ endpoint field takes `WishboneCycles::Classic`
-or `WishboneCycles::Pipelined`.
-
-Pipelined initiators accept `max_outstanding` from 1 to 64 and inherit the
-transport default of 1. Targets and classic initiators have capacity 1.
-
-`burst_tags` is an optional boolean on both roles. `true` adds CTI and BTE
-ports in classic mode. Omission and `false` omit them. C++ uses optional
-`bool burst_tags` on `Initiator` and `Target`.
-
-These cases produce `NCL_WISHBONE_OPTION`: the field on another protocol,
-including `false`, `burst_tags: true` with `cycles: pipelined`, and a tagged
-target with `timeout`. There are no `granularity` or `endianness` fields.
-See [Wishbone](wishbone.md).
+| Protocol | YAML fields | C++ types and rules |
+| --- | --- | --- |
+| TileLink (`tl_ul`, `tl_uh`) | `source_width`, `size_width`, `sink_width`, `max_transfer_bytes` | `Protocol::TlUl`, `Protocol::TlUh`. 32-bit data. See [TL-UL](tilelink-ul.md), [TL-UH initiators](tilelink-uh-initiators.md#tl-uh-initiators) and [TL-UH targets](tilelink-uh-targets.md#tl-uh-targets) |
+| AXI5 and ACE5-Lite (`axi5`, `ace5_lite`) | `axi4` fields plus optional `axi5` object | `Protocol::Axi5`, `Protocol::Ace5Lite`, optional `Axi5Properties axi5`. See [AXI5 properties](axi5.md) and [ACE5-Lite](ace5-lite.md) |
+| AHB5 (`ahb5`) | Optional `ahb5` object: `hprot_width` (4 or 7), `hnonsec`, `hmaster_width` (0 to 32), `exclusive: false`, zero user widths (`NCL_AHB5_PROPERTIES`). Targets require `attributes: amba` and 1-bit `hresp_width` | `Protocol::Ahb5`, optional `Ahb5Properties ahb5`. See [AHB5 basic properties](ahb.md#ahb5-basic-properties) |
+| Wishbone (`wishbone`) | Required `address_unit` (`byte` or `word`), optional `cycles` (`classic` or `pipelined`), `burst_tags` (classic only), target `retry: error`, pipelined initiator `max_outstanding` (1 to 64). No `granularity` or `endianness` (`NCL_WISHBONE_OPTION`) | `Protocol::Wishbone`, `AddressUnit::Byte` or `Word`, `WishboneCycles::Classic` or `Pipelined`, optional `WishboneRetry::Error`, optional `bool burst_tags`. 32-bit data and network. Tagged targets reject `timeout`. See [Wishbone](wishbone.md) |
 
 ## Endpoint templates
 

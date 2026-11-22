@@ -23,6 +23,7 @@ constexpr ProtocolCaps caps[] = {
     {P::Apb2, false, true, wide, narrow, false, false, true, true, false, false, 1},
     {P::Axi4, true, true, wide, wide, true, true, false, false, false, true, 16},
     {P::Axi5, true, true, wide, wide, true, true, false, false, false, true, 16},
+    {P::Ace5Lite, true, true, wide, wide, true, true, false, false, false, true, 16},
     {P::AhbLite, true, true, wide, wide, true, true, true, false, true, false, 1},
     {P::Ahb5, true, true, wide, wide, true, true, true, false, true, false, 1},
     {P::Axi3, true, true, wide, wide, true, true, false, false, false, true, 16}};
@@ -226,8 +227,7 @@ constexpr CapabilityRule rules[] = {
        });
        return when(i != list.end(),
                    "initiators[" + std::to_string(i - list.begin()) + "].qos.shaper",
-                   "A shaper needs a 32-bit apb5, apb4 or apb3, an axi4 or an axi3 "
-                   "initiator");
+                   "A shaper needs a 32-bit APB5, APB4 or APB3, or full AXI initiator");
      }},
     {"qos.marker_protocol", "NCL_QOS_PROFILE", Scope::Network, Stage::Definition,
      [](const RuleView &v) {
@@ -240,7 +240,7 @@ constexpr CapabilityRule rules[] = {
        });
        return when(i != list.end(),
                    "initiators[" + std::to_string(i - list.begin()) + "].qos.marker",
-                   "A marker needs a 32-bit APB initiator or an AXI4 or AXI3 initiator");
+                   "A marker needs a 32-bit APB or full AXI initiator");
      }},
     // A shaper or marker charges an AXI burst once, from its one network packet: no burst
     // of the source may be cut (its largest INCR, up to 4 KiB, fits every packet window; no

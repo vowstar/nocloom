@@ -971,8 +971,8 @@ TEST_CASE("Target option diagnostics list APB5", "[axi4-config][apb5]") {
            {"NCL_TARGET_APB_ACCESS", "targets[0].apb_back_to_back",
             "Back-to-back access requires an APB5, APB4, APB3 or APB2 target"},
            {"NCL_TARGET_FIXED_BURSTS", "targets[0].fixed_bursts",
-            "AXI4 targets receive FIXED bursts unchanged; fixed_bursts applies to dedicated apb5, "
-            "apb4, apb3, apb2, axi4_lite and AHB targets"}}) {
+            "Full AXI targets receive FIXED bursts unchanged; fixed_bursts applies to dedicated "
+            "apb5, apb4, apb3, apb2, axi4_lite and AHB targets"}}) {
     CAPTURE(code);
     const auto at = std::ranges::find_if(result.diagnostics(), [&](const auto &diag) {
       return diag.code == code && diag.field == field;
@@ -1043,5 +1043,188 @@ TEST_CASE("APB5 data user widths match each physical byte", "[axi4-config][apb5]
     d.initiators[0].data_user_width = 0;
     d.targets[0].protocol = Protocol::Apb4;
     rejected(validate(d), "NCL_APB5_DATA_USER_WIDTH");
+  }
+}
+
+TEST_CASE("Full AXI diagnostic texts reflect supported protocol family", "[axi4-config]") {
+  using namespace nocloom;
+  const auto check = [](const Definition &d, const char *code, const char *field,
+                        const char *message) {
+    const auto result = validate(d);
+    REQUIRE_FALSE(result);
+    CAPTURE(code, field);
+    const auto at = std::ranges::find_if(result.diagnostics(), [&](const auto &diag) {
+      return diag.code == code && diag.field == field;
+    });
+    REQUIRE(at != result.diagnostics().end());
+    CHECK(at->message == message);
+  };
+  {
+    auto d = profile();
+    d.initiators[0].protocol = Protocol::AhbLite;
+    d.transport.emplace().packet_limits = {{"cpu0", "bank0", 64, std::nullopt}};
+    check(d, "NCL_AXI4_PACKETS", "transport.packet_limits[0]",
+          "AHB initiators take the target packet limits; a pair limit needs a full AXI initiator");
+  }
+  {
+    auto d = profile();
+    d.initiators[0].protocol = Protocol::Axi4Lite;
+    d.transport.emplace().packet_limits = {{"cpu0", "bank0", 64, std::nullopt}};
+    check(d, "NCL_AXI4_PACKETS", "transport.packet_limits[0]",
+          "A packet limit requires a full AXI initiator");
+  }
+  {
+    auto d = profile();
+    d.initiators[0].protocol = Protocol::Axi4Lite;
+    d.initiators[0].route_classes = {"a"};
+    d.initiators[0].default_class = "a";
+    d.initiators[0].qos.axqos_map = {0, 1};
+    d.initiators[0].pipes.request.slice = PipeSlice::Full;
+    d.initiators[0].pipes.response.slice = PipeSlice::Full;
+    d.targets[0].protocol = Protocol::Axi4Lite;
+    d.targets[0].pipes.request.slice = PipeSlice::Full;
+    check(d, "NCL_SOURCE_PATH", "initiators[0].route_classes",
+          "A full AXI source has 1 to min(32, 2^id_width) route classes");
+    check(d, "NCL_QOS_MAP", "initiators[0].qos.axqos_map",
+          "An AxQOS map needs a full AXI initiator");
+    check(d, "NCL_ENDPOINT_PIPE", "initiators[0].pipes.request",
+          "Port pipes need a full AXI initiator");
+    check(d, "NCL_ENDPOINT_PIPE", "initiators[0].pipes.response",
+          "Port pipes need a full AXI initiator");
+    check(d, "NCL_ENDPOINT_PIPE", "targets[0].pipes.request",
+          "Port pipes need a full AXI target without timeout");
+  }
+  {
+    auto d = profile(64, 64);
+    d.targets[0].protocol = Protocol::Axi5;
+    d.targets[0].mappings = {{0, 4}};
+    d.targets[0].attributes.reset();
+    check(d, "NCL_ADDRESS_RANGE", "targets[0].mappings[0]",
+          "An AHB, AXI4-Lite, AXI4, AXI5 or ACE5-Lite target mapping must hold at least one "
+          "target data word");
+    check(d, "NCL_TARGET_ATTRIBUTES", "targets[0].attributes",
+          "Full AXI, AXI4-Lite, APB5, APB4 and AHB targets need attributes, for example amba");
+  }
+  {
+    auto d = profile();
+    d.initiators[0].protocol = Protocol::Axi5;
+    d.initiators[0].len_width = 9;
+    d.initiators[1].protocol = Protocol::Ace5Lite;
+    d.initiators[1].id_width = 17;
+    d.targets[0].protocol = Protocol::Ace5Lite;
+    d.targets[0].flows = 2;
+    d.targets[0].id_width = 0;
+    d.targets[1].protocol = Protocol::Axi3;
+    d.targets[1].read_interleaving_disabled = true;
+    check(d, "NCL_ENDPOINT_TRANSACTION_WIDTH", "initiators[0].len_width",
+          "AXI5 source len_width must be 0 to 8");
+    check(d, "NCL_ENDPOINT_TRANSACTION_WIDTH", "initiators[1].id_width",
+          "ACE5-Lite source id_width must be 0 to 16");
+    check(d, "NCL_TARGET_PATH", "targets[0].flows",
+          "Several flows need an ID port at a full AXI target (the flow in AxID); other targets "
+          "have an interface per flow");
+    check(d, "NCL_TARGET_READ_INTERLEAVE", "targets[1].read_interleaving_disabled",
+          "Only AXI4, AXI5 and ACE5-Lite targets set read_interleaving_disabled or "
+          "read_block_words");
+  }
+  {
+    auto d = profile();
+    d.address_width = 1;
+    check(d, "NCL_ADDRESS_WIDTH", "address_width",
+          "Full AXI endpoints require at least two address bits");
+  }
+  {
+    auto d = profile(32, 32);
+    d.initiators[0].protocol = Protocol::Axi4Lite;
+    d.initiators[0].data_width = 128;
+    check(d, "NCL_UNSUPPORTED_PROTOCOL", "initiators[0].protocol",
+          "Wide ingress requires full AXI or 64-bit AXI4-Lite");
+  }
+  {
+    const auto expected =
+        "An ID table needs an initiator with more than one outstanding transaction that is not "
+        "APB, AHB or Wishbone";
+    auto d = profile();
+    d.transport.emplace().id_table_entries = 1;
+    check(d, "NCL_AXI4_ID_CAPACITY", "transport.id_table_entries", expected);
+    for (const auto proto : {Protocol::TlUl, Protocol::TlUh}) {
+      auto tl = profile();
+      tl.initiators = {{"cpu0", "main"}};
+      tl.initiators[0].protocol = proto;
+      tl.initiators[0].data_width = 32;
+      tl.targets = {{"mem", "main", {{0, 4096}}}};
+      tl.targets[0].protocol = proto;
+      tl.targets[0].data_width = 32;
+      tl.transport.emplace().id_table_entries = 1;
+      check(tl, "NCL_AXI4_ID_CAPACITY", "transport.id_table_entries", expected);
+      tl.initiators[0].max_outstanding = 4;
+      tl.transport->id_table_entries = 2;
+      REQUIRE(validate(tl));
+    }
+    auto wb = profile();
+    wb.initiators = {{"cpu0", "main"}};
+    wb.initiators[0].protocol = Protocol::Wishbone;
+    wb.initiators[0].cycles = WishboneCycles::Pipelined;
+    wb.initiators[0].address_unit = AddressUnit::Byte;
+    wb.initiators[0].data_width = 32;
+    wb.initiators[0].max_outstanding = 4;
+    wb.targets = {{"mem", "main", {{0, 4096}}}};
+    wb.targets[0].protocol = Protocol::Wishbone;
+    wb.targets[0].cycles = WishboneCycles::Classic;
+    wb.targets[0].address_unit = AddressUnit::Byte;
+    wb.targets[0].data_width = 32;
+    wb.transport.emplace().id_table_entries = 2;
+    check(wb, "NCL_AXI4_ID_CAPACITY", "transport.id_table_entries", expected);
+  }
+  {
+    auto d = profile(64, 64);
+    d.transport.emplace().data_width = 64;
+    d.targets[0].protocol = Protocol::Apb4;
+    d.targets[0].data_width = 32;
+    check(d, "NCL_ENDPOINT_DATA_WIDTH", "targets[0].data_width",
+          "A target data width different from the network data width needs a full AXI, AHB, "
+          "32/64-bit AXI4-Lite or 8/16-bit APB target");
+  }
+  {
+    auto d = profile();
+    d.initiators.resize(1);
+    d.targets.resize(1);
+    d.initiators[0].protocol = Protocol::Axi3;
+    d.initiators[0].len_width = 4;
+    d.targets[0].len_width = 8;
+    d.targets[0].read_interleaving_disabled = true;
+    check(d, "NCL_TARGET_READ_INTERLEAVE", "targets[0].read_interleaving_disabled",
+          "Read interleaving options need every source to reach the target and be AXI4, AXI5 or "
+          "ACE5-Lite of 32 or 64 bits like the others, with len_width 8, at most 4 ID bits and 4 "
+          "bursts in flight, and no other option set: cpu0");
+  }
+  {
+    auto d = profile(32, 64);
+    d.targets[0].mappings = {{0, 16}};
+    d.targets[1].protocol = Protocol::Apb4;
+    d.targets[1].data_width = 32;
+    d.targets[1].mappings = {{0, 4}};
+    check(d, "NCL_ADDRESS_RANGE", "targets[0].mappings[0]",
+          "Smaller mappings must leave whole target data words of an AHB, AXI4-Lite or full AXI "
+          "target mapping");
+  }
+  {
+    auto d = profile();
+    d.initiators[0].protocol = Protocol::Axi4Lite;
+    d.initiators[0].qos.shaper = QosShaper{.bytes_per_1024_cycles = 512, .burst_bytes = 64};
+    d.initiators[0].qos.marker =
+        QosMarker{.under_level = 1, .over_level = 0, .threshold_percent = 50};
+    check(d, "NCL_QOS_PROFILE", "initiators[0].qos.shaper",
+          "A shaper needs a 32-bit APB5, APB4 or APB3, or full AXI initiator");
+    check(d, "NCL_QOS_PROFILE", "initiators[0].qos.marker",
+          "A marker needs a 32-bit APB or full AXI initiator");
+    for (const auto proto : {Protocol::Axi5, Protocol::Ace5Lite}) {
+      auto ok = profile();
+      ok.initiators[0].protocol = proto;
+      ok.initiators[0].qos.shaper = QosShaper{.bytes_per_1024_cycles = 512, .burst_bytes = 64};
+      ok.initiators[0].qos.marker =
+          QosMarker{.under_level = 1, .over_level = 0, .threshold_percent = 50};
+      REQUIRE(validate(ok));
+    }
   }
 }
