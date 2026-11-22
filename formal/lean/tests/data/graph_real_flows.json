@@ -2120,7 +2120,7 @@
   "rtl": "fnv1a64:2ff253f7cdc1f1bc"
  },
  "format": "nocloom.dependency",
- "format_version": 1,
+ "format_version": 2,
  "generator": "NocLoom",
  "model": {
   "ahead": [

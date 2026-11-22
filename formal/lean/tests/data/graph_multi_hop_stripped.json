@@ -1130,7 +1130,7 @@
   "rtl": ""
  },
  "format": "nocloom.dependency",
- "format_version": 1,
+ "format_version": 2,
  "generator": "NocLoom",
  "model": {
   "ahead": [],
