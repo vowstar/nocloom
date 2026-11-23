@@ -82,58 +82,33 @@ build/nocloom validate build/soc_fabric.yaml
 build/nocloom generate build/soc_fabric.yaml --out-dir build/generated
 ```
 
-`validate` prints `Definition is valid`. `generate` prints `Generated 6 files`.
-If the output directory exists, `generate` stops with `NCL_IO_EXISTS` and exit
-code 3. Remove that directory or use another one. See
-[CLI](docs/cli.md#validation-and-generation) for the output path rules.
+`validate` prints `Definition is valid` and `generate` prints `Generated 6
+files`. If the output directory exists, `generate` stops with `NCL_IO_EXISTS`
+and exit code 3. Use a new directory. See
+[CLI](docs/cli.md#validation-and-generation).
 
 Top module `nocloom_soc_fabric` is in `build/generated/nocloom_soc_fabric.v`.
 Simulation also needs `nocloom_clock_gate.v` and `nocloom_synchronizer.v` from
 that directory. Initiator ports have names such as `nl_i_cpu_awaddr`, and target
 ports have names such as `nl_t_mem_awaddr`.
 
-More definitions are in [examples](examples). Start with `apb_domains.yaml` for
-two clock domains and `axi4_graph.yaml` for a declared topology.
-`wishbone_registered_feedback.yaml` shows a Wishbone target with burst tags.
-`tilelink_uh_target.yaml` shows a TL-UH target with three packet contexts.
+More definitions are in [examples](examples), including `apb_domains.yaml` (two
+domains), `axi4_graph.yaml` (declared topology),
+`wishbone_registered_feedback.yaml` (Wishbone burst tags) and
+`tilelink_uh_target.yaml` (TL-UH packet contexts).
 
 ## Integration
 
-The bundle `nocloom_<name>.bundle.json` lists the output files. Compile its
-`simulation_sources` for simulation and its `synthesis_sources` for synthesis.
-See [Output files](docs/outputs.md) for each output file and its metadata.
-
-Without `cells` bindings, both lists contain behavioral models of the clock gate
-and the synchronizer. These models are for simulation only. For synthesis, bind
-the cells of your technology library as
-[Technology cells](docs/technology-cells.md) describes. A simulation with bound
-cells also needs the `library_cell_models` of the bundle or the models of your
-library.
-
-Top-level `clock_gating: false` disables automatic gates and keeps synchronizers.
-For an FPGA, set it because the behavioral clock gate model contains a latch.
-
-The flat top module contains only clock gate and synchronizer instances. Its
-internal signals use `nl_internal_v<N>`. To find the signals of an endpoint or
-switch, read the map. `value/<N>` in the map is the signal `nl_internal_v<N>`,
-except for a stage inside a synchronizer. For example, `network.storage` lists
-the signals of each resource, such as `source/cpu/pipe/aw`. See
-[Map fields](docs/map-fields.md).
-
-With its default warning settings, Verilator reports `CMPCONST` and `UNSIGNED`
-warnings for most generated networks and exits with a nonzero code. Add
-`-Wno-CMPCONST -Wno-UNSIGNED` to the Verilator command.
-
-For clock domain crossings, use `generate --cdc-constraints` and apply the
-[CDC constraints](docs/timing-constraints.md#cdc-constraints).
-
-The external managers and subordinates must meet the
-[progress requirements](docs/timeout-and-progress.md#shared-request-and-response-paths).
-A manager must deliver every W beat of a write it started and accept R beats
-in finite time. A violation can stop the network until reset.
-
-Reset all domains together. If you reset one domain alone, make sure that no
-traffic crosses its boundary.
+| Topic | Notes |
+| --- | --- |
+| Bundle sources | `nocloom_<name>.bundle.json` lists `simulation_sources` and `synthesis_sources`. See [Output files](docs/outputs.md) |
+| Technology cells | Without `cells` bindings, both lists include simulation-only behavioral models for clock gates and synchronizers. For synthesis, bind library cells as [Technology cells](docs/technology-cells.md) describes. Simulation with bound cells also needs `library_cell_models` or your library models |
+| FPGA clock gating | Top-level `clock_gating: false` disables automatic gates and keeps synchronizers. Set it for an FPGA because the behavioral clock gate contains a latch |
+| Internal signals | The flat top module instantiates only clock gates and synchronizers. Its internal signals use `nl_internal_v<N>`. `value/<N>` in the map is the signal `nl_internal_v<N>`, except for a stage inside a synchronizer. `network.storage` lists each resource's signals, such as `source/cpu/pipe/aw`. See [Map fields](docs/map-fields.md) |
+| Verilator | With default settings, Verilator reports `CMPCONST` and `UNSIGNED` warnings for most networks and exits nonzero. Pass `-Wno-CMPCONST -Wno-UNSIGNED` |
+| CDC constraints | Use `generate --cdc-constraints` and apply the [CDC constraints](docs/timing-constraints.md#cdc-constraints) |
+| Progress | External managers and subordinates must meet the [progress requirements](docs/timeout-and-progress.md#shared-request-and-response-paths). Managers must deliver every W beat of a started write and accept R beats in finite time. A violation can stop the network until reset |
+| Reset | Reset all domains together. When resetting one domain alone, ensure no traffic crosses its boundary |
 
 ## Features
 
@@ -165,6 +140,7 @@ See [Documentation](#documentation) for field definitions and limits.
 | --- | --- |
 | Wishbone options | No LOCK or user tags. Burst tags require classic cycles. A tagged target cannot use timeout. Pipelined targets accept one request at a time. See [Wishbone](docs/wishbone.md) |
 | Other protocols | For example ACE, ACE5-LiteDVM, AXI5-Lite and APB2 initiators. ACE5-Lite DVM messages and cache maintenance. AXI5 atomic transactions and the other rejected properties of the [AXI5 property table](docs/axi5-properties.md) |
+| AXI5 data side widths | Poison, trace and data user ports on AXI5 and ACE5-Lite ports wider than 128 bits. Data user ports on ACE5-Lite. See [AXI5 data side](docs/axi5.md#data-side) |
 | TileLink | TL-UL targets support one message in flight and one flow. TL-UH targets support 1 to 16 packet contexts and one flow. Coherent channels are unsupported. TL-UH initiators deny atomic operations, so they do not conform to TL-UH. See [TileLink](docs/tilelink.md#errors-and-progress) for progress rules |
 | AHB5 optional signals | HEXCL, HEXOKAY and HAUSER, HWUSER, HRUSER and HBUSER are unsupported. See [AHB5 properties](docs/ahb.md#ahb5-basic-properties) |
 | AHB arbitration and responses | No multi-manager arbitration or HSPLIT. RETRY and SPLIT on two-bit `ahb_lite` targets fail the packet |
