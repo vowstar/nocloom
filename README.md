@@ -142,7 +142,7 @@ See [Documentation](#documentation) for field definitions and limits.
 | Other protocols | For example ACE, ACE5-LiteDVM, AXI5-Lite and APB2 initiators. ACE5-Lite DVM messages and cache maintenance. AXI5 atomic transactions and the other rejected properties of the [AXI5 property table](docs/axi5-properties.md) |
 | AXI5 data side widths | Poison, trace and data user ports on AXI5 and ACE5-Lite ports wider than 128 bits. Data user ports on ACE5-Lite. See [AXI5 data side](docs/axi5.md#data-side) |
 | TileLink | TL-UL targets support one message in flight and one flow. TL-UH targets support 1 to 16 packet contexts and one flow. Coherent channels are unsupported. TL-UH initiators deny atomic operations, so they do not conform to TL-UH. See [TileLink](docs/tilelink.md#errors-and-progress) for progress rules |
-| AHB5 optional signals | HEXCL, HEXOKAY and HAUSER, HWUSER, HRUSER and HBUSER are unsupported. See [AHB5 properties](docs/ahb.md#ahb5-basic-properties) |
+| AHB5 optional signals | HEXCL, HEXOKAY and HAUSER, HWUSER, HRUSER and HBUSER are unsupported. See [AHB5 properties](docs/ahb5.md) |
 | AHB arbitration and responses | No multi-manager arbitration or HSPLIT. RETRY and SPLIT on two-bit `ahb_lite` targets fail the packet |
 | Other RTL languages | The output is Verilog-2001 only |
 | Adaptive routing | A route does not change with the load |

@@ -7,7 +7,7 @@ gives its properties.
 
 Related manuals: [AXI5](axi5.md), [ACE5-Lite](ace5-lite.md), [Wishbone](wishbone.md),
 [TileLink](tilelink.md),
-[AHB-Lite and AHB5](ahb.md),
+[AHB-Lite](ahb.md), [AHB5](ahb5.md),
 [APB and AXI4-Lite targets](dedicated-targets.md),
 [Widths and AXI target interfaces](width-conversion.md),
 [Attributes and user signals](user-signals.md).
