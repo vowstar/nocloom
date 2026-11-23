@@ -201,13 +201,13 @@ reachable by at least one connected initiator.
 Flow indices must fit their endpoint. An explicit route for an unconnected flow
 pair is rejected. Connectivity entry order does not affect generation.
 
-A miss sent to a target uses one flow pair for both routes, regardless of the
-original route class. Without a named default target, it takes the mapping that
-owns the selected aligned block. With a named default, it takes that target's
-smallest reached mapping. Both cases use that mapping's target flow and the
-lowest route class reaching it. The map lists admitted flow pairs and each
-route's `source_path` and `target_path`. See
-[default-target selection](address-map.md#decode-misses).
+A miss request uses one flow pair, regardless of its route class. Without a
+named [default target](address-map.md#decode-misses), it uses the selected
+aligned block's mapping. With one, it uses that target's smallest reached
+mapping, taking its target flow and lowest reaching route class. The answer
+returns on the request's route class and that target flow, or over the miss's
+pair if unconnected. The map lists admitted pairs with `source_path` and
+`target_path`.
 
 ## Route and word behavior
 
