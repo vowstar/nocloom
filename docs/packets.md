@@ -22,6 +22,14 @@ to that target.
 | APB, AXI4-Lite, Wishbone | 128 | Local address space |
 | TL-UH | `max_transfer_bytes` | Local address space |
 
+The 4 KiB AXI boundary and 16-beat WRAP limit `{2, 4, 8, 16}` follow AMBA AXI
+(IHI 0022E, section A3.4.1). The 1 KiB and 16-word AHB limits follow AMBA AHB
+(IHI 0033A, section 3.5). The 128-byte baseline for APB, AXI4-Lite and Wishbone
+covers 32 32-bit words, fitting 64-byte and 128-byte cache lines while bounding
+packet counters.
+
+On AXI5 and ACE5-Lite targets, [`max_transaction_bytes`](axi5.md#constraints)
+can further reduce the packet byte limit and the boundary.
 Window alignment can further reduce the boundary. The alignment word is the
 larger endpoint word, with APB targets counting as 4 bytes. An initiator cannot
 reach a window smaller than that alignment word.
