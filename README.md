@@ -168,7 +168,7 @@ field path, a message, the file line and column when known, and a [diagnostic co
 | [Wishbone](docs/wishbone.md) | Shared fields and signals, [classic cycles](docs/wishbone-classic.md), [pipelined cycles](docs/wishbone-pipelined.md) and [registered feedback bursts](docs/wishbone-registered-feedback.md) |
 | [Transactions](docs/transactions.md) | Bursts in flight, target IDs, read interleaving, exclusive access and timeouts |
 | [Scheduling](docs/scheduling.md) | Levels, AxQOS maps, bandwidth shapers and bandwidth markers |
-| [Output files](docs/outputs.md) | Map, bundle, dependency graph, IP-XACT, address table, CDC constraints and C headers |
+| [Output files](docs/outputs.md) | Map, bundle, dependency graph, [IP-XACT](docs/ipxact.md), address table, CDC constraints and C headers |
 | [C headers](docs/c-headers.md) | Address and error log register macros |
 | [Error logging](docs/error-logging.md) | Register windows, [capture](docs/error-log-capture.md), filters and alarms |
 | [Library](docs/library.md) | Build requirements, CMake packages, C++ API, tree and mesh topology helpers |
