@@ -17,7 +17,7 @@ CASE = dict(contracts=["QOS.SHAPER.DECODE_MISS"])
 RTL_DIGESTS = {
     "multiple": "ec3ff955667e65766482fd9eec18d51724b27f822d9bad4ab96b24901530e621",
     "named": "df7d52fea5fb7474373f79e0c49f435a81618887af0551102c75e62fd50f85de",
-    "log": "9bb53e4064365ba77807b4c3ba81eb46372ed000d5fa884f242f8ab6a66aa2b2",
+    "log": "fb287d095e2095f5f854389973f4e4d7258e5ba5653b219b80dd6d4c59023524",
     "selector": "fa4cc78ad289f1d09cf68dd0ab440b5cd78c8e6693acd635dc7e2dfb0682abd3",
     "subpage": "5ec928a95ec750092b640661fe72a585ed659ca83c2104268118ed2fa752f323",
     "tl_uh": "32526131498917b32c81f85046fa00a9d655d1318eadcf0b990422431f3f6855",
@@ -49,8 +49,10 @@ def configuration(kind):
     elif kind == "mixed":
         cfg["initiators"].append(dict(source, name="named", default_target="t"))
     elif kind == "log":
+        # A given revision keeps the generator version out of the bank and of the digest.
         cfg["error_logging"] = dict(
             registers=dict(name="csr", base="0x10000", size="0x1000", clock_domain="main"),
+            revision=0x01020304,
             logs=[dict(name="errors", watch=["t"], loggers=[dict(offset="0x100")])])
     elif kind == "selector":
         cfg["address_inputs"] = [dict(name="boot", width=1, clock_domain="main")]
