@@ -191,34 +191,29 @@ See the [short topology example](../examples/scale_axi_12_short.yaml).
 
 ## Connectivity validation and misses
 
-`connectivity` is required even for a single pair. C++ callers explicitly set
-all pairs or a list. Unknown endpoints, duplicate admitted flow pairs and `all`
-combined with entries are rejected. Every connected target flow needs a mapping
-below its initiator's address limit. Every aligned mapping block must be
-reachable by at least one connected initiator.
+`connectivity` is required even for a single pair, with C++ callers setting all
+pairs or a list. Unknown endpoints, `all` with entries, out-of-range
+`source_path` or `target_path`, and routes for unconnected pairs are rejected.
+Each admitted target flow needs a mapping base below its initiator's address
+limit. Every aligned mapping block must be reachable by at least one connected
+initiator. Connectivity order does not affect generation, and the map lists
+admitted pairs with each route's `source_path` and `target_path`.
 
-Flow indices must fit their endpoint. An explicit route for an unconnected flow
-pair is rejected. Connectivity entry order does not affect generation.
-
-A miss request uses one flow pair, regardless of its route class. Without a
-named [default target](address-map.md#decode-misses), it uses the selected
-aligned block's mapping. With one, it uses that target's smallest reached
-mapping, taking its target flow and lowest reaching route class. The answer
-returns on the request's route class and that target flow, or over the miss's
-pair if unconnected. The map lists admitted pairs with `source_path` and
-`target_path`.
+Decode misses from one initiator share one request route, whatever their route
+class. Without a named [default target](address-map.md#decode-misses), the miss
+uses the selected aligned block's mapping. With one, it uses that target's
+smallest reached mapping. It takes that mapping's target flow and the lowest
+reaching route class. The answer returns on the request's route class and that
+target flow, or falls back to the miss request's pair if connectivity omits it.
 
 ## Route and word behavior
 
-Every node and link must carry a route. Attachments must be known and unique.
-Each `request` and `response` node list must be nonempty and connect its
-endpoint attachments.
-
-One flow pair can have only one route entry. Request and response paths are
-independent. A route cannot take a link twice. All routes together must avoid
-cycles of waits between successive links. An unused physical cycle is accepted
-when no route continues around it. See
-[route cycle report](#route-cycle-report).
+Every node and link must carry a route, and attachments must be known and
+unique. Each `request` and `response` node list must be nonempty and join its
+endpoint attachments. One flow pair takes at most one route entry, with
+independent request and response paths. A route cannot take a link twice. An
+unused physical cycle is accepted when no route continues around it
+([route cycle report](#route-cycle-report)).
 
 Without a link override, NocLoom selects the narrower endpoint word that still
 carries the slower endpoint's bandwidth. Endpoint bandwidth is word bytes
@@ -234,6 +229,5 @@ beats per transfer word. See
 
 ## Related topics
 
-See [Link pipes](pipes.md#link-pipes) and [stage lists](pipes.md#stage-lists).
-
-See [Arbitration](arbitration.md#arbitration).
+See [Link pipes](pipes.md#link-pipes), [stage lists](pipes.md#stage-lists) and
+[Arbitration](arbitration.md#arbitration).
