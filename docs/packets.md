@@ -172,13 +172,20 @@ require a connected full AXI initiator, valid values and at least one specified
 limit. Each limit can equal or be less than the pair's default. No option
 disables packet splitting.
 
-An initiator WRAP limit is the larger of two beats and the smaller of 64 bytes
-and `min(16, 2^len_width)` beats. A zero length width permits no WRAP. The
-target WRAP bound covers the largest WRAP container of its reaching initiators.
-Its packet limit and 16 AXI target words also bound it. The largest fitting
-power of two above one target word is supported. Otherwise WRAP is decomposed.
+| Limit | Value |
+| --- | --- |
+| Largest WRAP container | `min(16, 2^len_width)` initiator words, or 0 when `len_width` is 0 or absent |
+| Initiator WRAP limit | `max(2 initiator words, min(64 bytes, largest WRAP container))`, or 0 when `len_width` is 0 or absent (64 bytes is a common cache line) |
+| Target WRAP limit | Largest power of two up to the target's default packet limit, the largest reaching initiator WRAP limit and 16 full-AXI target words. Zero unless above one target word |
+| Target ceiling | `min(4 KiB, 2^len_width * target word)` for full AXI targets. For other targets, the target's baseline packet bytes in the [bounded packets](#bounded-packets) table |
+| Pair WRAP limit | Smaller of the target WRAP limit and the pair packet limit. Zero unless above one target word |
+| Pair boundary | Window boundary, or a smaller `boundary_bytes` override |
+| Window WRAP limit | `min(pair WRAP limit, initiator WRAP limit, pair boundary)`. Zero if either WRAP limit is zero |
 
-Each pair then applies its own packet limit and the source's WRAP bound.
+A WRAP container larger than the window WRAP limit becomes INCR runs that obey
+the packet limits. A pair `max_bytes` or `boundary_bytes` below both the
+initiator's largest WRAP container and the target ceiling also requires
+decomposition.
 
 If any reached target requires WRAP decomposition, the initiator enables that
 handling for all targets. A WRAP starting at its container base becomes INCR. An
