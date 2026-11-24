@@ -639,41 +639,43 @@ private:
   }
   // Whether a log bank target's banks are in another domain.
   bool serial_crossed(const TargetPlan &t) const {
-    return std::ranges::find(plan.cuts,
-                             "cut/log_bank/" + t.name + log_bank_branch_suffix(*t.log_bank, 0) +
-                                 "/request",
-                             &ClockCut::name) != plan.cuts.end();
+    return std::ranges::find(plan.cuts, "cut/log_bank/" + t.name + "/request", &ClockCut::name) !=
+           plan.cuts.end();
   }
-  // The bank waits behind a crossing of a branch of the serial path, when its domain is another.
-  bool bank_wait(const TargetPlan &t, unsigned branch, const char *way, std::uint32_t waiting) {
-    const auto component = "target/" + t.name;
-    const auto crossing = serial_crossing(
-        "log_bank/" + t.name + log_bank_branch_suffix(*t.log_bank, branch) + "/" + way, component);
-    if (crossing) {
-      edge(node("env.bank_done", t.name, component), *crossing, DependencyRule::Occupancy);
-      edge(*crossing, waiting, DependencyRule::Occupancy);
-    }
-    return crossing.has_value();
+  // What waits behind a crossing of the serial path, when the banks' domain is another, and what
+  // the crossing waits for.
+  void crossing_wait(const TargetPlan &t, const char *way, std::uint32_t ahead,
+                     std::uint32_t waiting) {
+    const auto crossing =
+        serial_crossing("log_bank/" + t.name + "/" + way, "target/" + t.name).value();
+    edge(ahead, crossing, DependencyRule::Occupancy);
+    edge(crossing, waiting, DependencyRule::Occupancy);
   }
   void target_side(const TargetPlan &t) {
     const auto component = "target/" + t.name;
     const auto pool = node("target.pool", t.name, component);
+    // Past a crossing the word waits in the crossing's output register for its bank, whatever its
+    // branch; one packet is on the path, so no other word contends for it.
     const bool crossed = t.log_bank && serial_crossed(t);
-    if (!crossed || t.log_bank->banks.back().branch == 0) {
-      if (!t.log_bank || !crossed || !bank_wait(t, 0, "request", pool))
-        edge(node(t.log_bank ? "env.bank_done" : "env.target_request", t.name, component), pool,
-             DependencyRule::Environment);
+    std::uint32_t crossing = pool;
+    if (crossed)
+      crossing = serial_crossing("log_bank/" + t.name + "/request", component).value();
+    const auto done = node(t.log_bank ? "env.bank_done" : "env.target_request", t.name, component);
+    if (crossed) {
+      edge(done, crossing, DependencyRule::Occupancy);
+      edge(crossing, pool, DependencyRule::Occupancy);
+    } else {
+      edge(done, pool, DependencyRule::Environment);
     }
     // The log bank switch's word register waits for its branch; one packet is on the path, so no
     // other input contends for it and the path leads on to nothing but the bank's answer.
-    if (t.log_bank && t.log_bank->banks.back().branch > 0)
+    if (!crossed && t.log_bank && t.log_bank->banks.back().branch > 0)
       for (const auto &bank : t.log_bank->banks) {
         // One output per branch: its first bank names it.
         if (&bank != &t.log_bank->banks.front() && bank.branch == (&bank - 1)->branch)
           continue;
         const auto output = node("log_bank.output", bank.plan.name, component);
-        if (!crossed || !bank_wait(t, bank.branch, "request", output))
-          edge(node("env.bank_done", t.name, component), output, DependencyRule::Occupancy);
+        edge(node("env.bank_done", t.name, component), output, DependencyRule::Occupancy);
         edge(output, pool, DependencyRule::Occupancy);
       }
     for (const auto &pipe : t.pipes)
@@ -686,8 +688,7 @@ private:
     const auto component = "target/" + t.name;
     // A bank's bus is always done: its serial path answers one packet with no wait of its own.
     if (t.log_bank && serial_crossed(t))
-      for (unsigned branch = 0; branch <= t.log_bank->banks.back().branch; ++branch)
-        bank_wait(t, branch, "response", head);
+      crossing_wait(t, "response", node("env.bank_done", t.name, component), head);
     else
       edge(node(t.log_bank ? "env.bank_done" : "env.target_response", t.name, component), head,
            DependencyRule::Environment);

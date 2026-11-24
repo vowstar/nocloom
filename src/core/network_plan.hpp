@@ -145,7 +145,7 @@ struct LogBankPlan {
   std::string domain{};
   bool operator==(const LogBankPlan &) const = default;
 };
-// What a branch adds to the names of its crossings: nothing on a target of one branch.
+// What a branch adds to the names of its register stages: nothing on a target of one branch.
 inline std::string log_bank_branch_suffix(const LogBankPlan &log_bank, unsigned branch) {
   return log_bank.banks.back().branch == 0 ? std::string{} : "/branch" + std::to_string(branch);
 }

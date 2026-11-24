@@ -158,13 +158,16 @@ void plan_serial_cuts(NetworkPlan &p, const std::map<std::string, DomainPlan> &d
     if (!t.log_bank || t.log_bank->domain.empty() ||
         t.log_bank->domain == owner("target/" + t.name))
       continue;
-    for (unsigned branch = 0; branch <= t.log_bank->banks.back().branch; ++branch) {
-      const auto stem = "log_bank/" + t.name + log_bank_branch_suffix(*t.log_bank, branch);
-      serial_cut(stem + "/request", owner("target/" + t.name), t.log_bank->domain,
-                 {{"data", register_frame_word_bits}, {"tail", 1}});
-      serial_cut(stem + "/response", t.log_bank->domain, owner("target/" + t.name),
-                 {{"data", register_frame_word_bits}, {"tail", 1}});
-    }
+    // One crossing each way serves every log of the window. With several logs a request word
+    // carries its log's branch of the log bank switch, which stands past the crossing.
+    std::vector<std::pair<std::string, unsigned>> request{{"data", register_frame_word_bits},
+                                                          {"tail", 1}};
+    if (const auto last = t.log_bank->banks.back().branch; last != 0)
+      request.emplace_back("branch", static_cast<unsigned>(std::bit_width(last)));
+    serial_cut("log_bank/" + t.name + "/request", owner("target/" + t.name), t.log_bank->domain,
+               std::move(request));
+    serial_cut("log_bank/" + t.name + "/response", t.log_bank->domain, owner("target/" + t.name),
+               {{"data", register_frame_word_bits}, {"tail", 1}});
   }
   for (const auto &observer : p.error_logs) {
     const auto &log = observer.logger.name;
