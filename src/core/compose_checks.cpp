@@ -545,6 +545,15 @@ private:
           (name.ends_with(".blocked") || name.ends_with(".reported") || name.ends_with(".error")))
         fault(ir.values[id.index].op != Op::State || !claim(id),
               "A parity register must have one owner and the reset of its domain");
+      if (name.starts_with("axi5_check/")) {
+        const auto object = name.substr(11, name.find('.') - 11);
+        const auto &domain =
+            h.plan.clocked() ? h.plan.object_domains.at(object) : h.plan.domain.name;
+        fault(!claim(id, 1, 0, domain) ||
+                  ir.states.at(ir.values[id.index].state.index).clock.index !=
+                      h.bindings.at("domain/" + domain + ".clock").index,
+              "An AXI5 check register needs its port domain clock and reset");
+      }
       // The registers of an error logger (error_logger.hpp).
       if (name.starts_with("observe/") && ir.values[id.index].op == Op::State) {
         const auto owner = related_resets.find(name.substr(0, name.find('.') + 1));

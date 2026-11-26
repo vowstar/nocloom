@@ -489,9 +489,10 @@ struct Axi5Properties {
   bool consistent_decerr = false, regular_only = false, wrap_line_only = false;
   bool no_fixed_bursts = false, device_normal_independence = false;
   unsigned max_transaction_bytes = 4096;
-  // Properties that the network supports only at the default value.
+  // Other interface properties.
   bool wakeup = false, qos_accept = false, busy = false, read_chunking = false, atomic = false;
   Axi5Tagging mte = Axi5Tagging::None;
+  // Odd parity on the physical AXI5 port. Data covers only WDATA and RDATA.
   Axi5InterfaceCheck interface_check = Axi5InterfaceCheck::None;
   Axi5Untranslated untranslated = Axi5Untranslated::None;
   bool rme = false, gdi = false, mec = false;

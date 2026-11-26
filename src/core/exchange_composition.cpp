@@ -2,6 +2,7 @@
 #include "ahb_outlet.hpp"
 #include "axi4_initiator.hpp"
 #include "axi4_outlet.hpp"
+#include "axi5_check.hpp"
 #include "axi_burst_charge.hpp"
 #include "beat_stage.hpp"
 #include "capability.hpp"
@@ -2798,6 +2799,7 @@ public:
       transport_uniform();
     c.parity_outputs();
     c.gate_regions();
+    add_axi5_interface_checks(b, c.out);
     c.out.ir = std::move(b.ir);
     if (auto status = order_exchange_ir(c.out); !status)
       return Result<ExchangeHardware>::failure(status.diagnostics());

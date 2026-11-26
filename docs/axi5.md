@@ -80,6 +80,8 @@ range gives `NCL_AXI5_PROPERTIES`.
 `prot: true` excludes `priv_inst` and `pas_width` (Issue L, A4.5.1).
 `shareable`, `write_snoop_width` and `read_snoop_width` add the AxDOMAIN and
 AxSNOOP ports of [shareable transactions](ace5-lite.md).
+See [interface checks](axi5-interface-checks.md) for the check groups and
+error output.
 
 ## Request attributes
 

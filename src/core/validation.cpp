@@ -1208,8 +1208,6 @@ constexpr Axi5Refusal axi5_refusals[] = {
     {"read_chunking", "Read_Data_Chunking, RCHUNKNUM_WIDTH and RCHUNKSTRB_WIDTH",
      [](const Axi5Properties &p) { return p.read_chunking; }},
     {"mte", "MTE_Support", [](const Axi5Properties &p) { return p.mte != Axi5Tagging::None; }},
-    {"interface_check", "Check_Type",
-     [](const Axi5Properties &p) { return p.interface_check != Axi5InterfaceCheck::None; }},
     {"atomic", "Atomic_Transactions", [](const Axi5Properties &p) { return p.atomic; }},
     {"untranslated",
      "Untranslated_Transactions, SID_WIDTH, SSID_WIDTH, SECSID_WIDTH, MMUFLOW_Present and "
@@ -1296,6 +1294,11 @@ void check_axi5(Checks &c, std::optional<Protocol> protocol,
         {"write_loop_width", p.write_loop_width > 8, "write_loop_width is 0 to 8 bits"},
         {"read_loop_width", p.read_loop_width > 8, "read_loop_width is 0 to 8 bits"},
         {"pas_width", p.pas_width > 3, "pas_width is 0 to 3 bits"},
+        {"interface_check",
+         p.interface_check != Axi5InterfaceCheck::None &&
+             p.interface_check != Axi5InterfaceCheck::Data &&
+             p.interface_check != Axi5InterfaceCheck::All,
+         "interface_check is none, data or all"},
         {"write_snoop_width",
          p.write_snoop_width && *p.write_snoop_width != 0 && *p.write_snoop_width != 4 &&
              *p.write_snoop_width != 5,

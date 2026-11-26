@@ -4,7 +4,7 @@ the expected port values there. Data and strobes follow a function of the byte a
 checks hold through width conversion and packet splitting."""
 
 
-def bench(cfg, ports, txs, seed, top, marker):
+def bench(cfg, ports, txs, seed, top, marker, derived=None, monitors=''):
     """The bench of a network of AXI initiators and targets. Each transaction drives the address
     channel signals of t['drive'] (suffix -> (bits, value)) and expects t['expect'] at every
     target burst of it, for each such port the target has."""
@@ -13,10 +13,13 @@ def bench(cfg, ports, txs, seed, top, marker):
     suffixes = sorted({k for t in txs for k in t['expect']})
     widths = {k: max(t['expect'][k][0] for t in txs if k in t['expect']) for k in suffixes}
     names = {p['name']: p for p in ports}
+    derived = derived or {}
     decl = []
     for p in ports:
-        kind = 'reg' if p['direction'] == 'input' else 'wire'
-        decl.append(f"{kind} [{p['width'] - 1}:0] {p['name']};")
+        name = p['name']
+        kind = 'reg' if p['direction'] == 'input' and name not in derived else 'wire'
+        assignment = f' = {derived[name]}' if name in derived else ''
+        decl.append(f"{kind} [{p['width'] - 1}:0] {name}{assignment};")
     conn = ', '.join(f".{p['name']}({p['name']})" for p in ports)
     clocked = len(cfg['clock_domains']) > 1
     sclk, tclk = ('clk_fast', 'clk_slow') if clocked else ('clk_main', 'clk_main')
@@ -213,7 +216,7 @@ end
     stable = []
     groups = {}
     for p in ports:
-        if not p['name'].startswith('nl_'):
+        if not p['name'].startswith('nl_') or p['direction'] != 'output':
             continue
         stem = p['name'].split('_', 3)
         endpoint, signal = '_'.join(stem[:3]), stem[3]
@@ -240,7 +243,8 @@ always @(posedge {clk}) begin
   last_{endpoint}_{ch} <= {{{', '.join(payload)}}};
 end''')
     init = [f"{p['name']} = 0;" for p in ports if p['direction'] == 'input'
-            and not p['name'].startswith('clk_') and p['name'] != 'reset_n']
+            and not p['name'].startswith('clk_') and p['name'] != 'reset_n'
+            and p['name'] not in derived]
     return f'''`timescale 1ns/1ps
 module tb;
 reg clk_main = 0, clk_fast = 0, clk_slow = 0;
@@ -280,6 +284,7 @@ end
 {''.join(stable)}
 {''.join(drivers)}
 {''.join(responders)}
+{monitors}
 integer split;
 initial begin
   wait (done == {{{len(sources)}{{1'b1}}}});

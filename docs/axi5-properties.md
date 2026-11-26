@@ -45,6 +45,7 @@ packet splitting and clock domain crossings.
 | RLAST_Present | RLAST is always present. The network uses it to find the end of a read |
 | BRESP_WIDTH | BRESP has 2 bits. The 3-bit codes belong to rejected properties |
 | RRESP_WIDTH | RRESP has 2 bits. The 3-bit codes belong to rejected properties |
+| Check_Type | [Interface checks](axi5-interface-checks.md) generate and check odd parity at each enabled port |
 | PROT_Present | `prot` selects the AxPROT ports. The three protection bits go with each packet |
 | INSTPRIV_Present | `priv_inst` selects the AxPRIV and AxINST ports. They map to protection bits 0 and 2 |
 | PAS_WIDTH | `pas_width` is 0 or 1. AxPAS bit 0 maps to protection bit 1. Wider values need RME or GDI, which are rejected |
@@ -81,7 +82,6 @@ packet splitting and clock domain crossings.
 | RCHUNKNUM_WIDTH | The property follows Read_Data_Chunking |
 | RCHUNKSTRB_WIDTH | The property follows Read_Data_Chunking |
 | MTE_Support | A tag belongs to 16 bytes of data, and a write can have two response transfers |
-| Check_Type | The network has no parity check and no parity generation at its bus ports |
 | Atomic_Transactions | Some atomic transactions return read data and a write response for one request |
 | Untranslated_Transactions | The request carries a virtual address. The address map holds physical addresses |
 | SID_WIDTH | The property follows Untranslated_Transactions |

@@ -91,6 +91,23 @@ TEST_CASE("AXI5 endpoints without properties generate the AXI4 hardware", "[axi5
   CHECK(xml.find(R"(spirit:library="AMBA4" spirit:name="AXI4")") == std::string::npos);
 }
 
+TEST_CASE("AXI5 interface check mode and access are local to each port", "[axi5]") {
+  using namespace nocloom;
+  auto d = parsed(with("ace5_lite"));
+  d.initiators[0].access = Access::ReadOnly;
+  d.initiators[0].axi5 = Axi5Properties{.interface_check = Axi5InterfaceCheck::All};
+  d.targets[0].axi5 = Axi5Properties{.interface_check = Axi5InterfaceCheck::Data};
+  const auto generated = generate(d);
+  REQUIRE(generated);
+  const auto &rtl = artifact(generated.value(), ".v");
+  for (const auto *port : {"nl_i_cpu_arctlchk2", "nl_i_cpu_rdatachk", "nl_i_cpu_check_error",
+                           "nl_t_ram_wdatachk", "nl_t_ram_rdatachk", "nl_t_ram_check_error"})
+    CHECK(rtl.find(port) != std::string::npos);
+  for (const auto *port : {"nl_i_cpu_awvalidchk", "nl_i_cpu_wdatachk", "nl_i_dma_check_error",
+                           "nl_t_ram_brespchk", "nl_t_uart_check_error"})
+    CHECK(rtl.find(port) == std::string::npos);
+}
+
 TEST_CASE("AXI5 properties outside the supported set are refused", "[axi5]") {
   using namespace nocloom;
   const auto base = parsed(with("axi5"));
@@ -114,6 +131,8 @@ TEST_CASE("AXI5 properties outside the supported set are refused", "[axi5]") {
   }
   CHECK(has(source([](auto &p) { p.atomic = true; }), "NCL_AXI5_UNSUPPORTED",
             "initiators[0].axi5.atomic", "Atomic_Transactions"));
+  CHECK(has(source([](auto &p) { p.interface_check = static_cast<Axi5InterfaceCheck>(99); }),
+            "NCL_AXI5_PROPERTIES", "initiators[0].axi5.interface_check"));
   CHECK(has(target([](auto &p) { p.dvm = Axi5Dvm::Receiver; }), "NCL_AXI5_UNSUPPORTED",
             "targets[0].axi5.dvm", "DVM_v9.2"));
   CHECK(has(source([](auto &p) { p.flow_control = Axi5FlowControl::Credited; }),
@@ -410,12 +429,11 @@ TEST_CASE("Each rejected property of the manual has a diagnostic", "[axi5]") {
     INFO(property);
     REQUIRE(field != declared.end());
     static const std::map<std::string, std::string> values{
-        {"mpam", "partid_9"},        {"subsystem_id_width", "1"},  {"write_loop_width", "1"},
-        {"read_loop_width", "1"},    {"pas_width", "2"},           {"mte", "basic"},
-        {"interface_check", "data"}, {"untranslated", "v1"},       {"cache_stash", "basic"},
-        {"dvm", "receiver"},         {"flow_control", "credited"}, {"write_snoop_width", "4"},
-        {"read_snoop_width", "4"},   {"cache_line_bytes", "128"},  {"prot", "false"},
-        {"cache", "false"}};
+        {"mpam", "partid_9"},         {"subsystem_id_width", "1"}, {"write_loop_width", "1"},
+        {"read_loop_width", "1"},     {"pas_width", "2"},          {"mte", "basic"},
+        {"untranslated", "v1"},       {"cache_stash", "basic"},    {"dvm", "receiver"},
+        {"flow_control", "credited"}, {"write_snoop_width", "4"},  {"read_snoop_width", "4"},
+        {"cache_line_bytes", "128"},  {"prot", "false"},           {"cache", "false"}};
     auto key = field->first;
     // PAS_WIDTH of one bit needs prot: false.
     std::string object = "{" + key + ": " +
@@ -437,7 +455,7 @@ TEST_CASE("Each rejected property of the manual has a diagnostic", "[axi5]") {
                   std::string::npos);
     }));
   }
-  CHECK(rows > 50);
+  CHECK(rows == 50);
   // The property table lists each of the 97 properties of the specification once.
   const auto &table = properties;
   const std::regex any_row(R"(\n\| ([A-Z][A-Za-z_0-9.]+) \| )");

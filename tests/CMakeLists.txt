@@ -433,6 +433,14 @@ target_sources(nocloom_unit PRIVATE unit/ace5_lite.cpp)
 add_test(NAME ace5_lite_structure COMMAND nocloom_unit "[ace5-lite]")
 set_tests_properties(ace5_lite_structure PROPERTIES
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/unit TIMEOUT 120 LABELS "unit;config;axi5;ci")
+foreach(axi5_mode IN ITEMS switch clocked data)
+  add_test(NAME axi5_check_${axi5_mode}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/axi5_check_bench.py
+      --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/axi5_check_${axi5_mode}
+      --mode ${axi5_mode})
+  set_tests_properties(axi5_check_${axi5_mode} PROPERTIES TIMEOUT 180
+    LABELS "rtl;axi5;focused;ci" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+endforeach()
 # AXI5 request attributes: every bit through width conversion, packet splitting and a crossing.
 foreach(axi5_mode IN ITEMS switch clocked)
   add_test(NAME axi5_request_${axi5_mode}
