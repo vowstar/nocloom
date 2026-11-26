@@ -707,6 +707,10 @@ void UpsizeLowering::read_response() {
     rexclusive = word_of("r.exclusive_okay", rr.at("exclusive_okay"));
     saved_exclusive = l.state("r.saved_exclusive_okay", 1);
   }
+  // So does its response user field, which the saved start word keeps where the outlet drops it.
+  const auto saved_user = p.response_user_bits && p.saved_user
+                              ? std::optional{l.state("r.saved_user", p.response_user_bits)}
+                              : std::nullopt;
   const auto first_word =
       l.both(l.both(take, l.same(next_word, rstart_word)), unaligned(rd, rmode));
   l.b.update(saved, l.pick(l.either(rload, l.both(emit_fire, last_beat)), zero,
@@ -716,6 +720,8 @@ void UpsizeLowering::read_response() {
   l.b.update(saved_error, l.pick(first_word, rr.at("error"), saved_error));
   if (p.exclusive)
     l.b.update(saved_exclusive, l.pick(first_word, rr.at("exclusive_okay"), saved_exclusive));
+  if (saved_user)
+    l.b.update(*saved_user, l.pick(first_word, rr.at("user"), *saved_user));
   l.b.update(sa, l.pick(rload, descriptor.at("start_address"), l.pick(emit_fire, following, sa)));
   l.b.update(remaining, l.pick(rload, descriptor.at("length"),
                                l.pick(emit_fire, l.minus(remaining, l.num(lb, 1)), remaining)));
@@ -770,8 +776,11 @@ void UpsizeLowering::read_response() {
   if (p.exclusive)
     up["exclusive_okay"] = l.pick(from_word, rexclusive, saved_exclusive);
   // Every word of a packet carries the packet's response user field.
-  if (p.response_user_bits)
+  if (p.response_user_bits) {
     up["user"] = word_of("r.user", rr.at("user"));
+    if (saved_user)
+      up["user"] = l.pick(from_word, up.at("user"), *saved_user);
+  }
   up["first"] = rfirst;
   up["last"] = last_beat;
   up["data"] =

@@ -754,6 +754,11 @@ private:
     contract()["response_user"] =
         "a_response_packet_carries_the_target_BUSER_or_the_RUSER_of_its_first_beat_a_source_takes_"
         "the_low_bits_of_its_final_packet_B_zero_above_and_on_local_answers";
+    const auto ahb5_response = [](const auto &e) { return e.ahb5 && e.response_user_bits; };
+    if (any(p.sources, ahb5_response) || any(p.targets, ahb5_response))
+      contract()["ahb5_response_user"] =
+          "first_completed_target_transfer_per_packet_error_and_local_answers_supply_zero_"
+          "a_source_with_HBUSER_and_a_response_field_waits_for_B_on_the_final_write_beat";
   }
   void data_user() {
     if (!p.data_user_bits_per_byte)

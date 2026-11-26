@@ -179,8 +179,11 @@ A FIXED beat wider than the target fails even with `fixed_bursts: single`.
 ## AHB5 basic properties
 
 Set `protocol: ahb5` on either endpoint. AHB5 follows the transfer, burst,
-wait, ordering and two-cycle ERROR rules on this page. Targets require
-`attributes: amba` and one-bit HRESP. Exclusive and Shareable writes can wait
-for the target response and report its error on the last beat, even when
-bufferable. See [AHB5](ahb5.md) for `ahb5` fields, HPROT, HNONSEC, HMASTER,
-exclusive transfers, user signals, memory type mappings and IP-XACT details.
+wait, ordering and ERROR rules above. Targets need `attributes: amba` and
+one-bit HRESP.
+
+Exclusive and Shareable writes can wait for the target response. So can writes
+with [HBUSER and a nonzero transport response width](ahb5.md#ahb5-user-signals).
+These writes can report target errors even when bufferable. See [AHB5](ahb5.md)
+for `ahb5` fields, HPROT, HNONSEC, HMASTER, exclusive transfers, user signals,
+memory type mappings and IP-XACT details.

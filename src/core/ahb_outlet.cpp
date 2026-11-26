@@ -1987,13 +1987,15 @@ struct AhbOutlet {
   ValueId finish_last = zero, finish_packet = zero;
   ValueId bstore = zero, b_valid = zero;
   ValueId fail_now = zero;
-  std::vector<ValueId> results, exokays;
+  std::vector<ValueId> results, exokays, write_users;
   ValueId response_fail = zero, r_exclusive = zero;
   // AHB5: HEXOKAY and HRUSER in, the write word's data user groups, the read buffers' groups and
   // HEXOKAY, the subread gather of the groups.
   ValueId hexokay = zero, hruser = zero, w_exclusive_now = zero, wduser = zero;
   std::vector<ValueId> fuser, fexokay;
   ValueId split_user = zero, read_user = zero, read_exokay = zero;
+  ValueId hbuser = zero;
+  std::vector<ValueId> fresponse_user;
   ValueId abort_pending = zero, abort_start = zero, abort_finish = zero;
   ValueId abort_release = zero;
   ValueId cancel_read = zero, discard_address = zero, read_aborted = zero, aborted_address = zero;
@@ -2003,6 +2005,11 @@ struct AhbOutlet {
   void phases();
   void abort_state();
   void write_accept();
+  bool response_user_enabled() const {
+    return p.ahb5 && p.response_user_port_bits && p.response_user_bits;
+  }
+  ValueId first_response_user(const std::string &stem, ValueId head, ValueId complete);
+  ValueId read_response_user();
   void issue_transfers();
   ValueId read_shape(ValueId single, ValueId block, ValueId offset);
   void gather_read();
@@ -2124,6 +2131,16 @@ void AhbOutlet::state() {
     hexokay = in("ahb", "hexokay", 1);
   if (p.data_user_port_bits)
     hruser = in("ahb", "hruser", p.data_user_port_bits);
+  if (p.ahb5 && p.response_user_port_bits) {
+    const auto port = in("ahb", "hbuser", p.response_user_port_bits);
+    if (response_user_enabled()) {
+      hbuser = l.b.select(l.eq(hresp, 0), l.fit(port, p.response_user_bits),
+                          l.num(p.response_user_bits, 0));
+      for (unsigned i = 0; i < 2; ++i)
+        fresponse_user.push_back(
+            l.state("r.response" + std::to_string(i) + ".user", p.response_user_bits));
+    }
+  }
   if (p.hresp_width == 2) {
     abort_pending = l.state("bus.abort_pending", 1);
     for (unsigned k = 0; k < 2; ++k)
@@ -2954,6 +2971,32 @@ void AhbOutlet::drive_bus() {
   l.b.update(d_packet, l.b.select(accept, a_packet, d_packet));
 }
 
+// Each packet takes HBUSER at its first physical completion, including a
+// subtransfer of a split beat. ERROR contributes zero.
+ValueId AhbOutlet::first_response_user(const std::string &stem, ValueId head, ValueId completed) {
+  const auto user = l.state(stem + ".user", p.response_user_bits);
+  const auto seen = l.state(stem + ".user_seen", 1);
+  const auto value = l.b.select(l.both(completed, l.inv(seen)), hbuser, user);
+  // The incoming head can reuse the slot on its last data phase. The old
+  // packet supplies this completion and the incoming packet starts empty.
+  l.b.update(seen, l.both(l.inv(head), l.either(seen, completed)));
+  l.b.update(user, l.b.select(head, l.num(p.response_user_bits, 0), value));
+  return value;
+}
+
+ValueId AhbOutlet::read_response_user() {
+  // A new packet can issue while the previous packet's last data phase is
+  // still on the bus. The two slots follow the packet number of each phase.
+  const auto live = timeout ? l.both(raw_read_complete, l.inv(failed)) : raw_read_complete;
+  const auto user = [&](unsigned k) {
+    return first_response_user("r.packet" + std::to_string(k), l.both(rt, l.eq(rpacket_now, k)),
+                               l.both(live, l.eq(d_packet, k)));
+  };
+  const auto bank0 = user(0), bank1 = user(1);
+  return l.b.select(rcomplete, l.b.select(l.eq(d_packet, 0), bank0, bank1),
+                    l.num(p.response_user_bits, 0));
+}
+
 // Each packet's result merges only its accepted words and data phases.
 // The response snapshot permits another packet to progress behind a held B.
 // A word that enters and leaves in one cycle leaves the current entry empty.
@@ -2989,6 +3032,8 @@ void AhbOutlet::update_write() {
     auto result = l.b.select(take, l.b.select(head, wcode, merge_error(l, q.at("result"), wcode)),
                              q.at("result"));
     const auto completed = l.both(wcomplete, l.eq(d_packet, k));
+    if (response_user_enabled())
+      write_users.push_back(first_response_user("w.context" + std::to_string(k), head, completed));
     result = l.b.select(completed, merge_error(l, result, bus_result), result);
     if (timeout) {
       const auto waiting_word = l.both(word_here, owes);
@@ -3050,6 +3095,13 @@ void AhbOutlet::respond_write() {
       l.b.select(l.eq(wout, 2), results[2], l.b.select(l.eq(wout, 1), results[1], results[0]));
   const auto response_code =
       l.b.select(bf, l.latch("w.response.result", code_now, bpush), code_now);
+  if (response_user_enabled()) {
+    auto user = l.b.select(l.eq(wout, 2), write_users[2],
+                           l.b.select(l.eq(wout, 1), write_users[1], write_users[0]));
+    if (timeout)
+      user = l.b.select(failed, l.num(p.response_user_bits, 0), user);
+    b_face["response_user"] = l.b.select(bf, l.latch("w.response.user", user, bpush), user);
+  }
   auto exclusive_ok = l.both(context("exclusive", wout), l.inv(context("fail", wout)));
   if (target_mode)
     exclusive_ok =
@@ -3189,6 +3241,8 @@ void AhbOutlet::update_read() {
     data = data ? l.b.concat(byte, *data) : byte;
   }
   auto described = metadata[0];
+  if (response_user_enabled())
+    described["response_user"] = buffered(fresponse_user, read_response_user());
   // Only the groups of the beat's lanes leave, HRUSER as their data user bits (ByteGroups::user).
   // The initiator clears them with an error.
   if (face_user) {

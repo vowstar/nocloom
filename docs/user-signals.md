@@ -23,7 +23,7 @@ shared names in `transport.user_flags`, drive them in each initiator's
 `transport.user_flags` declares named request bits. A driver selects an AMBA
 attribute, user port bit or constant, optionally inverted. [Full AXI](protocols.md),
 AXI4-Lite, APB5 and AHB5 targets map flags into `user`. AHB5 uses HAUSER,
-HWUSER and HRUSER as in [AHB5 user signals](ahb5.md#ahb5-user-signals).
+HWUSER, HRUSER and HBUSER as in [AHB5 user signals](ahb5.md#ahb5-user-signals).
 
 On AXI endpoints, `user_width` enables initiator AWUSER and ARUSER ports. A
 target's `user` list sets its AWUSER and ARUSER width. `response_user_width`

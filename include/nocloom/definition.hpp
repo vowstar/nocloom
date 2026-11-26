@@ -446,7 +446,8 @@ struct IdRange {
   bool operator==(const IdRange &) const = default;
 };
 // AHB5 interface properties. A zero HMASTER width omits its port. The user ports use the endpoint
-// fields: user_width or user (HAUSER) and data_user_width (HWUSER and HRUSER).
+// fields: user_width or user (HAUSER), data_user_width (HWUSER and HRUSER) and
+// response_user_width (HBUSER).
 struct Ahb5Properties {
   unsigned hprot_width = 4;   // 4 or 7 protection bits
   bool hnonsec = false;       // include the HNONSEC port
@@ -581,8 +582,9 @@ struct Initiator {
   std::map<std::string, AttributeBit> user_flags = {};
   // With ErrorLogging::audit_flags, the driver of each flag, in the form of user_flags.
   std::map<std::string, AttributeBit> audit_flags = {};
-  // AXI4, AXI3 and AXI4-Lite sources: the BUSER and RUSER port width, 1..256; absent has no port.
-  // APB5 uses PBUSER with 0..16 bits, absent or zero omits the port.
+  // AXI5, ACE5-Lite, AXI4, AXI3 and AXI4-Lite sources: the BUSER and RUSER port width, 1..256;
+  // absent has no port. APB5 PBUSER and AHB5 HBUSER have 0..16 bits. Absent or zero omits the
+  // port.
   // They carry the low transport.response_user_bits of the response user field, zero above.
   std::optional<unsigned> response_user_width = std::nullopt;
   // Data user port width for APB5 (PWUSER and PRUSER), AHB5 (HWUSER and HRUSER) and AXI5
@@ -742,11 +744,14 @@ struct Target {
   // user[i] (1..256 bits). APB5 PAUSER and AHB5 HAUSER take 0..128 bits. Empty has no port.
   // Every packet of a burst carries the flags its source drove.
   std::vector<UserBit> user = {};
-  // AXI4, AXI3 and AXI4-Lite targets: the BUSER and RUSER port width, 1..256; absent has no port
+  // AXI5, ACE5-Lite, AXI4, AXI3 and AXI4-Lite targets: the BUSER and RUSER port width, 1..256;
+  // absent has no port
   // (the response user field is zero). A response packet carries the user of its first R beat, or
   // of the B, in the low transport.response_user_bits. APB5 uses PBUSER with 0..16
   // bits, absent or zero omits the port. Its packet carries the first completed access's PBUSER.
   // A timeout write response carries zero. Timeout read responses retain the packet's first value.
+  // AHB5 HBUSER has 0..16 bits and also uses the first completed access. AHB5 error completions
+  // and local responses supply zero.
   std::optional<unsigned> response_user_width = std::nullopt;
   // Data user port width for APB5 (PWUSER and PRUSER), AHB5 (HWUSER and HRUSER) and AXI5
   // (WUSER and upper RUSER). Zero omits the ports; nonzero equals data bytes times

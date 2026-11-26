@@ -81,7 +81,7 @@ TEST_CASE("AHB5 exclusive and user ports follow their fields", "[ahb5-exclusive]
   CHECK(a.inputs.contains("nl_i_h0_hexcl"));
   CHECK(a.outputs.contains("nl_t_tt_hexcl"));
   CHECK(a.inputs.contains("nl_t_tt_hexokay"));
-  // A network monitor has no target exclusive ports. HBUSER does not exist.
+  // A network monitor has no target exclusive ports. HBUSER needs a nonzero width.
   for (const auto *absent : {"nl_t_tn_hexcl", "nl_t_tn_hexokay", "nl_i_h0_hbuser", "nl_t_tt_hwuser",
                              "nl_t_tt_hauser", "nl_t_tn_hmaster"})
     CHECK_FALSE(a.has_port(absent));
@@ -148,17 +148,20 @@ TEST_CASE("AHB5 exclusive and user fields are checked", "[ahb5-exclusive]") {
   CHECK(generate(d));
   d.targets[0].exclusive_monitor->reservations = 9;
   CHECK(refused(d, "NCL_TARGET_EXCLUSIVE", "targets[0].exclusive_monitor.reservations"));
-  // HAUSER has 0 to 128 bits. HBUSER is not supported. HWUSER needs one group per byte.
+  // HAUSER has 0 to 128 bits. HBUSER has 0 to 16. HWUSER needs one group per byte.
   d = base();
   d.initiators[0].user_width = 128;
   CHECK(generate(d));
   d.initiators[0].user_width = 129;
   CHECK(refused(d, "NCL_AHB5_USER_WIDTH", "initiators[0].user_width"));
   d = base();
-  d.initiators[0].response_user_width = 1;
+  d.initiators[0].response_user_width = 16;
+  d.targets[0].response_user_width = 1;
+  CHECK(generate(d));
+  d.initiators[0].response_user_width = 17;
   CHECK(refused(d, "NCL_AHB5_USER_WIDTH", "initiators[0].response_user_width"));
   d = base();
-  d.targets[0].response_user_width = 1;
+  d.targets[0].response_user_width = 17;
   CHECK(refused(d, "NCL_AHB5_USER_WIDTH", "targets[0]"));
   d = base();
   d.targets[0].data_user_width = 4;

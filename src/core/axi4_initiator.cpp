@@ -1462,6 +1462,8 @@ void InitiatorLowering::ahb_face() {
                               : l.b.slice(prot, 2, 1);
   // An exclusive write waits for its response, which carries HEXOKAY.
   a.posted = l.both(a.write, p.hexcl ? l.both(bufferable, l.inv(exclusive)) : bufferable);
+  if (p.ahb5 && p.response_user_port_bits && p.response_user_bits)
+    a.posted = zero;
   // Undefined INCR admits only the transfer already in its data phase. This avoids
   // speculative target reads when the manager ends the burst. Fixed lengths retain their size.
   const auto undefined = l.num(4, 0);
@@ -2438,6 +2440,15 @@ void InitiatorLowering::ahb_tail() {
   const auto ready = l.bind("ahb.ready", l.either(l.inv(a.phase), l.either(a.err, ok)));
   l.b.output("nl_ahb_hreadyout", ready, "ahb", "hreadyout");
   l.b.output("nl_ahb_hresp", l.either(a.err, fail), "ahb", "hresp");
+  if (p.ahb5 && p.response_user_port_bits) {
+    const auto absent = l.num(p.response_user_port_bits, 0);
+    const auto write = l.both(answered, l.inv(bfail));
+    const auto read = l.both(beat_r, l.inv(rfail));
+    l.b.output(
+        "nl_ahb_hbuser",
+        l.b.select(write, face_out.at("buser"), l.b.select(read, face_out.at("ruser"), absent)),
+        "ahb", "hbuser");
+  }
   auto read_data = face_out.at("rdata");
   if (p.local_decode_miss)
     read_data = l.pick(a.err, l.num(p.data_bits, 0), read_data);

@@ -98,7 +98,7 @@ struct BurstOutletProfile {
   // no port.
   std::vector<AttributeBit> user{};
   unsigned data_user_port_bits = 0;
-  unsigned response_user_port_bits = 0; // BUSER/RUSER or APB5 PBUSER inputs, absent at zero
+  unsigned response_user_port_bits = 0; // BUSER/RUSER, PBUSER or HBUSER inputs, absent at zero
   // APB physical word, independent of the 32-bit internal packet container.
   unsigned apb_data_bits = 32;
   // APB32 only: start another SETUP at a completed ACCESS when request and

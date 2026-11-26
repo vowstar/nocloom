@@ -204,14 +204,15 @@ unsigned dedicated_engine_bits(const NetworkPlan &plan, const std::string &targe
   // HWUSER groups, and with its own monitor each read buffer's and write context's HEXOKAY.
   const unsigned groups = t.ahb5 ? t.data_user_bits : 0U;
   const unsigned exokay = t.ahb5 && t.exclusive.mode == ExclusiveAccess::Target ? 1U : 0U;
+  const unsigned response_user = t.ahb5 && t.response_user_bits ? plan.burst_response_user_bits : 0;
   if (direction == 1 && t.protocol == Protocol::AhbLite)
     return 28U + 4 * arrival_bits(plan, t) + plan.packet_len_bits + 3 * plan.burst_id_bits +
            3 * plan.source_bits + 24 * endpoint_word(plan, target) + half(t.upsize, direction) +
-           (t.ahb5 ? plan.burst_user_bits : 0) + 3 * groups + 2 * exokay;
+           (t.ahb5 ? plan.burst_user_bits : 0) + 3 * groups + 2 * exokay + 4 * response_user;
   if (t.protocol == Protocol::AhbLite)
     return 49U + 5 * arrival_bits(plan, t) + 4 * plan.packet_len_bits + 4 * plan.burst_id_bits +
            4 * plan.source_bits + 9 * endpoint_word(plan, target) + half(t.upsize, direction) +
-           (t.ahb5 ? 3 * plan.burst_user_bits : 0) + groups + 3 * exokay;
+           (t.ahb5 ? 3 * plan.burst_user_bits : 0) + groups + 3 * exokay + 4 * response_user;
   // APB: the write side stages each completed packet's B snapshot in two
   // slots (address, result, size, [id,] [source]); the read side keeps two
   // full entries (address, result, data, size, [id,] [source]). A serial

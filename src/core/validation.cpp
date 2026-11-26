@@ -2299,7 +2299,7 @@ void check_link_timing(Checks &c) {
 }
 bool axi_user_protocol(std::optional<Protocol> p) { return full_axi(p) || p == Protocol::Axi4Lite; }
 // The request and response user port widths of an initiator: AXI 1..256, APB5 PAUSER 0..128 and
-// PBUSER 0..16, AHB5 HAUSER 0..128 without HBUSER.
+// PBUSER 0..16, and the same widths for AHB5 HAUSER and HBUSER.
 void check_source_user_widths(Checks &c, const Initiator &s, const std::string &field) {
   for (const auto &[width, key] : {std::pair{s.user_width, ".user_width"},
                                    std::pair{s.response_user_width, ".response_user_width"}})
@@ -2309,10 +2309,9 @@ void check_source_user_widths(Checks &c, const Initiator &s, const std::string &
         c("NCL_APB5_USER_WIDTH", field + key,
           "APB5 request user width is 0 to 128 and response user width is 0 to 16");
     } else if (width && s.protocol == Protocol::Ahb5) {
-      if (*width > (key == std::string(".user_width") ? 128U : 0U))
+      if (*width > (key == std::string(".user_width") ? 128U : 16U))
         c("NCL_AHB5_USER_WIDTH", field + key,
-          "AHB5 HAUSER width is 0 to 128. HBUSER is not supported, so the response user "
-          "width is 0");
+          "AHB5 HAUSER width is 0 to 128 and HBUSER width is 0 to 16");
     } else if (width && (!axi_user_protocol(s.protocol) || *width == 0 || *width > 256))
       c("NCL_USER_FLAGS", field + key,
         "AXI5, ACE5-Lite, AXI4, AXI3 and AXI4-Lite initiator user widths are 1 to 256 bits. "
@@ -2325,9 +2324,8 @@ void check_target_user(Checks &c, const Target &t, const std::string &at,
   const bool ahb5 = t.protocol == Protocol::Ahb5;
   const bool apb5 = t.protocol == Protocol::Apb5 || ahb5;
   const bool ports = axi_user_protocol(t.protocol);
-  if (ahb5 && (t.user.size() > 128 || t.response_user_width.value_or(0) > 0))
-    c("NCL_AHB5_USER_WIDTH", at,
-      "AHB5 HAUSER width is 0 to 128. HBUSER is not supported, so the response user width is 0");
+  if (ahb5 && (t.user.size() > 128 || t.response_user_width.value_or(0) > 16))
+    c("NCL_AHB5_USER_WIDTH", at, "AHB5 HAUSER width is 0 to 128 and HBUSER width is 0 to 16");
   else if (apb5 && (t.user.size() > 128 || t.response_user_width.value_or(0) > 16))
     c("NCL_APB5_USER_WIDTH", at,
       "APB5 request user width is 0 to 128 and response user width is 0 to 16");

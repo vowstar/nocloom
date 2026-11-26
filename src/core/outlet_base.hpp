@@ -316,7 +316,7 @@ struct OutletBase {
     l.out(face, "result", code);
     if (p.exclusive)
       l.out(face, "exclusive_okay", exclusive_okay);
-    // The response user field: an AXI4-Lite target's own (response_user), zero elsewhere.
+    // The target's response user field, or zero when the response has no value.
     if (p.response_user_bits)
       l.out(face, "user",
             d.contains("response_user") ? d.at("response_user")

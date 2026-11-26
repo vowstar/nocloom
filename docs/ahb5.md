@@ -19,8 +19,8 @@ the target.
 Other protocols reject the object, including explicit defaults. Unsupported
 values and per-bit attribute maps produce `NCL_AHB5_PROPERTIES`. A target
 takes HEXCL and HEXOKAY from `exclusive: target`. HMASTLOCK returns ERROR
-without target access. Multi-manager arbitration, HSPLIT, full RETRY/SPLIT
-and HBUSER are unsupported.
+without target access. Multi-manager arbitration, HSPLIT and full RETRY/SPLIT
+are unsupported.
 
 HMASTER is an initiator input and a target output, preserved through packet
 splitting, width conversion and clock crossings. A nonzero target width must
@@ -68,8 +68,8 @@ The map records protocol `ahb5` and lists `hprot_width`, `hnonsec`,
 `hmaster_width` and an initiator's `exclusive: true` in
 `definition.ahb5_properties`.
 IP-XACT uses the AMBA3 AHBLite subset and maps four-bit HPROT on the bus.
-Seven-bit HPROT, HNONSEC, HMASTER, HEXCL, HEXOKAY, HAUSER, HWUSER and HRUSER
-are plain model ports outside that mapping.
+Seven-bit HPROT, HNONSEC, HMASTER, HEXCL, HEXOKAY, HAUSER, HWUSER, HRUSER and
+HBUSER are plain model ports outside that mapping.
 
 ## AHB5 exclusive transfers
 
@@ -143,7 +143,7 @@ access. HEXOKAY on a normal transfer has no effect.
 | `user_width` | Initiator | HAUSER input | 0 to 128, default 0 | `NCL_AHB5_USER_WIDTH` |
 | `user` | Target | HAUSER output, low bit first | 0 to 128 entries, default empty | `NCL_AHB5_USER_WIDTH` |
 | `data_user_width` | Both | HWUSER and HRUSER | 0, or data bytes times `transport.data_user_bits_per_byte` | `NCL_DATA_USER_WIDTH` |
-| `response_user_width` | Both | None, HBUSER is not supported | 0 only | `NCL_AHB5_USER_WIDTH` |
+| `response_user_width` | Both | HBUSER output at an initiator, input at a target | 0 to 16, default 0 | `NCL_AHB5_USER_WIDTH` |
 
 A zero width removes the port. HWUSER is an input at an initiator and an
 output at a target. HRUSER has the opposite direction. The `ahb5` object has
@@ -187,6 +187,21 @@ with its byte. Packet splitting, clock domain crossings and pipes do the same.
 A read that completes with ERROR returns zero in every HRUSER bit. Endpoints
 without data user ports follow the
 [data user rules](user-signals.md#data-user-groups).
+
+HBUSER uses `transport.response_user_bits` like PBUSER. A zero transport
+width gives zero on the initiator port. Each width conversion keeps low bits
+and zero-extends wider fields. The first physical completion of a target
+packet sets that packet's response user value, including when a beat splits
+into multiple AHB transfers. An ERROR completion contributes zero. Local
+responses, including timeout responses, return zero.
+
+A read returns the response user value of its packet with HREADYOUT and
+OKAY. A fixed length write returns the final packet's value on its final beat.
+Its earlier write beats drive zero. An undefined length INCR write has one
+piece for each beat, so each beat returns the value of its own piece. Idle
+cycles, wait cycles and ERROR cycles drive zero. With
+HBUSER and a nonzero transport response width, the final write beat waits
+for the target response even when HPROT marks the write bufferable.
 
 The rules follow [AMBA AHB, IHI 0033C, sections 3.8 to 3.10 and chapters 10
 and 11][ahb5-spec] and [AMBA AXI, IHI 0022E, table A4-5][axi-memory].

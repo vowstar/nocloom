@@ -60,7 +60,7 @@ error on every beat.
 AHB5 supports four-bit or seven-bit HPROT, optional HNONSEC and HMASTER. See
 [AHB5 basic properties](ahb.md#ahb5-basic-properties) for mappings and limits.
 See [AHB5 exclusive transfers and user signals](ahb5.md) for HEXCL, HEXOKAY,
-HAUSER, HWUSER and HRUSER.
+HAUSER, HWUSER, HRUSER and HBUSER.
 
 ## AXI4 initiators
 

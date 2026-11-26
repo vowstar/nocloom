@@ -1105,6 +1105,14 @@ set_tests_properties(ahb5_exclusive_user PROPERTIES TIMEOUT 300
   LABELS "rtl;axi4;ahb;focused;ci" PROCESSORS 2
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 nocloom_test_memory(1024 ahb5_exclusive_user)
+foreach(mode IN ITEMS single clocked zero pipeline wrap)
+  add_test(NAME ahb5_response_user_${mode}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/ahb5_response_user.py
+      --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/ahb5_response_user_${mode}
+      --mode ${mode})
+  set_tests_properties(ahb5_response_user_${mode} PROPERTIES TIMEOUT 120
+    LABELS "rtl;ahb;focused;ci" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+endforeach()
 # AXI3 initiators: two-bit AxLOCK, WID, width conversion and exclusive pairs; AXI3
 # targets (axi3_target): WID in AW order with two bursts in flight, AxLOCK 0b01 in target mode.
 foreach(axi3_case IN ITEMS initiator_switch:switch initiator_wide:wide target:target)

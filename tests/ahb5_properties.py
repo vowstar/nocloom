@@ -491,8 +491,8 @@ def reject_properties(cli, work):
     d['targets'][0]['ahb5']['exclusive'] = True
     trials.append((d, 'NCL_AHB5_PROPERTIES'))
     for role, key, value, code in [('initiators', 'user_width', 129, 'NCL_AHB5_USER_WIDTH'),
-                                   ('initiators', 'response_user_width', 1, 'NCL_AHB5_USER_WIDTH'),
-                                   ('targets', 'response_user_width', 16, 'NCL_AHB5_USER_WIDTH'),
+                                   ('initiators', 'response_user_width', 17, 'NCL_AHB5_USER_WIDTH'),
+                                   ('targets', 'response_user_width', 17, 'NCL_AHB5_USER_WIDTH'),
                                    ('targets', 'data_user_width', 4, 'NCL_DATA_USER_WIDTH')]:
         d = copy.deepcopy(valid)
         d[role][0][key] = value

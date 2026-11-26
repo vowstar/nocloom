@@ -53,6 +53,9 @@ struct Axi4UpsizeProfile : ComponentProfileBase {
   // packing, gathering and replay; otherwise a converted beat carries zero groups.
   bool carry_groups = false;
   unsigned response_user_bits = 0;
+  // The outlet drives the response user field only with a word (an AHB target's HBUSER): the saved
+  // start word keeps its own for the beats it answers after the last word.
+  bool saved_user = false;
   // Accepted packets retained until their final upstream response transfers.
   unsigned max_outstanding = 1;
   // Arrival block of the merge's global addresses (AddressBlock).

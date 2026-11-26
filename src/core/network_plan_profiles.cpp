@@ -1239,6 +1239,8 @@ Axi4UpsizeProfile upsize_profile(const NetworkPlan &plan, unsigned index) {
   profile.joined = joined_target(plan, plan.targets[index]);
   profile.read_only = plan.targets[index].read_only;
   profile.carry_groups = moves_groups(plan, plan.targets[index]);
+  profile.saved_user =
+      plan.targets[index].protocol == Protocol::AhbLite && plan.targets[index].response_user_bits;
   return profile;
 }
 

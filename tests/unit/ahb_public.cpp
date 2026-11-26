@@ -382,7 +382,7 @@ TEST_CASE("AHB5 properties are typed and checked at both endpoints", "[ahb-publi
       }
       refused(d, "NCL_AHB5_PROPERTIES");
     }
-    // HAUSER is 0 to 128 bits, HBUSER is not supported and HWUSER needs a per-byte group.
+    // HAUSER is 0 to 128 bits, HBUSER is 0 to 16 bits and HWUSER needs a per-byte group.
     for (unsigned option = 0; option < 3; ++option) {
       d = valid;
       if (option == 0 && source)
@@ -390,7 +390,7 @@ TEST_CASE("AHB5 properties are typed and checked at both endpoints", "[ahb-publi
       if (option == 0 && !source)
         d.targets[0].user = std::vector<UserBit>(129, UserBit{});
       if (option == 1)
-        (source ? d.initiators[0].response_user_width : d.targets[0].response_user_width) = 1;
+        (source ? d.initiators[0].response_user_width : d.targets[0].response_user_width) = 17;
       if (option == 2)
         (source ? d.initiators[0].data_user_width : d.targets[0].data_user_width) = 4;
       refused(d, option == 2 ? "NCL_DATA_USER_WIDTH" : "NCL_AHB5_USER_WIDTH");
