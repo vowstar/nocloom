@@ -7,8 +7,8 @@ renders to the same bytes, and compares it with the netlist that `--netlist` wri
 
   1. builds the checker and its proofs in a copy of formal/lean, and requires that
      check_sound uses only the axioms propext, Classical.choice and Quot.sound;
-  2. generates every example, every bounded liveness shape and two variants (held
-     registers, synchronous reset) with and without --netlist: every file but the bundle
+  2. generates every example, every bounded liveness shape and variants with held
+     registers, synchronous reset or link parity with and without --netlist: every file but the bundle
      keeps its bytes, the bundle only lists the netlist file, and the checker accepts
      the RTL and netlist pair;
   3. runs negative controls: each changes one construct of a passing RTL or netlist
@@ -81,7 +81,7 @@ def build_checker(work):
 
 
 def designs(work):
-    """(name, definition path): the examples, the liveness shapes and two variants."""
+    """(name, definition path): the examples, the liveness shapes and variants."""
     out = [(path.stem, path) for path in sorted((ROOT / "examples").glob("*.yaml"))]
     sys.path.insert(0, str(HERE))
     from run_liveness_formal import SHAPES  # noqa: E402
@@ -106,7 +106,18 @@ def designs(work):
     old = "output: {backend: verilog, language: verilog_2001}"
     assert sync.count(old) == 1, old
     sync = sync.replace(old, old[:-1] + ", register_reset: synchronous}")
-    for name, text in (("variant_held", held), ("variant_sync_reset", sync)):
+    # The graph has direct links, width changes and asynchronous crossings.
+    graph = (ROOT / "examples" / "axi4_graph_clocked.yaml").read_text(encoding="utf-8")
+    graph, domains = re.subn(r"(  - \{name: (\w+), clock_port: [^\n]*)\}",
+                             r"\1, parity_error_port: parity_\2}", graph)
+    assert domains == 3
+    assert graph.count("\ntransport:\n") == 1
+    variants = [("variant_held", held), ("variant_sync_reset", sync)]
+    for name, options in (("header", "header: true"), ("payload", "payload: true"),
+                          ("both", "header: true, payload: true")):
+        variants.append(("parity_" + name, graph.replace(
+            "transport:\n", "transport:\n  link_parity: {%s}\n" % options, 1)))
+    for name, text in variants:
         path = defs / (name + ".yaml")
         path.write_text(text, encoding="utf-8")
         out.append((name, path))
@@ -156,6 +167,10 @@ def check(checker, rtl, netlist):
 # of "vn" applies a list of (file, pattern, replacement) edits to both.
 def bump(match, group=1):
     return str(int(match.group(group)) + 1)
+
+
+KEEP = (r"_nocloom_parity_keep #\(\.WIDTH\((\d+)\)\) (nl_internal_v\d+_keep)"
+        r" \(\.d\((nl_internal_v\d+)\), \.q\((nl_internal_v\d+)\)\);")
 
 
 CONTROLS = [
@@ -222,6 +237,24 @@ CONTROLS = [
      None, "module name is not a cell name"),
     ("netlist_operation_changed", "apb_simple", "n", r"\n(value \d+) bit_and ", r"\n\1 bit_or ",
      "assignments"),
+    ("xor_printed_as_or", "parity_both", "v", r"\((nl_internal_v\d+) \^ (nl_internal_v\d+)\)",
+     r"(\1 | \2)", "assignments"),
+    ("netlist_xor_printed_as_or", "parity_payload", "n", r"\n(value \d+) bit_xor ",
+     r"\n\1 bit_or ", "assignments"),
+    ("keep_width_changed", "parity_both", "v", KEEP,
+     lambda m: m[0].replace(".WIDTH(%s)" % m[1], ".WIDTH(%s)" % bump(m)), "parity buffers"),
+    ("keep_instance_renamed", "parity_both", "v", KEEP, r"_nocloom_parity_keep #(.WIDTH(\1)) "
+     r"\2_renamed (.d(\3), .q(\4));", "parity buffers"),
+    ("keep_pins_swapped", "parity_both", "v", KEEP, r"_nocloom_parity_keep #(.WIDTH(\1)) "
+     r"\2 (.d(\4), .q(\3));", "parity buffers"),
+    ("keep_replaced_by_assignment", "parity_both", "v", KEEP, r"assign \4 = \3;",
+     "parity buffers"),
+    ("keep_width_differs_from_operand", "parity_both", "n", r"\nvalue (\d+) keep (\d+)\n",
+     lambda m: "\nvalue %s keep %s\n" % (bump(m), m[2]), "netlist structure"),
+    ("module_named_as_keep_cell", "parity_both", "vn",
+     [("v", r"\nmodule nocloom_graph \(", "\nmodule _nocloom_parity_keep ("),
+      ("n", r"\nmodule nocloom_graph\n", "\nmodule _nocloom_parity_keep\n")],
+     None, "module name is not a cell name"),
     # The first state is a synchronizer stage; the second is a register.
     ("netlist_reset_value_changed", "apb_simple", "n",
      r"(\nstate [^\n]*\nstate \d+ \d+ \d+ \d+) 0\n", r"\1 1\n", "always blocks"),

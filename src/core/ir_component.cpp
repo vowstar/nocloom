@@ -125,6 +125,7 @@ ValueId IrComponent::lower(const Frame &frame) {
   }
   case Op::BitNot:
   case Op::ZeroExtend:
+  case Op::Keep:
     return b_.unary(v.op, a, bits);
   default:
     return b_.binary(v.op, a, b);

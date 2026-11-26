@@ -540,6 +540,11 @@ private:
       if (name.starts_with("inherited_level/") && ir.values[id.index].op == Op::State)
         fault(!claim(id),
               "An inherited level register must have one owner and the reset of its domain");
+      // A link parity checker's block register and a domain's parity error register.
+      if (name.starts_with("parity/") &&
+          (name.ends_with(".blocked") || name.ends_with(".reported") || name.ends_with(".error")))
+        fault(ir.values[id.index].op != Op::State || !claim(id),
+              "A parity register must have one owner and the reset of its domain");
       // The registers of an error logger (error_logger.hpp).
       if (name.starts_with("observe/") && ir.values[id.index].op == Op::State) {
         const auto owner = related_resets.find(name.substr(0, name.find('.') + 1));

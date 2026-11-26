@@ -1593,6 +1593,7 @@ Result<NetworkPlan> build_network_plan(const Definition &d, const InternalNetwor
     dp.ungate_port = domain.ungate_port.value_or("");
     dp.clock_root = domain.clock_root.value_or("");
     dp.edge_parent = domain.edge_parent.value_or("");
+    dp.parity_error_port = domain.parity_error_port.value_or("");
     (plan.placement ? plan.placement->domains.emplace_back() : plan.domain) = dp;
   }
   if (plan.placement)
@@ -1610,6 +1611,7 @@ Result<NetworkPlan> build_network_plan(const Definition &d, const InternalNetwor
   plan.plane_bits = plane_bits(d);
   plan.clock_gating = d.clock_gating;
   plan.reset_coverage = d.reset_coverage;
+  plan.link_parity = options.link_parity;
   plan.cells = d.cells;
   // Past the definition checks only the switch graph routing and the capability rules reject;
   // anything else is a planning defect.

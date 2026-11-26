@@ -64,7 +64,7 @@ def digits (b : ByteArray) (start stop : Nat) : Nat :=
   (List.range (stop - start)).foldl (fun n k => n * 10 + ((b.get! (start + k)).toNat - 48)) 0
 
 /-- Single-character symbols; `==` and `<=` are read as one token. -/
-def symbols : List Char := ['(', ')', '[', ']', '{', '}', ',', ';', ':', '?', '~', '&', '|', '-',
+def symbols : List Char := ['(', ')', '[', ']', '{', '}', ',', ';', ':', '?', '~', '&', '|', '^', '-',
   '<', '=', '.', '#', '@', '!']
 
 /-- The first index from `j` on whose byte fails `p`. -/
@@ -176,6 +176,7 @@ def binOp : P BinOp := do
   | .sym "==" => return .eq
   | .sym "&" => return .and
   | .sym "|" => return .or
+  | .sym "^" => return .xor
   | .sym "-" => return .sub
   | _ => modify (· - 1); fail "an operator of the subset"
 
@@ -334,6 +335,20 @@ def item : P Item := do
     expectSym ")"
     expectSym ";"
     return .gate inst c e t o
+  | some (.ident "_nocloom_parity_keep") =>
+    modify (· + 1)
+    expectSym "#"
+    expectSym "("
+    let w ← pin "WIDTH" number
+    expectSym ")"
+    let inst ← ident
+    expectSym "("
+    let d ← pin "d" ident
+    expectSym ","
+    let q ← pin "q" ident
+    expectSym ")"
+    expectSym ";"
+    return .keep w inst d q
   | some (.ident m) =>
     if m != "nocloom_synchronizer" && m != "nocloom_synchronizer_sync_reset" then
       fail "a statement of the subset"

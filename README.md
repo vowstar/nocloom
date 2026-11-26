@@ -36,10 +36,9 @@ cmake --build build
 
 To install the library and the CLI, run
 `cmake --install build --prefix "$PWD/build/install"`, or name another prefix.
-See [Build and install](docs/library.md#build-and-install).
-
-Write this definition to `build/soc_fabric.yaml`. An initiator connects to an
-external bus manager, and a target connects to an external bus subordinate.
+See [Build and install](docs/library.md#build-and-install). Write this
+definition to `build/soc_fabric.yaml`. An initiator connects to an external bus
+manager, and a target connects to an external bus subordinate.
 
 ```yaml
 schema_version: 10
@@ -103,7 +102,7 @@ domains), `axi4_graph.yaml` (declared topology),
 | Bundle sources | `nocloom_<name>.bundle.json` lists `simulation_sources` and `synthesis_sources`. See [Output files](docs/outputs.md) |
 | Technology cells | Without `cells` bindings, both lists include simulation-only behavioral models for clock gates and synchronizers. For synthesis, bind library cells as [Technology cells](docs/technology-cells.md) describes. Simulation with bound cells also needs `library_cell_models` or your library models |
 | FPGA clock gating | Top-level `clock_gating: false` disables automatic gates and keeps synchronizers. Set it for an FPGA because the behavioral clock gate contains a latch |
-| Internal signals | The flat top module instantiates only clock gates and synchronizers. Its internal signals use `nl_internal_v<N>`. `value/<N>` in the map is the signal `nl_internal_v<N>`, except for a stage inside a synchronizer. `network.storage` lists each resource's signals, such as `source/cpu/pipe/aw`. See [Map fields](docs/map-fields.md) |
+| Internal signals | The flat top module can instantiate clock gates, synchronizers and, with [link parity](docs/link-parity.md#synthesis), parity keep buffers. Its internal signals use `nl_internal_v<N>`. `value/<N>` in the map is the signal `nl_internal_v<N>`, except for a stage inside a synchronizer. `network.storage` lists each resource's signals, such as `source/cpu/pipe/aw`. See [Map fields](docs/map-fields.md) |
 | Verilator | With default settings, Verilator reports `CMPCONST` and `UNSIGNED` warnings for most networks and exits nonzero. Pass `-Wno-CMPCONST -Wno-UNSIGNED` |
 | CDC constraints | Use `generate --cdc-constraints` and apply the [CDC constraints](docs/timing-constraints.md#cdc-constraints) |
 | Progress | External managers and subordinates must meet the [progress requirements](docs/timeout-and-progress.md#shared-request-and-response-paths). Managers must deliver every W beat of a started write and accept R beats in finite time. A violation can stop the network until reset |
@@ -125,6 +124,7 @@ domains), `axi4_graph.yaml` (declared topology),
 | Address width | 2 to 48 bits. AXI5, ACE5-Lite, AXI4, AXI3, AHB and Wishbone initiators need at least 12 bits. TL-UH initiators need at least `log2(max_transfer_bytes)` bits. APB initiators use at most 32 bits. APB, AHB, Wishbone, TileLink and AXI4-Lite targets use at most 32 bits |
 | Clock domains | 1 to 64. More than one domain needs a `topology` whose switches name their clock domains. Clock domain crossings connect asynchronous clocks, or related clocks divided from one root |
 | Endpoint clock gating | One gate per zone, one shared gate, a transport gate only, a protocol gate only, or no endpoint gate. See [clock gates](docs/clocks-and-resets.md#clock-gates) |
+| Link parity | Optional odd [parity](docs/link-parity.md) on the header and payload of each transfer on a link. An error output for each clock domain that holds an endpoint or a switch |
 | Transactions | Several AXI transactions in flight, exclusive access, target timeouts and an error response on a decode miss |
 | Scheduling | Fixed levels from 0 to 7 on [full AXI](docs/protocols.md), AHB-Lite and AHB5 sources to full AXI targets, or on 32-bit APB networks. Full AXI sources support AxQOS maps. AXI5, ACE5-Lite and AXI4 targets can drive AxQOS from the level. Full AXI and 32-bit APB sources support bandwidth limits |
 | Routing | NocLoom fixes each route at generation. It rejects routes that form a cycle of waits and [reports](docs/network.md#route-cycle-report) the routes of each wait |
@@ -161,7 +161,7 @@ field path, a message, the file line and column when known, and a [diagnostic co
 | --- | --- |
 | [Definition](docs/definition.md) | Top-level fields, YAML shorthand, C++ types and value limits |
 | [Clocks and resets](docs/clocks-and-resets.md) | Domains, resets, gates, cells, [crossings](docs/clock-crossings.md) and CDC constraints |
-| [Network](docs/network.md) | Connectivity, graphs, routes, route classes, target flows, arbitration, pipes and [read and write paths](docs/read-write-paths.md) |
+| [Network](docs/network.md) | Connectivity, graphs, routes, route classes, target flows, arbitration, pipes, [read and write paths](docs/read-write-paths.md) and [link parity](docs/link-parity.md) |
 | [Address map](docs/address-map.md) | Mappings, address inputs, decode misses and error responses |
 | [Protocols](docs/protocols.md) | Initiator and target protocols, width conversion and packets |
 | [TileLink](docs/tilelink.md) | Shared fields and integration, [TL-UL](docs/tilelink-ul.md), [TL-UH initiators](docs/tilelink-uh-initiators.md) and [TL-UH targets](docs/tilelink-uh-targets.md) |

@@ -82,7 +82,7 @@ bool payload_pairs(const ExchangeHardware &h, const std::string &path,
 // The extended observations are optional so read-only maps stay available.
 void add_transaction_observations(const ExchangeHardware &h, const State &read, Json &map) {
   const auto &p = h.plan;
-  if (p.sources.front().read_only || p.targets.front().read_only)
+  if (p.sources.front().read_only || p.targets.front().read_only || p.link_parity.enabled())
     return;
   const auto write = observed(h, "write_context");
   if (!write || h.ir.values[*write].op != Op::State)

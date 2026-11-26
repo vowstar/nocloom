@@ -721,8 +721,16 @@ Result<ParsedDefinition> parse(std::string_view text, std::string_view source_la
       r.object(transport, "transport",
                {"data_width", "max_outstanding", "id_table_entries", "transport_word_bytes",
                 "packet_limits", "user_flags", "response_user_bits", "data_user_bits_per_byte",
-                "compact_failure_responses"});
+                "compact_failure_responses", "link_parity"});
       TransportOptions options;
+      if (transport["link_parity"]) {
+        const auto parity = r.field(transport, "link_parity", "transport.link_parity");
+        r.object(parity, "transport.link_parity", {"header", "payload"});
+        for (auto [key, out] : {std::pair{"header", &options.link_parity.header},
+                                std::pair{"payload", &options.link_parity.payload}})
+          if (parity[key])
+            *out = r.boolean(parity[key], std::string("transport.link_parity.") + key);
+      }
       if (transport["compact_failure_responses"])
         options.compact_failure_responses = r.boolean(transport["compact_failure_responses"],
                                                       "transport.compact_failure_responses");
@@ -1073,7 +1081,8 @@ Result<ParsedDefinition> parse(std::string_view text, std::string_view source_la
       const auto path = "clock_domains[" + std::to_string(i) + "]";
       r.object(node, path,
                {"name", "clock_port", "reset_port", "period_ps", "test_port", "gated", "ratio",
-                "enable_port", "clock_root", "edge_parent", "ungate_port", "reset_synchronizer"});
+                "enable_port", "clock_root", "edge_parent", "ungate_port", "reset_synchronizer",
+                "parity_error_port"});
       auto field = [&](const char *key) {
         return r.string(r.field(node, key, path + "." + key), path + "." + key);
       };
@@ -1092,10 +1101,12 @@ Result<ParsedDefinition> parse(std::string_view text, std::string_view source_la
       if (node["ratio"])
         d.clock_domains.back().ratio =
             r.integer(r.field(node, "ratio", path + ".ratio"), path + ".ratio");
-      for (auto [key, out] : {std::pair{"enable_port", &d.clock_domains.back().enable_port},
-                              std::pair{"clock_root", &d.clock_domains.back().clock_root},
-                              std::pair{"edge_parent", &d.clock_domains.back().edge_parent},
-                              std::pair{"ungate_port", &d.clock_domains.back().ungate_port}})
+      for (auto [key, out] :
+           {std::pair{"enable_port", &d.clock_domains.back().enable_port},
+            std::pair{"clock_root", &d.clock_domains.back().clock_root},
+            std::pair{"edge_parent", &d.clock_domains.back().edge_parent},
+            std::pair{"ungate_port", &d.clock_domains.back().ungate_port},
+            std::pair{"parity_error_port", &d.clock_domains.back().parity_error_port}})
         if (node[key])
           *out = field(key);
     }

@@ -107,6 +107,22 @@ and `single_gate`. In the network record, `protocol_clock` and
 `transport_clock` each report `gated` or `domain`. The definition record used
 by `diff` omits settings equal to the default.
 
+## Link parity
+
+`network.link_parity` is present when [link parity](link-parity.md) is on.
+
+| JSON path | Content |
+| --- | --- |
+| `header`, `payload` | The protected parts |
+| `checkers[]` | One checker: `name`, `link`, `direction`, `clock_domain`, `position` (`adapter` or `link_end`), `word_bytes` and `launch_kept` |
+| `checkers[].valid`, `checkers[].ready` | The fragment handshake at the checker input |
+| `checkers[].header_error`, `checkers[].payload_errors` | Header error and the error of each payload lane, lane 0 in bit 0 |
+| `checkers[].header_event`, `checkers[].payload_event` | One cycle high for each report |
+| `checkers[].blocked`, `checkers[].reported` | The block register, and the register that holds a report for one cycle |
+| `domains[]` | Each domain with checkers: `clock_domain`, `port` and its `error` register |
+
+A net value `value/N` names the net `nl_internal_vN` of the generated module.
+
 ## Behavioral contracts
 
 These names are relative to `definition.contract`.

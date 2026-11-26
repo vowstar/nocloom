@@ -129,6 +129,8 @@ void domain_gating(Json &record, const DomainPlan &domain) {
     record["clock_root"] = domain.clock_root;
   if (!domain.edge_parent.empty())
     record["edge_parent"] = domain.edge_parent;
+  if (!domain.parity_error_port.empty())
+    record["parity_error_port"] = domain.parity_error_port;
 }
 // Every DECERR text of a contract reads SLVERR.
 void decerr_as_slverr(Json &node) {
@@ -521,6 +523,9 @@ private:
         {"write_last_mismatch", "descriptor_driven_target_length_source_SLVERR"}};
     if (p.id_table_entries)
       definition["transport"]["id_table_entries"] = *p.id_table_entries;
+    if (p.link_parity.enabled())
+      definition["transport"]["link_parity"] = {{"header", p.link_parity.header},
+                                                {"payload", p.link_parity.payload}};
     definition["reset_ports"] = Json::array();
     for (const auto &port : p.reset_ports)
       definition["reset_ports"].push_back({{"name", port.name}});
@@ -1795,10 +1800,42 @@ private:
     const auto &object =
         kind == "address_input"
             ? std::ranges::find(p.address_inputs, name, &AddressInput::name)->clock_domain
+        : kind == "parity" ? name
         : kind == "error_log"
             ? h.plan.observer_domain(name)
             : h.plan.object_domains.at((kind == "initiator" ? "source/" : "target/") + name);
     return std::ranges::find(h.plan.domains, object, &DomainPlan::name)->clock_port;
+  }
+  // The checkers of every link and the error register of each domain, with their nets.
+  Json parity_record() const {
+    Json record{{"header", p.link_parity.header},
+                {"payload", p.link_parity.payload},
+                {"checkers", Json::array()},
+                {"domains", Json::array()}};
+    for (const auto &check : h.parity_checks) {
+      Json row{{"name", check.id},
+               {"link", check.link},
+               {"direction", check.link.starts_with("rsp/") ? "response" : "request"},
+               {"clock_domain", check.domain},
+               {"position", check.adapter ? "adapter" : "link_end"},
+               {"word_bytes", check.word_bytes},
+               {"launch_kept", check.kept}};
+      for (const auto *key : {"blocked", "reported", "header_error", "header_event",
+                              "payload_event", "payload_errors", "valid", "ready"})
+        if (const auto at = h.bindings.find(check.id + "." + key); at != h.bindings.end())
+          row[key] = value_ref(at->second);
+      record["checkers"].push_back(std::move(row));
+    }
+    for (const auto &[key, id] : h.bindings)
+      if (key.starts_with("parity/") && key.ends_with(".error")) {
+        const auto domain = key.substr(7, key.size() - 13);
+        const auto &plan = h.plan.clocked()
+                               ? *std::ranges::find(h.plan.domains, domain, &DomainPlan::name)
+                               : h.plan.domain;
+        record["domains"].push_back(
+            {{"clock_domain", domain}, {"port", plan.parity_error_port}, {"error", value_ref(id)}});
+      }
+    return record;
   }
   Json map_record() const {
     const auto hardware_nodes = [&](const char *direction, const char *field = "hardware_node") {
@@ -1865,6 +1902,8 @@ private:
       }
       network["resources"].push_back(std::move(row));
     }
+    if (p.link_parity.enabled())
+      network["link_parity"] = parity_record();
     for (const auto *graph : h.plan.exchange.graphs()) {
       const auto field = std::string(graph->graph.carried == Carried::Reads ? "read_" : "") +
                          (graph->graph.response ? "response_routes" : "request_routes");

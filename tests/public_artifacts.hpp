@@ -155,7 +155,8 @@ struct PublicArtifacts {
 
 inline std::string artifact_text(const nocloom::ArtifactSet &set, const std::string &suffix) {
   const auto it = std::ranges::find_if(set, [&](const auto &a) {
-    return a.path.ends_with(suffix) && a.path != "nocloom_clock_gate.v";
+    return a.path.ends_with(suffix) && a.path != "nocloom_clock_gate.v" &&
+           a.path != "_nocloom_parity_keep.v";
   });
   REQUIRE(it != set.end());
   return it->text;

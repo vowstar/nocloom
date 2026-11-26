@@ -175,7 +175,8 @@ class Contract(unittest.TestCase):
 
     def test_generated_rtl_appends_every_cell_model(self):
         # A synchronous-reset network instantiates nocloom_synchronizer_sync_reset.
-        cells = ["nocloom_clock_gate", "nocloom_synchronizer", "nocloom_synchronizer_sync_reset"]
+        cells = ["nocloom_clock_gate", "nocloom_synchronizer", "nocloom_synchronizer_sync_reset",
+                 "_nocloom_parity_keep"]
         for cell in cells:
             (self.work / (cell + ".v")).write_text(f"module {cell}; endmodule\n")
         top = self.work / "nocloom_net.v"

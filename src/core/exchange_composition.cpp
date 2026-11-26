@@ -11,6 +11,7 @@
 #include "fifo_levels.hpp"
 #include "ir_component.hpp"
 #include "ir_cone.hpp"
+#include "link_parity.hpp"
 #include "link_pipeline.hpp"
 #include "network_plan_profiles.hpp"
 #include "piece_count.hpp"
@@ -243,6 +244,8 @@ struct Channel {
   std::vector<ValueId> data;
   // The inherited level sideband (message.hpp point 15) of a channel of a network with levels.
   std::optional<ValueId> inherited_level = std::nullopt;
+  // The link parity fields (link_parity_fields) of a fragment between its generator and checker.
+  std::vector<ValueId> parity = {};
 };
 // The outputs that routes toward one destination leave a switch input by, each with the entry and
 // the route path (message.hpp point 14: a request's flow, a response's return path) of those
@@ -479,10 +482,13 @@ public:
       imported.replace(domain.reset, domains.at(domain.plan.name).second);
     }
     auto output = channel(widths);
+    const auto inputs = with_parity(input);
+    output.parity = parity_wires(input);
+    const auto outputs = with_parity(output);
     imported.replace(f.valid, input.valid);
     imported.replace(f.out_ready, output.ready);
     for (std::size_t i = 0; i < f.fields.size(); ++i)
-      imported.replace(f.fields[i].input, input.data.at(i));
+      imported.replace(f.fields[i].input, inputs.at(i));
     // Preserve the complete semantic import map so the verifier can compare
     // the actual lowered FIFO against the independently rebuilt component.
     for (std::size_t i = 0; i < f.ir.values.size(); ++i)
@@ -496,7 +502,7 @@ public:
                                   imported.get(f.out_valid)};
     for (std::size_t i = 0; i < f.fields.size(); ++i) {
       const auto &field = f.fields[i];
-      drive(output.data[i], imported.get(field.output));
+      drive(outputs.at(i), imported.get(field.output));
       std::ranges::transform(field.storage, std::back_inserter(slots),
                              [&](ValueId slot) { return imported.get(slot); });
       received.push_back(imported.get(field.received));
@@ -541,9 +547,9 @@ public:
     bind(cut->name + "/input.ready", input.ready);
     bind(cut->name + "/output.valid", output.valid);
     bind(cut->name + "/output.ready", output.ready);
-    for (std::size_t i = 0; i < input.data.size(); ++i) {
-      bind(cut->name + "/input.field" + decimal(i), input.data[i]);
-      bind(cut->name + "/output.field" + decimal(i), output.data[i]);
+    for (std::size_t i = 0; i < inputs.size(); ++i) {
+      bind(cut->name + "/input.field" + decimal(i), inputs[i]);
+      bind(cut->name + "/output.field" + decimal(i), outputs[i]);
     }
     return output;
   }
@@ -572,9 +578,11 @@ public:
     if (edge_aligned)
       imported.replace(f.slow_enable, selected_edge(f.slow_from_sender ? from->name : to->name));
     auto output = channel(burst_fragment_widths(response_scope(cut.segment), bytes));
+    output.parity = parity_wires(input);
+    const auto outputs = with_parity(output);
     imported.replace(f.valid, input.valid);
     imported.replace(f.out_ready, output.ready);
-    auto input_data = input.data;
+    auto input_data = with_parity(input);
     if (f.fields.size() == input_data.size() + 1) {
       const auto head = head_inherited_level(input.valid, input.data, response_scope(cut.segment));
       input_data.push_back(input.inherited_level ? or_(*input.inherited_level, head) : head);
@@ -588,8 +596,8 @@ public:
     imported.finish();
     drive(input.ready, imported.get(f.ready));
     drive(output.valid, imported.get(f.output_valid));
-    for (std::size_t i = 0; i < output.data.size(); ++i)
-      drive(output.data[i], imported.get(f.fields[i].output));
+    for (std::size_t i = 0; i < outputs.size(); ++i)
+      drive(outputs[i], imported.get(f.fields[i].output));
     if (input.inherited_level)
       output.inherited_level = imported.get(f.fields.back().output);
     std::vector<ValueId> slots, received;
@@ -643,7 +651,7 @@ public:
     for (std::size_t i = 0; i < input_data.size(); ++i) {
       bind(cut.name + "/input.field" + decimal(i), input_data[i]);
       bind(cut.name + "/output.field" + decimal(i),
-           i < output.data.size() ? output.data[i] : imported.get(f.fields[i].output));
+           i < outputs.size() ? outputs[i] : imported.get(f.fields[i].output));
     }
     return output;
   }
@@ -774,6 +782,19 @@ public:
     return c;
   }
   ValueId transfer(const Channel &c) { return and_(c.valid, c.ready); }
+  // A channel's fragment fields, then its parity fields.
+  static std::vector<ValueId> with_parity(const Channel &c) {
+    auto all = c.data;
+    all.insert(all.end(), c.parity.begin(), c.parity.end());
+    return all;
+  }
+  // Fresh wires shaped like a channel's parity fields.
+  std::vector<ValueId> parity_wires(const Channel &c) {
+    std::vector<ValueId> wires(c.parity.size());
+    std::ranges::transform(c.parity, wires.begin(),
+                           [&](ValueId bits) { return wire(b.ir.values.at(bits.index).width); });
+    return wires;
+  }
   // Thermometer inherited level: bit k means level > k (message.hpp point 15).
   unsigned inherited_level_width() const { return out.plan.inherited_level_bits(); }
   ValueId spread(ValueId on) {
@@ -819,12 +840,16 @@ public:
         port->second = b.input(mode.bypass_port, 1, "bypass:" + mode.bypass_port, "bypass");
       bypass = port->second;
     }
+    // The slots hold the parity fields after the fragment fields.
+    const auto fields = with_parity(input);
+    const auto count = static_cast<std::ptrdiff_t>(input.data.size());
     const PipeDemand demand =
-        input.inherited_level
-            ? [this, response](const auto &d) { return head_inherited_level(bit(1), d, response); }
-            : PipeDemand{};
+        input.inherited_level ? [this, response, count](const auto &data) {
+          return head_inherited_level(bit(1), {data.begin(), data.begin() + count}, response);
+        }
+                         : PipeDemand{};
     const auto p =
-        lower_link_pipeline(b, clock, reset, input.valid, input.data, ready, mode,
+        lower_link_pipeline(b, clock, reset, input.valid, fields, ready, mode,
                             out.plan.reset_coverage == ResetCoverage::All, bypass, demand);
     drive(input.ready, p.ready);
     if (mode.forward_stage())
@@ -838,16 +863,180 @@ public:
     bind(id + ".output.valid", p.valid);
     bind(id + ".output.ready", ready);
     for (std::size_t i = 0; i < p.data.size(); ++i) {
-      bind(id + ".input.field" + decimal(i), input.data[i]);
+      bind(id + ".input.field" + decimal(i), fields[i]);
       bind(id + ".output.field" + decimal(i), p.data[i]);
     }
     out.storage.push_back({id, clock, p.payload, p.control, p.push, p.pop});
-    Channel piped{p.valid, ready, p.data};
+    Channel piped{p.valid, ready, {p.data.begin(), p.data.begin() + count}};
+    piped.parity.assign(p.data.begin() + count, p.data.end());
     if (input.inherited_level)
       piped.inherited_level = InheritedLevelPath{b, inherited_level_width()}.follow(
           *input.inherited_level, p.ready, p.positions,
           [&](ValueId next) { return inherited_level_state(id, next); });
     return piped;
+  }
+  // ---------------- Link parity (link_parity.hpp) ----------------
+  // A balanced OR of a list (zero when empty).
+  ValueId any_of(std::span<const ValueId> v) {
+    if (v.size() < 2)
+      return v.empty() ? bit(0) : v[0];
+    return or_(any_of(v.first(v.size() / 2)), any_of(v.subspan(v.size() / 2)));
+  }
+  // The exclusive OR of every bit of a list of values, folded in halves, one level per halving.
+  ValueId xor_fold(const std::vector<ValueId> &values) {
+    auto all = std::accumulate(values.begin() + 1, values.end(), values.front(),
+                               [&](ValueId low, ValueId high) { return b.concat(high, low); });
+    for (auto w = b.ir.values.at(all.index).width; w > 1; w = b.ir.values.at(all.index).width) {
+      auto folded = b.binary(Op::BitXor, b.slice(all, 0, w / 2), b.slice(all, w / 2, w / 2));
+      all = w % 2 ? b.concat(b.slice(all, w - 1, 1), folded) : folded;
+    }
+    return all;
+  }
+  // The odd parity bit of a list of values: the bits and their parity bit hold an odd number of
+  // ones, so a group that is all zero with its parity bit fails the check.
+  ValueId parity_of(const std::vector<ValueId> &values) { return not_(xor_fold(values)); }
+  // Whether a response fragment is a decode miss answer (decode_packet.hpp): one fragment whose
+  // data holds the beat count of the answer.
+  ValueId miss_answer(const std::vector<std::pair<std::string, unsigned>> &fields,
+                      const std::vector<ValueId> &data) {
+    const auto at = [&](const std::string &name) {
+      const auto it = std::ranges::find(fields, name, &std::pair<std::string, unsigned>::first);
+      if (it == fields.end())
+        throw std::logic_error("A response fragment has no " + name + " field");
+      return data.at(static_cast<std::size_t>(it - fields.begin()));
+    };
+    return burst_profile().decode_flag ? at("error") : eq(at("result"), 3);
+  }
+  // Whether the response fragments of this network can be decode miss answers.
+  bool miss_answers(bool response) const { return response && burst_profile().decode_packets; }
+  // The parity fields of a fragment of word bytes: the header bit over every control field, the
+  // count bit over the low bits of every data lane where a decode miss answer holds its beat count,
+  // then one bit per payload lane (lane 0 in bit 0).
+  std::vector<ValueId> parity_bits(const std::vector<ValueId> &data, unsigned word, bool response) {
+    const auto fields = fragment_fields(response, word, out.plan.source_bits, burst_profile());
+    if (fields.size() != data.size())
+      throw std::logic_error("A parity channel differs from its fragment layout");
+    std::vector<ValueId> header, count;
+    std::vector<std::vector<ValueId>> lanes(word / parity_lane_bytes);
+    for (std::size_t i = 0; i < fields.size(); ++i)
+      if (const auto lane = payload_lane(fields[i].first)) {
+        lanes.at(*lane).push_back(data[i]);
+        if (fields[i].first == "data" + std::to_string(*lane))
+          count.push_back(b.slice(data[i], 0, burst_profile().packet_len_bits));
+      } else
+        header.push_back(data[i]);
+    std::vector<ValueId> bits;
+    for (const auto &[name, width] :
+         link_parity_fields(out.plan.link_parity, word, miss_answers(response))) {
+      if (name == "header_parity" || name == "count_parity") {
+        bits.push_back(parity_of(name == "header_parity" ? header : count));
+        continue;
+      }
+      bits.push_back(std::accumulate(
+          lanes.begin() + 1, lanes.end(), parity_of(lanes.front()),
+          [&](ValueId low, const auto &lane) { return b.concat(parity_of(lane), low); }));
+    }
+    return bits;
+  }
+  // Parity enters a link segment with its fragment. In a segment that has no slot between its
+  // generator and its checker both would read the same nets, so the fragment and its parity pass
+  // keep cells (Op::Keep) there and the checker reads their outputs.
+  Channel launch_parity(const std::string &id, Channel c, unsigned word, bool response, bool kept) {
+    c.parity = parity_bits(c.data, word, response);
+    for (auto *list : {&c.data, &c.parity})
+      for (auto &value : *list)
+        if (kept)
+          value = b.unary(Op::Keep, value, b.ir.values.at(value.index).width);
+    const auto launched = with_parity(c);
+    for (std::size_t i = 0; i < launched.size(); ++i)
+      bind(id + ".launch.field" + decimal(i), launched[i]);
+    bind(id + ".launch.valid", c.valid);
+    bind(id + ".launch.ready", c.ready);
+    return c;
+  }
+  // The checker at the end of a link segment, on its domain clock. A header error blocks the link
+  // from that cycle on: nothing more passes or is taken until reset. A payload error passes its
+  // fragment on. Each error event fires once, a header error when its fragment is offered and a
+  // payload error when its fragment is taken.
+  std::map<std::string, std::vector<ValueId>> parity_events;
+  Channel check_parity(const std::string &id, const Channel &in, unsigned word, bool response,
+                       const std::string &domain) {
+    std::tie(clock, reset) = domains.at(domain);
+    const auto expected = parity_bits(in.data, word, response);
+    if (expected.size() != in.parity.size())
+      throw std::logic_error("A parity checker lacks the fields of its generator");
+    ValueId header_error = bit(0), payload_error = bit(0);
+    std::optional<ValueId> lanes;
+    const auto fields = link_parity_fields(out.plan.link_parity, word, miss_answers(response));
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+      const auto differs = b.binary(Op::BitXor, expected[i], in.parity[i]);
+      if (fields[i].first == "header_parity") {
+        header_error = differs;
+        continue;
+      }
+      // The count bit is a header bit of a decode miss answer. Other fragments hold data in its
+      // bits, which the payload lanes cover.
+      if (fields[i].first == "count_parity") {
+        const auto layout = fragment_fields(response, word, out.plan.source_bits, burst_profile());
+        header_error = or_(header_error, and_(miss_answer(layout, in.data), differs));
+        continue;
+      }
+      lanes = differs;
+      std::vector<ValueId> bits;
+      for (unsigned k = 0; k < fields[i].second; ++k)
+        bits.push_back(b.slice(differs, k, 1));
+      payload_error = any_of(bits);
+    }
+    const auto blocked = b.state(1, clock, reset);
+    const auto live = and_(in.valid, not_(blocked));
+    const auto header_event = and_(live, header_error);
+    Channel o{and_(live, not_(header_error)), wire(1), in.data};
+    const auto taken = and_(o.ready, not_(blocked));
+    drive(in.ready, taken);
+    const auto payload_event = and_(transfer(o), payload_error);
+    b.update(blocked, or_(blocked, header_event));
+    if (in.inherited_level)
+      o.inherited_level = masked(*in.inherited_level, not_(blocked));
+    // A register per checker keeps the event logic apart from the domain's error tree.
+    const auto reported = b.state(1, clock, reset);
+    b.update(reported, or_(header_event, payload_event));
+    parity_events[domain].push_back(reported);
+    // The checked channel keeps the producer of its input for the gate regions.
+    if (const auto from = producers.find(in.valid.index); from != producers.end()) {
+      const auto producer = from->second;
+      producers[o.valid.index] = producer;
+    }
+    const auto checked = with_parity(in);
+    for (std::size_t i = 0; i < checked.size(); ++i)
+      bind(id + ".check.field" + decimal(i), checked[i]);
+    for (const auto &[key, value] :
+         {std::pair{".valid", in.valid}, std::pair{".ready", o.ready},
+          std::pair{".output_valid", o.valid}, std::pair{".input_ready", taken},
+          std::pair{".blocked", blocked}, std::pair{".reported", reported},
+          std::pair{".header_error", header_error}, std::pair{".header_event", header_event},
+          std::pair{".payload_event", payload_event}})
+      bind(id + key, value);
+    if (lanes)
+      bind(id + ".payload_errors", *lanes);
+    return o;
+  }
+  // Each domain with checkers: a register set by any of their events until reset, on the
+  // domain's parity error port.
+  void parity_outputs() {
+    const auto &p = out.plan;
+    const auto list = p.clocked() ? p.domains : std::vector<DomainPlan>{p.domain};
+    for (const auto &domain : list) {
+      const auto events = parity_events.find(domain.name);
+      if (events == parity_events.end())
+        continue;
+      if (domain.parity_error_port.empty())
+        throw std::logic_error("Domain " + domain.name + " has no parity error port");
+      std::tie(clock, reset) = domains.at(domain.name);
+      const auto flagged = b.state(1, clock, reset);
+      b.update(flagged, or_(flagged, any_of(events->second)));
+      bind("parity/" + domain.name + ".error", flagged);
+      b.output(domain.parity_error_port, flagged, "parity:" + domain.name, "parity_error");
+    }
   }
   // A gate region stays open while a slot of a pipe stored since record `from` is occupied.
   void hold_open(GateRegion *r, std::size_t from) {
@@ -1733,14 +1922,45 @@ public:
   // stages passes the channel through unchanged. A stage is in the sender's gate region, or the
   // receiver's from the crossing on and for the receiver chain and pipe; a pipe holds a word
   // while a slot is full. An ungated pipe stays outside that region and wakes it at its output.
+  // With link parity, a generator at the link start and after each adapter, and a checker before
+  // each adapter and at the link end, bound under parity/<link>/<segment>.
   Channel lower_link(const LinkPlan &link, Channel current) {
-    for (const auto &stage : link.stages) {
+    const bool parity = out.plan.link_parity.enabled();
+    unsigned segment = 0;
+    const auto segment_id = [&] { return "parity/" + link.name + "/" + decimal(segment); };
+    // Whether every path of the segment from stage `from` passes a slot: an unbypassed forward
+    // slot or an asynchronous crossing FIFO.
+    const auto registered = [&](std::size_t from) {
+      for (auto i = from; i < link.stages.size(); ++i) {
+        const auto &s = link.stages[i];
+        if (s.kind == StageKind::Adapter)
+          return false;
+        if (s.kind == StageKind::Pipe && s.pipe.forward_stage() && s.pipe.bypass_port.empty())
+          return true;
+        const auto cut = std::ranges::find(out.plan.cuts, s.name, &ClockCut::name);
+        if (s.kind == StageKind::Crossing && cut != out.plan.cuts.end() &&
+            std::holds_alternative<AsyncClockCut>(cut->options))
+          return true;
+      }
+      return false;
+    };
+    bool kept = !registered(0);
+    if (parity)
+      current = launch_parity(segment_id(), current, link.from_bytes, link.response, kept);
+    for (std::size_t at = 0; at < link.stages.size(); ++at) {
+      const auto &stage = link.stages[at];
       if (stage.kind == StageKind::Crossing) {
         current = cross_fragment(stage.name, link.crossing_bytes(), current, {link.from, link.to});
         continue;
       }
       const auto &owner = stage.receiver ? link.to : link.from;
       auto *r = region(owner);
+      if (parity && stage.kind == StageKind::Adapter) {
+        const auto word = stage.serializer ? stage.wide_bytes : stage.narrow_bytes;
+        current = check_parity(segment_id(), current, word, stage.response, stage.domain);
+        out.parity_checks.push_back({segment_id(), link.name, stage.domain, true, word, kept});
+        ++segment;
+      }
       const auto first = b.ir.states.size();
       const bool ungated = stage.kind == StageKind::Pipe && stage.pipe.ungated;
       if (!ungated)
@@ -1765,10 +1985,20 @@ public:
                                : or_(masked(*current.inherited_level, next.valid),
                                      head_inherited_level(next.valid, next.data, stage.response));
         current = next;
+        kept = !registered(at + 1);
+        if (parity)
+          current = launch_parity(segment_id(), current,
+                                  stage.serializer ? stage.narrow_bytes : stage.wide_bytes,
+                                  stage.response, kept);
       }
       if (r && !ungated)
         r->claim(b, first);
       producers[current.valid.index] = owner;
+    }
+    if (parity) {
+      current = check_parity(segment_id(), current, link.to_bytes, link.response, link.to_domain);
+      out.parity_checks.push_back(
+          {segment_id(), link.name, link.to_domain, false, link.to_bytes, kept});
     }
     return current;
   }
@@ -2566,6 +2796,7 @@ public:
       transport_mixed();
     else
       transport_uniform();
+    c.parity_outputs();
     c.gate_regions();
     c.out.ir = std::move(b.ir);
     if (auto status = order_exchange_ir(c.out); !status)

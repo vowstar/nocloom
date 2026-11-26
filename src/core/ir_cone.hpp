@@ -72,6 +72,7 @@ private:
       result = leaf(*states, v.state.index);
       break;
     case Op::ZeroExtend:
+    case Op::Keep:
       result = operand(0);
       break;
     case Op::BitNot:
@@ -85,6 +86,7 @@ private:
     case Op::UnsignedLess:
     case Op::BitAnd:
     case Op::BitOr:
+    case Op::BitXor:
     case Op::Equal:
     case Op::Subtract: {
       const auto a = operand(0), b = operand(1);
@@ -93,6 +95,7 @@ private:
       result = v.op == Op::UnsignedLess ? std::uint64_t{*a < *b}
                : v.op == Op::BitAnd     ? *a & *b
                : v.op == Op::BitOr      ? *a | *b
+               : v.op == Op::BitXor     ? *a ^ *b
                : v.op == Op::Equal      ? std::uint64_t{*a == *b}
                                         : *a - *b;
       break;

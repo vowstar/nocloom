@@ -6,7 +6,8 @@ Requests and responses travel through separate directed graphs. Without
 
 The C++ [mesh helper](library.md#mesh-topology-helper) builds these graphs and
 explicit X-then-Y routes from grid dimensions and endpoint coordinates. See
-[read and write paths](read-write-paths.md) for separate graphs.
+[read and write paths](read-write-paths.md) for separate graphs and
+[link parity](link-parity.md) for link parity.
 
 ## Connectivity
 
@@ -70,9 +71,7 @@ inferred route is rejected.
 A physical graph can contain cycles. A route can revisit a node only through
 another link. NocLoom rejects routes that form a cycle of waits. See
 [route cycle report](#route-cycle-report). Routes remain fixed during
-operation.
-
-See [explicit routes](../examples/explicit_routes.yaml).
+operation. See [explicit routes](../examples/explicit_routes.yaml).
 
 ## Route cycle report
 

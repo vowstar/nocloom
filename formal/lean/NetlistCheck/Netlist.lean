@@ -24,6 +24,8 @@ inductive Op where
   | not (a : Nat)
   | and (a b : Nat)
   | or (a b : Nat)
+  | xor (a b : Nat)
+  | keep (a : Nat)
   | select (c a b : Nat)
   | eq (a b : Nat)
   | state (k : Nat)
@@ -66,8 +68,8 @@ structure Netlist where
 
 /-- The value operands an operation reads. -/
 def Op.operands : Op → List Nat
-  | .zext a | .not a => [a]
-  | .ult a b | .and a b | .or a b | .eq a b | .sub a b | .slice a b | .concat a b => [a, b]
+  | .zext a | .not a | .keep a => [a]
+  | .ult a b | .and a b | .or a b | .xor a b | .eq a b | .sub a b | .slice a b | .concat a b => [a, b]
   | .select c a b | .gate c a b => [c, a, b]
   | .input _ | .const _ | .state _ => []
 
@@ -119,6 +121,8 @@ def eval (N : Netlist) (inp : Nat → Nat) (leaf : Nat → Nat) (i : Nat) : Nat 
     | .not a => (~~~bv w (arg a)).toNat
     | .and a b => (bv w (arg a) &&& bv w (arg b)).toNat
     | .or a b => (bv w (arg a) ||| bv w (arg b)).toNat
+    | .xor a b => (bv w (arg a) ^^^ bv w (arg b)).toNat
+    | .keep a => (bv w (arg a)).toNat
     | .sub a b => (bv w (arg a) - bv w (arg b)).toNat
     | .select c a b =>
       if bv 1 (arg c) = 1#1 then (bv w (arg a)).toNat else (bv w (arg b)).toNat
@@ -152,8 +156,8 @@ def valueOk (N : Netlist) (i : Nat) (v : Value) : Bool :=
   | .const l => l < 2 ^ v.width
   | .zext a => N.width a < v.width
   | .ult a b | .eq a b => N.width a == N.width b && v.width == 1
-  | .not a => N.width a == v.width
-  | .and a b | .or a b | .sub a b => N.width a == v.width && N.width b == v.width
+  | .not a | .keep a => N.width a == v.width
+  | .and a b | .or a b | .xor a b | .sub a b => N.width a == v.width && N.width b == v.width
   | .select c a b => N.width c == 1 && N.width a == v.width && N.width b == v.width
   | .state k =>
     match N.states[k]? with

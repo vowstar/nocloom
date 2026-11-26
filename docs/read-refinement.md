@@ -52,7 +52,7 @@ a constant, and request and response entries swapped.
 
 ## Read and write observations
 
-For a direct pair with both directions enabled, the
+For a direct pair with both directions enabled and link parity disabled, the
 map can include a `transactions` object. This object requires an observable
 write context and data lanes of equal width at both ends of each path.
 

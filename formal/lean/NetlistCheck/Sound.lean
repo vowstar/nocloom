@@ -6,17 +6,18 @@ import NetlistCheck.Check
 `check_sound`: when `check verilog netlist` holds, the Verilog text is the
 rendering of a module `M`, the netlist text describes a well-formed netlist
 `N`, and for every assignment of values to the nets of `M` that satisfies all
-of its continuous assignments (`Holds`, with IEEE 1364-2001 expression
-meaning), each declared net `nl_internal_v<i>` carries `N.eval` of value `i`,
-and each output port carries the value of its driver. `N.eval` reads the
+of its combinational drivers (`Holds`, with IEEE 1364-2001 expression
+meaning and identity parity buffers), each declared net `nl_internal_v<i>`
+carries `N.eval` of value `i`, and each output port carries the value of its
+driver. `N.eval` reads the
 input ports and the leaves (registers, synchronizer outputs, clock gate
 outputs) from the same assignment.
 
 `assigns_satisfiable` gives the converse: the netlist's own values satisfy
-every assignment of the module, so the module's continuous part is never
+every combinational driver of the module, so the module's combinational part is never
 contradictory.
 
-So the continuous part of the module computes exactly the netlist's
+So the combinational part of the module computes exactly the netlist's
 combinational function. The registers, clock gates and synchronizers are
 compared item by item by `conform`; their reading is the fixed meaning of
 each construct, not a theorem here.
@@ -71,7 +72,7 @@ theorem facts_of_conform {M : Module} {N : Netlist} (h : conform M N = true) :
     refine ⟨hidden, tail, hs, ?_⟩
     simp only [parts, List.all_cons, List.all_nil, Bool.and_true, Bool.and_eq_true,
       beq_iff_eq] at h
-    obtain ⟨hwf, _, hports, _, hpu, hpn, hdu, hleaf, hrefs, hdrv, _, hdecls, hassigns, _, _, _,
+    obtain ⟨hwf, _, hports, _, hpu, hpn, hdu, hleaf, hrefs, hdrv, _, hdecls, _, hassigns, _, _, _,
       _, _⟩ := h
     refine ⟨hwf, hports, of_decide_eq_true hpu, ?_, of_decide_eq_true hdu, ?_, ?_, ?_, ?_, ?_,
       hassigns⟩
@@ -108,7 +109,7 @@ theorem facts_of_conform {M : Module} {N : Netlist} (h : conform M N = true) :
       simpa using this
   · simp at h
 
-/-! ## The continuous part computes the netlist -/
+/-! ## The combinational part computes the netlist -/
 
 section
 variable {M : Module} {N : Netlist} {hidden : Array Bool}
@@ -165,9 +166,8 @@ theorem input_port {N : Netlist} {i p : Nat} {v : Value} (hok : N.valueOk i v = 
     simp only [hport, Bool.and_eq_true, beq_iff_eq] at hok
     exact ⟨port, rfl, hok.2.2⟩
 
-/-- The right side that the module assigns to a value that is not a leaf has
-the value's width and the netlist's value, once its operands do. This is the
-correspondence of the 14 operations with their Verilog text. -/
+/-- A combinational driver's expression has the declared width and netlist
+value once its operands have their declared widths and netlist values. -/
 theorem ev_exprOf {N : Netlist} {Γ : Ident → Option Nat} {σ : Ident → Nat}
     {inp leaf : Nat → Nat} {i : Nat} {v : Value}
     (hv : N.values[i]? = some v) (hok : N.valueOk i v = true) (hl : v.op.isLeaf = false)
@@ -237,6 +237,19 @@ theorem ev_exprOf {N : Netlist} {Γ : Ident → Option Nat} {σ : Ident → Nat}
     rw [hwb] at hΓb hltb
     rw [dif_pos hai, dif_pos hbi, ← hσa, ← hσb, BitVec.toNat_or, bv_toNat hlta, bv_toNat hltb]
     simp [ev, hΓa, hΓb, BinOp.apply]
+  case xor a b =>
+    obtain ⟨_, _, hai, hbi, _, _, hwa, hwb⟩ := hok
+    obtain ⟨⟨hΓa, hσa, hlta⟩, hΓb, hσb, hltb⟩ := hops
+    rw [hwa] at hΓa hlta
+    rw [hwb] at hΓb hltb
+    rw [dif_pos hai, dif_pos hbi, ← hσa, ← hσb, BitVec.toNat_xor, bv_toNat hlta, bv_toNat hltb]
+    simp [ev, hΓa, hΓb, BinOp.apply]
+  case keep a =>
+    obtain ⟨_, _, hai, _, hwa⟩ := hok
+    obtain ⟨hΓa, hσa, hlta⟩ := hops
+    rw [hwa] at hΓa hlta
+    rw [dif_pos hai, ← hσa, bv_toNat hlta]
+    simp [ev, hΓa]
   case sub a b =>
     obtain ⟨_, _, hai, hbi, _, _, hwa, hwb⟩ := hok
     obtain ⟨⟨hΓa, hσa, hlta⟩, hΓb, hσb, hltb⟩ := hops
@@ -344,7 +357,7 @@ theorem driver_eq (F : Facts M N hidden) (hT : Typed M Γ) (hR : InRange Γ σ) 
 
 end
 
-/-! ## The continuous part is satisfiable -/
+/-! ## The combinational part is satisfiable -/
 
 theorem driverOk_of {N : Netlist} (hwf : N.wf = true) {pd : Nat × Nat} (h : pd ∈ N.drivers.toList) :
     N.driverOk pd = true := by
@@ -468,7 +481,7 @@ noncomputable def σ0 (N : Netlist) (inp leaf : Nat → Nat) (x : Ident) : Nat :
     | .net i => N.eval inp leaf i
     | .name _ => 0
 
-/-- The netlist's own values satisfy every continuous assignment of the module,
+/-- The netlist's own values satisfy every combinational driver of the module,
 for any inputs and leaves in range, and keep those inputs and leaves. -/
 theorem assigns_satisfiable (F : Facts M N hidden) (inp leaf : Nat → Nat)
     (hinp : ∀ p (h : p < N.ports.size), N.ports[p].input → inp p < 2 ^ N.ports[p].width)
@@ -546,7 +559,7 @@ theorem assigns_satisfiable (F : Facts M N hidden) (inp leaf : Nat → Nat)
           exact eval_lt hwf inp leaf hc.1
         · simp at hx
       | name s => simp [Γ0, hp] at hx
-  · -- Every continuous assignment holds.
+  · -- Every combinational driver holds.
     intro x e hm
     rw [F.assigns] at hm
     rcases List.mem_append.mp hm with hm | hm
@@ -621,10 +634,10 @@ end
 /-- What a passing `check` proves. The Verilog text renders back from its
 parse `M`, and the netlist text gives a well-formed netlist `N` that `M`
 conforms to. Under any values of the nets of `M` that satisfy all of its
-continuous assignments, every declared value net and every output port
+combinational drivers, every declared value net and every output port
 carries the netlist's combinational value of the module's own inputs and
 leaves. Conversely, for any input and leaf values in range, the netlist's
-values satisfy every continuous assignment of `M`. -/
+values satisfy every combinational driver of `M`. -/
 theorem check_sound {verilog netlist : String} (h : check verilog netlist = true) :
     ∃ M N, parse verilog = .ok M ∧ M.render = verilog ∧ parseNetlist netlist = .ok N ∧
       N.wf = true ∧ conform M N = true ∧

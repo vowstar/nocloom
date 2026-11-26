@@ -1331,6 +1331,11 @@ target_link_libraries(nocloom_link_pipeline_unit PRIVATE nocloom_config nocloom_
   nlohmann_json::nlohmann_json Catch2::Catch2WithMain)
 add_test(NAME link_pipeline_structure COMMAND nocloom_link_pipeline_unit)
 set_tests_properties(link_pipeline_structure PROPERTIES TIMEOUT 120 LABELS "unit;quick")
+target_sources(nocloom_unit PRIVATE unit/link_parity.cpp)
+add_test(NAME link_parity_structure COMMAND nocloom_unit "[link-parity]")
+set_tests_properties(link_parity_structure PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/unit TIMEOUT 120
+  LABELS "unit;quick;ci" PROCESSORS 1)
 add_executable(nocloom_link_pipeline_fixture generate_link_pipeline.cpp)
 target_include_directories(nocloom_link_pipeline_fixture PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(nocloom_link_pipeline_fixture PRIVATE nocloom_core)

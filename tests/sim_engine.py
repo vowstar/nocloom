@@ -51,8 +51,10 @@ def generated_rtl(path):
     """A generated module's text followed by the cell models generated beside it, if any (the
     module instantiates them), so that one source file simulates the module."""
     path = Path(path)
-    cells = [path.parent / f"nocloom_{c}.v"
-             for c in ("clock_gate", "synchronizer", "synchronizer_sync_reset")]
+    cells = [path.parent / name for name in ("nocloom_clock_gate.v",
+                                            "nocloom_synchronizer.v",
+                                            "nocloom_synchronizer_sync_reset.v",
+                                            "_nocloom_parity_keep.v")]
     return path.read_text() + "".join(c.read_text() for c in cells if c.is_file() and c != path)
 
 

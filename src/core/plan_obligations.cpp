@@ -1,12 +1,14 @@
 #include "axi4_outlet.hpp"
 #include "capability.hpp"
 #include "diagnostic.hpp"
+#include "link_parity.hpp"
 #include "network_plan_profiles.hpp"
 #include "tilelink_uh_outlet.hpp"
 #include "width_adapter.hpp"
 #include "wishbone.hpp"
 #include <algorithm>
 #include <bit>
+#include <iterator>
 #include <numeric>
 #include <tuple>
 
@@ -561,8 +563,11 @@ struct Obligations {
                    adapter_payload_bits(stage, plan.source_bits, burst), "in-flight fragment",
                    "downstream fragment acceptance");
         else if (stage.kind == StageKind::Pipe) {
-          const auto fields =
-              fragment_fields(stage.response, stage.wide_bytes, plan.source_bits, burst);
+          // A slot holds the fragment and its link parity.
+          auto fields = fragment_fields(stage.response, stage.wide_bytes, plan.source_bits, burst);
+          std::ranges::copy(link_parity_fields(plan.link_parity, stage.wide_bytes,
+                                               stage.response && burst.decode_packets),
+                            std::back_inserter(fields));
           resource(stage.name, "link_pipeline",
                    std::accumulate(fields.begin(), fields.end(), 0U,
                                    [](unsigned sum, const auto &f) { return sum + f.second; }),

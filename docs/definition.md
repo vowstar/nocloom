@@ -82,6 +82,7 @@ Endpoint `data_width` sets physical bus width. Nodes and links can override the
 | `response_user_bits` | Response user field width | 0, at most 256 |
 | `data_user_bits_per_byte` | Data user bits per data byte | 0 to 4, default 0 |
 | `compact_failure_responses` | Use one internal failure class | `true` or `false`, default `false`. Set `true` only if every AXI initiator sets `slverr_only: true` and no log records failure classes |
+| `link_parity` | Parity on every link, `header` and `payload` | Both `false`. See [link parity](link-parity.md) |
 
 APB and Wishbone endpoints require a 32-bit network. Endpoint widths can
 differ from the network width under the [protocol rules](protocols.md). The

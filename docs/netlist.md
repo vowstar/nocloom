@@ -15,12 +15,24 @@ prints, and rejects any other text.
 | --- | --- |
 | Text | Printing the parsed module gives back the text, byte for byte |
 | Ports and declarations | Equal to the ports and values of the netlist |
-| Continuous assignments | One per value and output, in the form of its operation. The theorem `check_sound` proves that each net and output port then carries the netlist value of the module inputs, registers and cell outputs |
+| Combinational drivers | Each continuous assignment or parity buffer drives its value or output. The theorem `check_sound` proves that each declared net and output port carries the netlist value for the same inputs, register and clock gate outputs |
 | Registers, clock gates, synchronizer cells | Compared one by one with the netlist |
+| Parity keep buffers | One instance per `keep` value, with the exact width, instance name and pin connections |
+
+For a `keep` value, `i` is its number, `a` its operand number, and `w` its
+width. The printer uses the decimal forms of these numbers in the instance.
+
+```text
+_nocloom_parity_keep #(.WIDTH(w)) nl_internal_vi_keep (.d(nl_internal_va), .q(nl_internal_vi));
+```
+
+Both pins connect to whole nets of width `w`. The cell model gives `q` the
+value of `d`.
 
 The check covers the top module and netlist. Cell files are outside its
-scope. CTest runs `netlist_roundtrip` on every example. See the
-[read refinement map](read-refinement.md) for the transport step checker.
+scope. CTest runs `netlist_roundtrip` on every example and on definitions
+with link parity enabled. See the [read refinement map](read-refinement.md)
+for the transport step checker.
 
 ## Format
 
@@ -47,7 +59,8 @@ order. Register k is the k-th value with operation `state`.
 | `zero_extend` | a | a with zero high bits |
 | `unsigned_less` | a b | 1 when a is less than b |
 | `equal` | a b | 1 when a equals b |
-| `bit_not`, `bit_and`, `bit_or` | a, or a b | The bitwise operation |
+| `bit_not`, `bit_and`, `bit_or`, `bit_xor` | a, or a b | The bitwise operation |
+| `keep` | a | The unchanged value of a through a parity buffer |
 | `subtract` | a b | a minus b, modulo 2 to the power of the width |
 | `select` | c a b | a when c is 1, else b |
 | `slice` | a offset | `width` bits of a from bit L up, where L is the literal of constant value offset |

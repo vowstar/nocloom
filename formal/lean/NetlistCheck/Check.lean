@@ -13,9 +13,10 @@ import NetlistCheck.NetlistText
 | --- | --- |
 | name and ports | the netlist's name and ports, in order |
 | `wire` and `reg` declarations | one per value in value order, except the inner stages of synchronizer chains; `reg` for states outside chains |
-| continuous assignments | `exprOf i` for each value that is not a state or clock gate, in value order, then one per output driver |
+| combinational drivers | `exprOf i` for each value that is not a state or clock gate, in value order, then one per output driver |
 | clock gate instances | the clock gate values, in value order |
 | synchronizer instances | chains of synchronizer stages that cover every stage once |
+| parity buffer instances | one `_nocloom_parity_keep` per `keep` value, with its width, name and pins |
 | `always` blocks | the states outside chains, as a set |
 
 `Sound.lean` proves what the assignment part means. The other rows are read
@@ -28,7 +29,7 @@ namespace Netlist
 def portIdent (N : Netlist) (p : Nat) : Ident :=
   Ident.ofString ((N.ports[p]?.map (·.name)).getD "")
 
-/-- The right side the printer writes for a value that is not a leaf. -/
+/-- The expression that drives a combinational value. -/
 def exprOf (N : Netlist) (i : Nat) : Expr :=
   match N.op? i with
   | some (.input p) => .id (N.portIdent p)
@@ -39,6 +40,8 @@ def exprOf (N : Netlist) (i : Nat) : Expr :=
   | some (.not a) => .not (.id (.net a))
   | some (.and a b) => .bin .and (.id (.net a)) (.id (.net b))
   | some (.or a b) => .bin .or (.id (.net a)) (.id (.net b))
+  | some (.xor a b) => .bin .xor (.id (.net a)) (.id (.net b))
+  | some (.keep a) => .id (.net a)
   | some (.sub a b) => .bin .sub (.id (.net a)) (.id (.net b))
   | some (.select c a b) => .cond (.id (.net c)) (.id (.net a)) (.id (.net b))
   | some (.slice a o) =>
@@ -165,6 +168,18 @@ def expAssigns (N : Netlist) : List (Ident × Expr) :=
     if N.isLeafAt i then none else some (.net i, N.exprOf i)) ++
   N.drivers.toList.map fun (p, d) => (N.portIdent p, .id (.net d))
 
+def Module.keeps (M : Module) : List Item :=
+  M.body.toList.filter fun
+    | .keep .. => true
+    | _ => false
+
+def expKeeps (N : Netlist) : List Item :=
+  (List.range N.values.size).filterMap fun i =>
+    match N.op? i with
+    | some (.keep a) =>
+      some (.keep (N.width i) (.name (netPrefix ++ toString i ++ "_keep")) (.net a) (.net i))
+    | _ => none
+
 def Module.gates (M : Module) : List (Ident × Ident × Ident × Ident × Ident) :=
   M.body.toList.filterMap fun
     | .gate i c e t o => some (i, c, e, t, o)
@@ -218,7 +233,9 @@ def expPorts (N : Netlist) : List PortDecl :=
 /-- Port and instance names are unique and are not value names. -/
 def namesCheck (M : Module) : Except String Unit := do
   let mut names : Std.HashSet String := {}
-  let insts := (M.gates.map (·.1)) ++ (M.syncs.toList.map (·.inst))
+  let insts := M.body.toList.filterMap fun
+    | .gate i .. | .sync _ _ i .. | .keep _ i .. => some i
+    | _ => none
   for x in M.ports.toList.map (·.name) ++ insts do
     let .name s := x | throw s!"{x.render} declares a value name"
     if names.contains s then throw s!"{s} is declared twice"
@@ -266,7 +283,7 @@ def itemOrder (M : Module) : Bool := Id.run do
   for item in M.body do
     let (p, ok) := match item with
       | .decl _ => (0, true)
-      | .assign .. | .gate .. | .sync .. => (1, true)
+      | .assign .. | .gate .. | .sync .. | .keep .. => (1, true)
       | .resetBlock _ _ _ clears loads => (2, !clears.isEmpty && !loads.isEmpty)
       | .holdBlock _ loads => (2, !loads.isEmpty)
     if p < phase || !ok then return false
@@ -294,10 +311,12 @@ def parts (M : Module) (N : Netlist) (hidden tail : Array Bool) : List (String �
       d < N.values.size && !(hidden[d]?.getD false)),
    ("other references declared", usedDeclared N hidden tail),
    ("declarations", M.decls == expDecls N hidden tail),
+   ("parity buffers", M.keeps == expKeeps N),
    ("assignments", M.assigns == expAssigns N),
    ("clock gates", M.gates == expGates N),
    ("always blocks", (regsCheck M N).toBool),
-   ("module name is not a cell name", !cellModules.contains N.name),
+   ("module name is not a cell name",
+      !cellModules.contains N.name && (N.name != "_nocloom_parity_keep" || M.keeps.isEmpty)),
    ("header comments", headerComments M.comments),
    ("item order", itemOrder M)]
 

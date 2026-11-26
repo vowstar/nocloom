@@ -4,7 +4,7 @@
 The abstract syntax covers exactly what `src/backends/verilog/emitter.cpp`
 prints for the top module: comment lines, `` `default_nettype ``, one module
 with `wire` ports, `wire` and `reg` declarations, continuous assignments,
-clock gate and synchronizer cell instances, and `always` blocks of two fixed
+clock gate, synchronizer and parity buffer instances, and `always` blocks of two fixed
 shapes. `render` gives the text the printer writes for a module, and
 `Parse.lean` reads text back into this syntax.
 
@@ -12,7 +12,7 @@ shapes. `render` gives the text the printer writes for a module, and
 
 `ev` follows IEEE 1364-2001 for the operators of the subset, on two-valued
 unsigned bit vectors, with one restriction: it is defined only when each
-context-determined operator (`~`, `&`, `|`, `-` and the two arms of `?:`) has
+context-determined operator (`~`, `&`, `|`, `^`, `-` and the two arms of `?:`) has
 operands of equal width, both operands of `<` and `==` have equal width, the
 condition of `?:` has width 1, and a part-select names a vector inside its
 range. A continuous assignment holds only when its right side has the width
@@ -30,7 +30,7 @@ holds in simulation before that.
 ## Registers and cells
 
 `Check.lean` reads the other constructs as follows and compares them with the
-netlist's states, clock gates and synchronizer stages.
+netlist's states, clock gates, synchronizer stages and parity buffers.
 
 | Construct | Reading |
 | --- | --- |
@@ -39,6 +39,7 @@ netlist's states, clock gates and synchronizer stages.
 | `holdBlock` | Each `q` loads its `d` at a rising clock edge and has no reset |
 | `nocloom_clock_gate` | The clock gate cell: `clock_out` is `clock_in` gated by `enable` or `test` |
 | `nocloom_synchronizer #(.STAGES(k))` | `k` registers in series from `d` to `q` on `clock`, cleared to 0 while `reset_n` is low, as the reset kind of the netlist says |
+| `_nocloom_parity_keep #(.WIDTH(w))` | `q` carries `d`, with both connections of width `w` |
 
 These readings are what the generated cell models implement. A bound library
 cell meets them only when it matches its binding (docs/technology-cells.md).
@@ -71,11 +72,11 @@ def Ident.ofString (s : String) : Ident :=
   else .name s
 
 inductive BinOp where
-  | lt | eq | and | or | sub
+  | lt | eq | and | or | xor | sub
   deriving DecidableEq, Repr, Inhabited
 
 def BinOp.render : BinOp → String
-  | .lt => "<" | .eq => "==" | .and => "&" | .or => "|" | .sub => "-"
+  | .lt => "<" | .eq => "==" | .and => "&" | .or => "|" | .xor => "^" | .sub => "-"
 
 /-- Every operator application is parenthesized as the printer writes it, so
 the syntax needs no precedence. -/
@@ -133,6 +134,8 @@ inductive Item where
   | gate (inst clockIn enable test clockOut : Ident)
   /-- `module #(.STAGES(stages)) inst (.clock(), .reset_n(), .d(), .q())` -/
   | sync (module : String) (stages : Nat) (inst clock reset : Ident) (d q : Conn)
+  /-- `_nocloom_parity_keep #(.WIDTH(width)) inst (.d(), .q())` -/
+  | keep (width : Nat) (inst d q : Ident)
   /-- `always @(posedge clock [or negedge reset]) begin if (!reset) begin
   clears end else begin loads end end`; `negedge` says whether the reset edge
   is in the event list. -/
@@ -165,6 +168,9 @@ def Item.render : Item → String
   | .sync m k i c r d q =>
     m ++ " #(.STAGES(" ++ toString k ++ ")) " ++ i.render ++ " (.clock(" ++ c.render ++
       "), .reset_n(" ++ r.render ++ "), .d(" ++ d.render ++ "), .q(" ++ q.render ++ "));\n"
+  | .keep w i d q =>
+    "_nocloom_parity_keep #(.WIDTH(" ++ toString w ++ ")) " ++ i.render ++
+      " (.d(" ++ d.render ++ "), .q(" ++ q.render ++ "));\n"
   | .resetBlock c r neg clears loads =>
     "always @(posedge " ++ c.render ++ (if neg then " or negedge " ++ r.render else "") ++
       ") begin\n  if (!" ++ r.render ++ ") begin\n" ++
@@ -200,6 +206,7 @@ def BinOp.apply (w : Nat) : BinOp → Nat → Nat → Nat × Nat
   | .eq, x, y => (1, if x = y then 1 else 0)
   | .and, x, y => (w, x &&& y)
   | .or, x, y => (w, x ||| y)
+  | .xor, x, y => (w, x ^^^ y)
   -- `x - y` modulo `2 ^ w` for `y < 2 ^ w`.
   | .sub, x, y => (w, (2 ^ w - y + x) % 2 ^ w)
 
@@ -230,8 +237,13 @@ def ev (Γ : Ident → Option Nat) (σ : Ident → Nat) : Expr → Option (Nat �
 def Module.decls (M : Module) : List Decl :=
   M.body.toList.filterMap fun | .decl d => some d | _ => none
 
+/-- Combinational drivers, including the identity behavior of parity buffers.
+Conformance checks the buffer widths and connections against the netlist. -/
 def Module.assigns (M : Module) : List (Ident × Expr) :=
-  M.body.toList.filterMap fun | .assign x e => some (x, e) | _ => none
+  M.body.toList.filterMap fun
+    | .assign x e => some (x, e)
+    | .keep _ _ d q => some (q, .id d)
+    | _ => none
 
 /-- `Γ` gives every declared port and net its declared width. -/
 def Typed (M : Module) (Γ : Ident → Option Nat) : Prop :=
@@ -241,7 +253,7 @@ def Typed (M : Module) (Γ : Ident → Option Nat) : Prop :=
 def InRange (Γ : Ident → Option Nat) (σ : Ident → Nat) : Prop :=
   ∀ x w, Γ x = some w → σ x < 2 ^ w
 
-/-- Every continuous assignment holds, with equal widths on both sides. -/
+/-- Every combinational driver holds, with equal widths on both sides. -/
 def Holds (M : Module) (Γ : Ident → Option Nat) (σ : Ident → Nat) : Prop :=
   ∀ x e, (x, e) ∈ M.assigns → ∃ w, Γ x = some w ∧ ev Γ σ e = some (w, σ x)
 

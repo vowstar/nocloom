@@ -533,6 +533,8 @@ struct NetworkPlan {
   unsigned plane_shift = 0, plane_bits = 0;
   bool clock_gating = false;
   ResetCoverage reset_coverage = ResetCoverage::All;
+  // transport.link_parity: the protected parts of every link fragment.
+  LinkParity link_parity{};
   TechnologyCells cells;
   // Until planned, exchange.request.graph and exchange.response.graph hold the switch graphs.
   ExchangePlan exchange;

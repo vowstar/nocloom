@@ -7,11 +7,21 @@
 #include <set>
 
 namespace nocloom::detail {
+// One link parity checker: its binding stem parity/<link>/<segment>, its link and domain, whether
+// it checks a fragment before an adapter (else at the link end), the word it checks and whether the
+// launch of its segment passes keep cells.
+struct ParityCheck {
+  std::string id, link, domain;
+  bool adapter = false;
+  unsigned word_bytes = 0;
+  bool kept = false;
+};
 struct ExchangeHardware {
   HardwareIR ir;
   NetworkPlan plan;
   std::map<std::string, ValueId> bindings;
   std::vector<CrossStorageBinding> storage;
+  std::vector<ParityCheck> parity_checks;
 };
 // Transport word bytes at which an endpoint attaches to the exchange.
 unsigned endpoint_word(const NetworkPlan &plan, const std::string &endpoint);

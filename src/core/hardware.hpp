@@ -39,7 +39,12 @@ enum class Op {
   // ored with test (operand 2), latched while the clock is low. A divided domain gate uses the
   // root clock and qualifies its enable and test by the parent edge. Its output clocks states
   // and can feed region gates.
-  ClockGate
+  ClockGate,
+  // Bitwise exclusive OR of two values of one width.
+  BitXor,
+  // The value of its operand through a _nocloom_parity_keep cell instance, which synthesis keeps
+  // so that the logic on either side cannot merge (link parity, exchange_composition.cpp).
+  Keep
 };
 struct Value {
   unsigned width = 0;

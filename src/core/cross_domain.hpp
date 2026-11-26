@@ -31,6 +31,8 @@ struct DomainPlan {
   std::optional<ClockPeriod> effective_period_ps = std::nullopt;
   bool period_declared = false;
   bool qualified = false;
+  // The link parity error output of the domain (empty: none).
+  std::string parity_error_port = {};
   bool operator==(const DomainPlan &) const = default;
 };
 

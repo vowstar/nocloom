@@ -21,6 +21,10 @@ const char *op_name(Op op) {
     return "bit_and";
   case Op::BitOr:
     return "bit_or";
+  case Op::BitXor:
+    return "bit_xor";
+  case Op::Keep:
+    return "keep";
   case Op::Select:
     return "select";
   case Op::Equal:

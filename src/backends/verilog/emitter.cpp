@@ -184,11 +184,21 @@ std::vector<CellFile> cell_files(const HardwareIR &ir, const TechnologyCells &ce
       std::any_of(ir.values.begin(), ir.values.begin() + static_cast<std::ptrdiff_t>(count),
                   [](const Value &v) { return v.op == Op::ClockGate; });
   const bool synchronizers = !synchronizer_chains(ir).empty();
+  const bool keeps =
+      std::any_of(ir.values.begin(), ir.values.begin() + static_cast<std::ptrdiff_t>(count),
+                  [](const Value &v) { return v.op == Op::Keep; });
   std::vector<CellFile> out;
   if (gates)
     out.push_back(clock_gate_file(cells.clock_gate));
   if (synchronizers)
     out.push_back(synchronizer_file(cells.synchronizer, ir.synchronous_reset));
+  // A boundary that synthesis keeps: logic on either side of it cannot merge.
+  if (keeps)
+    out.push_back(
+        {"_nocloom_parity_keep.v",
+         cell_text("Link parity boundary cell; keep every instance through synthesis.",
+                   "NOCLOOM_PARITY_KEEP_V", "_nocloom_parity_keep", " #(\n  parameter WIDTH = 1\n)",
+                   {"[WIDTH - 1:0] d"}, "[WIDTH - 1:0] q", "assign q = d;\n")});
   if (gates && cells.clock_gate)
     out.push_back(model(*cells.clock_gate));
   if (synchronizers && cells.synchronizer)
@@ -268,6 +278,13 @@ std::string emit_verilog(const HardwareIR &ir) {
     case Op::BitOr:
       expression = "(" + arg(0) + " | " + arg(1) + ")";
       break;
+    case Op::BitXor:
+      expression = "(" + arg(0) + " ^ " + arg(1) + ")";
+      break;
+    case Op::Keep:
+      out += "_nocloom_parity_keep #(.WIDTH(" + decimal(v.width) + ")) " + name(i) + "_keep (.d(" +
+             arg(0) + "), .q(" + name(i) + "));\n";
+      continue;
     case Op::Subtract:
       expression = "(" + arg(0) + " - " + arg(1) + ")";
       break;

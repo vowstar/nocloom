@@ -864,6 +864,9 @@ void check_ports(Checks &c) {
   check_named(d.enable_ports, "enable_ports", "name", &EnablePort::name);
   check_named(d.ungate_ports, "ungate_ports", "name", &UngatePort::name);
   check_named(d.address_inputs, "address_inputs", "name", &AddressInput::name);
+  for (std::size_t i = 0; i < d.clock_domains.size(); ++i)
+    if (const auto &port = d.clock_domains[i].parity_error_port)
+      check_port(*port, "clock_domains[" + std::to_string(i) + "].parity_error_port");
   std::set<std::string> bypasses;
   auto bypass = [&](const LinkPipeline &pipe, const std::string &field) {
     if (!pipe.bypass_port.empty() && bypasses.insert(pipe.bypass_port).second)
@@ -889,6 +892,33 @@ void check_ports(Checks &c) {
                  stem + (attachments == &graph.entries ? ".entries[" : ".exits[") +
                      std::to_string(i) + "].pipeline.bypass_port");
     }
+}
+// Link parity reports through one error port per domain that holds a link end: an endpoint or a
+// switch. Every such domain names its port and no other domain does.
+void check_link_parity(Checks &c) {
+  const auto &d = c.d;
+  const bool enabled = d.transport.value_or(TransportOptions{}).link_parity.enabled();
+  std::set<std::string> ends;
+  for (const auto &initiator : d.initiators)
+    ends.insert(initiator.clock_domain);
+  for (const auto &target : d.targets)
+    ends.insert(target.clock_domain);
+  if (d.topology)
+    for (const auto *graph : {&d.topology->request, &d.topology->response})
+      for (const auto &node : graph->nodes)
+        if (node.clock_domain)
+          ends.insert(*node.clock_domain);
+  for (std::size_t i = 0; i < d.clock_domains.size(); ++i) {
+    const auto &domain = d.clock_domains[i];
+    const auto field = "clock_domains[" + std::to_string(i) + "].parity_error_port";
+    if (domain.parity_error_port && !enabled)
+      c("NCL_LINK_PARITY", field, "parity_error_port requires transport.link_parity");
+    else if (enabled && ends.contains(domain.name) && !domain.parity_error_port)
+      c("NCL_LINK_PARITY", field,
+        "Domain " + domain.name + " holds link parity checkers and needs parity_error_port");
+    else if (enabled && !ends.contains(domain.name) && domain.parity_error_port)
+      c("NCL_LINK_PARITY", field, "Domain " + domain.name + " holds no endpoint or switch");
+  }
 }
 // Address inputs, selectors and mapping conditions (docs/address-map.md#address-selectors).
 // Overlapping mappings take one condition or conditions that exclude each other: in every mode the
@@ -2427,6 +2457,7 @@ Result<PlanData> plan_definition(const Definition &d, const ValidationOptions &l
   if (!c.errors.empty())
     return Result<PlanData>::failure(std::move(c.errors));
   check_domains(c);
+  check_link_parity(c);
   check_endpoint_gating(c);
   check_initiators(c);
   check_modes(c);

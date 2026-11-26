@@ -18,6 +18,7 @@ Related manuals: [CDC timing constraints](timing-constraints.md).
 | `nocloom_clock_gate.v` | Gate model or bound-cell wrapper | The network uses gates |
 | `nocloom_synchronizer.v` | Asynchronous-reset synchronizer model or wrapper | The network uses synchronizers |
 | `nocloom_synchronizer_sync_reset.v` | Synchronous-reset synchronizer model or wrapper | Synchronizers use synchronous reset |
+| `_nocloom_parity_keep.v` | Parity keep buffer to keep through synthesis | A [parity segment](link-parity.md#synthesis) has no register on every path |
 | `<cell_module>.v` | Behavioral model of a bound library cell | That bound cell is used |
 | `nocloom_<name>.ipxact.xml` | IEEE 1685-2009 component | `--ipxact` |
 | `nocloom_<name>.address_table.json` and `.csv` | Per-initiator address windows | `--address-table` |

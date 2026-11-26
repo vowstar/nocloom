@@ -308,6 +308,10 @@ struct ClockDomain {
   // By default, two registers on the input clock synchronize release of reset_port.
   // False drives the domain directly. The system must meet recovery and removal times.
   bool reset_synchronizer = true;
+  // With link parity (TransportOptions::link_parity), the output that goes high when a parity
+  // checker of this domain reports an error and stays high until reset. Required on, and allowed
+  // only on, every domain that holds an endpoint or a switch.
+  std::optional<std::string> parity_error_port = std::nullopt;
   bool operator==(const ClockDomain &) const = default;
 };
 // Asynchronous Gray-count FIFO options. depth is 2..22; synchronizer_stages is 2..10.
@@ -899,6 +903,15 @@ struct PacketLimit {
   std::optional<std::uint64_t> boundary_bytes = std::nullopt;
   bool operator==(const PacketLimit &) const = default;
 };
+// Odd parity on every link of both graphs (docs/link-parity.md). header covers each fragment's
+// control fields with one parity bit; payload covers each 4-byte lane of data with its byte
+// enables and data user bits with one bit per lane. Both false disable parity.
+struct LinkParity {
+  bool header = false;
+  bool payload = false;
+  bool enabled() const { return header || payload; }
+  bool operator==(const LinkParity &) const = default;
+};
 // Network options. max_outstanding: 1..64 bursts for each AXI4, AXI3 or AXI4-Lite source, reads
 // and writes together, without its own value (and its shared pool of transactions in flight, see
 // Initiator::max_outstanding); id_table_entries: the ID table entries of each AXI4, AXI3 or
@@ -925,6 +938,7 @@ struct TransportOptions {
   // Use one internal failure class. All AXI initiators must set slverr_only and
   // no log may record classes. The default keeps distinct internal failure classes.
   bool compact_failure_responses = false;
+  LinkParity link_parity = {};
   bool operator==(const TransportOptions &) const = default;
 };
 // Which errors a logger of an error log keeps, and what it does with them (docs/error-logging.md).

@@ -12,12 +12,12 @@
 | `period_ps` | Exact period or minimum edge spacing in whole picoseconds | Optional unquoted decimal integer. 100 to 576460752303423487 |
 | `gated` | Enable domain gating | `true` |
 | `ratio` | Use one of every `ratio` rising edges of the parent or input clock | Optional. At least 1 |
-| `enable_port` | Use the rising edges marked by this input | Optional |
+| `enable_port` | Use the rising edges marked by this input. Omit it and `ratio` to use every input edge | Optional. Not with `ratio` |
 | `clock_root` | Explicit physical root. Equal periods do not establish a common root | Required when roots are declared |
 | `edge_parent` | Parent domain in the same root. Parent relations must be acyclic. | Required with `ratio` or `enable_port` when roots are declared |
 | `ungate_port` | Hold this domain's clock gates open | Optional |
+| `parity_error_port` | Output that reports a link parity error in this domain | Required with [link parity](link-parity.md) on a domain with an endpoint or switch, otherwise rejected |
 
-Use `ratio` or `enable_port`, or omit both to use every input edge.
 The 32-bit counter holds 0 to `ratio - 1`. The ratio product must fit in 64 bits.
 
 A root has `name`, `clock_port` and optional `period_ps` (100 to 1000000000).

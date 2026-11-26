@@ -17,11 +17,11 @@ namespace {
 // admission remains separate from this structural ceiling. Literals and
 // reset values are uint64_t and zero-extend into wider containers.
 constexpr unsigned max_signal_width = 1024;
-// The operands an operation reads, by enum order from Input to ClockGate, or nullopt for a value
+// The operands an operation reads, by enum order from Input to Keep, or nullopt for a value
 // outside the enum.
 std::optional<unsigned> arity(Op op) {
-  constexpr std::array<unsigned, 14> count{0, 0, 1, 2, 1, 2, 2, 3, 2, 0, 2, 2, 2, 3};
-  static_assert(count.size() == static_cast<std::size_t>(Op::ClockGate) + 1);
+  constexpr std::array<unsigned, 16> count{0, 0, 1, 2, 1, 2, 2, 3, 2, 0, 2, 2, 2, 3, 2, 1};
+  static_assert(count.size() == static_cast<std::size_t>(Op::Keep) + 1);
   const auto at = static_cast<std::size_t>(op);
   return at < count.size() ? std::optional<unsigned>(count[at]) : std::nullopt;
 }
@@ -41,7 +41,8 @@ bool port_is(const HardwareIR &ir, ValueId id, std::string_view endpoint, std::s
 // The width rules of an operation over its count (1 to 3) operands.
 void check_operand_widths(const HardwareIR &ir, const Value &v, unsigned count) {
   const auto a = ir.values[v.operands[0].index].width;
-  if ((v.op == Op::ZeroExtend && a >= v.width) || (v.op == Op::BitNot && a != v.width))
+  if ((v.op == Op::ZeroExtend && a >= v.width) ||
+      ((v.op == Op::BitNot || v.op == Op::Keep) && a != v.width))
     ir_fault("hardware.values", "Invalid unary width");
   if (v.op == Op::Slice) {
     const auto &offset = ir.values[v.operands[1].index];

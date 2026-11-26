@@ -5,6 +5,7 @@
 #include "error_logger.hpp"
 #include "exchange_composition.hpp"
 #include "fifo_levels.hpp"
+#include "link_parity.hpp"
 #include "network_plan_profiles.hpp"
 #include "related_clock.hpp"
 #include "width_adapter.hpp"
@@ -272,6 +273,10 @@ void plan_clocking(NetworkPlan &p) {
       const auto &sender = link.from_domain, &receiver = link.to_domain;
       ClockCut cut{stage.name, link.name, sender, receiver,
                    fragment_fields(link.response, link.crossing_bytes(), p.source_bits, burst)};
+      // A crossing holds the parity of the fragments it carries.
+      std::ranges::copy(link_parity_fields(p.link_parity, link.crossing_bytes(),
+                                           link.response && burst.decode_packets),
+                        std::back_inserter(cut.fields));
       for (const auto &[field, width] : cut.fields)
         cut.payload_bits += width;
       const auto &a = domains.at(sender), &z = domains.at(receiver);
@@ -900,6 +905,8 @@ private:
           ir, clock(std::ranges::find(p.address_inputs, name, &AddressInput::name)->clock_domain));
     if (kind == "error_log")
       return root_clock(ir, clock(p.observer_domain(name)));
+    if (kind == "parity")
+      return root_clock(ir, clock(name));
     return root_clock(
         ir, clock(p.object_domains.at((kind == "initiator" ? "source/" : "target/") + name)));
   }
