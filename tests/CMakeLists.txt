@@ -1096,6 +1096,15 @@ foreach(mode IN ITEMS single mixed clocked)
   set_tests_properties(ahb5_domain_${mode} PROPERTIES TIMEOUT 120 LABELS "rtl;ahb;focused;ci"
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()
+# AHB5 exclusive transfers and user signals: AHB5 and AXI4 owners of network and target monitors,
+# HAUSER, HWUSER and HRUSER through width conversion, on one clock and across clock domains.
+add_test(NAME ahb5_exclusive_user
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/ahb5_exclusive_user.py
+    --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/ahb5_exclusive_user)
+set_tests_properties(ahb5_exclusive_user PROPERTIES TIMEOUT 300
+  LABELS "rtl;axi4;ahb;focused;ci" PROCESSORS 2
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+nocloom_test_memory(1024 ahb5_exclusive_user)
 # AXI3 initiators: two-bit AxLOCK, WID, width conversion and exclusive pairs; AXI3
 # targets (axi3_target): WID in AW order with two bursts in flight, AxLOCK 0b01 in target mode.
 foreach(axi3_case IN ITEMS initiator_switch:switch initiator_wide:wide target:target)
