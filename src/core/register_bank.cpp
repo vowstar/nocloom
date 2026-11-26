@@ -88,7 +88,7 @@ RegisterBankPlan error_logger_bank(std::string name, const ErrorRecordShape &sha
     Extent,
     Path,
     Region,
-    Audit,
+    AuditFlags,
     Revision,
     User
   };
@@ -115,6 +115,8 @@ RegisterBankPlan error_logger_bank(std::string name, const ErrorRecordShape &sha
       "Another logger follows in the chain");
   add("capability_given_revision", Id, 4, 1, A::RoFixed, place.given_revision.has_value(),
       "The revision is the definition's error_logging.revision");
+  add("capability_link_parity", Id, 5, shape.checker_bits ? 1U : 0U, A::RoFixed, 1,
+      "This bank holds link parity records");
   add("logger_index", Id, 8, 5, A::RoFixed, place.logger, "The logger's place in its chain");
   add("log_index", Id, 16, 6, A::RoFixed, place.log, "The log's place in error_logging.logs");
   add("layout", Id, 24, 8, A::RoFixed, error_log_layout, "The layout of this register table");
@@ -128,27 +130,37 @@ RegisterBankPlan error_logger_bank(std::string name, const ErrorRecordShape &sha
   add("wait_when_full", State, 9, 1, A::Rw, 0,
       "A record that finds the logger full waits on its path until the logger is cleared");
   ro("record_class", State, 4, shape.class_bits, "One bit per class, see error_classes");
-  ro("record_write", State, 12, 1, "The access was a write");
-  ro("record_wrap", State, 13, 1, "The access was a WRAP burst");
-  ro("record_exclusive", State, 14, 1, "An exclusive access, on a decode miss only");
-  ro("record_address_partial", State, 15, 1,
-     "The address holds only the kept low bits of the access");
-  ro("record_id", State, half, shape.id_bits, "The source AxID");
-  ro("record_address_low", Address, 0, std::min(shape.address_bits, bus_bits),
-     "The address the record keeps");
-  ro("record_address_high", Extent, 0,
-     shape.address_bits > bus_bits ? shape.address_bits - bus_bits : 0,
-     "The address the record keeps");
-  ro("record_bytes", Extent, half, shape.length_bits + 1, "The bytes of the access", "bytes");
-  ro("record_initiator", Path, 0, shape.initiator_bits,
-     "The per-log initiator index, see endpoint_values");
-  ro("record_target", Path, half, shape.target_bits,
-     "The per-log target index, or part of an unreachable target and entry pair on a "
-     "single-target miss");
-  ro("record_entry", Region, 0, shape.entry_bits,
-     "The decode entry index of the target, or part of an unreachable target and entry pair on a "
-     "single-target miss");
-  ro("record_audit_flags", Audit, 0, shape.audit_bits, "The audit flags, first declared lowest");
+  if (shape.checker_bits) {
+    ro("record_parity_checker", Address, 0, shape.checker_bits,
+       "Checker index in network.link_parity.checkers");
+    ro("record_parity_payload", Extent, 0, 1, "Payload parity failure");
+    ro("record_parity_response", Extent, 1, 1, "A checker on a response link");
+    ro("record_parity_groups", Path, 0, shape.parity_group_bits,
+       "One bit per failed parity group, lowest group first");
+  } else {
+    ro("record_write", State, 12, 1, "The access was a write");
+    ro("record_wrap", State, 13, 1, "The access was a WRAP burst");
+    ro("record_exclusive", State, 14, 1, "An exclusive access, on a decode miss only");
+    ro("record_address_partial", State, 15, 1,
+       "The address holds only the kept low bits of the access");
+    ro("record_id", State, half, shape.id_bits, "The source AxID");
+    ro("record_address_low", Address, 0, std::min(shape.address_bits, bus_bits),
+       "The address the record keeps");
+    ro("record_address_high", Extent, 0,
+       shape.address_bits > bus_bits ? shape.address_bits - bus_bits : 0,
+       "The address the record keeps");
+    ro("record_bytes", Extent, half, shape.length_bits + 1, "The bytes of the access", "bytes");
+    ro("record_initiator", Path, 0, shape.initiator_bits,
+       "The per-log initiator index, see endpoint_values");
+    ro("record_target", Path, half, shape.target_bits,
+       "The per-log target index, or part of an unreachable target and entry pair on a "
+       "single-target miss");
+    ro("record_entry", Region, 0, shape.entry_bits,
+       "The decode entry index of the target, or part of an unreachable target and entry pair on a "
+       "single-target miss");
+    ro("record_audit_flags", AuditFlags, 0, shape.audit_bits,
+       "The audit flags, first declared lowest");
+  }
   add("revision", Revision, 0, bus_bits, A::RoFixed,
       place.given_revision ? *place.given_revision : version_bits(),
       place.given_revision ? "The definition's error_logging.revision"
@@ -162,11 +174,18 @@ RegisterBankPlan error_logger_bank(std::string name, const ErrorRecordShape &sha
   return plan;
 }
 
-std::vector<RegisterField> error_log_layout_fields() {
+std::vector<RegisterField> error_log_layout_fields(bool parity) {
   // Every part at the width its limit gives: 48 address bits, 32768 bytes, 256 user flags, 32
   // audit flags, four classes, 256 endpoints a side, a 16-bit AxID and a 32-bit entry count.
   auto fields = error_logger_bank("layout", {64, 48, 256, 32, 15, 4, 32, 8, 8, 16}).fields;
-  std::ranges::sort(fields, {}, [](const RegisterField &f) { return std::pair{f.word, f.lsb}; });
+  if (parity) {
+    auto added = error_logger_bank("layout", {.checker_bits = 32, .parity_group_bits = 32});
+    for (auto &field : added.fields)
+      if (field.name == "capability_link_parity" || field.name.starts_with("record_parity_"))
+        fields.push_back(std::move(field));
+  }
+  std::ranges::stable_sort(fields, {},
+                           [](const RegisterField &f) { return std::pair{f.word, f.lsb}; });
   return fields;
 }
 

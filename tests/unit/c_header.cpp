@@ -638,3 +638,54 @@ TEST_CASE("C log headers identify a bank whose state is hidden", "[c-header]") {
   CHECK(text(out, ".error_logs.h").find("/* No initiator can reach STATE of bank csr. */") !=
         std::string::npos);
 }
+TEST_CASE("C log headers cover parity logs alone and alongside target logs", "[c-header]") {
+  auto d = logged();
+  d.clock_domains[0].parity_error_port = "parity_error";
+  d.transport = TransportOptions{.link_parity = {.header = true, .payload = true}};
+  ErrorLog parity;
+  parity.name = "par";
+  parity.watch_parity = true;
+  d.error_logging.logs = {parity};
+  REQUIRE(validate(d, {.c_header = true}));
+  const auto alone = headers(d);
+  const auto &alone_h = text(alone, ".error_logs.h");
+  value(alone, ".error_logs.h", "NOCLOOM_HEADERS_ERROR_LOG_CLASS_DECODE", "(0x1U)");
+  value(alone, ".error_logs.h", "NOCLOOM_HEADERS_ERROR_LOG_CLASS_TARGET", "(0x2U)");
+  value(alone, ".error_logs.h", "NOCLOOM_HEADERS_ERROR_LOG_CLASS_PARITY", "(0x4U)");
+  value(alone, ".error_logs.h", "NOCLOOM_HEADERS_ERROR_LOG_CAPABILITY_LINK_PARITY_OFFSET",
+        "(0x0U)");
+  value(alone, ".error_logs.h", "NOCLOOM_HEADERS_ERROR_LOG_CAPABILITY_LINK_PARITY_SHIFT", "(0x5U)");
+  value(alone, ".error_logs.h", "NOCLOOM_HEADERS_ERROR_LOG_CAPABILITY_LINK_PARITY_MASK", "(0x20U)");
+  value(alone, ".error_logs.h", "NOCLOOM_HEADERS_ERROR_LOG_RECORD_PARITY_CHECKER_OFFSET", "(0x8U)");
+  value(alone, ".error_logs.h", "NOCLOOM_HEADERS_ERROR_LOG_RECORD_PARITY_CHECKER_SHIFT", "(0x0U)");
+  value(alone, ".error_logs.h", "NOCLOOM_HEADERS_ERROR_LOG_RECORD_PARITY_CHECKER_MASK",
+        "(0xffffffffU)");
+  value(alone, ".error_logs.h", "NOCLOOM_HEADERS_ERROR_LOG_RECORD_PARITY_PAYLOAD_OFFSET", "(0xcU)");
+  value(alone, ".error_logs.h", "NOCLOOM_HEADERS_ERROR_LOG_RECORD_PARITY_PAYLOAD_SHIFT", "(0x0U)");
+  value(alone, ".error_logs.h", "NOCLOOM_HEADERS_ERROR_LOG_RECORD_PARITY_PAYLOAD_MASK", "(0x1U)");
+  value(alone, ".error_logs.h", "NOCLOOM_HEADERS_ERROR_LOG_RECORD_PARITY_RESPONSE_OFFSET",
+        "(0xcU)");
+  value(alone, ".error_logs.h", "NOCLOOM_HEADERS_ERROR_LOG_RECORD_PARITY_RESPONSE_SHIFT", "(0x1U)");
+  value(alone, ".error_logs.h", "NOCLOOM_HEADERS_ERROR_LOG_RECORD_PARITY_RESPONSE_MASK", "(0x2U)");
+  value(alone, ".error_logs.h", "NOCLOOM_HEADERS_ERROR_LOG_RECORD_PARITY_GROUPS_OFFSET", "(0x10U)");
+  value(alone, ".error_logs.h", "NOCLOOM_HEADERS_ERROR_LOG_RECORD_PARITY_GROUPS_SHIFT", "(0x0U)");
+  value(alone, ".error_logs.h", "NOCLOOM_HEADERS_ERROR_LOG_RECORD_PARITY_GROUPS_MASK",
+        "(0xffffffffU)");
+  value(alone, ".error_logs.h", "NOCLOOM_HEADERS_CPU_CSR_WINDOW_0_CSR_ID_VALUE", "(0x2000020U)");
+  CHECK(alone_h.find("/* error_log ") == std::string::npos);
+
+  auto mixed_def = logged();
+  mixed_def.clock_domains[0].parity_error_port = "parity_error";
+  mixed_def.transport = TransportOptions{.link_parity = {.header = true, .payload = true}};
+  mixed_def.error_logging.logs = {
+      {"fault", {"ram"}, std::nullopt, false, {{.offset = 0x1000}}},
+      {"par", {}, std::nullopt, false, {{.offset = 0x1040}}, 32, std::nullopt, true}};
+  REQUIRE(validate(mixed_def, {.c_header = true}));
+  const auto mixed = headers(mixed_def);
+  const auto &mixed_h = text(mixed, ".error_logs.h");
+  value(mixed, ".error_logs.h", "NOCLOOM_HEADERS_ERROR_LOG_CLASS_PARITY", "(0x4U)");
+  value(mixed, ".error_logs.h", "NOCLOOM_HEADERS_CPU_CSR_WINDOW_0_CSR_ID_VALUE", "(0x2000000U)");
+  value(mixed, ".error_logs.h", "NOCLOOM_HEADERS_CPU_CSR_WINDOW_0_PAR_ID_VALUE", "(0x2010020U)");
+  CHECK(mixed_h.find("/* error_log fault: ") != std::string::npos);
+  CHECK(mixed_h.find("/* error_log par:") == std::string::npos);
+}

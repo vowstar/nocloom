@@ -56,6 +56,7 @@ struct ErrorRecordShape {
   unsigned length_bits = 0, class_bits = 0;
   // The route's parts a bank shows.
   unsigned entry_bits = 0, target_bits = 0, initiator_bits = 0, id_bits = 0;
+  unsigned checker_bits = 0, parity_group_bits = 0;
   bool operator==(const ErrorRecordShape &) const = default;
 };
 // Where an error logger's bank stands and what its log has beside the record's shape.
@@ -74,7 +75,7 @@ inline constexpr unsigned error_log_state_word = 1;
 RegisterBankPlan error_logger_bank(std::string name, const ErrorRecordShape &shape,
                                    const ErrorLogPlace &place = {});
 // The fields of the layout at their full widths, for what describes the layout and not one bank.
-std::vector<RegisterField> error_log_layout_fields();
+std::vector<RegisterField> error_log_layout_fields(bool parity = false);
 // The bytes of an error logger's bank, as a power of two: eight fixed words and eight of user
 // flags.
 inline constexpr unsigned error_log_bank_address_bits = 6;

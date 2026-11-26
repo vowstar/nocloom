@@ -141,10 +141,12 @@ void plan_serial_cuts(NetworkPlan &p, const std::map<std::string, DomainPlan> &d
       cut.payload_bits += width;
     AsyncClockCut options;
     options.synchronizer_stages = p.stages(sender, receiver);
-    options.reset_handshake = false;
+    options.reset_handshake = p.handshake(sender, receiver);
     const auto &a = domains.at(sender), &z = domains.at(receiver);
-    auto depth = default_crossing_depth(options.synchronizer_stages, a.effective_period_ps,
-                                        z.effective_period_ps);
+    const auto requested = p.explicit_depths.find({sender, receiver});
+    auto depth = resolve_crossing_depth(
+        requested == p.explicit_depths.end() ? std::nullopt : std::optional{requested->second},
+        options.synchronizer_stages, a.effective_period_ps, z.effective_period_ps);
     require(static_cast<bool>(depth), "The definition checks bound every crossing period");
     options.depth = depth.value();
     options.count_bits = async_fifo_count_bits(options.depth.depth);
@@ -152,6 +154,8 @@ void plan_serial_cuts(NetworkPlan &p, const std::map<std::string, DomainPlan> &d
     p.fifo_payload_bits += cut.payload_bits * (options.depth.depth + 1);
     p.fifo_control_bits += 2 * options.index_bits + 2 * options.count_bits + 1 +
                            options.count_bits * 2 * options.synchronizer_stages;
+    if (options.reset_handshake)
+      p.fifo_control_bits += 2 * (2 + 3 * options.synchronizer_stages);
     cut.options = options;
     p.cuts.push_back(std::move(cut));
   };
@@ -173,6 +177,10 @@ void plan_serial_cuts(NetworkPlan &p, const std::map<std::string, DomainPlan> &d
   for (const auto &observer : p.error_logs) {
     const auto &log = observer.logger.name;
     const auto &receiver = p.observer_domain(log);
+    for (const auto &sender : observer.parity_domains)
+      if (sender != receiver)
+        serial_cut("log_bank/parity/" + log + "/" + sender, sender, receiver,
+                   parity_record_fields(observer.logger.shape));
     for (unsigned k = 0; k < observer.observed.size(); ++k) {
       const auto &name = p.targets[observer.observed[k].target].name;
       const auto &sender = owner("target/" + name);

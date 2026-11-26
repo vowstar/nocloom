@@ -1,18 +1,21 @@
 # Error logging
 
 `error_logging` declares a register window, audit flags and logs of failed
-transactions. See the [register layout](error-log-registers.md#register-layout),
+transactions or link parity errors. See the
+[register layout](error-log-registers.md#register-layout),
 [driver rules](error-log-registers.md#driver-rules) and
 [capture and serial delivery](error-log-capture.md).
 
 | Term | Meaning |
 | --- | --- |
 | Register window | The address range of all banks. `error_logging.registers` declares it |
-| Log | One entry of `error_logging.logs`. It watches a list of targets |
+| Log | One entry of `error_logging.logs`. It watches targets or link parity checkers |
+| Target log | A log with `watch`. It watches targets |
+| Parity log | A log with `watch_parity: true`. It watches every link parity checker |
 | Logger | One entry of `loggers` of a log. It holds one record and has one bank |
 | Chain | The loggers of one log, in declaration order |
-| Bank | The 64 bytes of registers of one logger |
-| Record | The data that a logger keeps about one failed transaction |
+| Bank | The 64 bytes of registers of one logger. See the [register layout](error-log-registers.md#register-layout) |
+| Record | The data that a logger keeps about one error |
 
 | Size of the register window | Rule |
 | --- | --- |
@@ -24,18 +27,18 @@ The global base aligns to the window size. At 64 bytes per bank, 64 logs of
 
 ## Supported networks
 
-A network with error logs has one register window with one unconditional
-mapping. It requires a 32-bit network without scheduling levels. Access
-initiators use APB4 in one domain. A window has at most 64 logs. Logs observe
-32-bit APB4, AXI4, AXI5 and ACE5-Lite targets. Error logs exclude Wishbone and
-TL-UL initiators.
+An error log network has one register window with an unconditional mapping.
+Access initiators use 32-bit APB4 in one domain. A window has up to 64 logs.
+Every window needs a 32-bit network without scheduling levels.
 
-Observed APB4 targets allow one packet in flight and reject back-to-back mode.
-AXI4, AXI5 and ACE5-Lite targets can allow several packets. Observed targets
-reject multiple target flows, one-direction access, timeouts, endpoint pipes,
-exclusive support and upsizing. Their initiators use 32-bit APB4, AXI4, AXI5 or
-ACE5-Lite with one route class and no explicit default target. Link pipes and
-address selection mappings are rejected.
+Target logs reject Wishbone and TL-UL initiators, link pipes and address
+selection mappings. Target logs observe 32-bit APB4, AXI4, AXI5 and ACE5-Lite
+targets. Observed APB4 targets allow one packet in flight and reject
+back-to-back mode. AXI4, AXI5 and ACE5-Lite targets can allow several packets.
+Observed targets reject multiple target flows, one-direction access, timeouts,
+endpoint pipes, exclusive support and upsizing. Their initiators use 32-bit
+APB4, AXI4, AXI5 or ACE5-Lite with one route class and no explicit default
+target.
 
 With user flags and no whole record, both target and reaching initiators must
 use AXI4, AXI5 or ACE5-Lite. With a whole record, target and initiator protocol
@@ -62,7 +65,7 @@ bindings.
 | `error_logging.logs` | Log definitions in declaration order |
 | `error_logging.revision` | Optional unquoted decimal integer from 0 to 4294967295 for the revision register |
 | `error_logging.capture_class` | Boolean, default `true`. Stores the [class](error-log-registers.md#error-classes) seen at the target before the initiator applies `slverr_only` |
-| Each log | `name`, `watch`, optional `clock_domain`, `whole_record`, `target_address_bits`, `serial_word_bits`, `loggers` |
+| Each log | `name`, `watch` or `watch_parity`, optional `clock_domain`, `whole_record`, `target_address_bits`, `serial_word_bits`, `loggers` |
 | Each logger | Optional `accept`, `pass_on`, `offset` |
 
 This definition has one log with a chain of two loggers.
@@ -110,13 +113,12 @@ If omitted, they use the register window's domain. All logs of the window
 share one domain. `whole_record` defaults to `false`.
 
 `whole_record: true` retains every user flag and as many address bits as the
-address of the record holds.
-
-A definition has at most 32 audit flags, one per bit in the audit word. Names
-must be valid and distinct. Each initiator drives every flag through
-`audit_flags`, using a constant, a PROT attribute or an AxUSER bit, optionally
-inverted. Audit flags grant no access rights. They require sources no wider
-than their targets and targets no wider than the transport.
+address of the record holds. A definition has at most 32 audit flags, one per
+bit in the audit word. Names must be valid and distinct. Each initiator drives
+every flag through `audit_flags`, using a constant, a PROT attribute or an
+AxUSER bit, optionally inverted. Audit flags grant no access rights. They
+require sources no wider than their targets and targets no wider than the
+transport.
 
 `revision` sets the register at offset `0x1c` in every bank. Without
 `revision`, the register contains the generator version. Major is in bits
@@ -136,14 +138,13 @@ immediately after its predecessor. Placement changes only if a mapping takes
 a window address from a connected initiator. The generator then reserves
 explicit positions and ranks free positions on the 64-byte grid.
 
-A position is class A if all connected initiators can reach every word.
-A position is class B if at least one can reach both `ID` and `STATE`.
-Class A is part of class B. If class B has enough positions, the generator
-takes as many class A positions as possible and the lowest addresses within
-each class. If class B has too few positions, the default placement applies.
-
-The generator gives those addresses in ascending order to banks without
-offsets in declaration order.
+A position is class A if all connected initiators can reach every word. A
+position is class B if at least one can reach both `ID` and `STATE`. Class A is
+part of class B. If class B has enough positions, the generator takes as many
+class A positions as possible and the lowest addresses within each class. If
+class B has too few positions, the default placement applies. The generator
+gives those addresses in ascending order to banks without offsets in declaration
+order.
 
 | Bank | Name |
 | --- | --- |
@@ -152,12 +153,11 @@ offsets in declaration order.
 | A later logger of a log, with `logger_index` `n` | `<log>_<n>` |
 
 Bank names must be distinct (`NCL_NAME_OUTPUT_COLLISION`).
-
 `registers.local_address` is the target local byte address at the mapping base.
 It uses an [address string](address-map.md#target-mappings) and defaults to
 zero. The mapped interval must fit the target address width, which is the
-network address width for the register window. Whole-page mappings require
-4 KiB alignment. A sub-page mapping requires alignment to its size.
+network address width for the register window. Whole-page mappings require 4 KiB
+alignment. A sub-page mapping requires alignment to its size.
 
 Each piece uses `local = global - base + local_address`. Only the mapped interval
 is reachable. Each bank must fit in the window. The offsets in the
@@ -174,11 +174,13 @@ register offset `0x10` is at global address `0x100010`. The C++ field
 | Misaligned local start | `NCL_ADDRESS_RANGE` |
 | Local start or mapped interval outside the target address width | `NCL_ENDPOINT_ADDRESS_WIDTH` |
 
+Set `watch_parity: true` for a [parity log](link-parity.md#error-log).
+
 ## Filters and forwarding
 
 | Field | Behavior |
 | --- | --- |
-| `accept.classes` | Accept only the listed classes (`target`, `decode`). Omitting it or listing both accepts all classes. Filtering to a subset requires `error_logging.capture_class: true` |
+| `accept.classes` | Accept only the listed classes (`target` and `decode` for target logs, `parity` for parity logs). Omitting it accepts all classes. Filtering a target log requires `error_logging.capture_class: true` |
 | `accept.flags` | Require specified audit or user flag values. Unlisted flags can have either value. A user flag requires `whole_record: true` |
 | `pass_on: rejected` | Pass a record to the next logger only when the filters of this logger reject it. This is the default |
 | `pass_on: all` | Pass every record to the next logger |
@@ -200,8 +202,9 @@ An alarm waits for its clock to run. `record_overflow` does not drive alarms.
 ## Logger limits and software rules
 
 The register window must be reachable in `connectivity`, like a target. C++
-declares a target with `log_registers` and sets `Definition::error_logging`. A
-log must watch at least one data target. No data target can be watched twice
+declares a target with `log_registers` and sets `Definition::error_logging`.
+Set `ErrorLog::watch_parity` to watch checkers. A target log must watch at
+least one data target. No data target can be watched twice
 across the logs. All logs must use the same register window.
 
 A definition above the limit of logs, loggers, audit flags or

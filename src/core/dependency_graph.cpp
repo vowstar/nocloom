@@ -842,6 +842,17 @@ private:
       const auto slot = node("logger.slot", observer.logger.name, component);
       edge(node("env.logger_wait", observer.logger.name, component), slot,
            DependencyRule::Environment);
+      for (const auto &domain : observer.parity_domains) {
+        const auto head = node("observe.head", domain, component);
+        nodes[head].domain = domain;
+        const auto segment = "log_bank/parity/" + observer.logger.name + "/" + domain;
+        if (const auto crossing = serial_crossing(segment, component)) {
+          edge(slot, *crossing, DependencyRule::Occupancy);
+          edge(*crossing, head, DependencyRule::Occupancy);
+        } else {
+          edge(slot, head, DependencyRule::Occupancy);
+        }
+      }
       for (const auto &observed : observer.observed) {
         const auto &name = plan.targets[observed.target].name;
         const auto head = node("observe.head", name, component);

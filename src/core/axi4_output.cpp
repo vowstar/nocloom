@@ -1323,6 +1323,9 @@ private:
       entry["unmapped"] = "An address of a bank that no register names reads zero and ignores "
                           "writes without an error";
       entry["error_classes"] = {{"decode", ClassDecode}, {"target", ClassTarget}};
+      if (std::ranges::any_of(p.error_logs,
+                              [](const ErrorLogPlan &log) { return !log.parity_domains.empty(); }))
+        entry["error_classes"]["parity"] = ClassParity;
       if (banks.size() > 1) {
         entry["banks"] = Json::array();
         for (const auto &bank : banks) {
@@ -1348,6 +1351,11 @@ private:
       log["record_bits"] = layout.bits;
       log["serial_word_bits"] = o.logger.serial_word_bits;
       log["transfer_words"] = o.logger.crossed ? o.logger.serial_words : 1;
+      if (!o.parity_domains.empty()) {
+        log["watch_parity"] = true;
+        log["parity_domains"] = o.parity_domains;
+        log["serial_word_bits"] = layout.bits;
+      }
       log["record_fields"] = Json::array();
       // The route's parts stand for it, each at its place in the record.
       const auto &shape = o.logger.shape;
@@ -1367,25 +1375,27 @@ private:
           at += bits;
         }
       }
-      log["endpoint_values"] = {{"initiator", o.initiators}, {"target", o.targets}};
-      Json entry_table = Json::object();
-      for (const auto &[target_name, windows] : o.entries) {
-        Json list = Json::array();
-        for (std::size_t idx = 0; idx < windows.size(); ++idx)
-          list.push_back(
-              {{"entry", idx}, {"base", windows[idx].base}, {"size", windows[idx].size}});
-        entry_table[target_name] = std::move(list);
+      if (o.parity_domains.empty()) {
+        log["endpoint_values"] = {{"initiator", o.initiators}, {"target", o.targets}};
+        Json entry_table = Json::object();
+        for (const auto &[target_name, windows] : o.entries) {
+          Json list = Json::array();
+          for (std::size_t idx = 0; idx < windows.size(); ++idx)
+            list.push_back(
+                {{"entry", idx}, {"base", windows[idx].base}, {"size", windows[idx].size}});
+          entry_table[target_name] = std::move(list);
+        }
+        log["entries"] = std::move(entry_table);
+        log["reachable_entries"] = o.reachable_entries;
+        if (!o.miss_values.empty()) {
+          Json misses = Json::object();
+          for (const auto &[init_name, pair] : o.miss_values)
+            misses[init_name] = {{"target", pair.first}, {"entry", pair.second}};
+          log["miss_values"] = std::move(misses);
+        }
+        if (!p.audit_flags.empty())
+          log["audit_flags"] = p.audit_flags;
       }
-      log["entries"] = std::move(entry_table);
-      log["reachable_entries"] = o.reachable_entries;
-      if (!o.miss_values.empty()) {
-        Json misses = Json::object();
-        for (const auto &[init_name, pair] : o.miss_values)
-          misses[init_name] = {{"target", pair.first}, {"entry", pair.second}};
-        log["miss_values"] = std::move(misses);
-      }
-      if (!p.audit_flags.empty())
-        definition["error_logs"][o.logger.name]["audit_flags"] = p.audit_flags;
       if (!o.logger.chain.empty()) {
         Json ports = Json::array();
         for (std::size_t n = 0; n < o.logger.chain.size(); ++n)

@@ -13,10 +13,25 @@
 #include <utility>
 
 namespace nocloom::detail {
+std::vector<std::pair<std::string, unsigned>> parity_record_fields(const ErrorRecordShape &s) {
+  return {{"parity_checker", s.checker_bits},
+          {"parity_payload", 1},
+          {"parity_response", 1},
+          {"parity_groups", s.parity_group_bits},
+          {"probe_overflow", 1}};
+}
+
 // The stored fields of a record as a target's probe holds them, in crossing order.
 RecordLayout error_record_layout(const ErrorLoggerPlan &p) {
   const auto &s = p.shape;
   RecordLayout layout;
+  if (s.checker_bits) {
+    for (const auto &[name, width] : parity_record_fields(s)) {
+      layout.fields.push_back({name, width, layout.bits});
+      layout.bits += width;
+    }
+    return layout;
+  }
   for (const auto &[name, width] : std::array<std::pair<const char *, unsigned>, 10>{
            {{"class", s.class_bits},
             {"write", 1},
@@ -70,8 +85,9 @@ struct Slot {
   std::string scope() const { return "logger" + suffix + "."; }
 };
 struct Record {
-  ValueId route, write, wrap, length, exclusive, partial, address, error_class, user, audit;
+  ValueId route, write, wrap, length, exclusive, partial, address, error_class, user, audit_flags;
   ValueId probe_overflow{};
+  std::vector<ValueId> parity;
 };
 // Packet tracking and event ownership have independent flags.
 class Probe {
@@ -101,7 +117,8 @@ public:
             shape.class_bits != 0 ? state(probe + "class", shape.class_bits) : ValueId{},
             shape.user_bits != 0 ? state(probe + "user_flags", shape.user_bits) : ValueId{},
             shape.audit_bits != 0 ? state(probe + "audit_flags", shape.audit_bits) : ValueId{},
-            state(probe + "overflow", 1)};
+            state(probe + "overflow", 1),
+            {}};
   }
   void update_related(const std::string &face, ValueId done, ValueId released, ValueId open) {
     take_or_drop(face, l.both(l.in(face, "moved", 1), target_live), done, released, open);
@@ -163,7 +180,7 @@ private:
     if (shape.user_bits != 0)
       keep(held.user, "user_flags", shape.user_bits);
     if (shape.audit_bits != 0)
-      keep(held.audit, "audit_flags", shape.audit_bits);
+      keep(held.audit_flags, "audit_flags", shape.audit_bits);
   }
 };
 
@@ -182,7 +199,7 @@ public:
     served = wanting;
     selected = held[0];
     moving = wanting[0];
-    slots[0].hold = l.bind("logger.hold", l.both(slots[0].wait_when_full, slots[0].valid));
+    slots[0].hold = hold(slots[0]);
     if (!chained())
       ready = l.either(l.inv(last), l.inv(slots[0].hold));
     arbitrate();
@@ -198,7 +215,10 @@ public:
     captures(taken);
     for (const auto &s : slots)
       record_slot(s, taken);
-    if (p.crossed)
+    if (shape.checker_bits)
+      for (unsigned k = 0; k < p.targets; ++k)
+        l.out("parity" + std::to_string(k), "ready", l.every(std::array{taken, served[k]}));
+    else if (p.crossed)
       word_faces();
     else
       for (unsigned k = 0; k < p.targets; ++k)
@@ -231,6 +251,13 @@ private:
 
   bool chained() const { return !p.chain.empty(); }
 
+  ValueId hold(const Slot &s) {
+    auto full = l.both(s.wait_when_full, s.valid);
+    if (shape.checker_bits)
+      full = l.both(full, l.inv(s.clear));
+    return l.bind(s.scope() + "hold", full);
+  }
+
   void control(Slot &s) {
     const auto face = "control" + s.suffix;
     s.clear = l.bind(s.scope() + "clear", l.in(face, "record_held_clear", 1));
@@ -260,6 +287,11 @@ private:
     last = l.bind("logger.serial_last", l.eq(count, frame_words - 1));
   }
   void probes() {
+    if (shape.checker_bits) {
+      for (unsigned k = 0; k < p.targets; ++k)
+        parity_input(k);
+      return;
+    }
     auto root = l.clock, reset_port = l.reset;
     if (!related_probes.empty()) {
       root = b.input("nl_root_clk", 1, "domain:root", "clock");
@@ -289,6 +321,17 @@ private:
       held.push_back(probe.held);
     }
   }
+  void parity_input(unsigned k) {
+    const auto face = "parity" + std::to_string(k);
+    wanting.push_back(l.in(face, "valid", 1));
+    auto &record = held.emplace_back();
+    const auto fields = parity_record_fields(shape);
+    for (const auto &[name, bits] : fields)
+      record.parity.push_back(l.in(face, name, bits));
+    record.probe_overflow = record.parity.back();
+    record.parity.pop_back();
+    record.error_class = l.num(shape.class_bits, ClassParity);
+  }
   // The record of a target past a crossing: the words before the last in the gather registers, and
   // the word on the face.
   void words(unsigned k) {
@@ -310,12 +353,18 @@ private:
       const auto it = by_name.find(name);
       return it == by_name.end() ? otherwise : it->second;
     };
-    held.push_back({named("route", ValueId{}), by_name.at("write"), by_name.at("wrap"),
+    held.push_back({named("route", ValueId{}),
+                    by_name.at("write"),
+                    by_name.at("wrap"),
                     named("last_offset", l.num(shape.length_bits, p.fixed_length)),
-                    named("exclusive", l.bit(0)), by_name.at("address_partial"),
-                    by_name.at("address"), named("class", ValueId{}),
-                    named("user_flags", ValueId{}), named("audit_flags", ValueId{}),
-                    by_name.at("probe_overflow")});
+                    named("exclusive", l.bit(0)),
+                    by_name.at("address_partial"),
+                    by_name.at("address"),
+                    named("class", ValueId{}),
+                    named("user_flags", ValueId{}),
+                    named("audit_flags", ValueId{}),
+                    by_name.at("probe_overflow"),
+                    {}});
   }
   // The word on the path goes to the gather registers; the path's ready goes to the face of the
   // target it serves.
@@ -343,7 +392,7 @@ private:
     if (with_user)
       filter_terms(l, from.user, *s.user_filters, filtered);
     if (with_audit)
-      filter_terms(l, from.audit, *s.audit_filters, filtered);
+      filter_terms(l, from.audit_flags, *s.audit_filters, filtered);
     auto wanted = l.inv(l.any(skipped));
     if (!filtered.empty())
       wanted = l.both(wanted, l.bind(s.scope() + "filter_match", l.every(filtered)));
@@ -357,7 +406,7 @@ private:
     for (auto &s : slots) {
       verdict(s, from);
       if (s.suffix != "")
-        s.hold = l.bind(s.scope() + "hold", l.both(s.wait_when_full, s.valid));
+        s.hold = hold(s);
       s.reached = reached;
       s.dropped = l.bind(s.scope() + "drop", s.pass_all ? l.bit(0) : s.accepts);
       blocked.push_back(l.both(reached, s.hold));
@@ -378,17 +427,25 @@ private:
     std::ranges::transform(wanting, std::back_inserter(candidates),
                            [&](ValueId w) { return treadle::Candidate{w, last}; });
     const auto zero = [&](ValueId like) { return l.num(l.width(like), 0); };
-    Record joined{with_route ? zero(selected.route) : ValueId{},
-                  zero(selected.write),
-                  zero(selected.wrap),
-                  zero(selected.length),
-                  zero(selected.exclusive),
-                  zero(selected.partial),
-                  zero(selected.address),
-                  with_class ? zero(selected.error_class) : ValueId{},
-                  with_user ? zero(selected.user) : ValueId{},
-                  with_audit ? zero(selected.audit) : ValueId{},
-                  l.bit(0)};
+    Record joined;
+    if (shape.checker_bits) {
+      joined.error_class = selected.error_class;
+      joined.probe_overflow = l.bit(0);
+      std::ranges::transform(selected.parity, std::back_inserter(joined.parity), zero);
+    } else {
+      joined = {with_route ? zero(selected.route) : ValueId{},
+                zero(selected.write),
+                zero(selected.wrap),
+                zero(selected.length),
+                zero(selected.exclusive),
+                zero(selected.partial),
+                zero(selected.address),
+                with_class ? zero(selected.error_class) : ValueId{},
+                with_user ? zero(selected.user) : ValueId{},
+                with_audit ? zero(selected.audit_flags) : ValueId{},
+                l.bit(0),
+                {}};
+    }
     treadle::Spec spec;
     spec.policy = treadle::Policy::RotatingPriority;
     const auto arbiter =
@@ -399,6 +456,12 @@ private:
                                   const auto add = [&](ValueId &to, ValueId from) {
                                     to = l.either(to, l.pick(term, from, zero(from)));
                                   };
+                                  if (shape.checker_bits) {
+                                    add(joined.probe_overflow, held[k].probe_overflow);
+                                    for (std::size_t i = 0; i < joined.parity.size(); ++i)
+                                      add(joined.parity[i], held[k].parity[i]);
+                                    return;
+                                  }
                                   if (with_route)
                                     add(joined.route, held[k].route);
                                   add(joined.write, held[k].write);
@@ -412,7 +475,7 @@ private:
                                   if (with_user)
                                     add(joined.user, held[k].user);
                                   if (with_audit)
-                                    add(joined.audit, held[k].audit);
+                                    add(joined.audit_flags, held[k].audit_flags);
                                   add(joined.probe_overflow, held[k].probe_overflow);
                                 },
                                 [&](ValueId any_valid) {
@@ -471,6 +534,16 @@ private:
     const auto keep = [&](const char *name, ValueId from) {
       return l.latch("record" + s.suffix + "." + name, from, s.capture);
     };
+    if (shape.checker_bits) {
+      l.out(face, "record_class", keep("class", selected.error_class));
+      const auto fields = parity_record_fields(shape);
+      for (std::size_t k = 0; k < selected.parity.size(); ++k) {
+        const auto &name = fields[k].first;
+        l.out(face, "record_" + name,
+              l.latch("record" + s.suffix + "." + name, selected.parity[k], s.capture));
+      }
+      return;
+    }
     const auto route = with_route ? keep("route", selected.route) : ValueId{};
     const auto address = keep("address", selected.address);
     l.out(face, "record_wrap", keep("wrap", selected.wrap));
@@ -501,7 +574,7 @@ private:
     if (shape.address_bits > bus_bits)
       l.out(face, "record_address_high", b.slice(address, bus_bits, shape.address_bits - bus_bits));
     if (with_audit)
-      l.out(face, "record_audit_flags", keep("audit_flags", selected.audit));
+      l.out(face, "record_audit_flags", keep("audit_flags", selected.audit_flags));
     if (with_user)
       user_words(l, face, keep("user_flags", selected.user), shape.user_bits);
   }
@@ -544,7 +617,7 @@ Result<NodeHardware> lower_error_sender(const ErrorLoggerPlan &p, unsigned targe
            : name == "address"         ? r.address
            : name == "class"           ? r.error_class
            : name == "user_flags"      ? r.user
-           : name == "audit_flags"     ? r.audit
+           : name == "audit_flags"     ? r.audit_flags
                                        : r.probe_overflow;
   };
   const auto fields = error_record_layout(p).fields;
@@ -572,12 +645,14 @@ Result<NodeHardware> lower_error_logger(const ErrorLoggerPlan &p,
                                         std::span<const unsigned> related_probes,
                                         bool selected_log_edges) {
   const auto &shape = p.shape;
-  if (!valid_name(p.name) || p.targets == 0 ||
-      (p.serial_word_bits != 8 && p.serial_word_bits != 16 && p.serial_word_bits != 32) ||
-      p.serial_words != error_record_layout(p).words(p.serial_word_bits) ||
+  const auto bad_target_shape =
       shape.address_bits == 0 || shape.length_bits == 0 ||
       shape.entry_bits + shape.target_bits + shape.initiator_bits + shape.id_bits >
-          shape.route_bits)
+          shape.route_bits;
+  if (!valid_name(p.name) || p.targets == 0 ||
+      (p.serial_word_bits != 8 && p.serial_word_bits != 16 && p.serial_word_bits != 32) ||
+      (!shape.checker_bits &&
+       (p.serial_words != error_record_layout(p).words(p.serial_word_bits) || bad_target_shape)))
     return Result<NodeHardware>::failure(
         error("NCL_INTERNAL_PLAN", "error_logger." + p.name, "Bad logger geometry"));
   return Logger(p, related_probes, selected_log_edges).build();

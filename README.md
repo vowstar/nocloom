@@ -124,7 +124,7 @@ domains), `axi4_graph.yaml` (declared topology),
 | Address width | 2 to 48 bits. AXI5, ACE5-Lite, AXI4, AXI3, AHB and Wishbone initiators need at least 12 bits. TL-UH initiators need at least `log2(max_transfer_bytes)` bits. APB initiators use at most 32 bits. APB, AHB, Wishbone, TileLink and AXI4-Lite targets use at most 32 bits |
 | Clock domains | 1 to 64. More than one domain needs a `topology` whose switches name their clock domains. Clock domain crossings connect asynchronous clocks, or related clocks divided from one root |
 | Endpoint clock gating | One gate per zone, one shared gate, a transport gate only, a protocol gate only, or no endpoint gate. See [clock gates](docs/clocks-and-resets.md#clock-gates) |
-| Link parity | Optional odd [parity](docs/link-parity.md) on the header and payload of each transfer on a link. An error output for each clock domain that holds an endpoint or a switch |
+| Link parity | Optional odd [parity](docs/link-parity.md) on the header and payload of each transfer on a link. An error output for each clock domain that holds an endpoint or a switch, and optional error log records |
 | Transactions | Several AXI transactions in flight, exclusive access, target timeouts and an error response on a decode miss |
 | Scheduling | Fixed levels from 0 to 7 on [full AXI](docs/protocols.md), AHB-Lite and AHB5 sources to full AXI targets, or on 32-bit APB networks. Full AXI sources support AxQOS maps. AXI5, ACE5-Lite and AXI4 targets can drive AxQOS from the level. Full AXI and 32-bit APB sources support bandwidth limits |
 | Routing | NocLoom fixes each route at generation. It rejects routes that form a cycle of waits and [reports](docs/network.md#route-cycle-report) the routes of each wait |

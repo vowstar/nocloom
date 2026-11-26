@@ -1,6 +1,7 @@
 #include "network_plan_profiles.hpp"
 #include "capability.hpp"
 #include "diagnostic.hpp"
+#include "link_parity.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -395,8 +396,41 @@ unsigned record_last_offset_bits(const NetworkPlan &plan) {
   return bits;
 }
 // Transfer only the fields present in the stored record.
+static ErrorLogPlan plan_parity_log(const NetworkPlan &plan, const ErrorLogRequest &request) {
+  ErrorLogPlan out;
+  out.log_bank = plan.target_index(request.log_bank);
+  auto &logger = out.logger;
+  logger.name = request.name;
+  logger.excluded_classes = request.excluded_classes;
+  logger.pass_all = request.pass_all;
+  for (const auto &next : request.chain)
+    logger.chain.push_back({next.excluded_classes, {}, {}, next.pass_all});
+  std::set<std::string> domains;
+  unsigned checkers = 0, lanes = 1;
+  for (const auto &link : plan.links) {
+    const auto check = [&](const std::string &domain, unsigned word) {
+      domains.insert(domain);
+      ++checkers;
+      if (plan.link_parity.payload)
+        lanes = std::max(lanes, word / parity_lane_bytes);
+    };
+    for (const auto &stage : link.stages)
+      if (stage.kind == StageKind::Adapter)
+        check(stage.domain, stage.serializer ? stage.wide_bytes : stage.narrow_bytes);
+    check(link.to_domain, link.to_bytes);
+  }
+  out.parity_domains.assign(domains.begin(), domains.end());
+  logger.targets = static_cast<unsigned>(out.parity_domains.size());
+  logger.shape.class_bits = parity_class_bits;
+  logger.shape.checker_bits = std::max(1U, static_cast<unsigned>(std::bit_width(checkers - 1)));
+  logger.shape.parity_group_bits = lanes;
+  return out;
+}
+
 Result<ErrorLogPlan> plan_error_log(const NetworkPlan &plan, const ErrorLogRequest &request,
                                     std::size_t log_index) {
+  if (request.watch_parity)
+    return Result<ErrorLogPlan>::success(plan_parity_log(plan, request));
   constexpr unsigned least_address_bits = 8;
   const auto length_bits = record_last_offset_bits(plan);
   ErrorLogPlan out;
@@ -1527,7 +1561,8 @@ bool reads_granule_target(const NetworkPlan &plan, unsigned index) {
   return false;
 }
 bool decode_flag(const NetworkPlan &plan) {
-  return !plan.error_logs.empty() ||
+  return std::ranges::any_of(plan.error_logs,
+                             [](const ErrorLogPlan &log) { return !log.observed.empty(); }) ||
          std::ranges::any_of(plan.targets, [](const TargetPlan &t) { return t.fixed_length; });
 }
 

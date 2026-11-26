@@ -257,10 +257,12 @@ def registers(rtl):
     return set(re.findall(r'^reg (?:\[\d+:0\] )?(nl_internal_v\d+);', rtl, flags=re.M))
 
 
-def bench(mapping, config, checkers, positions, faults, regs, observe=400):
+def bench(mapping, config, checkers, positions, faults, regs, observe=400, log_hooks=None,
+          tail=60, warmup=3000, post=500, reset_hold=4, reset_release=8):
     """The SystemVerilog bench for one network and one fault list. A flipped register keeps its
     value until its next load; a flipped net holds it for one clock edge."""
     ports = _ports(mapping)
+    log_hooks = log_hooks or {}
     clocks = [d['clock_port'] for d in config['clock_domains']]
     period = {d['clock_port']: (d['period_ps'] / 1000 if 'period_ps' in d else PERIODS[i])
               for i, d in enumerate(config['clock_domains'])}
@@ -503,11 +505,12 @@ always @(posedge {domain_clock[domain]} or negedge reset_n)
     ports_on = ' + '.join(f'({port} === 1\'b1)' for _, port in error_ports) or '0'
     port_of = '\n'.join(f"  {i}: own = {dict(error_ports)[c['domain']]};" for i, c in enumerate(checkers))
     total = ' '.join(f'events = events + hcount[{i}] + pcount[{i}];' for i in range(nc))
+    out.append(log_hooks.get('tasks', ''))
     out.append(f'''task check; input ok; input [8*40-1:0] label; input integer i; begin
  if (ok !== 1'b1) begin $display("ASSERT_FAIL:LINK_PARITY.%0s fault=%0d pos=%0d field=%0d bit=%0d kind=%0d",
   label, i, fault[i][0], fault[i][1], fault[i][2], fault[i][6]); $fatal(1); end end endtask
 task reset_network; begin
- reset_n = 0; repeat (4) @(posedge {slowest}); reset_n = 1; repeat (8) @(posedge {slowest}); end endtask
+ reset_n = 0; repeat ({reset_hold}) @(posedge {slowest}); reset_n = 1; repeat ({reset_release}) @(posedge {slowest}); end endtask
 integer i, ok, first, count, events, reached, unreached, header_reports, payload_reports, silent, done_before;
 integer zero_reports, miss_reports, protocol_before;
 reg blocked, own, lanes_ok;
@@ -519,11 +522,12 @@ initial begin
  {'pipe_bypass = ok;' if any(p['name'] == 'pipe_bypass' for p in ports) else ''}
  reached = 0; unreached = 0; header_reports = 0; payload_reports = 0; silent = 0; zero_reports = 0; miss_reports = 0;
  reset_network; traffic = 1; counting = 1;
- repeat (3000) @(posedge {slowest});
+ repeat ({warmup}) @(posedge {slowest});
  events = 0; {total}
  done_before = {' + '.join(progress)};
  check(events == 0 && ({ports_on}) == 0, "FALSE_REPORT", 0);
  check(done_before > 20, "NO_TRAFFIC", 0);
+ {log_hooks.get('traffic', '')}
  for (i = first; i < first + count && i < {len(rows)}; i = i + 1) begin
   counting = 0; for (k = 0; k < {nc}; k = k + 1) begin hcount[k] = 0; pcount[k] = 0; end
   counting = 1;
@@ -549,7 +553,7 @@ initial begin
    endcase
    for (k = 0; k < {observe} && hcount[fault[i][7]] + pcount[fault[i][7]] == 0; k = k + 1)
     @(posedge {slowest});
-   repeat (60) @(posedge {slowest});
+   repeat ({tail}) @(posedge {slowest});
    miss_mode = 0;
    events = 0; {total}
    check(leak == 0, "BLOCK_LEAK", i);
@@ -583,13 +587,16 @@ initial begin
     if (fault[i][6] == 1) header_reports = header_reports + 1; else payload_reports = payload_reports + 1;
    end
   end
+  {log_hooks.get('fault', '')}
   counting = 0;
   done_before = {' + '.join(progress)};
   reset_network;
   check(({ports_on}) == 0, "RESET_CLEARS_PORT", i);
+  {log_hooks.get('reset', '')}
  end
- repeat (500) @(posedge {slowest});
+ repeat ({post}) @(posedge {slowest});
  check({' + '.join(progress)} > done_before, "TRAFFIC_AFTER_RESET", i);
+ {log_hooks.get('finish', '')}
  $display("CHECK_PASS link_parity faults=%0d reached=%0d unreached=%0d header=%0d payload=%0d silent=%0d",
   count, reached, unreached, header_reports, payload_reports, silent);
  check(port_early == 0 && port_late == 0, "PORT_DELAY", i);

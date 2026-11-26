@@ -50,7 +50,7 @@ struct RecordLayout {
 struct ErrorLoggerPlan {
   std::string name;
   ErrorRecordShape shape;
-  unsigned targets = 1;      // observed targets
+  unsigned targets = 1;      // record sources
   unsigned serial_words = 1; // serial words of a record
   unsigned serial_word_bits = 32;
   // Error codes the logger drops as it takes them (they wait all the same).
@@ -79,10 +79,13 @@ Result<NodeHardware> lower_error_logger(const ErrorLoggerPlan &plan,
 inline unsigned error_record_word_bits(const ErrorLoggerPlan &plan) {
   return plan.serial_word_bits;
 }
+// Fields of one parity record crossing beat, in channel order.
+std::vector<std::pair<std::string, unsigned>> parity_record_fields(const ErrorRecordShape &shape);
 // Sender: event_* and word_ready inputs, word_valid, word_data and word_last outputs.
 Result<NodeHardware> lower_error_sender(const ErrorLoggerPlan &plan, unsigned target);
 // The classes of an error, a bit each, in the order a request meets their checks. A network
 // that tells no classes apart has none in its records.
-enum ErrorClass : unsigned { ClassDecode = 1, ClassTarget = 2 };
+enum ErrorClass : unsigned { ClassDecode = 1, ClassTarget = 2, ClassParity = 4 };
 inline constexpr unsigned error_class_bits = 2;
+inline constexpr unsigned parity_class_bits = 3;
 } // namespace nocloom::detail

@@ -125,7 +125,7 @@ See [protocols](protocols.md), [transactions](transactions.md),
 | `NCL_STAGE_PLAN_UNMET` | No stage placement meets a period, allowance or latency limit of `link_timing` |
 | `NCL_ENDPOINT_PIPE` | Unsupported endpoint pipe configuration |
 | `NCL_NODE_PIPE_CONFLICT`, `NCL_NODE_PIPE_UNUSED` | Ambiguous or unused node pipe defaults |
-| `NCL_LINK_PARITY` | A `parity_error_port` is missing or not allowed. See [link parity](link-parity.md#configuration) |
+| `NCL_LINK_PARITY` | A `parity_error_port` is missing or not allowed, or a parity log has no link parity or sets an option that it cannot use. See [link parity](link-parity.md#configuration) and its [error log](link-parity.md#error-log) |
 
 See [network](network.md), [arbitration](arbitration.md) and [pipes](pipes.md).
 

@@ -501,6 +501,7 @@ struct ErrorLogPlan {
   bool whole_record = false;
   // Explicit low address bits kept on target errors; absent uses default 8.
   std::optional<unsigned> target_address_bits = std::nullopt;
+  std::vector<std::string> parity_domains = {};
   bool operator==(const ErrorLogPlan &) const = default;
 };
 // The network plan, built once from the validated definition (build_network_plan): the settings
@@ -881,6 +882,7 @@ struct ErrorLogRequest {
   unsigned serial_word_bits = 32;
   bool capture_class = true;
   std::optional<unsigned> target_address_bits = std::nullopt;
+  bool watch_parity = false;
 };
 // Audit flags apart from the user flags: each request carries them from its source to its
 // target, where only an error logger reads them. They grant and deny nothing.

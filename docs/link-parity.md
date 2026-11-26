@@ -100,6 +100,9 @@ A checker reports each error once. It reports a header error when the fragment
 is offered and a payload error when the next stage takes the fragment. A
 fragment that waits under backpressure gives one report.
 
+An [error log](#error-log) can record the checker and
+the failed groups. A payload parity report leaves the response code unchanged.
+
 ## Error output
 
 Each checker holds its report in a register for one cycle. Each domain with
@@ -112,6 +115,53 @@ Reset clears the block and error registers. The parity bits in pipe and
 crossing slots follow the payload reset of
 [`reset_coverage`](clocks-and-resets.md). A checker ignores a slot without
 valid.
+
+## Error log
+
+Set `watch_parity: true` on a log to collect failures from every
+[link parity checker](#generate-and-check-points). Link parity
+must be enabled. For this log, omit `watch`, `whole_record`,
+`target_address_bits`, `accept.flags` and a `serial_word_bits` other than 32. A
+violation gives `NCL_LINK_PARITY`. Set `accept.classes` to `[parity]` or omit
+it to log parity errors, or set `[]` to reject them. Parity records always
+include their class.
+
+Parity logs allow link pipes and link clock crossings. The register window uses
+32-bit APB4 and needs a 32-bit network without scheduling levels. A log receives
+records from a checker in another domain through an asynchronous FIFO. Each
+checker domain holds one record until the log or FIFO takes it.
+
+A window can serve parity logs and target logs. The
+[target log restrictions](error-logging.md#supported-networks) apply
+when the window serves a target log.
+
+When several checkers in one domain report at once, the lowest checker index
+wins and the other reports are dropped. While a checker domain still holds a
+record, it drops later reports. The loss travels with the held or newly selected
+record and sets `record_overflow` when the chain takes it. The logger alternates
+between ready domains, so arrival order can differ from detection order.
+
+A full logger with `wait_when_full` clear keeps its record, drops a new
+accepted record and sets `record_overflow`. A clear of `record_held` in the
+same cycle makes room for the arriving record, even with `wait_when_full`
+set. A new overflow takes priority over a clear of `record_overflow`.
+A network reset discards waiting records and clears the banks.
+
+## Parity record layout
+
+In a bank with `capability_link_parity` set, the access fields in `STATE`
+and the transaction record words read zero except for the fields below.
+These fields come from the checker and use no bits of the fragment header.
+
+| Offset | Bits | Field | Meaning |
+| --- | --- | --- | --- |
+| `0x08` | 31:0 | `record_parity_checker` | Zero-based index in the map's `network.link_parity.checkers`. The entry names the link, segment and clock domain |
+| `0x0c` | 0 | `record_parity_payload` | 1 for payload, 0 for header |
+| `0x0c` | 1 | `record_parity_response` | 1 for a response link, 0 for a request link |
+| `0x10` | 31:0 | `record_parity_groups` | Bit 0 is set for a header error. For payload, bit `n` reports the 4-byte lane `n` |
+
+The group mask can have several bits set. The map gives the implemented
+widths and the C header defines the field positions.
 
 ## Synthesis
 

@@ -30,6 +30,7 @@ record field is a field with a name that starts with `record_`, except
 | `0x00` | 31:24 | `layout` | `ro` | Register layout number, which is 2 |
 | `0x00` | 21:16 | `log_index` | `ro` | Index of the log in `error_logging.logs`, 0 to 63 |
 | `0x00` | 12:8 | `logger_index` | `ro` | Index of the logger in its chain, 0 to 31 |
+| `0x00` | 5 | `capability_link_parity` | `ro` | 1 when this bank holds link parity records |
 | `0x00` | 4 | `capability_given_revision` | `ro` | 1 when `REVISION` contains `error_logging.revision`. 0 when it contains the generator version |
 | `0x00` | 3 | `capability_next_logger` | `ro` | 1 when another logger follows this logger in the same chain |
 | `0x00` | 2 | `capability_target_user_flags` | `ro` | Equals `whole_record` of the log. If `capability_user_flags` is also 1, records of target errors carry user flags |
@@ -55,8 +56,8 @@ record field is a field with a name that starts with `record_`, except
 | `0x1c` | 31:0 | `revision` | `ro` | `error_logging.revision`, or the generator version |
 | `0x20 + 4k` | 31:0 | `record_user_flags<k>`, `k` from 0 to 7 | `ro` | User flags `32k` to `32k + 31`, first declared lowest |
 
-Reserved bits are `ID` 23:22, 15:13 and 7:5, `STATE` 11:10 and 3:2, and
-`PATH` 31:24 and 15:8. Bits 7:6 of `STATE` are reserved for error classes.
+Reserved bits are `ID` 23:22, 15:13 and 7:6, and `STATE` 11:10 and 3:2.
+In a target log, `PATH` 31:24 and 15:8 are reserved.
 
 | Access | Read | Write |
 | --- | --- | --- |
@@ -118,8 +119,9 @@ indices in `definition.target_ids`. See
 detection and address reconstruction rules.
 
 When records reach the log through an asynchronous FIFO, `record_fields` also
-lists `probe_overflow` as the highest stored bit. It is 1 when the sender
-dropped a failure while the record waited. No register field contains it.
+lists `probe_overflow` as the highest stored bit. A parity log always lists
+it. It is 1 when the sender dropped a failure while the record waited. No
+register field contains it.
 
 A probe reports a drop when the first logger in its chain takes the waiting
 record. If that logger's filters reject the record while it is empty,
@@ -135,9 +137,12 @@ to distinguish a probe drop from a drop at a full logger.
 | --- | --- | --- | --- |
 | `decode` | 4 | 1 | Address decode or connectivity miss, or a target DECERR |
 | `target` | 5 | 2 | Other target failures |
-| Reserved | 7:6 | 0 | Reserved for future classes |
+| `parity` | 6 | 4 | A link parity checker reports a failed group |
+| Reserved | 7 | 0 | Reserved for a future class |
 
-With `error_logging.capture_class: false`, the field reads zero.
+With `error_logging.capture_class: false`, the field reads zero in target logs.
+
+See [parity record layout](link-parity.md#parity-record-layout) for class `parity`.
 
 ## Driver rules
 

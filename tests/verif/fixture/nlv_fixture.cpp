@@ -622,6 +622,18 @@ std::vector<Component> parity_network(const Params &p) {
       g["nets"].push_back({field, check.id + "." + field});
     probes.push_back(std::move(g));
   }
+  for (const auto &log : plan.error_logs) {
+    if (log.parity_domains.empty())
+      continue;
+    const auto prefix = "observe/" + log.logger.name + "/logger.";
+    Json g = {{"name", log.logger.name}, {"kind", "parity_log"}, {"nets", Json::array()}};
+    for (const auto *field : {"clear", "offered", "lost", "valid", "overflow", "capture"})
+      g["nets"].push_back({field, prefix + field});
+    for (const auto *field :
+         {"class", "parity_checker", "parity_payload", "parity_response", "parity_groups"})
+      g["nets"].push_back({field, "observe/" + log.logger.name + "/record." + field});
+    probes.push_back(std::move(g));
+  }
   for (const auto &link : plan.links) {
     unsigned segment = 0, word = link.from_bytes;
     std::set<std::size_t> seen;

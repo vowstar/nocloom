@@ -1045,6 +1045,10 @@ static Status check_log_bank_domains(const NetworkPlan &plan) {
     return Status::failure(
         error("NCL_UNSUPPORTED_TOPOLOGY", "error_logging.registers." + field, message));
   };
+  const bool parity_only =
+      !plan.error_logs.empty() && std::ranges::all_of(plan.error_logs, [](const ErrorLogPlan &log) {
+        return !log.parity_domains.empty();
+      });
   const auto apart = [&](const std::string &field, const std::string &near,
                          const std::string &far) {
     const auto &all = plan.placement->domains;
@@ -1074,8 +1078,9 @@ static Status check_log_bank_domains(const NetworkPlan &plan) {
         return bad(t.name, "A bank of another clock domain needs a clocked network");
       continue;
     }
-    if (std::ranges::any_of(
-            plan.links, [](const LinkPlan &link) { return link.from_domain != link.to_domain; }))
+    if (!parity_only && std::ranges::any_of(plan.links, [](const LinkPlan &link) {
+          return link.from_domain != link.to_domain;
+        }))
       return bad(t.name, "A clocked network with a window has no link crossing");
     const auto &own = plan.placement->objects.at("target/" + t.name);
     if (domain.empty() || domain == own)
@@ -1210,11 +1215,13 @@ static Status check_error_logs(const NetworkPlan &plan) {
   };
   if (plan.error_logs.empty())
     return Status::success({});
+  const bool watches_targets =
+      std::ranges::any_of(plan.error_logs, [](const auto &log) { return !log.observed.empty(); });
   if (plan.burst_record_bits && std::ranges::any_of(plan.sources, [](const SourcePlan &source) {
         return !protocol_caps(source.external_protocol).apb && !full_axi(source.external_protocol);
       }))
     return bad("sources", "A logger of varying lengths needs APB and full AXI sources");
-  if (plan.plane_bits != 0)
+  if (watches_targets && plan.plane_bits != 0)
     return bad("targets", "Networks with error logs have no conditional mappings");
   std::set<unsigned> seen;
   std::set<std::string> observers;
@@ -1223,6 +1230,8 @@ static Status check_error_logs(const NetworkPlan &plan) {
       return bad(observer.logger.name, "Error logs have distinct names");
     if (observer.log_bank != plan.error_logs.front().log_bank)
       return bad(observer.logger.name, "Error logs share one window");
+    if (!observer.parity_domains.empty())
+      continue;
     if (std::ranges::any_of(observer.logger.excluded_classes,
                             [](unsigned one) { return one != ClassTarget && one != ClassDecode; }))
       return bad("accept.classes", "A logger accepts target, decode or both");
@@ -1236,7 +1245,8 @@ static Status check_error_logs(const NetworkPlan &plan) {
         return checked;
     }
   }
-  if (std::ranges::any_of(plan.links, [](const LinkPlan &link) { return !link.stages.empty(); }))
+  if (watches_targets &&
+      std::ranges::any_of(plan.links, [](const LinkPlan &link) { return !link.stages.empty(); }))
     return bad("links", "A network with error logs has no link pipes");
   return Status::success({});
 }
@@ -1451,11 +1461,16 @@ static InternalNetwork with_error_logging(const Definition &d, InternalNetwork i
       else
         users[flag] = value;
   };
-  const auto codes = [&](const ErrorLogger &logger) {
+  const auto codes = [&](const ErrorLogger &logger, bool watch_parity) {
     std::vector<unsigned> out;
     if (!logger.accept.classes)
       return out;
     const auto &wanted = *logger.accept.classes;
+    if (watch_parity) {
+      if (std::ranges::find(wanted, "parity") == wanted.end())
+        out.push_back(ClassParity);
+      return out;
+    }
     if (std::ranges::find(wanted, "decode") == wanted.end())
       out.push_back(ClassDecode);
     if (std::ranges::find(wanted, "target") == wanted.end())
@@ -1467,13 +1482,14 @@ static InternalNetwork with_error_logging(const Definition &d, InternalNetwork i
     request.whole_record = log.whole_record;
     request.target_address_bits = log.target_address_bits;
     request.capture_class = logging.capture_class;
+    request.watch_parity = log.watch_parity;
     request.serial_word_bits = log.serial_word_bits;
     request.clock_domain = log.clock_domain.value_or(registers->clock_domain);
     if (request.clock_domain == registers->clock_domain)
       request.clock_domain.clear();
     const auto loggers = log.loggers.empty() ? std::vector<ErrorLogger>(1) : log.loggers;
     const auto &first = loggers.front();
-    request.excluded_classes = codes(first);
+    request.excluded_classes = codes(first, log.watch_parity);
     split(first, request.user_filters, request.audit_filters);
     request.base = next_base(first);
     request.automatic_base = !first.offset;
@@ -1481,7 +1497,7 @@ static InternalNetwork with_error_logging(const Definition &d, InternalNetwork i
     for (std::size_t n = 1; n < loggers.size(); ++n) {
       const auto &next = loggers[n];
       ErrorLogRequest::Chained chained;
-      chained.excluded_classes = codes(next);
+      chained.excluded_classes = codes(next, log.watch_parity);
       split(next, chained.user_filters, chained.audit_filters);
       chained.base = next_base(next);
       chained.automatic_base = !next.offset;
@@ -1573,7 +1589,9 @@ Result<NetworkPlan> build_network_plan(const Definition &d, const InternalNetwor
       return Result<NetworkPlan>::failure(
           error("NCL_UNSUPPORTED_TOPOLOGY", "transport.compact_failure_responses",
                 "AXI initiator " + source->name + " distinguishes DECERR from SLVERR"));
-    const auto log = std::ranges::find_if(internal.error_logs, &ErrorLogRequest::capture_class);
+    const auto log = std::ranges::find_if(internal.error_logs, [](const ErrorLogRequest &one) {
+      return one.capture_class && !one.watch_parity;
+    });
     if (log != internal.error_logs.end())
       return Result<NetworkPlan>::failure(
           error("NCL_UNSUPPORTED_TOPOLOGY", "transport.compact_failure_responses",
@@ -1645,7 +1663,8 @@ Result<NetworkPlan> build_network_plan(const Definition &d, const InternalNetwor
             error("NCL_INTERNAL_PLAN", "log_bank." + name, "No such target"));
       served->log_bank = LogBankPlan{{LogBank{bank}}};
     }
-    plan.observes_miss_address = !internal.error_logs.empty();
+    plan.observes_miss_address = std::ranges::any_of(
+        internal.error_logs, [](const ErrorLogRequest &log) { return !log.watch_parity; });
     if (plan.observes_miss_address && record_last_offset_bits(plan) > 2)
       plan.burst_record_bits = record_last_offset_bits(plan) + 1;
     auto status = plan_audit_flags(plan, internal);
@@ -1690,7 +1709,7 @@ Result<NetworkPlan> build_network_plan(const Definition &d, const InternalNetwor
                                                   "error_logging." + request.name,
                                                   "The loggers of a window share a domain"));
       log_bank->domain = request.clock_domain;
-      if (plan.placement && !request.clock_domain.empty()) {
+      if (plan.placement && !request.clock_domain.empty() && !request.watch_parity) {
         auto &logged = observer.value().logger;
         for (const auto &observed : observer.value().observed) {
           const auto &sender =

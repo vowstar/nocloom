@@ -2835,8 +2835,9 @@ private:
       for (unsigned o = 0; o < plan.targets.size(); ++o)
         responses.emplace(plan.targets[o].name,
                           attach_target(o, arrivals.at(plan.targets[o].name)));
-      attach_error_logs();
+      attach_error_logs(false);
       return_responses(compose_transport(x.response, responses));
+      attach_error_logs(true);
     }
   }
 
@@ -5476,7 +5477,7 @@ private:
     const auto outlet = import_outlet(
         o, t, admitted(lower_log_bank_outlet(log_bank_outlet_profile(plan, o), !crossed)), {},
         inputs);
-    if (t.wrap_end)
+    if (t.wrap_end && t.upsize)
       c.drive(*t.wrap_end, outlet.bound.at("wrap_end"));
     // Read data arrives with no word on a face; the bank itself keeps the domain's clock.
     if (auto *zone = c.region("target/" + tp.name + "/protocol"))
@@ -6218,8 +6219,86 @@ private:
     }
     return signals.at(port.signal);
   }
-  void attach_error_logs() {
+  struct ParityCandidate {
+    ValueId valid, multiple;
+    std::array<ValueId, 4> fields;
+  };
+  // A domain selects one complete checker record. A second event in the same cycle is a drop.
+  ParityCandidate select_parity(std::span<const ParityCandidate> events) {
+    if (events.empty())
+      throw std::logic_error("A parity log's producer has no checkers");
+    if (events.size() == 1)
+      return events.front();
+    const auto a = select_parity(events.first(events.size() / 2));
+    const auto z = select_parity(events.subspan(events.size() / 2));
+    ParityCandidate next{c.or_(a.valid, z.valid),
+                         c.or_(c.or_(a.multiple, z.multiple), c.and_(a.valid, z.valid)),
+                         {}};
+    for (std::size_t i = 0; i < next.fields.size(); ++i)
+      next.fields[i] = b.select(a.valid, a.fields[i], z.fields[i]);
+    return next;
+  }
+  ParityCandidate checker_event(const ParityCheck &check, unsigned index,
+                                const ErrorRecordShape &shape) {
+    const auto at = [&](const std::string &field) { return c.out.bindings.at(check.id + field); };
+    const auto header = at(".header_event"), payload = at(".payload_event");
+    const auto lanes = c.out.bindings.find(check.id + ".payload_errors");
+    const auto bits = shape.parity_group_bits;
+    auto mask = b.constant(bits, 1);
+    if (lanes != c.out.bindings.end()) {
+      auto groups = lanes->second;
+      if (b.ir.values.at(groups.index).width < bits)
+        groups = b.unary(Op::ZeroExtend, groups, bits);
+      mask = b.select(payload, groups, mask);
+    }
+    return {c.or_(header, payload),
+            c.bit(0),
+            {b.constant(shape.checker_bits, index), payload, c.bit(check.link.starts_with("rsp/")),
+             mask}};
+  }
+  Channel parity_source(const ErrorLogPlan &observer, const std::string &domain,
+                        const std::string &receiver) {
+    const auto &shape = observer.logger.shape;
+    std::vector<ParityCandidate> events;
+    for (unsigned i = 0; i < c.out.parity_checks.size(); ++i) {
+      const auto &check = c.out.parity_checks[i];
+      if (check.domain == domain)
+        events.push_back(checker_event(check, i, shape));
+    }
+    const auto event = select_parity(events);
+    const auto prefix = "observe/" + observer.logger.name + "/parity/" + domain + "/";
+    const auto [clock, reset] = c.domains.at(domain);
+    const auto pending = b.state(1, clock, reset);
+    Channel channel{pending, c.wire(1), {}};
+    const auto waiting = c.and_(pending, c.not_(channel.ready));
+    const auto take = c.and_(event.valid, c.not_(waiting));
+    b.update(pending, c.or_(waiting, take));
+    c.bind(prefix + "pending", pending);
+    c.bind(prefix + "ready", channel.ready);
+    const auto fields = parity_record_fields(shape);
+    std::vector<unsigned> widths;
+    for (const auto &[name, width] : fields) {
+      const auto state = b.state(width, clock, reset);
+      c.bind(prefix + name, state);
+      widths.push_back(width);
+      channel.data.push_back(state);
+    }
+    for (std::size_t k = 0; k < event.fields.size(); ++k) {
+      const auto state = channel.data[k];
+      b.update(state, b.select(take, event.fields[k], state));
+    }
+    const auto overflow = channel.data.back();
+    const auto lost = c.and_(waiting, c.or_(overflow, event.valid));
+    b.update(overflow, c.or_(lost, event.multiple));
+    if (domain == receiver)
+      return channel;
+    return c.cross_async(serial_cut("log_bank/parity/" + observer.logger.name + "/" + domain),
+                         widths, channel, {});
+  }
+  void attach_error_logs(bool parity) {
     for (const auto &observer : plan.error_logs) {
+      if (parity != !observer.parity_domains.empty())
+        continue;
       const auto &name = observer.logger.name;
       // A face's name ends in its logger's place in the chain: none for the first.
       const auto scope = [&](const std::string &endpoint, std::size_t stem) {
@@ -6234,6 +6313,11 @@ private:
           words.push_back(import_sender(observer, static_cast<unsigned>(k)));
       const auto kept = std::pair{c.clock, c.reset};
       const auto &domain = plan.clocked() ? plan.observer_domain(name) : plan.domain.name;
+      std::ranges::transform(
+          observer.parity_domains, std::back_inserter(words),
+          [&](const auto &sender) { return parity_source(observer, sender, domain); });
+      const auto parity_fields = parity ? parity_record_fields(observer.logger.shape)
+                                        : std::vector<std::pair<std::string, unsigned>>{};
       std::tie(c.clock, c.reset) = c.domains.at(domain);
       const auto probes = related_log_probes(name);
       const bool selected_edges = b.ir.values.at(c.clock.index).op == Op::ClockGate;
@@ -6248,11 +6332,21 @@ private:
               const auto &word = words.at(std::stoul(port.endpoint.substr(4)));
               return port.signal == "valid" ? word.valid : word.data[port.signal == "last" ? 1 : 0];
             }
+            if (port.endpoint.starts_with("parity")) {
+              const auto &word = words.at(std::stoul(port.endpoint.substr(6)));
+              if (port.signal == "valid")
+                return word.valid;
+              const auto field = std::ranges::find(parity_fields, port.signal,
+                                                   &std::pair<std::string, unsigned>::first);
+              return word.data.at(static_cast<std::size_t>(field - parity_fields.begin()));
+            }
             return log_event(observer, domain, port, probes);
           },
           [&](const Port &port, ValueId value) {
             if (port.endpoint.starts_with("word")) {
               c.drive(words.at(std::stoul(port.endpoint.substr(4))).ready, value);
+            } else if (port.endpoint.starts_with("parity")) {
+              c.drive(words.at(std::stoul(port.endpoint.substr(6))).ready, value);
             } else if (port.endpoint.starts_with("alarm")) {
               const auto suffix = port.endpoint.substr(5);
               b.output("nl_o_" + name + "_alarm" + suffix, value, "error_log:" + name,

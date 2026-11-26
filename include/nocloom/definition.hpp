@@ -957,8 +957,8 @@ struct TransportOptions {
 };
 // Which errors a logger of an error log keeps, and what it does with them (docs/error-logging.md).
 struct ErrorLoggerAccept {
-  // Classes the logger accepts: target, decode. Absent accepts every class. Setting classes
-  // requires ErrorLogging::capture_class.
+  // Classes the logger accepts: target, decode, or parity for a parity log. Absent accepts every
+  // class. Setting classes on a target log requires ErrorLogging::capture_class.
   std::optional<std::vector<std::string>> classes = std::nullopt;
   // The values a record's audit flags and user flags must have; a flag not named may have any.
   std::map<std::string, bool> flags = {};
@@ -989,6 +989,8 @@ struct ErrorLog {
   // Low address bits retained on target errors without whole_record: absent uses default 8,
   // valid range 0..address_width.
   std::optional<unsigned> target_address_bits = std::nullopt;
+  // Watch the network's link parity checkers instead of data targets.
+  bool watch_parity = false;
   bool operator==(const ErrorLog &) const = default;
 };
 struct ErrorLogging {

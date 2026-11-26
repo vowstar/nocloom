@@ -610,10 +610,13 @@ void error_logging(Reader &r, const YAML::Node &node, Definition &d) {
     const auto item = logs[i];
     r.object(item, path,
              {"name", "watch", "clock_domain", "whole_record", "target_address_bits", "loggers",
-              "serial_word_bits"});
+              "serial_word_bits", "watch_parity"});
     auto &log = d.error_logging.logs.emplace_back();
     log.name = r.string(r.field(item, "name", path + ".name"), path + ".name");
-    log.watch = names(r.field(item, "watch", path + ".watch"), path + ".watch");
+    if (item["watch_parity"])
+      log.watch_parity = r.boolean(item["watch_parity"], path + ".watch_parity");
+    if (!log.watch_parity || item["watch"])
+      log.watch = names(r.field(item, "watch", path + ".watch"), path + ".watch");
     if (item["clock_domain"])
       log.clock_domain = r.string(item["clock_domain"], path + ".clock_domain");
     if (item["whole_record"])

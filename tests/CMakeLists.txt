@@ -1387,6 +1387,11 @@ foreach(kind single clocked bypass sample)
   set_tests_properties(link_parity_faults_${kind} PROPERTIES
     TIMEOUT 600 LABELS "${parity_labels}" PROCESSORS 1)
 endforeach()
+add_test(NAME link_parity_log
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_parity_log.py
+    --cli $<TARGET_FILE:nocloom_cli> --fixture $<TARGET_FILE:nocloom_verif_fixture>
+    --work ${CMAKE_CURRENT_BINARY_DIR}/link_parity_log)
+set_tests_properties(link_parity_log PROPERTIES TIMEOUT 120 LABELS "rtl;focused;ci" PROCESSORS 2)
 add_executable(nocloom_link_pipeline_fixture generate_link_pipeline.cpp)
 target_include_directories(nocloom_link_pipeline_fixture PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(nocloom_link_pipeline_fixture PRIVATE nocloom_core)

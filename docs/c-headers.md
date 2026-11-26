@@ -45,6 +45,7 @@ At offset `0x10`, software uses `0x100010` and the target receives `0x1010`.
 | `<TOP>_ERROR_LOG_<FIELD>_SHIFT` | Position of the field's lowest bit |
 | `<TOP>_ERROR_LOG_<FIELD>_MASK` | Mask of the field in its word, at the field's position |
 | `<TOP>_ERROR_LOG_CLASS_DECODE`, `<TOP>_ERROR_LOG_CLASS_TARGET` | `(0x1U)`, `(0x2U)` |
+| `<TOP>_ERROR_LOG_CLASS_PARITY` | `(0x4U)`. Only when a [parity log](link-parity.md#error-log) is present |
 | `<TOP>_<INITIATOR>_<REGISTERS>_WINDOW_<N>_<BANK>_OFFSET` | Byte offset of the bank from the global base of that address window |
 | `<TOP>_<INITIATOR>_<REGISTERS>_WINDOW_<N>_<BANK>_ID_VALUE` | Expected value of the whole word at `0x00` |
 | `<TOP>_<INITIATOR>_<REGISTERS>_WINDOW_<N>_<BANK>_REVISION_VALUE` | Expected value of the whole word at `0x1c`. Only with `error_logging.revision` |
@@ -52,11 +53,14 @@ At offset `0x10`, software uses `0x100010` and the target receives `0x1010`.
 
 `FIELD` is the uppercase name of a field of
 [register layout 2](error-log-registers.md#register-layout), for example
-`RECORD_HELD`. The field `layout` has `<TOP>_ERROR_LOG_LAYOUT_OFFSET`,
-`_LAYOUT_SHIFT` and `_LAYOUT_MASK`. Every bank has the same layout, so a header
-has one set of field macros. Software computes `(word & MASK) >> SHIFT`. The
-mask has the width of the field in layout 2, also when the field of this design
-is narrower.
+`RECORD_HELD`. When a parity log is present, the header also defines
+`CAPABILITY_LINK_PARITY` and the
+[parity record fields](link-parity.md#parity-record-layout). The field `layout`
+has `<TOP>_ERROR_LOG_LAYOUT_OFFSET`, `_LAYOUT_SHIFT` and `_LAYOUT_MASK`.
+
+Every bank has the same layout, so a header has one set of field macros.
+Software computes `(word & MASK) >> SHIFT`. The mask has the width of the field
+in layout 2, also when the field of this design is narrower.
 
 `REGISTERS` is the name of the register window of
 [error logging](error-logging.md). `BANK` is the bank name in
@@ -83,10 +87,11 @@ numbering use the same address table rows as `_BASE`. A smaller mapping of
 another target can split the register window into more than one address window.
 
 Each initiator gets its own macro prefix. A comment names each bank whose
-`STATE` word no initiator can reach. For each log, a comment
+`STATE` word no initiator can reach. For each target log, a comment
 `/* error_log <log>: {...} */` repeats `endpoint_values`, `entries`,
 `reachable_entries` and, when present, `miss_values` for human inspection.
-Programs read `definition.error_logs` in the map for
+Parity logs omit that decode comment. Programs read `definition.error_logs` in
+the map for
 [record decoding](error-log-capture.md#miss-detection-and-address-reconstruction).
 
 The register window accepts one unconditional mapping. Aliases of the register

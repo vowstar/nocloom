@@ -715,8 +715,17 @@ void check_error_logging(Checks &c) {
     if (log.target_address_bits && *log.target_address_bits > d.address_width)
       c("NCL_UNSUPPORTED_TOPOLOGY", at + ".target_address_bits",
         "target_address_bits must be between 0 and address_width");
-    if (log.watch.empty())
+    if (log.watch.empty() && !log.watch_parity)
       c("NCL_UNSUPPORTED_TOPOLOGY", at + ".watch", "A log watches at least one target");
+    if (log.watch_parity) {
+      if (!d.transport || !d.transport->link_parity.enabled())
+        c("NCL_LINK_PARITY", at + ".watch_parity", "A parity log needs transport.link_parity");
+      if (!log.watch.empty() || log.whole_record || log.target_address_bits ||
+          log.serial_word_bits != 32)
+        c("NCL_LINK_PARITY", at + ".watch_parity",
+          "A parity log has no watched targets, whole_record, target_address_bits, or custom "
+          "serial word width");
+    }
     for (const auto &name : log.watch) {
       const auto target = std::ranges::find(d.targets, name, &Target::name);
       if (target == d.targets.end() || target->log_registers)
@@ -729,19 +738,27 @@ void check_error_logging(Checks &c) {
       const auto &logger = log.loggers[j];
       const auto classes = at + ".loggers[" + std::to_string(j) + "].accept.classes";
       if (logger.accept.classes) {
-        bool has_target = false, has_decode = false;
-        for (const auto &code : *logger.accept.classes) {
-          if (code == "target")
-            has_target = true;
-          else if (code == "decode")
-            has_decode = true;
-          else
-            c("NCL_UNSUPPORTED_TOPOLOGY", classes, "Expected target or decode");
+        if (log.watch_parity) {
+          for (const auto &code : *logger.accept.classes)
+            if (code != "parity")
+              c("NCL_UNSUPPORTED_TOPOLOGY", classes, "Expected parity");
+        } else {
+          bool has_target = false, has_decode = false;
+          for (const auto &code : *logger.accept.classes) {
+            if (code == "target")
+              has_target = true;
+            else if (code == "decode")
+              has_decode = true;
+            else
+              c("NCL_UNSUPPORTED_TOPOLOGY", classes, "Expected target or decode");
+          }
+          if (!logging.capture_class && !(has_target && has_decode))
+            c("NCL_UNSUPPORTED_TOPOLOGY", classes,
+              "Filtering by class requires error_logging.capture_class");
         }
-        if (!logging.capture_class && !(has_target && has_decode))
-          c("NCL_UNSUPPORTED_TOPOLOGY", classes,
-            "Filtering by class requires error_logging.capture_class");
       }
+      if (log.watch_parity && !logger.accept.flags.empty())
+        c("NCL_LINK_PARITY", at + ".loggers.accept.flags", "A parity record has no flags to match");
       for (const auto &[flag, value] : logger.accept.flags)
         if (!known_flag(flag))
           c("NCL_UNSUPPORTED_TOPOLOGY", at + ".loggers.accept.flags", "No such flag: " + flag);

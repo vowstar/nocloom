@@ -95,7 +95,8 @@ struct Headers {
     text += macro(prefix + "_BANK_BYTES", record.at("bank_bytes").get<std::uint64_t>(),
                   "error log bank bytes");
     text += "\n";
-    for (const auto &field : error_log_layout_fields()) {
+    for (const auto &field :
+         error_log_layout_fields(record.at("error_classes").contains("parity"))) {
       const auto stem = prefix + "_" + field.name;
       const auto object = "error log field " + field.name;
       const auto mask = (field.width >= 32 ? 0xffffffffULL : (1ULL << field.width) - 1)
@@ -162,7 +163,11 @@ struct Headers {
     const auto module = map.at("module").get<std::string>();
     const auto path = module + ".error_logs.h";
     auto text = begin(module + "_ERROR_LOGS_H", path);
-    layout(text, module, definition.at("log_registers").begin().value());
+    const auto &registers = definition.at("log_registers");
+    const auto parity = std::find_if(registers.begin(), registers.end(), [](const Json &record) {
+      return record.contains("error_classes") && record.at("error_classes").contains("parity");
+    });
+    layout(text, module, parity != registers.end() ? *parity : registers.begin().value());
     for (const auto &record : definition.at("log_registers"))
       if (record.contains("banks")) {
         for (const auto &placed : record.at("banks"))
@@ -171,7 +176,10 @@ struct Headers {
         inaccessible_state(text, record);
       }
     if (definition.contains("error_logs")) {
+      bool decoded = false;
       for (const auto &[log_name, log] : definition.at("error_logs").items()) {
+        if (!log.contains("endpoint_values"))
+          continue;
         Json decode = {{"endpoint_values", log.at("endpoint_values")},
                        {"entries", log.at("entries")},
                        {"reachable_entries", log.at("reachable_entries")}};
@@ -179,8 +187,9 @@ struct Headers {
           decode["miss_values"] = log.at("miss_values");
         if (output)
           text += "/* error_log " + log_name + ": " + decode.dump() + " */\n";
+        decoded = true;
       }
-      if (output && !definition.at("error_logs").empty())
+      if (output && decoded)
         text += "\n";
     }
     for (const auto &source : table.at("initiators")) {
