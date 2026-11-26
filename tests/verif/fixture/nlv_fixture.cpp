@@ -27,9 +27,12 @@
 #include "core/exchange_composition.hpp"
 #include "core/hardware.hpp"
 #include "core/hardware_builder.hpp"
+#include "core/link_parity.hpp"
 #include "core/log_bank_outlet.hpp"
+#include "core/network_plan_profiles.hpp"
 #include "core/register_bank.hpp"
 #include "core/treadle.hpp"
+#include "core/width_adapter.hpp"
 #include "core/wishbone.hpp"
 #include "nocloom/config.hpp"
 #include <algorithm>
@@ -577,6 +580,95 @@ std::vector<Component> inherited_level_network(const Params &p) {
     if (h.ir.values.at(clock.index).op != Op::Input)
       throw FixtureError(3, "arbiter clock has no port");
     group["clock"] = h.ir.ports.at(h.ir.values.at(clock.index).input_port.index).name;
+  }
+  return {{"network", std::move(h.ir), std::move(h.bindings), std::move(probes)}};
+}
+
+// A public configuration with link parity: a probe group per checker (its handshake, block register
+// and events) and per fault position of each parity segment (the launch through keep cells, each
+// pipe and crossing output, the checker input), with the segment's field layout: name, width, part
+// (header, payload, header_parity, count_parity or payload_parity) and payload lane.
+std::vector<Component> parity_network(const Params &p) {
+  std::ifstream file(param(p, "config", ""));
+  std::stringstream text;
+  text << file.rdbuf();
+  const auto d = take(config::parse(text.str()), "definition").definition;
+  auto h =
+      take(lower_axi4_exchange_composition(take(build_network_plan(d), "plan"), register_reset),
+           "composition");
+  const auto &plan = h.plan;
+  const auto clock_of = [&](const std::string &domain) {
+    return plan.clocked() ? std::ranges::find(plan.domains, domain, &DomainPlan::name)->clock_port
+                          : plan.domain.clock_port;
+  };
+  const auto burst = transport_burst(plan);
+  const auto layout = [&](bool response, unsigned word) {
+    Json fields = Json::array();
+    for (const auto &[name, width] : fragment_fields(response, word, plan.source_bits, burst)) {
+      const auto lane = payload_lane(name);
+      fields.push_back({name, width, lane ? "payload" : "header", lane ? int(*lane) : -1});
+    }
+    for (const auto &[name, width] :
+         link_parity_fields(plan.link_parity, word, response && burst.decode_packets))
+      fields.push_back({name, width, name, -1});
+    return fields;
+  };
+  Json probes = Json::array();
+  for (const auto &check : h.parity_checks) {
+    Json g = {{"name", check.id},       {"kind", "parity_checker"},        {"link", check.link},
+              {"domain", check.domain}, {"clock", clock_of(check.domain)}, {"nets", Json::array()}};
+    for (const auto *field : {"valid", "ready", "blocked", "header_event", "payload_event",
+                              "header_error", "output_valid", "input_ready"})
+      g["nets"].push_back({field, check.id + "." + field});
+    probes.push_back(std::move(g));
+  }
+  for (const auto &link : plan.links) {
+    unsigned segment = 0, word = link.from_bytes;
+    std::set<std::size_t> seen;
+    auto position = [&](const std::string &stem, const std::string &fields_stem,
+                        const std::string &valid, const std::string &ready,
+                        const std::string &domain) {
+      const auto id = "parity/" + link.name + "/" + std::to_string(segment);
+      const auto fields = layout(link.response, word);
+      const auto first = h.bindings.at(fields_stem + "0");
+      if (!seen.insert(first.index).second)
+        return;
+      Json g = {{"name", id + "@" + stem}, {"kind", "parity_position"}, {"checker", id},
+                {"domain", domain},        {"clock", clock_of(domain)}, {"fields", fields},
+                {"nets", Json::array()}};
+      g["nets"].push_back({"valid", valid});
+      g["nets"].push_back({"ready", ready});
+      for (std::size_t i = 0; i < fields.size(); ++i)
+        g["nets"].push_back({"field" + std::to_string(i), fields_stem + std::to_string(i)});
+      probes.push_back(std::move(g));
+    };
+    const auto check = [&](const std::string &domain) {
+      const auto id = "parity/" + link.name + "/" + std::to_string(segment);
+      position("check", id + ".check.field", id + ".valid", id + ".ready", domain);
+    };
+    const auto launch = [&](const std::string &domain) {
+      const auto id = "parity/" + link.name + "/" + std::to_string(segment);
+      const auto at = std::ranges::find(h.parity_checks, id, &ParityCheck::id);
+      if (at != h.parity_checks.end() && at->kept)
+        position("launch", id + ".launch.field", id + ".launch.valid", id + ".launch.ready",
+                 domain);
+    };
+    launch(link.from_domain);
+    for (const auto &stage : link.stages) {
+      if (stage.kind == StageKind::Pipe)
+        position(stage.name, stage.name + ".output.field", stage.name + ".output.valid",
+                 stage.name + ".output.ready", stage.domain);
+      else if (stage.kind == StageKind::Crossing)
+        position(stage.name, stage.name + "/output.field", stage.name + "/output.valid",
+                 stage.name + "/output.ready", link.to_domain);
+      else {
+        check(stage.domain);
+        ++segment;
+        word = stage.serializer ? stage.narrow_bytes : stage.wide_bytes;
+        launch(stage.domain);
+      }
+    }
+    check(link.to_domain);
   }
   return {{"network", std::move(h.ir), std::move(h.bindings), std::move(probes)}};
 }
@@ -1647,6 +1739,7 @@ std::vector<Component> build(const std::string &recipe, const Params &p) {
       {"axi4_width_cut", axi4_width_cut},
       {"qos_bounded", qos_bounded},
       {"inherited_level_network", inherited_level_network},
+      {"parity_network", parity_network},
       {"response_freeze", response_freeze},
       {"arbitration", arbitration},
       {"exchange", exchange},

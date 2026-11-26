@@ -19,12 +19,14 @@ The `release` label identifies tests reserved for release. Run the full
 inventory without a label filter for each release engine configuration.
 Power, performance and area tests use a separate setup.
 
-The CI selection runs the AHB5 property matrix and the liveness proof driver
-self-test. It also runs asynchronous FIFO transactions with clock skew,
-jitter and one-sided resets, and the separate read and write path cases. The
-release run adds the full FIFO clock ratio matrix and the comparison of
-generated files from two C++ compilers. It also runs the separate path cases
-with timeouts or clocked graphs.
+The CI selection runs the AHB5 property matrix, the liveness proof driver
+self-test and asynchronous FIFO transactions with clock skew, jitter and
+one-sided resets. It adds the separate read and write path cases, the link
+parity traffic cases and a sample of the parity fault sweeps. It also runs the
+parity faults of decode miss answers (`link_parity_faults_miss`). Release adds
+the full FIFO clock ratio matrix, a two-compiler output comparison and the full
+parity fault sweeps. It also adds the separate read and write path cases with
+timeouts or clocked graphs.
 
 ## Memory reservations
 
@@ -237,13 +239,10 @@ the verification policy for record formats.
 episodes, designated faults and baseline recovery.
 
 `arbiter_library_formal` checks graph output arbiters. Each solver call has a
-60-second budget.
-Unknown, timeout, tool error and missing counterexamples fail their expected
-result. They do not count as detected faults.
-
-Run `ctest --test-dir build -R '^formal2_' --output-on-failure` after changing
-these local rules.
-CTest includes the preparation fixture automatically.
+60-second budget. Unknown, timeout, tool error and missing counterexamples fail
+their expected result. They do not count as detected faults. Run
+`ctest --test-dir build -R '^formal2_' --output-on-failure` after changing these
+local rules. CTest includes the preparation fixture automatically.
 
 These checks do not establish arbitrary-topology liveness, CDC convergence or a
 network drain bound.

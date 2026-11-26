@@ -1336,6 +1336,37 @@ add_test(NAME link_parity_structure COMMAND nocloom_unit "[link-parity]")
 set_tests_properties(link_parity_structure PROPERTIES
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/unit TIMEOUT 120
   LABELS "unit;quick;ci" PROCESSORS 1)
+# Link parity: equal traffic with and without parity, and single and double bit flips at every
+# fault position (link_parity_bench.py). The full fault sweeps run at release, a sample in CI.
+add_test(NAME link_parity_traffic
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_link_parity.py
+    --cli $<TARGET_FILE:nocloom_cli> --traffic
+    --work ${CMAKE_CURRENT_BINARY_DIR}/link_parity_traffic)
+set_tests_properties(link_parity_traffic PROPERTIES TIMEOUT 300 LABELS "rtl;focused;ci" PROCESSORS 1)
+# Every header bit of decode miss answers with even and odd counts, with header parity alone and
+# with both parts.
+add_test(NAME link_parity_faults_miss
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_link_parity.py
+    --cli $<TARGET_FILE:nocloom_cli> --fixture $<TARGET_FILE:nocloom_verif_fixture>
+    --faults miss --work ${CMAKE_CURRENT_BINARY_DIR}/link_parity_faults_miss)
+set_tests_properties(link_parity_faults_miss PROPERTIES
+  TIMEOUT 300 LABELS "rtl;focused;ci" PROCESSORS 1)
+foreach(kind single clocked bypass sample)
+  set(parity_arguments --faults ${kind})
+  set(parity_labels "rtl;release")
+  if(kind STREQUAL "bypass")
+    set(parity_arguments --faults single --bypass 1)
+  elseif(kind STREQUAL "sample")
+    set(parity_arguments --faults single --subset 37)
+    set(parity_labels "rtl;focused;ci")
+  endif()
+  add_test(NAME link_parity_faults_${kind}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_link_parity.py
+      --cli $<TARGET_FILE:nocloom_cli> --fixture $<TARGET_FILE:nocloom_verif_fixture>
+      ${parity_arguments} --work ${CMAKE_CURRENT_BINARY_DIR}/link_parity_faults_${kind})
+  set_tests_properties(link_parity_faults_${kind} PROPERTIES
+    TIMEOUT 600 LABELS "${parity_labels}" PROCESSORS 1)
+endforeach()
 add_executable(nocloom_link_pipeline_fixture generate_link_pipeline.cpp)
 target_include_directories(nocloom_link_pipeline_fixture PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(nocloom_link_pipeline_fixture PRIVATE nocloom_core)
