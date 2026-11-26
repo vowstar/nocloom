@@ -122,6 +122,7 @@ static Axi5Attributes axi5_target_fields(const Axi4OutletProfile &p) {
   used.subsystem_id = ports.subsystem_id ? used.subsystem_id : 0;
   used.mpam = ports.mpam ? used.mpam : 0;
   used.trace = ports.trace ? used.trace : 0;
+  used.cmo = ports.read_cmo ? used.cmo : 0;
   used.domain = ports.domain ? used.domain : 0;
   used.snoop = ports.domain && ports.write_snoop ? used.snoop : 0;
   return used;
@@ -441,6 +442,9 @@ struct EngineLowering {
     }
     if (word)
       f["axi5"] = *word;
+    if (used.cmo && direction == 1)
+      f["cmo"] = l.b.slice(f.at("user"), at, all.cmo);
+    at += all.cmo;
     if (!p.ahb5_domain_sources.empty())
       f["domain"] = request_domain(f, at, direction);
     else if (used.domain)
@@ -487,6 +491,20 @@ struct EngineLowering {
         value = l.b.select(d.at("lock"), l.both(value, l.num(4, 1)), value);
       if (field == "address" && windowed)
         value = mapping_decode::local(l, value, address_bits, p.mappings);
+      if (d.contains("cmo")) {
+        const unsigned bytes = p.data_bits / 8;
+        const auto cmo = l.inv(l.eq(d.at("cmo"), 0));
+        if (field == "address")
+          value = l.pick(cmo, shareable::line_base(l, value), value);
+        else if (field == "length")
+          value = l.pick(cmo, l.num(l.width(value), shareable::line_length(bytes)), value);
+        else if (field == "size")
+          value = l.pick(cmo, l.num(3, shareable::line_size(bytes)), value);
+        else if (field == "burst")
+          value = l.pick(cmo, l.num(2, 1), value);
+        else if (field == "cache")
+          value = l.pick(cmo, d.at("cache"), value);
+      }
       if (field == "address" && p.address_bits < address_bits)
         value = l.b.slice(value, 0, p.address_bits);
       if (held)
@@ -551,13 +569,21 @@ struct EngineLowering {
                               out("axi", prefix + signal, freeze(signal, value));
                             });
     // AxDOMAIN from the request, or from its AxCACHE without the domain field (docs/ace5-lite.md).
-    if (ports.domain)
-      out("axi", prefix + "domain",
-          freeze("domain", d.contains("domain") ? d.at("domain")
-                                                : shareable::default_domain(l, d.at("cache"))));
-    if (prefix == "aw" ? ports.write_snoop : ports.read_snoop)
+    if (ports.domain) {
+      auto domain =
+          d.contains("domain") ? d.at("domain") : shareable::default_domain(l, d.at("cache"));
+      // A CMO without a domain field comes from a source without ARDOMAIN.
+      if (d.contains("cmo") && !p.axi5_attributes.domain)
+        domain = l.pick(l.eq(d.at("cmo"), 0), domain, l.num(2, 0));
+      out("axi", prefix + "domain", freeze("domain", domain));
+    }
+    if (prefix == "aw" ? ports.write_snoop : ports.read_snoop) {
+      const auto opcode = prefix == "aw"      ? write_opcode(d, sent)
+                          : d.contains("cmo") ? shareable::cmo_opcode(l, d.at("cmo"))
+                                              : l.num(4, 0);
       out("axi", prefix + "snoop",
-          prefix == "aw" ? freeze("snoop", write_opcode(d, sent)) : l.num(4, 0));
+          prefix == "aw" || d.contains("cmo") ? freeze("snoop", opcode) : opcode);
+    }
     // The network keeps its own echoes, so a target sees AxIDUNQ and AxLOOP zero.
     if (p.echo.unique)
       out("axi", prefix + "idunq", zero);
@@ -683,8 +709,11 @@ struct EngineLowering {
       ruser_port = in("axi", "ruser", p.response_user_port_bits + p.data_ports.user);
     return *ruser_port;
   }
+  ValueId read_payload(ValueId ok) {
+    return recv.contains("cmo") ? l.both(ok, l.eq(recv.at("cmo"), 0)) : ok;
+  }
   // The byte groups of the arriving R beat (byte_groups.hpp) from the data part of RUSER, RPOISON
-  // and RTRACE, zero for a beat without data (ok clear); none unless the outlet carries them. The
+  // and RTRACE, zero on a failed beat (ok clear); none unless the outlet carries them. The
   // ports exist whenever the target declares them.
   std::optional<ValueId> read_groups(ValueId ok) {
     const unsigned bytes = p.data_bits / 8;
@@ -697,6 +726,14 @@ struct EngineLowering {
       trace = in("axi", "rtrace", 1);
     if (!p.carry_groups)
       return std::nullopt;
+    // A CMO completion has no data sidebands, but RTRACE still marks the transfer.
+    if (recv.contains("cmo") && (user || poison)) {
+      const auto data = read_payload(l.bit(1));
+      if (user)
+        user = l.pick(data, *user, l.num(l.width(*user), 0));
+      if (poison)
+        poison = l.pick(data, *poison, l.num(l.width(*poison), 0));
+    }
     const auto &g = p.byte_groups;
     const auto groups = groups::compose(
         l, g, bytes, g.user ? user : std::nullopt, g.poison ? poison : std::nullopt,
@@ -1662,8 +1699,10 @@ void EngineLowering::read_accept() {
   if (target_id_bits && !several)
     r["target_id"] = descriptor_id(r, 1);
   axi5_field(r, 1);
-  // A read carries no snoop bit: the write functions are done with the full descriptor.
+  // The write descriptor keeps AWSNOOP and the read descriptor keeps the CMO opcode.
   std::erase(descriptor, std::string("snoop"));
+  if (r.contains("cmo"))
+    descriptor.emplace_back("cmo");
   rs.resize(depth);
   for (unsigned k = 0; k < depth; ++k) {
     const auto at = "r.slot" + std::to_string(k) + ".";
@@ -2074,8 +2113,9 @@ void EngineLowering::read_receive() {
                            : zero;
   stored_result = entry("r.response", "r.spare_response", rcode);
   stored_data =
-      entry("r.data", "r.spare_data", l.b.select(data_ok, rdata, l.b.constant(p.data_bits, 0)),
-            std::nullopt, [&](ValueId moving) {
+      entry("r.data", "r.spare_data",
+            l.b.select(read_payload(data_ok), rdata, l.b.constant(p.data_bits, 0)), std::nullopt,
+            [&](ValueId moving) {
               // The aligned first beat keeps its lanes below the start address for the held answer.
               return l.b.select(aligned_first,
                                 l.both(moving, l.b.unary(Op::BitNot, below, p.data_bits)), moving);
@@ -2319,7 +2359,7 @@ void EngineLowering::read_receive_joined() {
   const auto entry_of = [&](unsigned k) { return several ? l.eq(rsel, k) : one; };
   const auto code = rcode;
   Fields live{{"result", code},
-              {"data", l.b.select(p.failure_classes ? l.eq(code, 0) : data_ok, rdata,
+              {"data", l.b.select(read_payload(p.failure_classes ? l.eq(code, 0) : data_ok), rdata,
                                   l.b.constant(p.data_bits, 0))},
               {"first", first},
               {"last", rlast},
@@ -2860,7 +2900,7 @@ std::pair<unsigned, unsigned> axi4_outlet_outstanding_bits(const Axi4OutletProfi
   const unsigned descriptor =
       address * (p.start_address ? 2 : 1) + p.packet_len_bits + 12 + p.id_bits + p.source_bits +
       (p.user.empty() && !(owned && p.max_outstanding > 1) ? 0 : p.user_bits) +
-      axi5_target_fields(p).bits() + p.level_bits +
+      axi5_target_fields(p).bits() - axi5_target_fields(p).cmo + p.level_bits +
       (!p.ahb5_domain_sources.empty() && !p.axi5_attributes.domain ? 2U : 0U) +
       (p.max_outstanding > 1 ? 0 : axi4_outlet_id_bits(p));
   const unsigned staging = 2 + 3 + p.source_bits + p.id_bits + address;
@@ -2918,8 +2958,8 @@ std::pair<unsigned, unsigned> axi4_outlet_outstanding_bits(const Axi4OutletProfi
                 (joined || p.response_direct ? 0 : p.data_bits / 8 + 3 + several);
   const unsigned beats = (p.response_direct || (p.merged && !p.interleave) ? 1 : 2) *
                          (2 + p.data_bits + groups + address + user);
-  // A read descriptor has no snoop bit.
-  const unsigned read_descriptor = descriptor - axi5_target_fields(p).snoop;
+  const auto axi5 = axi5_target_fields(p);
+  const unsigned read_descriptor = descriptor - axi5.snoop + axi5.cmo;
   const unsigned read = (joined ? p.max_outstanding * (read_descriptor + user) + beats
                                 : p.max_outstanding * read_descriptor + address + beats + user) +
                         align;

@@ -489,6 +489,19 @@ foreach(ace5_mode IN ITEMS switch clocked line plain outstanding)
   set_tests_properties(ace5_lite_${ace5_mode} PROPERTIES TIMEOUT 600
     LABELS "rtl;axi5;focused;ci" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()
+# Read cache maintenance: line encoding, target selection and single-beat completions.
+foreach(cmo_mode IN ITEMS mixed clocked wide plain interleaved disabled)
+  set(cmo_args --mode ${cmo_mode})
+  if(cmo_mode STREQUAL "disabled")
+    set(cmo_args --mode mixed --disable)
+  endif()
+  add_test(NAME ace5_cmo_${cmo_mode}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/ace5_cmo_bench.py
+      --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/ace5_cmo_${cmo_mode}
+      ${cmo_args})
+  set_tests_properties(ace5_cmo_${cmo_mode} PROPERTIES TIMEOUT 120
+    LABELS "rtl;axi5;focused;ci" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+endforeach()
 # The shorthand pairs read tests/shorthand and examples from the source tree.
 target_sources(nocloom_unit PRIVATE unit/shorthand.cpp ${PROJECT_SOURCE_DIR}/cli/diff.cpp)
 target_include_directories(nocloom_unit PRIVATE ${PROJECT_SOURCE_DIR}/cli)

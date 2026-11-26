@@ -455,7 +455,7 @@ TEST_CASE("Each rejected property of the manual has a diagnostic", "[axi5]") {
                   std::string::npos);
     }));
   }
-  CHECK(rows == 50);
+  CHECK(rows == 49);
   // The property table lists each of the 97 properties of the specification once.
   const auto &table = properties;
   const std::regex any_row(R"(\n\| ([A-Z][A-Za-z_0-9.]+) \| )");

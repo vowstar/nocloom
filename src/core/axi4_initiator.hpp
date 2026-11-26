@@ -82,6 +82,11 @@ struct ModeWindow {
   unsigned plane = 0;
   bool operator==(const ModeWindow &) const = default;
 };
+struct CmoWindow {
+  AddressWindow window;
+  std::uint64_t flows = 0; // Zero admits every route class.
+  bool shareable = false;
+};
 struct Axi4InitiatorProfile {
   std::string name;
   unsigned data_bits = 32;             // 32, 64, 128, 256, 512 or 1024 (Lite: 32 or 64)
@@ -202,6 +207,7 @@ struct Axi4InitiatorProfile {
   // (axi5_ports.hpp), the top axi5_attributes.bits() of user_bits. Every source drives them.
   Axi5RequestPorts axi5_ports{};
   Axi5Attributes axi5_attributes{};
+  std::vector<CmoWindow> cmo_windows{};
   // AXI faces use AxUSER and APB5 uses PAUSER, with one driver per network flag.
   unsigned user_port_bits = 0, response_user_port_bits = 0;
   unsigned data_user_port_bits = 0;

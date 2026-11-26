@@ -183,7 +183,7 @@ TEST_CASE("ACE5-Lite constraints and refused coherency properties", "[ace5-lite]
     d.initiators[0].axi5.emplace().prot = false;
     CHECK(generate(d));
   }
-  // DVM and cache maintenance have diagnostics on both protocols.
+  // DVM, write channel CMOs and the optional CMO extensions are refused.
   for (const bool ace : {true, false}) {
     auto start = ace ? base : parsed(with("axi5", "{shareable: true}"));
     const auto refuse = [&](const std::function<void(Axi5Properties &)> &change,
@@ -197,7 +197,6 @@ TEST_CASE("ACE5-Lite constraints and refused coherency properties", "[ace5-lite]
     refuse([](auto &p) { p.dvm = Axi5Dvm::Receiver; }, "dvm", "DVM_Message_Support");
     refuse([](auto &p) { p.coherency_connection = true; }, "coherency_connection",
            "Coherency_Connection_Signals");
-    refuse([](auto &p) { p.cmo_on_read = true; }, "cmo_on_read", "CMO_On_Read");
     refuse([](auto &p) { p.cmo_on_write = true; }, "cmo_on_write", "CMO_On_Write");
     refuse([](auto &p) { p.write_plus_cmo = true; }, "write_plus_cmo", "Write_Plus_CMO");
     refuse([](auto &p) { p.persist_cmo = true; }, "persist_cmo", "Persist_CMO");
@@ -220,6 +219,51 @@ TEST_CASE("ACE5-Lite constraints and refused coherency properties", "[ace5-lite]
   other.initiators[1].axi5.emplace();
   CHECK(has(refused(other), "NCL_AXI5_PROPERTIES", "initiators[1].axi5",
             "protocol: axi5 or ace5_lite"));
+}
+
+TEST_CASE("Read cache maintenance checks the endpoint configuration", "[ace5-lite][cmo]") {
+  using namespace nocloom;
+  for (const auto *protocol : {"ace5_lite", "axi5"}) {
+    const auto base = parsed(with(protocol, "{cmo_on_read: true}"));
+    REQUIRE(generate(base));
+    for (const bool source : {true, false}) {
+      const std::string path = source ? "initiators[0]." : "targets[0].";
+      const auto check = [&](const auto &edit, const std::string &field, const char *fragment) {
+        auto d = base;
+        auto &p = *(source ? d.initiators[0].axi5 : d.targets[0].axi5);
+        edit(d, p);
+        CHECK(has(refused(d), "NCL_AXI5_PROPERTIES", path + field, fragment));
+      };
+      check([](auto &, auto &p) { p.read_snoop_width = 0; }, "axi5.read_snoop_width", "four-bit");
+      check([](auto &, auto &p) { p.cache = false; }, "axi5.cache", "ARCACHE");
+      check(
+          [source](auto &d, auto &) {
+            (source ? d.initiators[0].access : d.targets[0].access) = Access::WriteOnly;
+          },
+          "axi5.cmo_on_read", "read channel");
+      check([source](auto &d,
+                     auto &) { (source ? d.initiators[0].len_width : d.targets[0].len_width) = 2; },
+            "len_width", "ARLEN");
+      for (const auto bytes : {16U, 32U, 128U, 256U, 512U, 1024U, 2048U}) {
+        auto d = base;
+        (source ? d.initiators[0].axi5 : d.targets[0].axi5)->cache_line_bytes = bytes;
+        CHECK(has(refused(d), "NCL_AXI5_UNSUPPORTED", path + "axi5.cache_line_bytes",
+                  "other than 64 bytes"));
+      }
+      for (const auto &[property, member] :
+           {std::pair{"cmo_on_write", &Axi5Properties::cmo_on_write},
+            {"write_plus_cmo", &Axi5Properties::write_plus_cmo},
+            {"persist_cmo", &Axi5Properties::persist_cmo},
+            {"storage_cmo", &Axi5Properties::storage_cmo}}) {
+        auto d = base;
+        (*(source ? d.initiators[0].axi5 : d.targets[0].axi5)).*member = true;
+        CHECK(has(refused(d), "NCL_AXI5_UNSUPPORTED", path + "axi5." + property));
+      }
+    }
+  }
+  auto d = parsed(with("axi5", "{cmo_on_read: true}"));
+  d.targets[0].attributes = TargetAttributes::zero();
+  CHECK(has(refused(d), "NCL_TARGET_ATTRIBUTES", "targets[0].attributes", "ARCACHE"));
 }
 
 TEST_CASE("Other coherent interface classes are refused", "[ace5-lite]") {

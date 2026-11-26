@@ -87,6 +87,7 @@ Axi5RequestPorts axi5_request_ports(const std::optional<Axi5Properties> &propert
   ports.domain = p.shareable.value_or(false);
   ports.write_snoop = p.write_snoop_width.value_or(0) == 4;
   ports.read_snoop = p.read_snoop_width.value_or(0) == 4;
+  ports.read_cmo = p.cmo_on_read;
   return ports;
 }
 bool axi5_port(std::optional<Protocol> protocol) {
@@ -100,7 +101,7 @@ std::optional<Axi5Properties> axi5_properties(std::optional<Protocol> protocol,
   const bool ace = protocol == Protocol::Ace5Lite;
   out.shareable = out.shareable.value_or(ace);
   out.write_snoop_width = out.write_snoop_width.value_or(ace ? 4 : 0);
-  out.read_snoop_width = out.read_snoop_width.value_or(ace ? 4 : 0);
+  out.read_snoop_width = out.read_snoop_width.value_or(ace || out.cmo_on_read ? 4 : 0);
   return out;
 }
 bool data_side(const NetworkPlan &plan, const std::optional<Axi5Properties> &axi5,
@@ -423,6 +424,11 @@ void plan_axi5_attributes(NetworkPlan &plan) {
         &Axi5Attributes::mpam, &Axi5Attributes::trace, &Axi5Attributes::domain,
         &Axi5Attributes::snoop})
     a.*member = targets.*member ? sources.*member : 0U;
+  if (std::ranges::any_of(plan.sources,
+                          [](const SourcePlan &s) { return s.axi5 && s.axi5->cmo_on_read; })) {
+    a.cmo = 2;
+    a.domain = sources.domain;
+  }
   plan.burst_user_bits += a.bits();
 }
 // The byte groups: a poison or trace bit is carried where some initiator and some target have

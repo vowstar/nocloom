@@ -7,6 +7,7 @@
 #include "message.hpp"
 #include "nocloom/generation.hpp"
 #include "path_report.hpp"
+#include "shareable.hpp"
 #include "switch_graph.hpp"
 #include "tilelink.hpp"
 #include <algorithm>
@@ -1218,7 +1219,6 @@ constexpr Axi5Refusal axi5_refusals[] = {
     {"mec", "MEC_Support and MECID_WIDTH", [](const Axi5Properties &p) { return p.mec; }},
     {"cache_stash", "Cache_Stash_Transactions, STASHNID_Present and STASHLPID_Present",
      [](const Axi5Properties &p) { return p.cache_stash != Axi5CacheStash::None; }},
-    {"cmo_on_read", "CMO_On_Read", [](const Axi5Properties &p) { return p.cmo_on_read; }},
     {"cmo_on_write", "CMO_On_Write and AWCMO_WIDTH",
      [](const Axi5Properties &p) { return p.cmo_on_write; }},
     {"write_plus_cmo", "Write_Plus_CMO", [](const Axi5Properties &p) { return p.write_plus_cmo; }},
@@ -1268,6 +1268,24 @@ void check_ace5_lite(Checks &c, const Axi5Properties &p, const std::string &at, 
          "An ace5_lite initiator port takes ARSNOOP: read_snoop_width is 4"}})
     if (bad)
       c("NCL_AXI5_PROPERTIES", at + "." + key, message);
+}
+void check_read_cmo(Checks &c, const auto &endpoint, const std::string &field) {
+  if (!detail::axi5_port(endpoint.protocol) || !endpoint.axi5 || !endpoint.axi5->cmo_on_read)
+    return;
+  const auto &p = *endpoint.axi5;
+  const auto at = field + ".axi5";
+  if (p.read_snoop_width.value_or(4) != 4)
+    c("NCL_AXI5_PROPERTIES", at + ".read_snoop_width", "cmo_on_read requires a four-bit ARSNOOP");
+  if (!p.cache)
+    c("NCL_AXI5_PROPERTIES", at + ".cache", "cmo_on_read requires ARCACHE for Normal memory");
+  if (endpoint.access == Access::WriteOnly)
+    c("NCL_AXI5_PROPERTIES", at + ".cmo_on_read", "cmo_on_read requires a read channel");
+  const auto bytes = endpoint.data_width.value_or(c.network_bits) / 8;
+  const auto len_bits = endpoint.len_width.value_or(4);
+  if (bytes && len_bits < 4 &&
+      static_cast<unsigned>(std::bit_width(detail::shareable::line_length(bytes))) > len_bits)
+    c("NCL_AXI5_PROPERTIES", field + ".len_width",
+      "cmo_on_read needs enough ARLEN bits for a 64-byte Regular transaction");
 }
 // The axi5 object of an endpoint (docs/axi5.md). Field checks that span connected pairs are in
 // check_axi5_pairs.
@@ -1481,6 +1499,7 @@ void check_initiator_face(Checks &c, const Initiator &initiator, const std::stri
   check_wishbone_source(c, initiator, field);
   check_ahb5(c, initiator.protocol, initiator.ahb5, field, true);
   check_axi5(c, initiator.protocol, initiator.axi5, field, true);
+  check_read_cmo(c, initiator, field);
   if (initiator.protocol) {
     if (*initiator.protocol == Protocol::Apb2)
       c("NCL_UNSUPPORTED_PROTOCOL", field + ".protocol",
@@ -1824,6 +1843,9 @@ void check_target_attributes(Checks &c, const Target &t, const std::string &fiel
     c("NCL_TARGET_ATTRIBUTES", field + ".attributes",
       "A target with AxDOMAIN ports needs the amba AxCACHE mapping, so that AxCACHE and AxDOMAIN "
       "agree");
+  if (!ports.domain && ports.read_cmo && cache_port && t.attributes->read_cache != amba.read_cache)
+    c("NCL_TARGET_ATTRIBUTES", field + ".attributes",
+      "A target with cmo_on_read needs the amba ARCACHE mapping to keep the memory type");
   if (!caps.attributes)
     c("NCL_TARGET_ATTRIBUTES", field + ".attributes",
       protocol == Protocol::Wishbone ? "Wishbone targets have no protection or cache signals"
@@ -1850,6 +1872,7 @@ void check_target_options(Checks &c, const Target &t, const std::string &field) 
     c("NCL_WISHBONE_OPTION", field + ".flows", "Wishbone targets require one flow");
   check_ahb5(c, t.protocol, t.ahb5, field, false);
   check_axi5(c, t.protocol, t.axi5, field, false);
+  check_read_cmo(c, t, field);
   if (const auto &m = t.axqos_levels; !m.empty()) {
     const auto at = field + ".axqos_levels";
     if (!axi4_port(t.protocol))

@@ -95,6 +95,20 @@ ValueId flow_in(logic::Logic &l, const std::vector<IdClassInterval> &ranges, Val
     values.push_back(l.bit((mask >> k) & 1));
   return class_value(l.b, id, ranges, values);
 }
+ValueId cmo_route_ok(logic::Logic &l, const Axi4InitiatorProfile &p, const Descriptor &d) {
+  const auto &a = p.axi5_attributes;
+  const auto at = p.user_bits - a.snoop - a.domain - a.cmo;
+  const auto opcode = l.b.slice(d.user, at, a.cmo);
+  const auto non_shareable = a.domain ? l.eq(l.b.slice(d.user, at + a.cmo, a.domain), 0) : l.bit(1);
+  std::vector<ValueId> routes;
+  for (const auto &w : p.cmo_windows) {
+    auto hit = l.within(d.addr, w.window.base, w.window.base + w.window.size);
+    if (w.flows)
+      hit = l.both(hit, flow_in(l, p.flows, d.id, w.flows));
+    routes.push_back(w.shareable ? hit : l.both(hit, non_shareable));
+  }
+  return l.either(l.eq(opcode, 0), l.any(routes));
+}
 ValueId locked_packet_ok(logic::Logic &l, const Axi4InitiatorProfile &p, const Descriptor &d,
                          const Admission &a, unsigned transport_address_bits,
                          const std::string &prefix) {
@@ -259,13 +273,11 @@ Admission check_admission(logic::Logic &l, const Axi4InitiatorProfile &p, const 
   const auto lock_ok = locked_packet_ok(l, p, d, a, transport_address_bits, prefix);
   // The shareable pair check joins the size check, the shallowest one, so that no other check
   // gets a deeper path to the admission.
-  const std::array checks{d.coherent ? l.both(a.size_ok, *d.coherent) : a.size_ok,
-                          lock_ok,
-                          a.exclusive_ok,
-                          a.burst_ok,
-                          a.wrap_ok,
-                          a.fixed_ok,
-                          a.incr_ok};
+  auto size_ok = d.coherent ? l.both(a.size_ok, *d.coherent) : a.size_ok;
+  if (p.axi5_ports.read_cmo && prefix == "rr")
+    size_ok = l.both(size_ok, cmo_route_ok(l, p, d));
+  const std::array checks{size_ok,   lock_ok,    a.exclusive_ok, a.burst_ok,
+                          a.wrap_ok, a.fixed_ok, a.incr_ok};
   auto admitted = l.every(checks);
   const auto legal = admitted;
   a.local_miss = a.missing = a.unmapped = l.bit(0);
@@ -754,7 +766,8 @@ void initiator_axi5_errors(const Axi4InitiatorProfile &profile, std::vector<Diag
       (a.subsystem_id && a.subsystem_id < ports.subsystem_id) ||
       (a.subsystem_id && !ports.subsystem_id &&
        a.subsystem_id < static_cast<unsigned>(std::bit_width(ports.subsystem_value))) ||
-      (a.domain != 0 && a.domain != 2) || a.snoop > 1 || (a.snoop && !a.domain))
+      (a.domain != 0 && a.domain != 2) || a.snoop > 1 || (a.snoop && !a.domain) ||
+      (a.cmo != 0 && a.cmo != 2) || (ports.read_cmo && (!ports.read_snoop || !a.cmo)))
     errors.push_back(initiator_error(
         "NCL_AXI4_INITIATOR_AXI5", "axi5_ports",
         "AXI5 request ports need a full AXI face and request attributes that hold them"));
@@ -1211,9 +1224,9 @@ struct InitiatorLowering {
     const auto &a = p.axi5_attributes;
     const bool write = ch == "aw";
     const bool snoop_port = write ? ports.write_snoop : ports.read_snoop;
-    if (!coherence_checked(ports) && !a.domain)
+    if (!coherence_checked(ports) && !a.domain && !a.cmo)
       return;
-    const auto domain =
+    auto domain =
         ports.domain ? axi_input(ch + "domain", 2) : shareable::default_domain(l, f.cache);
     const auto shared = shareable::shareable(l, domain);
     const auto opcode = snoop_port ? axi_input(ch + "snoop", 4) : l.num(4, 0);
@@ -1225,10 +1238,31 @@ struct InitiatorLowering {
       f.coherent = l.both(pair, l.inv(l.both(shared, l.either(f.lock, l.eq(f.burst, 0)))));
     }
     const auto put = [&](ValueId field) { block = block ? l.b.concat(field, *block) : field; };
+    if (a.cmo)
+      put(!write && ports.read_cmo ? read_cmo(f, opcode, domain) : l.num(a.cmo, 0));
     if (a.domain)
       put(domain);
     if (a.snoop)
       put(l.both(unique_full, shareable::source_line(l, f.addr, f.len, f.size, p.data_bits / 8)));
+  }
+
+  // A line has one R completion (A9.7). Validate the original envelope, then
+  // count one transfer at the face and throughout the read path. The outlet
+  // expands the AR envelope using its own data width.
+  ValueId read_cmo(AddressFace &f, ValueId opcode, ValueId &domain) {
+    const auto code = shareable::cmo_code(l, opcode);
+    const auto supported = l.inv(l.eq(code, 0));
+    const auto maintenance = l.either(supported, l.eq(opcode, 10));
+    if (!p.axi5_ports.domain)
+      domain = l.pick(maintenance, l.num(2, 0), domain);
+    const auto line = shareable::cmo_line(l, f.addr, f.len, f.size, f.burst, p.data_bits / 8);
+    const auto legal = l.every(std::array{supported, l.inv(l.eq(domain, 3)), l.inv(f.lock),
+                                          l.b.slice(f.cache, 1, 1), line});
+    f.coherent = l.pick(maintenance, legal, *f.coherent);
+    f.len = l.pick(maintenance, l.num(l.width(f.len), 0), f.len);
+    f.size = l.pick(maintenance, l.num(3, 0), f.size);
+    f.burst = l.pick(maintenance, l.num(2, 1), f.burst);
+    return code;
   }
 
   // The mode plane of a direction's burst in service (Axi4InitiatorProfile::mode_windows): the

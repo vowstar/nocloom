@@ -6,7 +6,8 @@ AHB5 targets require `attributes: amba`. Their HPROT and optional HNONSEC
 follow the [AHB5 mappings](ahb.md#ahb5-basic-properties).
 
 Other targets with attribute signals declare `attributes: amba` or
-`attributes: zero`. A target with AxDOMAIN and AxCACHE ports requires `amba`.
+`attributes: zero`. A target with AxDOMAIN and AxCACHE ports, or with
+`cmo_on_read`, requires `amba`.
 The object form maps `read_cache`, `write_cache`, `prot` and `hprot` bit by bit.
 Bit lists run from least significant to most significant.
 

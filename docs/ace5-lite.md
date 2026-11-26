@@ -29,11 +29,11 @@ protocols. Only the defaults differ.
 | `priv_inst` | `false` | `false` | Only `false` |
 | `pas_width` | 0 | 0 | Only 0 |
 | `prot` | `true` | `true` | `true` on a target. An initiator can have `false` |
-| `cache_line_bytes` | 64 | 64 | Only 64 |
+| `cmo_on_read` | `false` | `false` | See [read cache maintenance](#read-cache-maintenance) |
 
 A value that breaks an `ace5_lite` rule gives `NCL_AXI5_PROPERTIES`. On both
 protocols, `write_snoop_width` and `read_snoop_width` are 0 or 4.
-`write_snoop_width: 5` and other values of `cache_line_bytes` give
+`write_snoop_width: 5` and `cache_line_bytes` other than 64 give
 `NCL_AXI5_UNSUPPORTED`. The other fields of the `axi5` object have the same
 values and rules as on `axi5`. See [data side ports](axi5.md#data-side)
 and [transaction byte limits](axi5.md#constraints).
@@ -44,7 +44,7 @@ and [transaction byte limits](axi5.md#constraints).
 | --- | --- | --- |
 | `shareable: true` | AWDOMAIN and ARDOMAIN inputs, 2 bits | AWDOMAIN and ARDOMAIN outputs, 2 bits |
 | `write_snoop_width: 4` | AWSNOOP input, 4 bits | AWSNOOP output, 4 bits |
-| `read_snoop_width: 4` | ARSNOOP input, 4 bits | ARSNOOP output, 4 bits. Always `0000` |
+| `read_snoop_width: 4` | ARSNOOP input, 4 bits | ARSNOOP output, 4 bits |
 
 No interface has AxBAR ports. Issue L has no barrier transactions.
 
@@ -63,12 +63,17 @@ An initiator admits the transactions in the table below. NSH is Non-shareable
 | AW | WriteUniqueFull | `0001` | SH | AWLOCK is 0, not FIXED |
 | AW | WriteExclusive | `0000` | NSH, SYS | AWLOCK is 1 |
 
-The initiator answers every other request itself with SLVERR and does not send
-it to a target. This includes every other AxSNOOP value, `0001` in NSH or SYS
-(WriteNoSnoopFull), and an SH request with AxLOCK 1 or a FIXED burst. The
-answer has the same form as for other refused bursts. A read gets its declared
-number of beats with data 0. A write gives its B after the initiator takes all
-of its beats. See [AXI port and admission details](protocols.md#axi-port-and-admission-details).
+The initiator also admits the optional read cache maintenance operations below.
+It answers other requests itself with SLVERR and does not send
+it to a target. This includes unlisted AxSNOOP values, `0001` in NSH or SYS
+(WriteNoSnoopFull), and an SH request with AxLOCK 1 or a FIXED burst.
+
+A refused data read gets its declared number of beats with data 0. This
+includes a read with an unlisted ARSNOOP value. The exception is ARSNOOP
+`1010` on an initiator with `cmo_on_read`, which gets one transfer as a
+[maintenance operation](#read-cache-maintenance). A refused write gives its B
+after the initiator takes all of its beats.
+See [AXI port and admission details](protocols.md#axi-port-and-admission-details).
 
 The network does not check AxDOMAIN against the memory type of AxCACHE. The
 initiator must send a legal pair of table A8.7, for example SYS for a Device
@@ -77,8 +82,7 @@ AxDOMAIN ports and AxCACHE ports needs `attributes: amba`, so that the network
 keeps the memory type of AxCACHE. Another mapping gives `NCL_TARGET_ATTRIBUTES`.
 
 The initiator carries AxDOMAIN with each packet of the request. The value
-reaches the target unchanged, and `01` and `10` stay apart. AxSNOOP needs one
-bit in the network, because WriteUniqueFull is the only legal nonzero opcode.
+reaches the target unchanged, and `01` and `10` stay apart.
 
 ## WriteUniqueFull
 
@@ -102,7 +106,7 @@ write strobes are set. That is a rule for the initiator.
 | --- | --- |
 | The initiator has neither AxDOMAIN nor seven-bit HPROT | The domain comes from AxCACHE. AxCACHE[3:2] at `00` gives SYS (`11`). Other values give NSH (`00`). This follows Issue L, A8.3.4 |
 | The initiator has no AxSNOOP port | The opcode is `0000` |
-| The target has no AxDOMAIN port | The target gets the request as a normal read or write. The domain and the WriteUniqueFull hint are not sent |
+| The target has no AxDOMAIN port | Ordinary reads and writes omit the domain and WriteUniqueFull hint. See [read cache maintenance](#read-cache-maintenance) for requests that use AxSNOOP |
 | The target has no AxSNOOP port | The target gets the domain. A WriteUniqueFull arrives as a WriteUniquePtl |
 
 An APB initiator sends AxCACHE `0000`, so its requests are SYS. Four-bit AHB
@@ -120,7 +124,7 @@ target access. Shareable requests on that interface cannot carry AxLOCK.
 
 ## Legal targets
 
-A legal transaction can go to any target that the initiator reaches.
+A data read or write can go to any target that the initiator reaches.
 
 | Target | What it receives |
 | --- | --- |
@@ -128,19 +132,58 @@ A legal transaction can go to any target that the initiator reaches.
 | `axi5` without `shareable`, `axi4`, `axi3` | A normal read or write |
 | `axi4_lite`, APB, AHB, Wishbone and TileLink | A normal read or write after the protocol conversion of the target |
 
+## Read cache maintenance
+
+Set `axi5: {cmo_on_read: true}` on the initiator and each target that handles
+these operations. This works on `ace5_lite` and `axi5`. The default is
+`false`. An enabled endpoint needs a read channel, ARCACHE, a four-bit
+ARSNOOP port and enough ARLEN bits to describe a 64-byte line. ARSNOOP
+defaults to four bits when enabled. A target keeps ARCACHE with
+`attributes: amba`.
+
+| Operation | ARSNOOP | ARDOMAIN |
+| --- | --- | --- |
+| CleanShared | `1000` | NSH or SH |
+| CleanInvalid | `1001` | NSH or SH |
+| MakeInvalid | `1101` | NSH or SH |
+
+Issue L A3.1.8, A8.2 and A9.3 require one Regular cache line in Normal
+memory with ARLOCK low. A port narrower than 64 bytes uses full-width
+beats. A wider port uses one 64-byte beat. INCR starts at the line base.
+WRAP starts at a beat boundary within the line and has at least two beats.
+Without ARDOMAIN, a maintenance request is NSH.
+
+The line must fit one reachable mapping on an enabled target. A target
+without ARDOMAIN can receive NSH operations. A target with ARDOMAIN can
+also receive SH operations. The target receives one INCR request for the
+whole line at its local address, sized for its port width. It must return
+one R transfer with RLAST high, as Issue L A9.7 requires, whatever the ARLEN.
+Packet limits on data transfers leave this single maintenance request intact.
+
+The initiator receives one R transfer with its ID, RLAST high and RDATA
+zero. The network waits for the target's response and returns its status
+using the normal read response mapping. A malformed operation or a line
+with no eligible target returns one SLVERR transfer locally. No target
+receives a read for it.
+
+ARSNOOP `1010` (CleanSharedPersist) is not in the table. An initiator with
+`cmo_on_read` handles it as a malformed operation and returns one SLVERR
+transfer, whatever the ARLEN. It refuses every other nonzero ARSNOOP value
+outside the table as a data read. Such a read gets its declared number of
+beats with SLVERR and data 0. An initiator without `cmo_on_read` refuses
+every nonzero ARSNOOP as a data read, including the values in the table.
+
 ## Refused definitions
 
 | Definition | Diagnostic |
 | --- | --- |
 | `dvm`, `coherency_connection` | `NCL_AXI5_UNSUPPORTED` |
-| `cmo_on_read`, `cmo_on_write`, `write_plus_cmo`, `persist_cmo`, `storage_cmo` | `NCL_AXI5_UNSUPPORTED` |
+| `cmo_on_write`, `write_plus_cmo`, `persist_cmo`, `storage_cmo` | `NCL_AXI5_UNSUPPORTED` |
 | `cache_stash`, `prefetch`, `write_zero`, `write_deferrable`, `write_no_snoop_full`, `invalidate_hint`, `deallocation`, `shareable_cache` | `NCL_AXI5_UNSUPPORTED` |
 | `protocol: ace5_lite_dvm`, `ace5_lite_acp`, `ace5`, `ace` or `ace_lite` | `NCL_UNSUPPORTED_PROTOCOL` |
 
-DVM messages and cache maintenance operations are therefore not available. The
-specification gives CMO_On_Read the default True. The network has `false`. A
-component whose CMO_On_Read is True must not send read channel cache
-maintenance operations to the network. If it does, the initiator answers them
-with SLVERR.
+Configuration errors for an endpoint with `cmo_on_read` give
+`NCL_AXI5_PROPERTIES`. A target ARCACHE mapping other than AMBA gives
+`NCL_TARGET_ATTRIBUTES`.
 
 The [AXI5 property table](axi5-properties.md) gives the class of each property.

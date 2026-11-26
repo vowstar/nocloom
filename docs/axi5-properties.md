@@ -68,8 +68,9 @@ packet splitting and clock domain crossings.
 | Read_Interleaving_Disabled | The property has no field in the `axi5` object. A target sets `read_interleaving_disabled`. An initiator port can interleave the read data of different IDs |
 | Shareable_Transactions | `shareable` selects the AxDOMAIN ports. AxDOMAIN goes with each packet. An initiator admits only the transactions of the [legal set](ace5-lite.md#legal-transactions) |
 | AWSNOOP_WIDTH | 0 or 4. The network carries a WriteUniqueFull while it stays one cache line, and gives other opcodes SLVERR. 5 bits only serve rejected opcodes |
-| ARSNOOP_WIDTH | 0 or 4. The network admits only the read opcode `0000` |
-| Cache_Line_Size | Only 64 bytes. The network checks the WriteUniqueFull shape against this size |
+| ARSNOOP_WIDTH | 0 or 4. The network admits `0000` and the enabled read cache maintenance opcodes |
+| Cache_Line_Size | Only 64 bytes. The network checks WriteUniqueFull and read cache maintenance against this size |
+| CMO_On_Read | `cmo_on_read` enables CleanShared, CleanInvalid and MakeInvalid. The network checks the shape of each request, selects the target and sends it a whole-line INCR request. See [read cache maintenance](ace5-lite.md#read-cache-maintenance) |
 
 ## Rejected properties
 
@@ -96,7 +97,6 @@ packet splitting and clock domain crossings.
 | Cache_Stash_Transactions | A stash request can have no data and can name a stash target |
 | STASHNID_Present | The property follows Cache_Stash_Transactions |
 | STASHLPID_Present | The property follows Cache_Stash_Transactions |
-| CMO_On_Read | A cache maintenance operation carries no data |
 | CMO_On_Write | A cache maintenance operation on the write channels carries no data |
 | AWCMO_WIDTH | The property follows CMO_On_Write |
 | Write_Plus_CMO | The request combines a write with a cache maintenance operation |

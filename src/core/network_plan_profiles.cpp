@@ -2,6 +2,7 @@
 #include "capability.hpp"
 #include "diagnostic.hpp"
 #include "link_parity.hpp"
+#include "shareable.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -1361,6 +1362,33 @@ static void mode_windows(const NetworkPlan &plan, unsigned index, Axi4InitiatorP
   profile.plane_shift = plan.plane_shift;
   profile.plane_bits = plan.plane_bits;
 }
+
+// Only a reachable read channel that can issue the entire line is eligible. The
+// route windows already account for overlapping mappings and address modes.
+static void cmo_windows(const NetworkPlan &plan, unsigned index, Axi4InitiatorProfile &profile) {
+  const auto &source = plan.sources[index];
+  for (const auto &pair : plan.pairs) {
+    const auto &target = plan.targets[pair.target];
+    if (pair.source != index || target.write_only || !target.axi5 || !target.axi5->cmo_on_read)
+      continue;
+    for (const auto &mapping : target.mappings) {
+      const auto flows = reaching_flows(plan, source.name, target.name, mapping.flow);
+      if (!flows)
+        continue;
+      constexpr auto mask = std::uint64_t{shareable::line_bytes - 1};
+      for (const auto &window : mapping.routes) {
+        const auto base = (window.base + mask) & ~mask;
+        const auto end = (window.base + window.size) & ~mask;
+        if (base < end)
+          profile.cmo_windows.push_back({{base, end - base},
+                                         flows == all_flows(source) ? 0 : flows,
+                                         target.axi5->shareable.value_or(false)});
+      }
+    }
+  }
+  if (std::ranges::any_of(profile.cmo_windows, [](const CmoWindow &w) { return w.flows != 0; }))
+    profile.flows = source.id_ranges;
+}
 Axi4InitiatorProfile initiator_profile(const NetworkPlan &plan, unsigned index) {
   const auto &sp = plan.sources[index];
   const auto &source = sp.name;
@@ -1474,6 +1502,8 @@ Axi4InitiatorProfile initiator_profile(const NetworkPlan &plan, unsigned index) 
   profile.user_flags = sp.user_flags;
   profile.axi5_ports = axi5_request_ports(sp.axi5);
   profile.axi5_attributes = plan.axi5_attributes;
+  if (profile.axi5_ports.read_cmo)
+    cmo_windows(plan, index, profile);
   profile.audit_flags = sp.audit_flags;
   profile.level_bits = plan.burst_level_bits;
   profile.axqos_map = sp.qos.axqos_map;

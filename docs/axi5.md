@@ -36,31 +36,37 @@ range gives `NCL_AXI5_PROPERTIES`.
 | `read_loop_width` | Loopback_Signals, LOOP_R_WIDTH | 0 to 8 | 0 |
 | `prot` | PROT_Present | Boolean | `true` |
 | `priv_inst` | INSTPRIV_Present | Boolean | `false` |
-| `pas_width` | PAS_WIDTH | 0 to 3 | 0 |
+| `pas_width` | PAS_WIDTH | 0 or 1. 2 and 3 are unsupported | 0 |
 | `cache` | CACHE_Present | Boolean | `true` |
 | `shareable` | Shareable_Transactions | Boolean | `false`, `true` on `ace5_lite` |
-| `write_snoop_width` | AWSNOOP_WIDTH | 0, 4 or 5 | 0, 4 on `ace5_lite` |
-| `read_snoop_width` | ARSNOOP_WIDTH | 0 or 4 | 0, 4 on `ace5_lite` |
-| `cache_line_bytes` | Cache_Line_Size | Power of two from 16 to 2048 | 64 |
+| `write_snoop_width` | AWSNOOP_WIDTH | 0 or 4. 5 is unsupported | 0, 4 on `ace5_lite` |
+| `read_snoop_width` | ARSNOOP_WIDTH | 0 or 4 | 4 on `ace5_lite` or with `cmo_on_read`. Otherwise 0 |
 | `consistent_decerr` | Consistent_DECERR | Boolean | `false` |
 | `max_transaction_bytes` | Max_Transaction_Bytes | Power of two from 64 to 4096 | 4096 |
 | `regular_only` | Regular_Transactions_Only | Boolean | `false` |
 | `wrap_line_only` | Wrap_CLS_Modifiable | Boolean | `false` |
 | `no_fixed_bursts` | Fixed_Burst_Disable | Boolean | `false` |
 | `device_normal_independence` | Device_Normal_Independence | Boolean | `false` |
+| `interface_check` | Check_Type | `none`, `data`, `all` | `none` |
+| `cmo_on_read` | CMO_On_Read | Boolean | `false`. Issue L, Table A9.10, gives `true` |
+
+These fields accept only their default value. Other values in the range give
+`NCL_AXI5_UNSUPPORTED`.
+
+| Field | Property | Values | Default |
+| --- | --- | --- | --- |
+| `cache_line_bytes` | Cache_Line_Size | Power of two from 16 to 2048 | 64 |
 | `wakeup` | Wakeup_Signals | Boolean | `false` |
 | `qos_accept` | QoS_Accept | Boolean | `false` |
 | `busy` | Busy_Support | Boolean | `false` |
 | `read_chunking` | Read_Data_Chunking, RCHUNKNUM_WIDTH, RCHUNKSTRB_WIDTH | Boolean | `false` |
 | `mte` | MTE_Support | `none`, `basic`, `simplified`, `standard` | `none` |
-| `interface_check` | Check_Type | `none`, `data`, `all` | `none` |
 | `atomic` | Atomic_Transactions | Boolean | `false` |
 | `untranslated` | Untranslated_Transactions, SID_WIDTH, SSID_WIDTH, SECSID_WIDTH, MMUFLOW_Present, UnstashTranslation_Transaction | `none`, `v1`, `v2`, `v3`, `v4` | `none` |
 | `rme` | RME_Support | Boolean | `false` |
 | `gdi` | GDI_Support | Boolean | `false` |
 | `mec` | MEC_Support, MECID_WIDTH | Boolean | `false` |
 | `cache_stash` | Cache_Stash_Transactions, STASHNID_Present, STASHLPID_Present | `none`, `basic`, `full` | `none` |
-| `cmo_on_read` | CMO_On_Read | Boolean | `false` |
 | `cmo_on_write` | CMO_On_Write, AWCMO_WIDTH | Boolean | `false` |
 | `write_plus_cmo` | Write_Plus_CMO | Boolean | `false` |
 | `persist_cmo` | Persist_CMO | Boolean | `false` |
@@ -80,6 +86,7 @@ range gives `NCL_AXI5_PROPERTIES`.
 `prot: true` excludes `priv_inst` and `pas_width` (Issue L, A4.5.1).
 `shareable`, `write_snoop_width` and `read_snoop_width` add the AxDOMAIN and
 AxSNOOP ports of [shareable transactions](ace5-lite.md).
+`cmo_on_read` enables [read cache maintenance](ace5-lite.md#read-cache-maintenance).
 See [interface checks](axi5-interface-checks.md) for the check groups and
 error output.
 

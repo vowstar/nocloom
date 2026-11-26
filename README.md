@@ -71,7 +71,7 @@ AXI4-Lite requests to APB `uart`.
 | `test_ports` | `test` is an input that opens the clock gates during testing. Domains have clock gates by default |
 | `id_width` | The example does not set it. The AXI ID ports then have the default width of 4 bits |
 | `len_width` | The width of the AxLEN ports. The default is 4 bits. A standard AXI4 port has 8 bits |
-| `attributes` | `axi5`, `ace5_lite`, `axi4`, `axi3`, `axi4_lite`, `apb5`, `apb4`, `ahb_lite` and `ahb5` targets must set it. With `amba`, the CACHE, PROT or HPROT outputs of the target follow the Arm® AMBA® attributes of the request. AHB5 requires `amba`, as does a target with AxDOMAIN and AxCACHE ports. Other targets can use `zero` for constant outputs |
+| `attributes` | `axi5`, `ace5_lite`, `axi4`, `axi3`, `axi4_lite`, `apb5`, `apb4`, `ahb_lite` and `ahb5` targets must set it. With `amba`, the CACHE, PROT or HPROT outputs of the target follow the Arm® AMBA® attributes of the request. AHB5 requires `amba`, as does a target with AxDOMAIN and AxCACHE ports or with `cmo_on_read`. Other targets can use `zero` for constant outputs |
 
 Validate the definition. Then generate the output files into a new directory.
 
@@ -116,7 +116,7 @@ domains), `axi4_graph.yaml` (declared topology),
 | Target protocols | `axi5`, `ace5_lite`, `axi4`, `axi3`, `axi4_lite`, `apb5`, `apb4`, `apb3`, `apb2`, `ahb_lite` (AHB-Lite), `ahb5`, `wishbone`, `tl_ul` and `tl_uh` |
 | [Wishbone cycles](docs/wishbone.md) | 32-bit classic and pipelined reads and writes, byte SEL, ERR, optional target RTY as error, explicit byte or word addresses. Classic targets can send registered feedback bursts with CTI and BTE. Classic initiators accept these ports and ignore their values |
 | [TileLink](docs/tilelink.md) | TL-UL initiators and targets: 32-bit single-beat Get, PutFullData and PutPartialData, with AccessAck and AccessAckData. TL-UL initiators can keep multiple sources in flight. TL-UH initiators and targets: multibeat Get and Put of up to 4096 bytes. Initiators complete Intent locally. Targets share 1 to 16 packet contexts between reads and writes |
-| AXI5, AHB5 and APB5 properties | [AXI5](docs/axi5.md) extends AXI4. [ACE5-Lite](docs/ace5-lite.md) adds shareable transactions without DVM or cache maintenance. AHB5 uses [4 HPROT bits by default or 7 when configured](docs/ahb.md#ahb5-basic-properties). See [AHB5 optional signals](docs/ahb5.md) for HNONSEC, HMASTER, HEXCL, HEXOKAY and user field limits. [APB5](docs/user-signals.md#apb5-user-ports) carries PAUSER, PBUSER and per-byte PWUSER and PRUSER groups of 1 to 4 bits |
+| AXI5, AHB5 and APB5 properties | [AXI5](docs/axi5.md) extends AXI4. [ACE5-Lite](docs/ace5-lite.md) adds shareable transactions and optional read cache maintenance. AHB5 uses [4 HPROT bits by default or 7, and optional HNONSEC and HMASTER](docs/ahb.md#ahb5-basic-properties). See [AHB5 exclusive transfers and user signals](docs/ahb5.md) for HEXCL, HEXOKAY and user field limits. [APB5](docs/user-signals.md#apb5-user-ports) carries PAUSER, PBUSER and per-byte PWUSER and PRUSER groups of 1 to 4 bits |
 | Endpoint count | 1 to 256 initiators, 1 to 256 targets |
 | Topology | One generated request switch and one generated response switch, or declared request and response graphs of 1 to 128 switches each. Reads and writes share the graphs, or take [separate paths](docs/read-write-paths.md) |
 | Endpoint data width | AXI5, ACE5-Lite, AXI4, AXI3, AHB-Lite and AHB5: 32, 64, 128, 256, 512 or 1024 bits. AXI4-Lite: 32 or 64 bits. APB: 8, 16 or 32 bits. Wishbone and TileLink: 32 bits |
@@ -137,7 +137,7 @@ domains), `axi4_graph.yaml` (declared topology),
 | Not supported | Detail |
 | --- | --- |
 | Wishbone options | No LOCK or user tags. Burst tags require classic cycles. A tagged target cannot use timeout. Pipelined targets accept one request at a time. See [Wishbone](docs/wishbone.md) |
-| Other protocols | For example ACE, ACE5-LiteDVM, AXI5-Lite and APB2 initiators. ACE5-Lite DVM messages and cache maintenance. AXI5 atomic transactions and the other rejected properties of the [AXI5 property table](docs/axi5-properties.md) |
+| Other protocols | For example ACE, ACE5-LiteDVM, AXI5-Lite and APB2 initiators. ACE5-Lite DVM messages and write cache maintenance. AXI5 atomic transactions and the other rejected properties of the [AXI5 property table](docs/axi5-properties.md) |
 | AXI5 data side widths | Poison, trace and data user ports on AXI5 and ACE5-Lite ports wider than 128 bits. Data user ports on ACE5-Lite. See [AXI5 data side](docs/axi5.md#data-side) |
 | TileLink | TL-UL targets support one message in flight and one flow. TL-UH targets support 1 to 16 packet contexts and one flow. Coherent channels are unsupported. TL-UH initiators deny atomic operations, so they do not conform to TL-UH. See [TileLink](docs/tilelink.md#errors-and-progress) for progress rules |
 | AHB5 parity check signals | Unsupported |

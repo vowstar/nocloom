@@ -497,7 +497,8 @@ struct Axi5Properties {
   Axi5Untranslated untranslated = Axi5Untranslated::None;
   bool rme = false, gdi = false, mec = false;
   Axi5CacheStash cache_stash = Axi5CacheStash::None;
-  bool cmo_on_read = false, cmo_on_write = false, write_plus_cmo = false;
+  bool cmo_on_read = false; // Cache maintenance on AR and R, with read_snoop_width defaulting to 4.
+  bool cmo_on_write = false, write_plus_cmo = false;
   bool persist_cmo = false, storage_cmo = false;
   bool prefetch = false, write_zero = false, write_deferrable = false;
   bool write_no_snoop_full = false, invalidate_hint = false, deallocation = false;
