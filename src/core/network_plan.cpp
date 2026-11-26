@@ -41,15 +41,18 @@ unconnected_flows(const Definition &d) {
               out.emplace(i.name, t.name, f, g);
   return out;
 }
-// One key per AxID value of every read-write AXI4 or AXI3 source connected to the target. AXI4-Lite
-// and one-direction sources issue no exclusive access.
+// One key per AxID value of every read-write AXI4 or AXI3 source connected to the target, and one
+// per HMASTER value of every AHB5 source with exclusive transfers. AXI4-Lite, AHB-Lite and
+// one-direction sources issue no exclusive access.
 unsigned exclusive_keys(const Definition &d, const Target &t) {
   unsigned keys = 0;
   for (const auto &initiator : d.initiators) {
-    if (full_axi(initiator.protocol) &&
+    const auto ahb5 = initiator.ahb5.value_or(Ahb5Properties{});
+    const bool hexcl = initiator.protocol == Protocol::Ahb5 && ahb5.exclusive;
+    if ((full_axi(initiator.protocol) || hexcl) &&
         initiator.access.value_or(Access::ReadWrite) == Access::ReadWrite &&
         connects(d, initiator.name, t.name)) {
-      keys += 1U << std::min(4U, initiator.id_width.value_or(4));
+      keys += 1U << std::min(4U, hexcl ? ahb5.hmaster_width : initiator.id_width.value_or(4));
       if (keys >= 16)
         return 16;
     }
@@ -103,6 +106,14 @@ std::optional<Axi5Properties> axi5_properties(std::optional<Protocol> protocol,
 bool data_side(const NetworkPlan &plan, const std::optional<Axi5Properties> &axi5,
                unsigned data_user_bits) {
   return axi5 && plan.data_user_bits_per_byte && (data_user_bits || axi5->poison || axi5->trace);
+}
+bool moves_groups(const NetworkPlan &plan, const SourcePlan &s) {
+  return data_side(plan, s.axi5, s.data_user_bits) ||
+         (s.ahb5 && s.data_user_bits && plan.data_user_bits_per_byte);
+}
+bool moves_groups(const NetworkPlan &plan, const TargetPlan &t) {
+  return data_side(plan, t.axi5, t.data_user_bits) ||
+         (t.ahb5 && t.data_user_bits && plan.data_user_bits_per_byte);
 }
 Axi5DataPorts axi5_data_ports(const std::optional<Axi5Properties> &axi5, unsigned data_user_bits) {
   return axi5 ? Axi5DataPorts{data_user_bits, axi5->poison, axi5->trace} : Axi5DataPorts{};
@@ -472,6 +483,7 @@ void source_engine(SourcePlan &s, const Initiator &initiator) {
   s.hmaster_bits = initiator.ahb5.value_or(Ahb5Properties{}).hmaster_width;
   s.hprot_bits = initiator.ahb5.value_or(Ahb5Properties{}).hprot_width;
   s.hnonsec = initiator.ahb5.value_or(Ahb5Properties{}).hnonsec;
+  s.hexcl = s.ahb5 && initiator.ahb5.value_or(Ahb5Properties{}).exclusive;
   if (s.ahb) {
     s.protocol = Protocol::Axi4;
     s.axi_len_bits = 4;
@@ -604,6 +616,14 @@ void target_exclusive(TargetPlan &x, const Definition &d, const Target &t,
       const auto monitor = t.exclusive_monitor.value_or(ExclusiveMonitorOptions{});
       x.exclusive.monitors = monitor.reservations.value_or(exclusive_reservation_limit(d, t));
       x.exclusive.granule = monitor.granule_bytes;
+      // HMASTER follows the user flags and the presence and HPROT bits (plan_ahb5_metadata).
+      if (owners.empty())
+        for (const auto &i : d.initiators)
+          if (const auto a = i.ahb5.value_or(Ahb5Properties{});
+              i.protocol == Protocol::Ahb5 && a.exclusive && connects(d, i.name, t.name))
+            x.exclusive.master_bits = std::max(x.exclusive.master_bits, a.hmaster_width);
+      if (x.exclusive.master_bits)
+        x.exclusive.master_offset = static_cast<unsigned>(options.user_flags.size()) + 8;
     }
   }
 }

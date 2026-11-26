@@ -65,7 +65,8 @@ The codes of the C++ tree helper are in
 | `NCL_WISHBONE_ADDRESS_UNIT` | Wishbone has no address unit, or the unit is not `byte` or `word` |
 | `NCL_WISHBONE_CYCLES` | `cycles` is set on another protocol or is not `classic` or `pipelined` |
 | `NCL_WISHBONE_OPTION` | Wishbone-only fields on another protocol, invalid retry, burst tags with pipelined cycles or target timeout, or an unsupported Wishbone endpoint option |
-| `NCL_AHB5_PROPERTIES` | The `ahb5` object requires AHB5. HPROT width must be 4 or 7. HMASTER width must be 0 to 32. A nonzero target width must hold each reaching source. Exclusive and user signals are unsupported. Targets accept only `attributes: amba`, without per-bit overrides |
+| `NCL_AHB5_PROPERTIES` | The `ahb5` object requires AHB5. HPROT width must be 4 or 7. HMASTER width must be 0 to 32. A nonzero target width must hold each reaching source. Only initiators accept `exclusive: true`. Targets accept only `attributes: amba`, without per-bit overrides |
+| `NCL_AHB5_USER_WIDTH` | AHB5 HAUSER exceeds 128 bits, or a nonzero response user width asks for the unsupported HBUSER |
 | `NCL_AXI5_PROPERTIES` | The `axi5` object requires `axi5` or `ace5_lite`. A field is outside its range, `prot: true` comes with `priv_inst` or `pas_width`, or a constraint property does not hold for a connected pair. An `ace5_lite` endpoint breaks an ACE5-Lite rule. See [AXI5 interfaces](axi5.md) and [ACE5-Lite interfaces](ace5-lite.md) |
 | `NCL_AXI5_UNSUPPORTED` | The `axi5` object enables a property that the network does not support. The message names the property. See the [AXI5 property table](axi5-properties.md) |
 | `NCL_AXI5_DATA_WIDTH` | An AXI5 or ACE5-Lite endpoint with data user, poison or trace ports is not 32, 64 or 128 bits wide. See [AXI5 data side](axi5.md#data-side) |
@@ -82,11 +83,11 @@ The codes of the C++ tree helper are in
 | `NCL_AXI4_NARROW_BURSTS` | Unsupported narrow mode or conflict with target read side effects |
 | `NCL_AXI4_PACKETS` | Invalid pair packet limits or an unsupported initiator for those limits |
 | `NCL_TARGET_ATTRIBUTES` | Missing, unsupported or invalid target attribute mapping |
-| `NCL_APB5_DATA_USER_WIDTH` | Invalid transport group size or data user width at an [endpoint](user-signals.md#data-user-groups) outside the AXI5 family |
-| `NCL_DATA_USER_WIDTH` | Invalid data user width at an AXI5 or ACE5-Lite endpoint |
+| `NCL_APB5_DATA_USER_WIDTH` | Invalid transport group size or data user width at an [endpoint](user-signals.md#data-user-groups) outside the AXI5 and AHB5 families |
+| `NCL_DATA_USER_WIDTH` | Invalid data user width at an AXI5, ACE5-Lite or AHB5 endpoint |
 | `NCL_APB5_USER_WIDTH` | APB5 request user exceeds 128 bits or response user exceeds 16 bits |
 | `NCL_USER_FLAGS` | Invalid user flags. An AxUSER, BUSER or RUSER width outside 1 to 256 bits, or on an endpoint other than AXI5, ACE5-Lite, AXI4, AXI3 or AXI4-Lite |
-| `NCL_TARGET_EXCLUSIVE` | Invalid exclusive mode, owner flags, monitors or reaching initiators |
+| `NCL_TARGET_EXCLUSIVE` | Invalid exclusive mode, owner flags, monitors or reaching initiators, or an AHB5 target HMASTER too narrow for its owner flags |
 | `NCL_TARGET_READ_INTERLEAVE` | Read interleaving options or their network profile are unsupported |
 | `NCL_UNSUPPORTED_TOPOLOGY` | Initiator or target count outside 1 to 256. Clock domain count outside 1 to 64 in a clocked graph, or other than 1 without one. An unsupported error-log shape or revision value |
 

@@ -75,13 +75,21 @@ std::optional<Diagnostic> profile_shaping_error(const BurstOutletProfile &p, Pro
 }
 std::optional<Diagnostic> profile_exclusive_error(const BurstOutletProfile &p, Protocol kind) {
   const bool monitored = p.exclusive_target.mode == ExclusiveAccess::Network;
+  // An AHB5 target with its own monitor has HEXCL and HEXOKAY, and its owner flags fit HMASTER.
+  if (p.exclusive_target.mode == ExclusiveAccess::Target && p.ahb5 && p.exclusive &&
+      !p.exclusive_target.id_flags.empty() &&
+      p.hmaster_bits >= p.exclusive_target.id_flags.size() &&
+      std::ranges::all_of(p.exclusive_target.id_flags,
+                          [&](unsigned flag) { return flag < p.user_bits; }))
+    return std::nullopt;
   if ((p.exclusive_target.mode != ExclusiveAccess::None && !monitored) ||
       (monitored &&
        (!p.exclusive || p.exclusive_target.monitors == 0 || p.exclusive_target.monitors > 16 ||
         !std::has_single_bit(p.exclusive_target.granule) || p.exclusive_target.granule > 128)))
     return error(outlet_profile_code(kind), "exclusive_target",
-                 "A dedicated target supports only a network monitor of 1..16 reservations with "
-                 "a power-of-two granule of 1..128 bytes, over the Weft exclusive fields");
+                 "A dedicated target supports a network monitor of 1..16 reservations with a "
+                 "power-of-two granule of 1..128 bytes over the Weft exclusive fields, or an AHB5 "
+                 "target its own monitor with owner flags that fit HMASTER");
   return std::nullopt;
 }
 std::optional<Diagnostic> profile_face_error(const BurstOutletProfile &p, Protocol kind) {
@@ -99,6 +107,11 @@ std::optional<Diagnostic> profile_face_error(const BurstOutletProfile &p, Protoc
   if (p.apb_back_to_back && !apb)
     return error(outlet_profile_code(kind), "apb_back_to_back",
                  "Back-to-back access requires an APB target");
+  // HWUSER and HRUSER carry one group per byte of an AHB5 word.
+  if (kind == Protocol::AhbLite && p.data_user_port_bits &&
+      (!p.ahb5 || p.data_user_port_bits != p.data_bits / 8 * p.byte_groups.user))
+    return error(outlet_profile_code(kind), "data_user_port_bits",
+                 "AHB data user ports need AHB5 and one group per byte");
   const unsigned word_bits = p.data_bits;
   if (word_bits != 32 && !(lite && word_bits == 64) &&
       (kind != Protocol::AhbLite || word_bits < 32 || word_bits > 1024 ||
@@ -1871,6 +1884,10 @@ struct AhbOutlet {
   const std::uint64_t space;
   const unsigned timeout;
   const bool monitored, report_only;
+  // target_mode: an AHB5 target with its own monitor (HEXCL out, HEXOKAY in). checked: an
+  // exclusive write may fail here without access (a network monitor, or in target mode strobes
+  // that do not cover the beat).
+  const bool target_mode, checked;
   const ValueId failed;
   const unsigned cb;
   // With several flows (BurstOutletProfile::flows) the AHB face is one port set per flow: HSEL of
@@ -1970,8 +1987,13 @@ struct AhbOutlet {
   ValueId finish_last = zero, finish_packet = zero;
   ValueId bstore = zero, b_valid = zero;
   ValueId fail_now = zero;
-  std::vector<ValueId> results;
+  std::vector<ValueId> results, exokays;
   ValueId response_fail = zero, r_exclusive = zero;
+  // AHB5: HEXOKAY and HRUSER in, the write word's data user groups, the read buffers' groups and
+  // HEXOKAY, the subread gather of the groups.
+  ValueId hexokay = zero, hruser = zero, w_exclusive_now = zero, wduser = zero;
+  std::vector<ValueId> fuser, fexokay;
+  ValueId split_user = zero, read_user = zero, read_exokay = zero;
   ValueId abort_pending = zero, abort_start = zero, abort_finish = zero;
   ValueId abort_release = zero;
   ValueId cancel_read = zero, discard_address = zero, read_aborted = zero, aborted_address = zero;
@@ -1999,8 +2021,9 @@ AhbOutlet::AhbOutlet(const BurstOutletProfile &profile, bool tilelink)
     : o(profile), p(profile), tilelink(tilelink), l(o.l), zero(o.zero), one(o.one), ok(o.ok),
       target_error(o.target_error), bits(o.bits), word_bits(o.word_bits), lanes(o.lanes),
       max_size(o.max_size), wide_bus(o.wide_bus), space(o.space), timeout(o.timeout),
-      monitored(o.monitored), report_only(o.report_only), failed(o.failed),
-      cb(p.packet_len_bits + 1) {}
+      monitored(o.monitored), report_only(o.report_only),
+      target_mode(p.exclusive_target.mode == ExclusiveAccess::Target),
+      checked(monitored || target_mode), failed(o.failed), cb(p.packet_len_bits + 1) {}
 
 // The faces, the three write packet contexts, the read descriptor and response
 // state, and the target inputs in the order of the outlet's ports.
@@ -2024,6 +2047,8 @@ void AhbOutlet::state() {
     auto fields = o.hold(prefix + ".descriptor", w);
     for (const auto *name : {"valid", "closing", "partial", "seq", "exclusive", "fail"})
       fields[name] = l.state(prefix + "." + name, 1);
+    if (target_mode)
+      fields["exokay"] = l.state(prefix + ".exokay", 1);
     fields["result"] = l.state(prefix + ".result", 2);
     if (tilelink)
       fields["start"] = l.state(prefix + ".start", max_size);
@@ -2041,6 +2066,8 @@ void AhbOutlet::state() {
                             l.either(contexts[0].at("valid"), contexts[1].at("valid"))));
   wa = l.address_state("w.address", bits);
   wdata = l.state("w.data", word_bits);
+  if (p.data_user_port_bits)
+    wduser = l.state("w.data_user", p.data_user_port_bits);
   wl = l.state("w.last", 1);
   wrsp_ready = in("wrsp", "ready", 1);
 
@@ -2058,6 +2085,11 @@ void AhbOutlet::state() {
   for (unsigned i = 0; i < 2; ++i) {
     fdata.push_back(l.state("r.buffer" + std::to_string(i) + ".data", word_bits));
     fresult.push_back(l.state("r.buffer" + std::to_string(i) + ".result", 2));
+    if (p.data_user_port_bits)
+      fuser.push_back(
+          l.state("r.buffer" + std::to_string(i) + ".data_user", p.data_user_port_bits));
+    if (target_mode)
+      fexokay.push_back(l.state("r.buffer" + std::to_string(i) + ".exokay", 1));
   }
   // Response metadata is reserved with each issued beat. It stays with
   // that beat through target waits and network backpressure, so the issue
@@ -2088,6 +2120,10 @@ void AhbOutlet::state() {
   hready = in("ahb", "hreadyout", 1);
   hrdata = in("ahb", "hrdata", word_bits);
   hresp = in("ahb", "hresp", p.hresp_width);
+  if (target_mode)
+    hexokay = in("ahb", "hexokay", 1);
+  if (p.data_user_port_bits)
+    hruser = in("ahb", "hruser", p.data_user_port_bits);
   if (p.hresp_width == 2) {
     abort_pending = l.state("bus.abort_pending", 1);
     for (unsigned k = 0; k < 2; ++k)
@@ -2263,12 +2299,20 @@ void AhbOutlet::write_accept() {
     failing = o.watch(w);
     w_fail = context("fail", win);
     fail_here = l.b.select(wh, failing, w_fail);
+  } else if (target_mode) {
+    // HEXCL marks one transfer: an exclusive write whose strobes do not cover its beat fails
+    // without access.
+    const auto whole =
+        l.b.binary(Op::Equal, w.at("be"), o.read_mask(w.at("address"), w.at("size")));
+    failing = l.bind("w.exclusive_failing", l.both(w.at("lock"), l.inv(whole)));
+    w_fail = context("fail", win);
+    fail_here = l.b.select(wh, failing, w_fail);
   }
   // A failed exclusive write answers OKAY, a target timeout included.
-  wcode = timeout && monitored ? l.b.select(fail_here, window_code, isolate(window_code))
-                               : isolate(window_code);
+  wcode = timeout && checked ? l.b.select(fail_here, window_code, isolate(window_code))
+                             : isolate(window_code);
   auto served = l.eq(wcode, 0);
-  if (monitored)
+  if (checked)
     served = l.both(served, l.inv(fail_here));
   wmask = l.b.select(served, w.at("be"), l.b.constant(lanes, 0));
   if (p.hresp_width == 2)
@@ -2301,6 +2345,11 @@ void AhbOutlet::write_accept() {
     wd_now[name] = w.contains(name) ? wctx(name, w.at(name)) : value;
   if (tilelink)
     wd_now["start"] = wctx("start", l.b.slice(w.at("start_address"), 0, max_size));
+  // HEXCL of the write word and of the read packet in service.
+  if (target_mode) {
+    w_exclusive_now = wctx("exclusive", w.at("lock"));
+    r_exclusive = l.b.select(rt, r.at("lock"), l.latch("r.exclusive", r.at("lock"), rt));
+  }
   // Per direction: the packet's HBURST, whether SEQ is due, transfers left, whether a write word
   // was partial; bus.open holds the bus for an open burst of bus.open_write's direction.
   w_burst = wctx("hburst", l.b.select(l.eq(win, 2), head_burst[2],
@@ -2544,6 +2593,22 @@ void AhbOutlet::gather_read() {
   l.b.update(split_result, l.b.select(begins, ok, l.b.select(collect, code, split_result)));
   read_data = l.b.select(d_split, *gathered, hrdata);
   read_result = l.b.select(d_split, code, bus_result);
+  // HRUSER groups gather by lane like HRDATA. HEXOKAY answers only an unsplit transfer.
+  if (p.data_user_port_bits) {
+    const auto k = p.byte_groups.user;
+    split_user = l.state("r.subread.data_user", p.data_user_port_bits);
+    std::optional<ValueId> groups;
+    for (unsigned lane = 0; lane < lanes; ++lane) {
+      const auto group = l.b.select(l.b.slice(mask, lane, 1), l.b.slice(hruser, lane * k, k),
+                                    l.b.slice(split_user, lane * k, k));
+      groups = groups ? l.b.concat(group, *groups) : group;
+    }
+    l.b.update(split_user, l.b.select(begins, l.num(p.data_user_port_bits, 0),
+                                      l.b.select(collect, *groups, split_user)));
+    read_user = l.b.select(d_split, *groups, hruser);
+  }
+  if (target_mode)
+    read_exokay = l.both(hexokay, l.inv(d_split));
   if (p.hresp_width == 2) {
     read_data = l.b.select(l.either(cancel_read, abort_pending), l.num(word_bits, 0), read_data);
     read_result = l.b.select(l.either(cancel_read, abort_pending), target_error, read_result);
@@ -2693,6 +2758,12 @@ void AhbOutlet::retire_write() {
   l.b.update(wa, l.b.select(wt, w.at("address"), wa));
   // After expiry the data stays with a write still waiting for HREADY on the bus.
   l.b.update(wdata, l.b.select(timeout ? l.both(wt, l.inv(failed)) : wt, w.at("data"), wdata));
+  // HWUSER keeps the data user bits of each byte group (ByteGroups::user).
+  if (p.data_user_port_bits)
+    l.b.update(wduser, l.b.select(timeout ? l.both(wt, l.inv(failed)) : wt,
+                                  groups::regroup(l, w.at("data_user"), lanes,
+                                                  p.data_user_bits_per_byte, p.byte_groups.user),
+                                  wduser));
   l.b.update(wl, l.b.select(wt, w.at("last"), wl));
   l.b.update(r_burst, r_burst_now);
 
@@ -2761,8 +2832,28 @@ void AhbOutlet::drive_ahb5(ValueId &hprot, ValueId cache, ValueId prot) {
   if (p.hmaster_bits) {
     const unsigned master_bits = p.ahb5_metadata_bits - 8;
     const auto master = master_bits ? l.b.slice(meta, offset + 8, master_bits) : zero;
-    out("ahb", "hmaster", l.latch("bus.master", l.fit(master, p.hmaster_bits), issue));
+    auto value = l.fit(master, p.hmaster_bits);
+    // With its own monitor the target tells owners apart by HMASTER: the owner flags (the first
+    // in the lowest of their bits) sit at the top, the source HMASTER below.
+    if (target_mode) {
+      const auto &flags = p.exclusive_target.id_flags;
+      const auto flagged = std::accumulate(
+          flags.begin() + 1, flags.end(), l.b.slice(meta, flags.front(), 1),
+          [&](ValueId low, unsigned flag) { return l.b.concat(l.b.slice(meta, flag, 1), low); });
+      const auto below = p.hmaster_bits - static_cast<unsigned>(flags.size());
+      value = below ? l.b.concat(flagged, l.fit(master, below)) : flagged;
+    }
+    out("ahb", "hmaster", l.latch("bus.master", value, issue));
   }
+  if (target_mode)
+    out("ahb", "hexcl",
+        l.latch("bus.exclusive", l.b.select(choose_w, w_exclusive_now, r_exclusive), issue));
+  // HAUSER: the target's map of the packet's network user flags, with the address phase.
+  if (!p.user.empty())
+    out("ahb", "hauser",
+        l.latch("bus.request_user",
+                map_attributes(l, p.user, l.b.constant(4, 0), l.b.constant(3, 0), choose_w, meta),
+                issue));
 }
 // The bus signals. Between the transfers of an open burst the bus shows BUSY
 // with the next address of the burst (WRAP turns inside its container).
@@ -2827,6 +2918,18 @@ void AhbOutlet::drive_bus() {
   out("ahb", "htrans",
       l.b.select(driven, bus_trans, l.b.select(waiting, l.b.constant(2, 1), l.b.constant(2, 0))));
   out("ahb", "hwdata", hwdata);
+  // HWUSER: the groups of the bytes of the write transfer in its data phase, zero elsewhere.
+  if (p.data_user_port_bits) {
+    const auto k = p.byte_groups.user;
+    const auto transfer = l.latch("bus.write_lanes", submask, issue);
+    std::optional<ValueId> groups;
+    for (unsigned lane = 0; lane < lanes; ++lane) {
+      const auto group = l.b.select(l.both(owner, l.b.slice(transfer, lane, 1)),
+                                    l.b.slice(wduser, lane * k, k), l.num(k, 0));
+      groups = groups ? l.b.concat(group, *groups) : group;
+    }
+    out("ahb", "hwuser", l.latch("bus.hwuser", *groups, accept));
+  }
   out("ahb", "hready", hready);
 
   if (timeout) {
@@ -2921,7 +3024,13 @@ void AhbOutlet::update_write() {
     l.b.update(q.at("block_left"), l.b.select(emitting, l.dec(w_count), q.at("block_left")));
     l.b.update(q.at("fail"), l.b.select(head, failing, q.at("fail")));
     l.b.update(q.at("exclusive"),
-               l.b.select(head, monitored ? w.at("lock") : zero, q.at("exclusive")));
+               l.b.select(head, checked ? w.at("lock") : zero, q.at("exclusive")));
+    // HEXOKAY of the packet's completed transfer (an exclusive packet has one), as it will be
+    // after this cycle: a B framed in the completing cycle reads it.
+    if (target_mode) {
+      exokays.push_back(l.b.select(head, zero, l.b.select(completed, hexokay, q.at("exokay"))));
+      l.b.update(q.at("exokay"), exokays.back());
+    }
   }
 }
 
@@ -2941,7 +3050,11 @@ void AhbOutlet::respond_write() {
       l.b.select(l.eq(wout, 2), results[2], l.b.select(l.eq(wout, 1), results[1], results[0]));
   const auto response_code =
       l.b.select(bf, l.latch("w.response.result", code_now, bpush), code_now);
-  const auto exclusive_ok = l.both(context("exclusive", wout), l.inv(context("fail", wout)));
+  auto exclusive_ok = l.both(context("exclusive", wout), l.inv(context("fail", wout)));
+  if (target_mode)
+    exclusive_ok =
+        l.both(exclusive_ok, l.b.select(l.eq(wout, 2), exokays[2],
+                                        l.b.select(l.eq(wout, 1), exokays[1], exokays[0])));
   const auto response_exclusive =
       l.b.select(bf, l.latch("w.response.exclusive", exclusive_ok, bpush), exclusive_ok);
   response_fail = monitored ? l.latch("w.response.fail", context("fail", wout), bpush) : zero;
@@ -3028,6 +3141,19 @@ void AhbOutlet::update_read() {
     l.b.update(fresult[i], l.b.select(here, push_result,
                                       i ? fresult[1] : l.b.select(rpop, fresult[1], fresult[0])));
   }
+  // The read buffers' HRUSER groups and HEXOKAY move with their data.
+  const auto buffered = [&](const std::vector<ValueId> &entries, ValueId pushed) {
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto here = l.both(push, l.eq(at, i));
+      l.b.update(entries[i], l.b.select(here, pushed,
+                                        i ? entries[1] : l.b.select(rpop, entries[1], entries[0])));
+    }
+    return l.b.select(offered, entries[0], pushed);
+  };
+  std::optional<ValueId> face_user;
+  if (p.data_user_port_bits)
+    face_user = buffered(fuser, l.b.select(rcomplete, read_user, l.num(p.data_user_port_bits, 0)));
+  const auto face_exokay = target_mode ? buffered(fexokay, l.both(rcomplete, read_exokay)) : zero;
   // Metadata enters when a transfer reserves room, before its data can
   // return. A local beat reserves and completes in the same cycle. Shift
   // it only on an actual response transfer, including packet boundaries.
@@ -3062,9 +3188,25 @@ void AhbOutlet::update_read() {
         l.b.select(l.b.slice(lanes_now, i, 1), l.b.slice(face_data, i * 8, 8), l.b.constant(8, 0));
     data = data ? l.b.concat(byte, *data) : byte;
   }
-  o.response("rrsp", metadata[0], responding, ra, face_result, rfirst, last,
+  auto described = metadata[0];
+  // Only the groups of the beat's lanes leave, HRUSER as their data user bits (ByteGroups::user).
+  // The initiator clears them with an error.
+  if (face_user) {
+    const auto k = p.byte_groups.user;
+    std::optional<ValueId> groups;
+    for (unsigned i = 0; i < lanes; ++i) {
+      const auto group =
+          l.b.select(l.b.slice(lanes_now, i, 1), l.b.slice(*face_user, i * k, k), l.num(k, 0));
+      groups = groups ? l.b.concat(group, *groups) : group;
+    }
+    described["data_user"] = groups::regroup(l, *groups, lanes, k, p.data_user_bits_per_byte);
+  }
+  o.response("rrsp", described, responding, ra, face_result, rfirst, last,
              l.b.select(l.eq(face_result, 0), *data, l.b.constant(word_bits, 0)),
-             monitored ? l.both(metadata[0].at("exclusive"), l.eq(face_result, 0)) : zero);
+             monitored ? l.both(metadata[0].at("exclusive"), l.eq(face_result, 0))
+             : target_mode
+                 ? l.both(l.both(metadata[0].at("exclusive"), face_exokay), l.eq(face_result, 0))
+                 : zero);
 }
 
 void AhbOutlet::build() {

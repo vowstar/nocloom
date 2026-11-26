@@ -114,9 +114,10 @@ enum class FixedBursts { Reject, Single };
 // exclusive write always updates the target and reports failure. Network: a
 // monitor in the target's outlet records exclusive reads by initiator and AxID
 // or by Target::exclusive_owner_flags and lets an exclusive write reach the
-// target only while its reservation holds (any target protocol). Target: an
-// AXI4 or AXI3 target with its own monitor receives AxLOCK, and an exclusive access
-// carries those flags as its target ID.
+// target only while its reservation holds (any target protocol). Target: a full
+// AXI (AXI5, ACE5-Lite, AXI4 or AXI3) or AHB5 target with its own monitor
+// receives AxLOCK or HEXCL, and an exclusive access carries those flags in its
+// target ID or HMASTER.
 enum class ExclusiveAccess { None, Network, Target };
 // The reservations kept by a network monitor.
 struct ExclusiveMonitorOptions {
@@ -132,7 +133,8 @@ struct ExclusiveMonitorOptions {
 // bufferable AxCACHE[0], modifiable AxCACHE[1], allocate AxCACHE[2] on reads
 // and AxCACHE[3] on writes, lookup AxCACHE[2] | AxCACHE[3], privileged
 // AxPROT[0], nonsecure AxPROT[1], instruction AxPROT[2]. User drives a network
-// user flag from bit `index` of the initiator's AxUSER or PAUSER (Initiator::user_flags only).
+// user flag from bit `index` of the initiator's AxUSER, PAUSER or HAUSER
+// (Initiator::user_flags only).
 enum class AttributeSource {
   Zero,
   One,
@@ -443,13 +445,15 @@ struct IdRange {
   std::string route_class;
   bool operator==(const IdRange &) const = default;
 };
-// AHB5 interface properties. A zero HMASTER width omits its port.
+// AHB5 interface properties. A zero HMASTER width omits its port. The user ports use the endpoint
+// fields: user_width or user (HAUSER) and data_user_width (HWUSER and HRUSER).
 struct Ahb5Properties {
   unsigned hprot_width = 4;   // 4 or 7 protection bits
   bool hnonsec = false;       // include the HNONSEC port
   unsigned hmaster_width = 0; // 0..32, carried with the request
-  bool exclusive = false;     // HEXCL and HEXOKAY are unsupported
-  unsigned hauser_width = 0, hwuser_width = 0, hruser_width = 0, hbuser_width = 0;
+  // Initiators only: the HEXCL input and the HEXOKAY output. A target has these ports with
+  // Target::exclusive set to ExclusiveAccess::Target.
+  bool exclusive = false;
   bool operator==(const Ahb5Properties &) const = default;
 };
 // AXI5 interface properties of an axi5 or ace5_lite endpoint (IHI 0022 Issue L, table B2.4). On
@@ -566,13 +570,14 @@ struct Initiator {
   // the smallest reached aligned block that starts inside the source's address space. Equal
   // sizes take the lowest block address, then the target name.
   std::optional<std::string> default_target = std::nullopt;
-  // AXI4, AXI3 and AXI4-Lite sources: the AWUSER and ARUSER port width, 1..256; absent has no
-  // port. APB5 uses PAUSER with 0..128 bits, absent or zero omits the port.
+  // AXI5, ACE5-Lite, AXI4, AXI3 and AXI4-Lite sources: the AWUSER and ARUSER port width, 1..256;
+  // absent has no port. APB5 PAUSER and AHB5 HAUSER have 0..128 bits; absent or zero omits the
+  // port.
   std::optional<unsigned> user_width = std::nullopt;
-  // With transport.user_flags, every source drives every flag (and no other): from an AxUSER or
-  // PAUSER bit (AttributeSource::User), an AxCACHE or AxPROT flag of the burst, or a constant,
-  // optionally inverted. An APB source carries AxCACHE 0 and its PPROT, an AHB source its HPROT
-  // mapping.
+  // With transport.user_flags, every source drives every flag (and no other): from an AxUSER,
+  // PAUSER or HAUSER bit (AttributeSource::User), an AxCACHE or AxPROT flag of the burst, or a
+  // constant, optionally inverted. An APB source carries AxCACHE 0 and its PPROT, an AHB source
+  // its HPROT mapping.
   std::map<std::string, AttributeBit> user_flags = {};
   // With ErrorLogging::audit_flags, the driver of each flag, in the form of user_flags.
   std::map<std::string, AttributeBit> audit_flags = {};
@@ -580,7 +585,9 @@ struct Initiator {
   // APB5 uses PBUSER with 0..16 bits, absent or zero omits the port.
   // They carry the low transport.response_user_bits of the response user field, zero above.
   std::optional<unsigned> response_user_width = std::nullopt;
-  // APB5 PWUSER and PRUSER width. Zero omits both ports.
+  // Data user port width for APB5 (PWUSER and PRUSER), AHB5 (HWUSER and HRUSER) and AXI5
+  // (WUSER and upper RUSER). Zero omits the ports; nonzero equals data bytes times
+  // transport.data_user_bits_per_byte.
   unsigned data_user_width = 0;
   // Static source routing classes, at most 32. Their declaration indexes are source_path values
   // in connectivity and explicit routes. Empty means one direct class. With declared classes,
@@ -704,9 +711,9 @@ struct Target {
   // (docs/packets.md#split-packet-limit).
   std::optional<unsigned> max_outstanding = std::nullopt;
   // Exclusive access support; absent means ExclusiveAccess::None.
-  // Network needs a read-write target; Target needs a read-write AXI4 or AXI3 target.
-  // A target with exclusive access needs at
-  // least one read-write AXI4 or AXI3 source that reaches it.
+  // Network needs a read-write target; Target needs a read-write full AXI (AXI5, ACE5-Lite,
+  // AXI4 or AXI3) or AHB5 target. A target with exclusive access needs at least one reaching
+  // read-write full AXI source or AHB5 source with ahb5.exclusive set.
   std::optional<ExclusiveAccess> exclusive = std::nullopt;
   // Network monitors only. Absent uses ExclusiveMonitorOptions defaults.
   std::optional<ExclusiveMonitorOptions> exclusive_monitor = std::nullopt;
@@ -731,9 +738,9 @@ struct Target {
   // gathers the read responses back into its own beats.
   // TL-UH targets also use exact blocks for the WRAP tail and head runs.
   std::optional<bool> read_side_effects = std::nullopt;
-  // AXI4, AXI3 and AXI4-Lite targets: the AWUSER and ARUSER port, bit i from user[i] (1..256
-  // bits). APB5 uses PAUSER with 0..128 bits. Empty has no port. Every packet of a burst carries
-  // the flags its source drove.
+  // AXI5, ACE5-Lite, AXI4, AXI3 and AXI4-Lite targets: the AWUSER and ARUSER port, bit i from
+  // user[i] (1..256 bits). APB5 PAUSER and AHB5 HAUSER take 0..128 bits. Empty has no port.
+  // Every packet of a burst carries the flags its source drove.
   std::vector<UserBit> user = {};
   // AXI4, AXI3 and AXI4-Lite targets: the BUSER and RUSER port width, 1..256; absent has no port
   // (the response user field is zero). A response packet carries the user of its first R beat, or
@@ -741,7 +748,9 @@ struct Target {
   // bits, absent or zero omits the port. Its packet carries the first completed access's PBUSER.
   // A timeout write response carries zero. Timeout read responses retain the packet's first value.
   std::optional<unsigned> response_user_width = std::nullopt;
-  // APB5 PWUSER and PRUSER width. Zero omits both ports.
+  // Data user port width for APB5 (PWUSER and PRUSER), AHB5 (HWUSER and HRUSER) and AXI5
+  // (WUSER and upper RUSER). Zero omits the ports; nonzero equals data bytes times
+  // transport.data_user_bits_per_byte.
   unsigned data_user_width = 0;
   TargetPipes pipes{};
   // Target flows, 1..32, each reached by its own mappings (AddressMapping::flow, every flow at

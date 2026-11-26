@@ -12,6 +12,11 @@ struct ExclusiveTarget {
   // Bits of the network user field naming the owner, the low bit of the value first
   // (Target::exclusive_owner_flags). Empty uses the initiator and AxID in network mode.
   std::vector<unsigned> id_flags{};
+  // Without id_flags in network mode: the HMASTER bits of the widest AHB5 source with exclusive
+  // transfers that reaches the target, and where HMASTER sits in the network user field. An AHB5
+  // source sends AxID zero and an AXI source HMASTER zero, so the owner is the initiator and
+  // AxID | HMASTER.
+  unsigned master_bits = 0, master_offset = 0;
   bool operator==(const ExclusiveTarget &) const = default;
 };
 } // namespace nocloom::detail

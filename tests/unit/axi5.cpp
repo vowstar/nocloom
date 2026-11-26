@@ -186,7 +186,7 @@ TEST_CASE("Exclusive diagnostics name AXI5 among the protocols with AxLOCK", "[a
   CHECK(generate(d));
   d.targets[1].exclusive = ExclusiveAccess::Target;
   CHECK(has(refused(d), "NCL_TARGET_EXCLUSIVE", "targets[1].exclusive",
-            "Only AXI5, ACE5-Lite, AXI4 and AXI3 targets have AxLOCK"));
+            "Only AXI5, ACE5-Lite, AXI4, AXI3 and AHB5 targets have exclusive ports"));
   d = parsed(with("axi5"));
   d.targets[0].exclusive = ExclusiveAccess::Network;
   for (auto &i : d.initiators)

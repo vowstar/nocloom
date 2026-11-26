@@ -1164,17 +1164,19 @@ void check_domains(Checks &c) {
       "Endpoint domains do not match the selected topology");
 }
 void check_ahb5(Checks &c, std::optional<Protocol> protocol,
-                const std::optional<Ahb5Properties> &properties, const std::string &field) {
+                const std::optional<Ahb5Properties> &properties, const std::string &field,
+                bool source) {
   if (!properties)
     return;
   const auto &p = *properties;
   if (protocol != Protocol::Ahb5)
     c("NCL_AHB5_PROPERTIES", field + ".ahb5", "The ahb5 object requires protocol: ahb5");
-  else if ((p.hprot_width != 4 && p.hprot_width != 7) || p.hmaster_width > 32 || p.exclusive ||
-           p.hauser_width || p.hwuser_width || p.hruser_width || p.hbuser_width)
+  else if ((p.hprot_width != 4 && p.hprot_width != 7) || p.hmaster_width > 32)
     c("NCL_AHB5_PROPERTIES", field + ".ahb5",
-      "AHB5 requires hprot_width 4 or 7 and hmaster_width 0..32, without exclusive or user "
-      "signals");
+      "AHB5 requires hprot_width 4 or 7 and hmaster_width 0..32");
+  else if (p.exclusive && !source)
+    c("NCL_AHB5_PROPERTIES", field + ".ahb5.exclusive",
+      "An AHB5 target has HEXCL and HEXOKAY with exclusive: target");
 }
 // A property of the axi5 object that the network refuses when enabled: its field, the property
 // names of IHI 0022 Issue L table B2.4 it declares, and whether a value enables it.
@@ -1457,7 +1459,7 @@ void check_initiator_face(Checks &c, const Initiator &initiator, const std::stri
       "This protocol has its own error signal. slverr_only applies to AXI initiators");
   check_wishbone(c, initiator, field, true);
   check_wishbone_source(c, initiator, field);
-  check_ahb5(c, initiator.protocol, initiator.ahb5, field);
+  check_ahb5(c, initiator.protocol, initiator.ahb5, field, true);
   check_axi5(c, initiator.protocol, initiator.axi5, field, true);
   if (initiator.protocol) {
     if (*initiator.protocol == Protocol::Apb2)
@@ -1826,7 +1828,7 @@ void check_target_options(Checks &c, const Target &t, const std::string &field) 
       "Wishbone burst tags require a target without timeout");
   if (t.protocol == Protocol::Wishbone && t.flows != 1)
     c("NCL_WISHBONE_OPTION", field + ".flows", "Wishbone targets require one flow");
-  check_ahb5(c, t.protocol, t.ahb5, field);
+  check_ahb5(c, t.protocol, t.ahb5, field, false);
   check_axi5(c, t.protocol, t.axi5, field, false);
   if (const auto &m = t.axqos_levels; !m.empty()) {
     const auto at = field + ".axqos_levels";
@@ -1909,10 +1911,11 @@ void check_target_exclusive(Checks &c, const Target &t, const std::string &field
   else if (mode == ExclusiveAccess::None)
     ;
   else if (mode == ExclusiveAccess::Target &&
-           !detail::protocol_caps(t.protocol.value_or(Protocol::Axi4)).lock)
+           !detail::protocol_caps(t.protocol.value_or(Protocol::Axi4)).lock &&
+           t.protocol != Protocol::Ahb5)
     c("NCL_TARGET_EXCLUSIVE", at,
-      "Only AXI5, ACE5-Lite, AXI4 and AXI3 targets have AxLOCK. APB, AHB, AXI4-Lite and Wishbone "
-      "targets use exclusive: network");
+      "Only AXI5, ACE5-Lite, AXI4, AXI3 and AHB5 targets have exclusive ports. APB, AHB-Lite, "
+      "AXI4-Lite and Wishbone targets use exclusive: network");
   else if (t.access == Access::ReadOnly)
     c("NCL_TARGET_EXCLUSIVE", at, "A read-only target supports no exclusive access (AXI A10.2.2)");
   else if (t.access == Access::WriteOnly)
@@ -1921,8 +1924,8 @@ void check_target_exclusive(Checks &c, const Target &t, const std::string &field
       "read (AXI A7.2)");
   else if (keys == 0)
     c("NCL_TARGET_EXCLUSIVE", at,
-      "No read-write AXI5, ACE5-Lite, AXI4 or AXI3 initiator reaches this target, so no exclusive "
-      "access can arrive");
+      "No read-write AXI5, ACE5-Lite, AXI4 or AXI3 initiator and no AHB5 initiator with "
+      "exclusive: true reaches this target, so no exclusive access can arrive");
   else if (mode == ExclusiveAccess::Target && t.exclusive_owner_flags.empty())
     c("NCL_TARGET_EXCLUSIVE", field + ".exclusive_owner_flags",
       "exclusive: target requires exclusive_owner_flags to identify the owner");
@@ -2165,12 +2168,15 @@ void check_data_user(Checks &c) {
       if (!e.data_user_width)
         continue;
       const auto bytes = e.data_width.value_or(c.network_bits) / 8;
-      if ((e.protocol != Protocol::Apb5 && e.protocol != Protocol::Axi5) || !bytes || !k || k > 4 ||
-          e.data_user_width != k * bytes)
-        c(detail::axi5_port(e.protocol) ? "NCL_DATA_USER_WIDTH" : "NCL_APB5_DATA_USER_WIDTH",
+      if ((e.protocol != Protocol::Apb5 && e.protocol != Protocol::Ahb5 &&
+           e.protocol != Protocol::Axi5) ||
+          !bytes || !k || k > 4 || e.data_user_width != k * bytes)
+        c(detail::axi5_port(e.protocol) || e.protocol == Protocol::Ahb5
+              ? "NCL_DATA_USER_WIDTH"
+              : "NCL_APB5_DATA_USER_WIDTH",
           kind + "[" + std::to_string(i) + "].data_user_width",
-          "A nonzero data user width needs protocol apb5 or axi5 and must equal data bytes times "
-          "transport.data_user_bits_per_byte, with 1 to 4 bits per byte");
+          "A nonzero data user width needs protocol apb5, ahb5 or axi5 and must equal data bytes "
+          "times transport.data_user_bits_per_byte, with 1 to 4 bits per byte");
     }
   };
   check(c.d.initiators, "initiators");
@@ -2291,9 +2297,57 @@ void check_link_timing(Checks &c) {
           "The pair " + l.initiator + ", " + l.target + " has a latency limit twice");
   }
 }
-// Network user flags: distinct names, a driver of every flag at every source (an AxUSER bit of an
-// AXI5, ACE5-Lite, AXI4, AXI3 or AXI4-Lite source with a user port, an attribute flag or a
-// constant) and AxUSER bits of targets of those protocols that name declared flags.
+bool axi_user_protocol(std::optional<Protocol> p) { return full_axi(p) || p == Protocol::Axi4Lite; }
+// The request and response user port widths of an initiator: AXI 1..256, APB5 PAUSER 0..128 and
+// PBUSER 0..16, AHB5 HAUSER 0..128 without HBUSER.
+void check_source_user_widths(Checks &c, const Initiator &s, const std::string &field) {
+  for (const auto &[width, key] : {std::pair{s.user_width, ".user_width"},
+                                   std::pair{s.response_user_width, ".response_user_width"}})
+    if (width && s.protocol == Protocol::Apb5) {
+      const auto limit = key == std::string(".user_width") ? 128U : 16U;
+      if (*width > limit)
+        c("NCL_APB5_USER_WIDTH", field + key,
+          "APB5 request user width is 0 to 128 and response user width is 0 to 16");
+    } else if (width && s.protocol == Protocol::Ahb5) {
+      if (*width > (key == std::string(".user_width") ? 128U : 0U))
+        c("NCL_AHB5_USER_WIDTH", field + key,
+          "AHB5 HAUSER width is 0 to 128. HBUSER is not supported, so the response user "
+          "width is 0");
+    } else if (width && (!axi_user_protocol(s.protocol) || *width == 0 || *width > 256))
+      c("NCL_USER_FLAGS", field + key,
+        "AXI5, ACE5-Lite, AXI4, AXI3 and AXI4-Lite initiator user widths are 1 to 256 bits. "
+        "APB5 request widths are 0 to 128 and response widths are 0 to 16");
+}
+// The user port and response user port of a target and the flags its user bits name.
+void check_target_user(Checks &c, const Target &t, const std::string &at,
+                       const std::vector<std::string> &flags) {
+  const auto field = at + ".user";
+  const bool ahb5 = t.protocol == Protocol::Ahb5;
+  const bool apb5 = t.protocol == Protocol::Apb5 || ahb5;
+  const bool ports = axi_user_protocol(t.protocol);
+  if (ahb5 && (t.user.size() > 128 || t.response_user_width.value_or(0) > 0))
+    c("NCL_AHB5_USER_WIDTH", at,
+      "AHB5 HAUSER width is 0 to 128. HBUSER is not supported, so the response user width is 0");
+  else if (apb5 && (t.user.size() > 128 || t.response_user_width.value_or(0) > 16))
+    c("NCL_APB5_USER_WIDTH", at,
+      "APB5 request user width is 0 to 128 and response user width is 0 to 16");
+  if (!apb5 && !t.user.empty() && (!ports || t.user.size() > 256))
+    c("NCL_USER_FLAGS", field,
+      "Only AXI5, ACE5-Lite, AXI4, AXI3 and AXI4-Lite targets have AxUSER ports, 1 to 256 bits");
+  if (const auto width = t.response_user_width;
+      !apb5 && width && (!ports || *width == 0 || *width > 256))
+    c("NCL_USER_FLAGS", at + ".response_user_width",
+      "Only AXI5, ACE5-Lite, AXI4, AXI3 and AXI4-Lite targets have BUSER and RUSER ports, 1 to "
+      "256 bits");
+  for (std::size_t b = 0; b < t.user.size(); ++b)
+    if (const auto &bit = t.user[b];
+        !bit.flag.empty() && (bit.value || std::ranges::find(flags, bit.flag) == flags.end()))
+      c("NCL_USER_FLAGS", field + "[" + std::to_string(b) + "]",
+        "Expected 0, 1 or a user flag of transport.user_flags");
+}
+// Network user flags: distinct names, a driver of every flag at every source (an AxUSER, PAUSER or
+// HAUSER bit of a source with a user port, an attribute flag or a constant) and the user bits of
+// AXI5, ACE5-Lite, AXI4, AXI3, AXI4-Lite, APB5 and AHB5 targets that name declared flags.
 void check_user_flags(Checks &c) {
   check_data_user(c);
   check_axi5_data_width(c);
@@ -2311,24 +2365,10 @@ void check_user_flags(Checks &c) {
       c("NCL_USER_FLAGS", "transport.user_flags[" + std::to_string(i) + "]",
         "Duplicate user flag name");
   }
-  const auto axi = [](std::optional<Protocol> p) {
-    return axi4_port(p) || p == Protocol::Axi4Lite;
-  };
   for (std::size_t i = 0; i < c.d.initiators.size(); ++i) {
     const auto &s = c.d.initiators[i];
     const auto field = "initiators[" + std::to_string(i) + "]";
-    for (const auto &[width, key] : {std::pair{s.user_width, ".user_width"},
-                                     std::pair{s.response_user_width, ".response_user_width"}})
-      if (width && s.protocol == Protocol::Apb5) {
-        const auto limit = key == std::string(".user_width") ? 128U : 16U;
-        if (*width > limit)
-          c("NCL_APB5_USER_WIDTH", field + key,
-            "APB5 request user width is 0 to 128 and response user width is 0 to 16");
-      } else if (width && ((!axi(s.protocol) && s.protocol != Protocol::Axi3) || *width == 0 ||
-                           *width > 256))
-        c("NCL_USER_FLAGS", field + key,
-          "AXI5, ACE5-Lite, AXI4, AXI3 and AXI4-Lite initiator user widths are 1 to 256 bits. "
-          "APB5 request widths are 0 to 128 and response widths are 0 to 16");
+    check_source_user_widths(c, s, field);
     for (const auto &[name, bit] : s.user_flags)
       if (std::ranges::find(flags, name) == flags.end())
         c("NCL_USER_FLAGS", field + ".user_flags." + name,
@@ -2338,34 +2378,16 @@ void check_user_flags(Checks &c) {
         c("NCL_USER_FLAGS", field + ".user_flags." + name,
           s.protocol == Protocol::Apb5
               ? "Expected a constant, an attribute flag or a bit of this initiator's PAUSER port"
+          : s.protocol == Protocol::Ahb5
+              ? "Expected a constant, an attribute flag or a bit of this initiator's HAUSER port"
               : "Expected a constant, an attribute flag or a bit of this initiator's AxUSER port");
     for (const auto &name : flags)
       if (!s.user_flags.contains(name))
         c("NCL_USER_FLAGS", field + ".user_flags",
           "Every initiator drives every user flag; " + name + " has no driver");
   }
-  for (std::size_t i = 0; i < c.d.targets.size(); ++i) {
-    const auto &t = c.d.targets[i];
-    const auto field = "targets[" + std::to_string(i) + "].user";
-    const bool apb5 = t.protocol == Protocol::Apb5;
-    const bool ports = axi(t.protocol) || t.protocol == Protocol::Axi3;
-    if (apb5 && (t.user.size() > 128 || t.response_user_width.value_or(0) > 16))
-      c("NCL_APB5_USER_WIDTH", "targets[" + std::to_string(i) + "]",
-        "APB5 request user width is 0 to 128 and response user width is 0 to 16");
-    if (!apb5 && !t.user.empty() && (!ports || t.user.size() > 256))
-      c("NCL_USER_FLAGS", field,
-        "Only AXI5, ACE5-Lite, AXI4, AXI3 and AXI4-Lite targets have AxUSER ports, 1 to 256 bits");
-    if (const auto width = t.response_user_width;
-        !apb5 && width && (!ports || *width == 0 || *width > 256))
-      c("NCL_USER_FLAGS", "targets[" + std::to_string(i) + "].response_user_width",
-        "Only AXI5, ACE5-Lite, AXI4, AXI3 and AXI4-Lite targets have BUSER and RUSER ports, 1 to "
-        "256 bits");
-    for (std::size_t b = 0; b < t.user.size(); ++b)
-      if (const auto &bit = t.user[b];
-          !bit.flag.empty() && (bit.value || std::ranges::find(flags, bit.flag) == flags.end()))
-        c("NCL_USER_FLAGS", field + "[" + std::to_string(b) + "]",
-          "Expected 0, 1 or a user flag of transport.user_flags");
-  }
+  for (std::size_t i = 0; i < c.d.targets.size(); ++i)
+    check_target_user(c, c.d.targets[i], "targets[" + std::to_string(i) + "]", flags);
 }
 void check_endpoint_gating(Checks &c) {
   const auto check = [&](const auto &endpoints, const std::string &kind) {

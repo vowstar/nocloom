@@ -246,10 +246,13 @@ Result<MessageLayout> describe_messages(MessageParameters parameters);
 // 20. Byte groups. With BurstProfile::data_user_bits_per_byte > 0 the payload carries
 //    `data_user`: one group of that many bits per data byte, byte b's group at bits g*b
 //    (ByteGroups in axi5_ports.hpp: the data user bits, then the poison and the trace bit where
-//    the network carries them). A group belongs to its byte. A source of an AXI5 face with data
-//    side ports (Axi4InitiatorProfile::carry_groups) clears the group of an unstrobed byte, and
-//    the width converters, the packet splitter and the target merge of such endpoints move each
-//    group with its byte (a failed beat's groups are zero); elsewhere they send zero groups.
+//    the network carries them). A group belongs to its byte. A source with data user ports (an
+//    APB5 or AHB5 face, or an AXI5 face with data side ports) clears the group of an unstrobed
+//    byte. The width converters, the packet splitter and the target merge of AXI5 endpoints with
+//    data side ports, and the width converters of AHB5 endpoints with data user ports
+//    (moves_groups in network_plan.hpp), move each group with its byte (a failed beat's groups are
+//    zero); elsewhere they send zero groups. The packets of an AHB5 face keep every byte in its
+//    lane. APB5 and AHB5 ports keep the data user bits of each group.
 //    A write response carries the target's BTRACE in the trace bit of every group, and the
 //    packet splitter and the width clamp OR the trace bits of a burst's packets and pieces.
 //

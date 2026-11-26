@@ -110,9 +110,7 @@ struct OutletBase {
   // reservation is failing, so it reaches the target without strobes.
   ValueId watch(const Fields &w) {
     monitor.emplace(l, "exclusive",
-                    ExclusiveMonitorProfile{p.exclusive_target.monitors, p.exclusive_target.granule,
-                                            bits, p.exclusive_target.id_flags, p.source_bits,
-                                            p.id_bits});
+                    monitor_profile(p.exclusive_target, bits, p.source_bits, p.id_bits));
     const auto region = monitor->region(localized(w.at("address")), w.at("length"), w.at("size"));
     return l.bind("w.exclusive_failing",
                   l.both(w.at("lock"), l.inv(monitor->holds(monitor->key(w), region))));

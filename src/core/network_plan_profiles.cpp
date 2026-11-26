@@ -722,6 +722,10 @@ std::vector<ExclusiveWindow> exclusive_windows(const NetworkPlan &plan, const st
     unsigned limit = std::min(128U, (1U << t.axi_len_bits.value_or(plan.packet_len_bits)) * word);
     if (t.protocol == Protocol::AhbLite || t.exclusive.mode == ExclusiveAccess::Target)
       limit = std::min(limit, 16 * word);
+    // An AHB5 target with its own monitor takes an exclusive access as one transfer of a word.
+    const bool single = t.ahb5 && t.exclusive.mode == ExclusiveAccess::Target;
+    if (single)
+      limit = std::min(limit, word);
     // Pair overrides constrain the whole exclusive burst, including WRAP accesses.
     const auto si = source_index(plan, source);
     for (const auto &pair : plan.pairs)
@@ -734,7 +738,7 @@ std::vector<ExclusiveWindow> exclusive_windows(const NetworkPlan &plan, const st
     const bool strobeless = t.protocol == Protocol::Apb3 || t.protocol == Protocol::Apb2;
     std::ranges::transform(t.routes(), std::back_inserter(out), [&](const AddressWindow &w) {
       return ExclusiveWindow{w, static_cast<unsigned>(std::min<std::uint64_t>(limit, w.size)),
-                             strobeless ? 2U : 0U};
+                             strobeless ? 2U : 0U, single};
     });
   }
   return out;
@@ -825,8 +829,8 @@ Axi4WidthClampProfile clamp_profile(const NetworkPlan &plan, unsigned index, boo
   }
   // A wide read beat with a failed part returns zero data as a whole.
   profile.zero_failed_beats = true;
-  profile.carry_groups = data_side(plan, source.axi5, source.data_user_bits);
-  if (profile.carry_groups && plan.byte_groups.trace)
+  profile.carry_groups = moves_groups(plan, source);
+  if (profile.carry_groups && plan.byte_groups.trace && source.axi5)
     profile.group_trace_bit = plan.byte_groups.trace_bit();
   profile.response_runs = plan.response_runs;
   profile.decode_packets = plan.failure_classes;
@@ -1187,6 +1191,8 @@ Axi4PacketizerProfile packet_profile(const NetworkPlan &plan, unsigned index) {
   auto profile = burst_fields<Axi4PacketizerProfile>(plan, "s" + std::to_string(index));
   profile.data_bits = source.engine_bits;
   profile.split_narrow = source.split_narrow;
+  // An AHB5 face sends aligned beats, and narrow beats only alone, so its packets keep every byte
+  // in its lane and their groups pass unchanged.
   profile.carry_groups = data_side(plan, source.axi5, source.data_user_bits);
   if (profile.carry_groups && plan.byte_groups.trace)
     profile.group_trace_bit = plan.byte_groups.trace_bit();
@@ -1232,8 +1238,7 @@ Axi4UpsizeProfile upsize_profile(const NetworkPlan &plan, unsigned index) {
   profile.arrival = arrival_block(plan, plan.targets[index]);
   profile.joined = joined_target(plan, plan.targets[index]);
   profile.read_only = plan.targets[index].read_only;
-  profile.carry_groups =
-      data_side(plan, plan.targets[index].axi5, plan.targets[index].data_user_bits);
+  profile.carry_groups = moves_groups(plan, plan.targets[index]);
   return profile;
 }
 
@@ -1336,8 +1341,9 @@ Axi4InitiatorProfile initiator_profile(const NetworkPlan &plan, unsigned index) 
   profile.lite = sp.protocol == Protocol::Axi4Lite;
   profile.apb = sp.apb;
   profile.apb_data_bits = sp.apb_bits;
-  // PWUSER and PRUSER of an APB5 face; an AXI5 face takes data_ports.
-  profile.data_user_port_bits = sp.apb ? sp.data_user_bits : 0;
+  // PWUSER and PRUSER of an APB5 face, HWUSER and HRUSER of an AHB5 face; an AXI5 face takes
+  // data_ports.
+  profile.data_user_port_bits = sp.apb || sp.ahb5 ? sp.data_user_bits : 0;
   profile.ahb = sp.ahb;
   profile.axi3 = sp.axi3;
   profile.tilelink_uh = sp.external_protocol == Protocol::TlUh;
@@ -1425,6 +1431,7 @@ Axi4InitiatorProfile initiator_profile(const NetworkPlan &plan, unsigned index) 
   profile.hmaster_bits = sp.hmaster_bits;
   profile.hprot_bits = sp.hprot_bits;
   profile.hnonsec = sp.hnonsec;
+  profile.hexcl = sp.hexcl;
   profile.ahb5_metadata_bits = plan.ahb5 ? 8 + plan.hmaster_bits : 0;
   profile.user_port_bits = sp.user_bits;
   profile.response_user_port_bits = sp.response_user_bits;
@@ -1589,8 +1596,11 @@ BurstOutletProfile outlet_profile(const NetworkPlan &plan, unsigned index) {
     profile.apb_back_to_back = tp.back_to_back;
     profile.apb_data_bits = tp.apb_bits;
     profile.data_user_port_bits = tp.data_user_bits;
-  } else
+  } else {
     profile.data_bits = endpoint_word(plan, tp.name) * 8;
+    if (tp.ahb5)
+      profile.data_user_port_bits = tp.data_user_bits;
+  }
   profile.fixed_single = tp.fixed_single;
   profile.undefined_length_bursts = !tp.fixed_length;
   profile.hresp_width = tp.hresp_bits;

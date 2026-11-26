@@ -92,10 +92,11 @@ APB5 uses endpoint `user_width`, `user_flags`, `user` and `response_user_width`
 for [user signals](user-signals.md#apb5-user-ports). The request port is at most
 128 bits and the response port at most 16 bits. Both default to zero.
 
-Endpoint `data_user_width` enables PWUSER and PRUSER. It defaults to 0. On APB5
-endpoints it is 0 or `transport.data_user_bits_per_byte * data_width / 8`.
-A nonzero width requires a transport value from 1 to 4. Other protocols accept
-zero. The C++ fields have the same names, defaults and limits.
+`data_user_width` sets the data user ports. These are PWUSER and PRUSER on APB5,
+HWUSER and HRUSER on AHB5, and WUSER and the data part of RUSER on AXI5. It
+defaults to 0, and other protocols accept only 0. A nonzero width is
+`transport.data_user_bits_per_byte * data_width / 8`. A nonzero width needs a
+transport value from 1 to 4. C++ uses the same fields, defaults and limits.
 
 ## Initiator error responses
 
@@ -113,9 +114,8 @@ applies to full AXI and AXI4-Lite initiators. The C++ field is
 
 YAML without `output`, `output.backend` or `output.language` produces
 `NCL_SCHEMA_MISSING_FIELD`. In C++, a default `GenerationOptions` selects
-Verilog-2001 and asynchronous reset.
-
-CLI switches select optional output files. See [output files](outputs.md).
+Verilog-2001 and asynchronous reset. CLI switches select optional
+[output files](outputs.md).
 
 ## Protocol endpoint fields
 
@@ -125,7 +125,7 @@ Protocol-specific endpoint fields are rejected on other protocols.
 | --- | --- | --- |
 | TileLink (`tl_ul`, `tl_uh`) | `source_width`, `size_width`, `sink_width`, `max_transfer_bytes` | `Protocol::TlUl`, `Protocol::TlUh`. 32-bit data. See [TL-UL](tilelink-ul.md), [TL-UH initiators](tilelink-uh-initiators.md#tl-uh-initiators) and [TL-UH targets](tilelink-uh-targets.md#tl-uh-targets) |
 | AXI5 and ACE5-Lite (`axi5`, `ace5_lite`) | `axi4` fields plus optional `axi5` object | `Protocol::Axi5`, `Protocol::Ace5Lite`, optional `Axi5Properties axi5`. See [AXI5 properties](axi5.md) and [ACE5-Lite](ace5-lite.md) |
-| AHB5 (`ahb5`) | Optional `ahb5` object: `hprot_width` (4 or 7), `hnonsec`, `hmaster_width` (0 to 32), `exclusive: false`, zero user widths (`NCL_AHB5_PROPERTIES`). Targets require `attributes: amba` and 1-bit `hresp_width` | `Protocol::Ahb5`, optional `Ahb5Properties ahb5`. See [AHB5 basic properties](ahb.md#ahb5-basic-properties) |
+| AHB5 (`ahb5`) | Optional `ahb5` object: `hprot_width` (4 or 7), `hnonsec`, `hmaster_width` (0 to 32), initiator `exclusive` (`NCL_AHB5_PROPERTIES`), `user_width` and `user` for HAUSER. Targets require `attributes: amba` and 1-bit `hresp_width` | `Protocol::Ahb5`, optional `Ahb5Properties ahb5`. See [AHB5](ahb5.md) |
 | Wishbone (`wishbone`) | Required `address_unit` (`byte` or `word`), optional `cycles` (`classic` or `pipelined`), `burst_tags` (classic only), target `retry: error`, pipelined initiator `max_outstanding` (1 to 64). No `granularity` or `endianness` (`NCL_WISHBONE_OPTION`) | `Protocol::Wishbone`, `AddressUnit::Byte` or `Word`, `WishboneCycles::Classic` or `Pipelined`, optional `WishboneRetry::Error`, optional `bool burst_tags`. 32-bit data and network. Tagged targets reject `timeout`. See [Wishbone](wishbone.md) |
 
 ## Endpoint templates
@@ -193,7 +193,5 @@ global width. Omitted endpoint address widths inherit the global width.
 
 Every YAML map, sequence, key and value counts toward the node limit. Size,
 depth and node limit violations produce `NCL_RESOURCE_LIMIT`. Empty templates
-produce `NCL_TEMPLATE_FIELD`.
-
-Expanded diagnostics point to the template or group name that produced the field
-or pair.
+produce `NCL_TEMPLATE_FIELD`. Expanded diagnostics point to the template or
+group name that produced the field or pair.

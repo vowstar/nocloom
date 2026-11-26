@@ -61,6 +61,8 @@ struct ExclusiveWindow {
   AddressWindow window;     // the target's routing window
   unsigned max_bytes = 128; // largest exclusive access in bytes (power of two)
   unsigned min_size = 0;    // smallest AxSIZE of an exclusive beat
+  // One beat only: an AHB5 target with its own monitor sees each exclusive access as one transfer.
+  bool single_beat = false;
 };
 // A window of the source's packet splitter (axi4_packetizer.hpp), listed in its decode order. A
 // locked INCR (AxLOCK set; a locked WRAP is sent as INCR) that the splitter would cut fails whole
@@ -118,7 +120,11 @@ struct Axi4InitiatorProfile {
   bool ahb = false;
   bool ahb5 = false;
   unsigned hmaster_bits = 0, ahb5_metadata_bits = 0, hprot_bits = 4;
-  bool hnonsec = false;
+  // hexcl: HEXCL and HEXOKAY (IHI0033C 10.3). A NONSEQ with HEXCL is an exclusive single beat
+  // (AxLOCK); one of another HBURST than SINGLE or INCR, or a SEQ with HEXCL, answers ERROR
+  // without access. An exclusive write is never posted. HEXOKAY rises with HREADYOUT on an
+  // EXOKAY completion, never with HRESP.
+  bool hnonsec = false, hexcl = false;
   // AMBA 3 AXI ports (IHI0022B) on a full AXI4 engine: AWLOCK and ARLOCK are two bits, and W
   // carries WID. AxLOCK 0b01 is exclusive; 0b10 (locked) and 0b11 (reserved) take the reserved
   // AxBURST encoding, so the burst completes locally with SLVERR. W beats follow their AW in order

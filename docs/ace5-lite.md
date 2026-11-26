@@ -114,6 +114,10 @@ and HPROT[6] high gives Outer Shareable (`10`). The same rule applies to
 cacheable and non-cacheable Normal memory. The target keeps AxCACHE and
 drives AxSNOOP `0000` for these requests.
 
+A Shareable AHB5 exclusive can use `exclusive: network`. If an AXI target
+has AxDOMAIN and uses `exclusive: target`, the network returns ERROR without
+target access. Shareable requests on that interface cannot carry AxLOCK.
+
 ## Legal targets
 
 A legal transaction can go to any target that the initiator reaches.

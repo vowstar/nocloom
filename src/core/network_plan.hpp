@@ -89,7 +89,8 @@ struct SourcePlan {
   // AXI5 ports.
   std::optional<Axi5Properties> axi5;
   unsigned hmaster_bits = 0, hprot_bits = 4;
-  bool hnonsec = false;
+  // hexcl: an AHB5 face with HEXCL and HEXOKAY (Ahb5Properties::exclusive).
+  bool hnonsec = false, hexcl = false;
   unsigned apb_bits = 32, address_bits = 32, engine_bits = 32;
   // AxID and AxLEN port widths of a full AXI4 source.
   std::optional<unsigned> id_bits, axi_len_bits;
@@ -796,6 +797,10 @@ std::optional<Axi5Properties> axi5_properties(std::optional<Protocol> protocol,
 // groups: its burst components then move each group with its data byte.
 bool data_side(const NetworkPlan &plan, const std::optional<Axi5Properties> &axi5,
                unsigned data_user_bits);
+// Whether the width converters of an endpoint move each byte group with its data byte: an AXI5
+// endpoint with data side ports, or an AHB5 endpoint with HWUSER and HRUSER.
+bool moves_groups(const NetworkPlan &plan, const SourcePlan &s);
+bool moves_groups(const NetworkPlan &plan, const TargetPlan &t);
 Axi5DataPorts axi5_data_ports(const std::optional<Axi5Properties> &axi5, unsigned data_user_bits);
 Axi5EchoPorts axi5_echo_ports(const std::optional<Axi5Properties> &axi5);
 // A full AXI burst port: AXI4, AXI5, ACE5-Lite or AXI3, which the network carries as AXI4 (absent

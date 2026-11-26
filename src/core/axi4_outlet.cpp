@@ -412,6 +412,13 @@ struct EngineLowering {
                            : shareable::default_domain(l, cache);
     return l.b.select(ahb_source, ahb_domain, other);
   }
+  // A shareable exclusive can use a network monitor. A target monitor would
+  // require AxLOCK on a shareable transfer, which the target bus cannot carry.
+  ValueId domain_reject(const Fields &f, ValueId rejected) {
+    return passthrough && !p.ahb5_domain_sources.empty()
+               ? l.either(rejected, l.both(f.at("lock"), shareable::shareable(l, f.at("domain"))))
+               : rejected;
+  }
   // A request packet's axi5 field: the attributes of its user field that the ports read. A
   // descriptor keeps it in place of the whole user field, and the domain and snoop fields apart.
   void axi5_field(Fields &f, unsigned direction) {
@@ -1122,6 +1129,7 @@ void EngineLowering::write_accept() {
 void EngineLowering::write_reject() {
   auto wmiss = miss(w.at("address"));
   auto wreject = p.read_only ? one : windowed ? l.either(w.at("error"), wmiss) : w.at("error");
+  wreject = domain_reject(w, wreject);
   if (indexed)
     wreject = l.either(wreject, unknown_source(w.at("source"), 0));
   // Network monitor: an exclusive write without a matching reservation goes to the target with zero
@@ -1129,9 +1137,7 @@ void EngineLowering::write_reject() {
   failing = zero;
   if (network) {
     monitor.emplace(l, "exclusive",
-                    ExclusiveMonitorProfile{p.exclusive_target.monitors, p.exclusive_target.granule,
-                                            address_bits, p.exclusive_target.id_flags,
-                                            p.source_bits, p.id_bits});
+                    monitor_profile(p.exclusive_target, address_bits, p.source_bits, p.id_bits));
     const auto region = monitor->region(localized(w.at("address")), w.at("length"), w.at("size"));
     failing = l.bind("w.exclusive_failing",
                      l.both(w.at("lock"), l.both(l.inv(monitor->holds(monitor->key(w), region)),
@@ -1752,6 +1758,7 @@ void EngineLowering::read_accept() {
                           l.b.select(l.both(r.at("valid"), l.inv(read_claim)), one, read_first)));
   rmiss = miss(r.at("address"));
   rreject = p.write_only ? one : windowed ? l.either(r.at("error"), rmiss) : r.at("error");
+  rreject = domain_reject(r, rreject);
   if (indexed)
     rreject = l.either(rreject, unknown_source(r.at("source"), 1));
   // An exclusive read records its reservation at its head; every write that goes to the target

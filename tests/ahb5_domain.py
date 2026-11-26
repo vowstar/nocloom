@@ -32,7 +32,7 @@ def definition(mode):
         'mappings': [{'base': '0x1000', 'size': '0x1000'}],
     }
     h = {'name': 'cpu', 'protocol': 'ahb5', 'data_width': 64 if clocked else 32,
-         'clock_domain': 'main', 'ahb5': {'hprot_width': 7}}
+         'clock_domain': 'main', 'ahb5': {'hprot_width': 7, 'exclusive': mixed}}
     sources = [h]
     transport = {'data_width': 32}
     if mixed:
@@ -41,6 +41,10 @@ def definition(mode):
             {'name': 'axi', 'protocol': 'axi5', 'data_width': 32, 'clock_domain': 'main',
              'id_width': 2, 'len_width': 4, 'axi5': {'shareable': True}},
         ]
+        target.update(exclusive='target', exclusive_owner_flags=['owner'])
+        transport['user_flags'] = ['owner']
+        for s in sources:
+            s['user_flags'] = {'owner': str(int(s is h))}
     cfg = {
         'schema_version': 10, 'name': 'ahb5_domain', 'address_width': 32, 'clock_gating': False,
         'reset_ports': [{'name': 'reset_n'}],
@@ -97,8 +101,10 @@ endmodule
 """
 
 
-def ahb_driver(name, width):
+def ahb_driver(name, width, exclusive):
     p = 'nl_i_' + name + '_'
+    ex = f'{p}hexcl = lock;' if exclusive else ''
+    exokay = f'check({p}hexokay == (lock && !err), "AHB_EXOKAY");' if exclusive else ''
     return f"""
 assign {p}hready = {p}hreadyout;
 task automatic transfer_{name}(input bit wr, input [31:0] addr, input [{width - 1}:0] prot,
@@ -106,7 +112,7 @@ task automatic transfer_{name}(input bit wr, input [31:0] addr, input [{width - 
   integer cycles;
   @(negedge clk_main);
   {p}hsel = 1; {p}htrans = 2; {p}haddr = addr; {p}hwrite = wr;
-  {p}hsize = size; {p}hprot = prot;
+  {p}hsize = size; {p}hprot = prot; {ex}
   @(posedge clk_main);
   check({p}hreadyout && !{p}hresp, "AHB_ADDRESS");
   @(negedge clk_main);
@@ -118,6 +124,7 @@ task automatic transfer_{name}(input bit wr, input [31:0] addr, input [{width - 
     @(posedge clk_main);
   end
   check({p}hresp == err, "AHB_RESPONSE");
+  {exokay}
   if (!wr && !err)
     check({p}hrdata[31:0] == 32'hcafe1ab5 &&
           (size != 3 || {p}hrdata == 64'hcafe1ab5cafe1ab5), "AHB_DATA");
@@ -200,11 +207,13 @@ def requests(mode):
         for write in (0, 1):
             yield ('legacy', write, 0x1180 + 16 * write, 11, 0, 6 if write else 10, 1, 0, 0)
             yield ('legacy', write, 0x11a0 + 16 * write, 3, 3, 0, 1, 0, 0)
+            yield ('cpu', write, 0x11c0 + 16 * write, 75, 2, 2, 0, 1, 1)
+            yield ('cpu', write, 0x11e0, 11, 0, 2, 1, 1, 0)
 
 
 def bench(mode, ports):
     clocked = mode == 'clocked'
-    drivers = ahb_driver('cpu', 7)
+    drivers = ahb_driver('cpu', 7, mode == 'mixed')
     driven = ['nl_i_cpu_hready', 'nl_t_mem_rlast']
     calls = []
     for source, wr, address, prot, domain, cache, count, lock, err in requests(mode):
@@ -214,7 +223,7 @@ def bench(mode, ports):
     finish_request({int(count != 0)});""")
     if mode == 'mixed':
         driven.append('nl_i_legacy_hready')
-        drivers += ahb_driver('legacy', 4)
+        drivers += ahb_driver('legacy', 4, False)
         calls.append("""
     expect_request(0, 'h200, 1, 10, 0, 0);
     nl_i_axi_araddr = 'h1200; nl_i_axi_arsize = 2; nl_i_axi_arburst = 1;

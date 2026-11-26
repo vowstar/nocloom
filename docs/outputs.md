@@ -148,7 +148,7 @@ limit.
 | `base`, `size` | Global byte interval, hexadecimal and padded to the address width |
 | `local_base` | Local target address corresponding to the global base |
 | `access` | Read/write intersection, or `none` for opposite one-direction endpoints |
-| `exclusive` | Network, target or no exclusive support for a [full AXI](protocols.md) initiator. Other initiators have none |
+| `exclusive` | Network, target or no exclusive support for a [full AXI](protocols.md) initiator or an AHB5 initiator with HEXCL. Other initiators have none |
 | `default_target` | True for the selected default target's windows |
 | `when` | Selection condition, with `&` between selectors and `!` for false |
 | `flow` | Target flow, when the network has target flows |

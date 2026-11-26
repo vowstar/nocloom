@@ -201,6 +201,8 @@ Admission check_admission(logic::Logic &l, const Axi4InitiatorProfile &p, const 
       auto ok = l.b.binary(Op::UnsignedLess, log_total, l.b.constant(4, limit + 1));
       if (w.min_size)
         ok = l.both(ok, l.inv(l.b.binary(Op::UnsignedLess, d.size, l.b.constant(3, w.min_size))));
+      if (w.single_beat)
+        ok = l.both(ok, l.eq(d.len, 0));
       insides.push_back(hit);
       fitting.push_back(l.both(hit, ok));
     }
@@ -728,6 +730,17 @@ void initiator_ahb5_errors(const Axi4InitiatorProfile &profile, std::vector<Diag
     errors.push_back(
         initiator_error("NCL_AXI4_INITIATOR_AHB", "ahb5",
                         "AHB5 needs an AHB face and request metadata for HPROT and HMASTER"));
+  // HWUSER and HRUSER carry one group per data byte; only AHB5 and APB5 faces have them.
+  const unsigned face_bytes = profile.apb ? profile.apb_data_bits / 8 : profile.data_bits / 8;
+  if (profile.hexcl && !profile.ahb5)
+    errors.push_back(
+        initiator_error("NCL_AXI4_INITIATOR_AHB", "hexcl", "HEXCL needs an AHB5 face"));
+  if (profile.data_user_port_bits &&
+      ((!profile.ahb5 && profile.apb != Protocol::Apb5) ||
+       profile.data_user_port_bits != face_bytes * profile.byte_groups.user))
+    errors.push_back(
+        initiator_error("NCL_AXI4_INITIATOR_AHB", "data_user_port_bits",
+                        "A data user port needs an AHB5 or APB5 face and one group per face byte"));
 }
 void initiator_axi5_errors(const Axi4InitiatorProfile &profile, std::vector<Diagnostic> &errors) {
   const auto &ports = profile.axi5_ports;
@@ -866,7 +879,9 @@ struct InitiatorLowering {
   const unsigned dest_bits, id_entries;
   // The engine's AXI inputs and outputs behind an APB or AHB face.
   std::map<std::string, ValueId> face_in, face_out;
-  ValueId apb_access{}, apb_read_address{}, apb_pwuser{}, apb_pruser{};
+  // The face's data user bits (PWUSER or HWUSER in, PRUSER or HRUSER staged), one group of
+  // ByteGroups::user bits per byte.
+  ValueId apb_access{}, apb_read_address{}, face_wuser{}, face_ruser{};
   // The AXI5 W data side ports and the staged R beat's byte groups (Axi4InitiatorProfile::
   // carry_groups).
   std::optional<ValueId> w_wuser, w_wpoison, w_wtrace, r_rsp_groups;
@@ -925,11 +940,22 @@ struct InitiatorLowering {
   }
   void apb_data_user_face(ValueId address, ValueId strobes);
   void apb_data_user_tail(ValueId answer, ValueId read_valid);
+  // The k-bit groups of user whose byte strobe is set, zero elsewhere.
+  ValueId strobed_groups(ValueId user, ValueId strobes, unsigned bytes) {
+    const auto k = p.byte_groups.user;
+    ValueId out{};
+    for (unsigned byte = 0; byte < bytes; ++byte) {
+      const auto group =
+          l.pick(l.b.slice(strobes, byte, 1), l.b.slice(user, k * byte, k), l.num(k, 0));
+      out = byte ? l.b.concat(group, out) : group;
+    }
+    return out;
+  }
   // AHB face values handed from ahb_face to ahb_tail.
   struct AhbFace {
     ValueId hsel{}, htrans{}, hready{}, phase{}, write{}, sent{}, done{}, err{}, end{}, left{};
     ValueId flight{}, open_write{}, bad{}, serve{}, posted{}, len{}, beat_last{}, awvalid{};
-    ValueId arvalid{}, wvalid{}, rready{};
+    ValueId arvalid{}, wvalid{}, rready{}, lanes{};
   } ahb{};
 
   // Network return storage can wait until the cycle after a pop before accepting a response.
@@ -1268,15 +1294,10 @@ void InitiatorLowering::apb_data_user_face(ValueId address, ValueId strobes) {
     return;
   const auto k = p.byte_groups.user;
   const auto input = l.b.input("nl_apb_pwuser", p.data_user_port_bits, "apb", "pwuser");
-  ValueId masked{};
-  for (unsigned byte = 0; byte < face_bytes; ++byte) {
-    const auto group =
-        l.pick(l.b.slice(strobes, byte, 1), l.b.slice(input, k * byte, k), l.num(k, 0));
-    masked = byte ? l.b.concat(group, masked) : group;
-  }
-  apb_pwuser = masked;
+  const auto masked = strobed_groups(input, strobes, face_bytes);
+  face_wuser = masked;
   if (face_bytes < 4) {
-    apb_pwuser = l.num(4 * k, 0);
+    face_wuser = l.num(4 * k, 0);
     const auto lane = l.both(l.fit(address, 2), l.num(2, 4 - face_bytes));
     for (unsigned offset = 0; offset < 4; offset += face_bytes) {
       auto placed = masked;
@@ -1284,7 +1305,7 @@ void InitiatorLowering::apb_data_user_face(ValueId address, ValueId strobes) {
         placed = l.b.concat(l.num((4 - offset - face_bytes) * k, 0), placed);
       if (offset)
         placed = l.b.concat(placed, l.num(offset * k, 0));
-      apb_pwuser = l.pick(l.eq(lane, offset), placed, apb_pwuser);
+      face_wuser = l.pick(l.eq(lane, offset), placed, face_wuser);
     }
   }
 }
@@ -1292,14 +1313,14 @@ void InitiatorLowering::apb_data_user_tail(ValueId answer, ValueId read_valid) {
   if (!p.data_user_port_bits)
     return;
   const auto k = p.byte_groups.user;
-  auto user = apb_pruser;
+  auto user = face_ruser;
   if (face_bytes < 4) {
     const auto kept = l.state("rr.pruser_lane", 2);
     const auto lane = l.pick(answer, l.b.slice(apb_read_address, 0, 2), kept);
     l.b.update(kept, lane);
     user = l.num(p.data_user_port_bits, 0);
     for (unsigned offset = 0; offset < 4; offset += face_bytes)
-      user = l.pick(l.eq(lane, offset), l.b.slice(apb_pruser, offset * k, p.data_user_port_bits),
+      user = l.pick(l.eq(lane, offset), l.b.slice(face_ruser, offset * k, p.data_user_port_bits),
                     user);
   }
   l.b.output("nl_apb_pruser", l.pick(read_valid, user, l.num(p.data_user_port_bits, 0)), "apb",
@@ -1405,6 +1426,15 @@ void InitiatorLowering::ahb_face() {
     }
     face_in["ahb_metadata"] = meta;
   }
+  // HEXCL and HAUSER belong to the address phase (IHI0033C 10.3, 11.2).
+  const auto exclusive = p.hexcl ? latch("exclusive", input("hexcl", 1)) : zero;
+  if (p.ahb5 && p.user_port_bits) {
+    const auto user = latch("user", input("hauser", p.user_port_bits));
+    face_in["awuser"] = user;
+    face_in["aruser"] = user;
+  }
+  const auto hwuser =
+      p.data_user_port_bits ? std::optional{input("hwuser", p.data_user_port_bits)} : std::nullopt;
   const auto first = latch("first", l.eq(a.htrans, 2));
   a.sent = l.state("ahb.sent", 1);
   a.done = l.state("ahb.done", 1);
@@ -1415,9 +1445,14 @@ void InitiatorLowering::ahb_face() {
   a.open_write = l.state("ahb.open_write", 1);
 
   // A locked transfer, a beat wider than the bus and a narrow beat of a burst have no AXI form.
-  const auto legal =
-      l.bind("ahb.legal", l.both(l.inv(lock), l.both(l.inv(l.below(l.num(3, word), size)),
-                                                     l.either(l.eq(size, word), l.eq(kind, 0)))));
+  auto legal = l.both(l.inv(lock), l.both(l.inv(l.below(l.num(3, word), size)),
+                                          l.either(l.eq(size, word), l.eq(kind, 0))));
+  // An exclusive transfer is one NONSEQ beat of HBURST SINGLE or INCR (IHI0033C 10.4).
+  if (p.hexcl)
+    legal = l.both(
+        legal,
+        l.inv(l.both(exclusive, l.either(l.inv(first), l.inv(l.eq(l.b.slice(kind, 1, 2), 0))))));
+  legal = l.bind("ahb.legal", legal);
   a.bad = l.both(a.phase, l.inv(legal));
   a.serve = l.both(l.both(a.phase, legal), l.inv(l.either(a.end, a.err)));
   const auto fresh =
@@ -1425,7 +1460,8 @@ void InitiatorLowering::ahb_face() {
   const auto bufferable = p.hprot_bits == 7
                               ? l.both(l.b.slice(prot, 2, 1), l.inv(l.b.slice(prot, 6, 1)))
                               : l.b.slice(prot, 2, 1);
-  a.posted = l.both(a.write, bufferable);
+  // An exclusive write waits for its response, which carries HEXOKAY.
+  a.posted = l.both(a.write, p.hexcl ? l.both(bufferable, l.inv(exclusive)) : bufferable);
   // Undefined INCR admits only the transfer already in its data phase. This avoids
   // speculative target reads when the manager ends the burst. Fixed lengths retain their size.
   const auto undefined = l.num(4, 0);
@@ -1455,6 +1491,7 @@ void InitiatorLowering::ahb_face() {
     lanes =
         l.b.select(l.b.slice(aligned, k, 1),
                    l.b.concat(l.b.slice(lanes, 0, be_bits - (1U << k)), l.num(1U << k, 0)), lanes);
+  a.lanes = lanes;
   const auto axprot =
       l.b.concat(l.b.concat(l.inv(l.b.slice(prot, 0, 1)), nonsecure), l.b.slice(prot, 1, 1));
   for (const auto *ch : {"aw", "ar"}) {
@@ -1465,7 +1502,7 @@ void InitiatorLowering::ahb_face() {
     face_in[c + "len"] = l.fit(a.len, p.axi_len_bits);
     face_in[c + "size"] = size;
     face_in[c + "burst"] = l.b.select(wrap, l.num(2, 2), l.num(2, 1));
-    face_in[c + "lock"] = zero;
+    face_in[c + "lock"] = exclusive;
     face_in[c + "cache"] = l.b.concat(
         ch == std::string("aw") ? l.b.concat(p.hprot_bits == 7 ? l.b.slice(prot, 5, 1) : zero,
                                              l.b.slice(prot, p.hprot_bits == 7 ? 4 : 3, 1))
@@ -1478,6 +1515,9 @@ void InitiatorLowering::ahb_face() {
   face_in["arvalid"] = a.arvalid;
   face_in["wdata"] = l.b.select(a.end, l.num(p.data_bits, 0), hwdata);
   face_in["wstrb"] = l.b.select(a.end, l.num(be_bits, 0), lanes);
+  // HWUSER travels with HWDATA: the groups of the beat's lanes, zero elsewhere.
+  if (hwuser)
+    face_wuser = strobed_groups(*hwuser, face_in.at("wstrb"), be_bits);
   face_in["wlast"] = l.b.select(a.end, l.eq(a.left, 1), a.beat_last);
   face_in["wvalid"] = a.wvalid;
   face_in["bready"] = one;
@@ -1896,7 +1936,7 @@ void InitiatorLowering::write_complete() {
   else if (p.data_user_bits_per_byte)
     wrq["data_user"] =
         p.data_user_port_bits
-            ? groups::regroup(l, apb_pwuser, be_bits, p.byte_groups.user, p.data_user_bits_per_byte)
+            ? groups::regroup(l, face_wuser, be_bits, p.byte_groups.user, p.data_user_bits_per_byte)
             : l.num(be_bits * p.data_user_bits_per_byte, 0);
   wrq["be"] = l.b.select(w_admission.unmapped, l.b.constant(be_bits, 0),
                          buffered ? l.b.select(w_beat_full, w_beat_be, w_wstrb) : w_wstrb);
@@ -1944,7 +1984,7 @@ void InitiatorLowering::read_issue() {
   r_rsp_full = l.state("rr.rsp_full", 1);
   r_rsp_data = l.state("rr.rsp_data", p.data_bits);
   if (p.data_user_port_bits)
-    apb_pruser = l.state("rr.rsp_data_user", be_bits * p.byte_groups.user);
+    face_ruser = l.state("rr.rsp_data_user", be_bits * p.byte_groups.user);
   if (p.carry_groups)
     r_rsp_groups = l.state("rr.rsp_data_user", be_bits * p.data_user_bits_per_byte);
   r_rsp_result = l.state("rr.rsp_result", 2);
@@ -2056,7 +2096,7 @@ void InitiatorLowering::stage_beat(ValueId load) {
   std::vector<std::pair<ValueId, std::string>> staged{
       {r_rsp_data, "data"}, {r_rsp_result, "result"}, {r_rsp_error, "error"}, {r_rsp_last, "last"}};
   if (p.data_user_port_bits)
-    staged.emplace_back(apb_pruser, "data_user");
+    staged.emplace_back(face_ruser, "data_user");
   if (r_rsp_exclusive)
     staged.emplace_back(*r_rsp_exclusive, "exclusive_okay");
   if (r_rsp_user)
@@ -2082,7 +2122,7 @@ void InitiatorLowering::stage_beat(ValueId load) {
   }
   for (const auto &[reg, field] : staged) {
     auto value = r_rrsp_in.at(field);
-    if (field == "data_user" && p.apb)
+    if (field == "data_user" && p.data_user_port_bits)
       value = groups::regroup(l, value, be_bits, p.data_user_bits_per_byte, p.byte_groups.user);
     if (field == "data" && prefix)
       value = l.pick(prefix->first, l.both(value, prefix->second), value);
@@ -2402,6 +2442,18 @@ void InitiatorLowering::ahb_tail() {
   if (p.local_decode_miss)
     read_data = l.pick(a.err, l.num(p.data_bits, 0), read_data);
   l.b.output("nl_ahb_hrdata", read_data, "ahb", "hrdata");
+  // HEXOKAY: an EXOKAY completion, with HREADYOUT and never with HRESP (IHI0033C 10.3.1).
+  if (p.hexcl) {
+    const auto exokay = [&](const char *resp) { return l.eq(face_out.at(resp), 1); };
+    const auto okay = l.either(l.both(answered, exokay("bresp")), l.both(beat_r, exokay("rresp")));
+    l.b.output("nl_ahb_hexokay", l.both(okay, l.inv(l.either(a.err, fail))), "ahb", "hexokay");
+  }
+  // HRUSER: the groups of a read beat's lanes as it completes, zero otherwise. The second ERROR
+  // cycle completes no beat, and HRUSER does not matter in the first (IHI0033C 11.2).
+  if (p.data_user_port_bits)
+    l.b.output("nl_ahb_hruser",
+               strobed_groups(face_ruser, l.b.select(beat_r, a.lanes, l.num(be_bits, 0)), be_bits),
+               "ahb", "hruser");
   l.b.update(a.err, fail);
   l.b.update(a.sent, l.both(l.inv(l.both(a.phase, ready)), l.either(a.sent, request)));
   l.b.update(a.done, l.b.select(answered, zero, l.either(a.done, l.both(beat_w, hold))));

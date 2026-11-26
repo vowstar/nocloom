@@ -8,14 +8,15 @@ A target selects `exclusive: none`, `network` or `target`.
 | --- | --- |
 | `none` | Perform the access normally and return OKAY. An exclusive write therefore reports exclusive failure. An exclusive burst still stays in one packet or returns an error without target access, as [Packets](packets.md#bounded-packets) describes |
 | `network` | A monitor in the target adapter records reads and checks writes |
-| `target` | An AXI target receives AxLOCK and handles its own reservations |
+| `target` | An AXI target receives AxLOCK and an AHB5 target receives HEXCL. The target handles its own reservations |
 
 Exclusive targets require read and write access and a reaching read/write AXI
-initiator. Network monitors support the
+initiator or AHB5 initiator with HEXCL. Network monitors support the
 [configured target capacities](transactions.md#target-capacity).
 
 By default, a network monitor uses the initiator and AxID as the reservation
-owner. Each initiator has its own AxID space. Set `exclusive_owner_flags` to
+owner. Each initiator has its own AxID space. An AHB5 initiator uses its
+HMASTER in place of the AxID. Set `exclusive_owner_flags` to
 use distinct transport user flags as the owner instead. Each reaching
 initiator drives these flags. Target monitors require this field.
 
@@ -43,8 +44,11 @@ An exclusive access to a supporting target requires 1, 2, 4, 8 or 16 beats and
 address alignment to total bytes. FIXED is rejected. Total bytes must fit 128
 bytes, the target packet limit and its mapping window. These size and alignment
 rules follow AMBA AXI (IHI 0022E, section A7.2.4). The 16-entry reservation cap
-bounds associative monitor lookup to a four-bit index. APB3 and APB2 exclusive
-beats need at least four bytes.
+bounds associative monitor lookup to a four-bit index.
+
+APB3 and APB2 exclusive beats need at least four bytes. An AHB5 target with its
+own monitor takes one beat of at most one target word. See
+[AHB5 exclusive transfers](ahb5.md#ahb5-exclusive-transfers).
 
 Invalid shapes return SLVERR without target access. An AXI target that handles
 its own reservations also requires at most 16 beats after width conversion. An
@@ -73,9 +77,11 @@ Only writes through the network are visible. A target with another write path
 needs its own monitor. Target-domain reset clears reservations, but
 initiator-domain reset alone leaves them.
 
-With a target monitor, owner bits above the flow field must fit the target ID
-port. An exclusive EXOKAY returns EXOKAY. EXOKAY for a normal access returns
-SLVERR. Normal and exclusive accesses can share a target ID. With no exclusive
+With a target monitor, owner bits above the
+[flow](network.md) field must fit the target ID port. An AHB5 target carries
+the owner bits at the top of HMASTER instead. An exclusive EXOKAY returns
+EXOKAY. An AXI target's EXOKAY for a normal access returns SLVERR. Normal and
+exclusive accesses can share a target ID. With no exclusive
 support, every exclusive write still performs its write and reports OKAY, so a
 retry loop can write repeatedly without succeeding.
 

@@ -21,11 +21,9 @@ stays within the 1 KiB boundary required by AMBA AHB (IHI 0033A, section 3.5)
 so no single burst crosses the 1 KiB minimum slave footprint. BUSY retains an
 unfinished burst.
 
-A bufferable write completes as its data enters the network and discards its B
-result. Other writes wait for the piece's response on the last beat.
-
-Failed reads and non-bufferable writes return two-cycle ERROR. The manager can
-cancel or continue the burst.
+Bufferable AHB-Lite writes complete as their data enters the network. Other
+AHB-Lite writes wait for the piece's response. Failed reads and writes that
+wait return two-cycle ERROR. The manager can cancel or continue the burst.
 
 Requests are Non-secure. Locked transfers, an HSIZE wider than the bus and
 narrow non-SINGLE bursts return ERROR without target access. AHB5 signals,
@@ -51,12 +49,13 @@ With target `attributes: amba`, HPROT bits 3:2 select the cache values below.
 | `10` | `1010` | `0110` |
 | `11` | `1011` | `0111` |
 
-AxPROT is `{~HPROT[0], 1, HPROT[1]}`. AxID and AxLOCK are zero. A request
-waits for earlier write responses, so reads observe earlier bufferable writes.
+AxPROT is `{~HPROT[0], 1, HPROT[1]}`. AxID is zero. AxLOCK is AHB5 HEXCL, or
+zero. A request waits for earlier write responses, so reads observe earlier
+bufferable writes.
 
-Bufferable writes never report target errors. Other writes report the piece's
-accumulated error on its last beat only. Holding BUSY inside a write holds its
-request path.
+Writes that complete early discard target errors. Writes that wait for the
+response report the accumulated error on the piece's last beat. Holding BUSY
+inside a write holds its request path.
 
 An AHB initiator rejects pair packet-limit overrides and any capacity above one.
 An `ahb_lite` initiator has no AHB5 security or manager-ID ports. Common reset
@@ -180,6 +179,8 @@ A FIXED beat wider than the target fails even with `fixed_bursts: single`.
 ## AHB5 basic properties
 
 Set `protocol: ahb5` on either endpoint. AHB5 follows the transfer, burst,
-wait, ordering and two-cycle ERROR rules on this page, and targets require
-`attributes: amba` and one-bit HRESP. See [AHB5](ahb5.md) for `ahb5` fields,
-HPROT, HNONSEC, HMASTER, memory type mappings and IP-XACT details.
+wait, ordering and two-cycle ERROR rules on this page. Targets require
+`attributes: amba` and one-bit HRESP. Exclusive and Shareable writes can wait
+for the target response and report its error on the last beat, even when
+bufferable. See [AHB5](ahb5.md) for `ahb5` fields, HPROT, HNONSEC, HMASTER,
+exclusive transfers, user signals, memory type mappings and IP-XACT details.

@@ -917,6 +917,9 @@ set_tests_properties(ahb_outlet_structure PROPERTIES TIMEOUT 60 LABELS "unit;qui
 target_sources(nocloom_unit PRIVATE unit/ahb_public.cpp)
 add_test(NAME ahb_public_structure COMMAND nocloom_unit "[ahb-public]")
 set_tests_properties(ahb_public_structure PROPERTIES TIMEOUT 120 LABELS "unit;quick")
+target_sources(nocloom_unit PRIVATE unit/ahb5_exclusive.cpp)
+add_test(NAME ahb5_exclusive_structure COMMAND nocloom_unit "[ahb5-exclusive]")
+set_tests_properties(ahb5_exclusive_structure PROPERTIES TIMEOUT 120 LABELS "unit;quick;ci")
 add_test(NAME ahb_public_installed
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_ahb_public.py
     --source ${PROJECT_SOURCE_DIR} --build ${PROJECT_BINARY_DIR}

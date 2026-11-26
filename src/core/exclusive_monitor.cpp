@@ -63,10 +63,19 @@ std::vector<std::string> ExclusiveMonitor::state_names(const std::string &prefix
 
 ValueId ExclusiveMonitor::key(const std::map<std::string, ValueId> &request) const {
   if (p_.key_flags.empty()) {
+    std::optional<ValueId> owner;
+    if (p_.id_bits)
+      owner = request.at("id");
+    if (p_.master_bits) {
+      const auto bits = std::max(p_.id_bits, p_.master_bits);
+      const auto master =
+          l_.fit(l_.b.slice(request.at("user"), p_.master_offset, p_.master_bits), bits);
+      owner = owner ? l_.b.binary(Op::BitOr, l_.fit(*owner, bits), master) : master;
+    }
     if (p_.source_bits <= 1)
-      return p_.id_bits ? request.at("id") : l_.bit(0);
+      return owner ? *owner : l_.bit(0);
     const auto initiator = l_.b.slice(request.at("source"), 1, p_.source_bits - 1);
-    return p_.id_bits ? l_.b.concat(initiator, request.at("id")) : initiator;
+    return owner ? l_.b.concat(initiator, *owner) : initiator;
   }
   auto value = l_.b.slice(request.at("user"), p_.key_flags.front(), 1);
   for (std::size_t k = 1; k < p_.key_flags.size(); ++k)

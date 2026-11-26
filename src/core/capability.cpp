@@ -269,6 +269,19 @@ constexpr CapabilityRule rules[] = {
                    target_field(v.def, t.name, "ahb5.hmaster_width"),
                    "An AHB5 target HMASTER port must hold every reaching source HMASTER");
      }},
+    // With its own monitor an AHB5 target reads the owner from HMASTER: the owner flags above the
+    // source HMASTER.
+    {"ahb5.exclusive_owner", "NCL_TARGET_EXCLUSIVE", Scope::Pair, Stage::Plan,
+     [](const RuleView &v) {
+       const auto &pair = v.plan.pairs[v.at];
+       const auto &s = v.plan.sources[pair.source];
+       const auto &t = v.plan.targets[pair.target];
+       return when(t.ahb5 && t.exclusive.mode == ExclusiveAccess::Target &&
+                       t.hmaster_bits < s.hmaster_bits + t.exclusive.id_flags.size(),
+                   target_field(v.def, t.name, "ahb5.hmaster_width"),
+                   "An AHB5 target with exclusive: target needs HMASTER bits for its owner flags "
+                   "above every reaching source HMASTER");
+     }},
     {"qos.shaper_protocol", "NCL_QOS_PROFILE", Scope::Network, Stage::Definition,
      [](const RuleView &v) {
        const auto &list = v.def.initiators;

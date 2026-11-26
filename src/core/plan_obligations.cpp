@@ -200,14 +200,18 @@ unsigned dedicated_engine_bits(const NetworkPlan &plan, const std::string &targe
   // keeps one word (address, data, byte lanes) besides HWDATA. A merge in front of a wide AHB
   // target counts with its engine. Flags and start offsets (r.transfer, r.start_offset, w.peeled,
   // *.start) are control state, not payload.
+  // AHB5 adds the HRUSER groups of the two read buffers and the subread gather, the write word's
+  // HWUSER groups, and with its own monitor each read buffer's and write context's HEXOKAY.
+  const unsigned groups = t.ahb5 ? t.data_user_bits : 0U;
+  const unsigned exokay = t.ahb5 && t.exclusive.mode == ExclusiveAccess::Target ? 1U : 0U;
   if (direction == 1 && t.protocol == Protocol::AhbLite)
     return 28U + 4 * arrival_bits(plan, t) + plan.packet_len_bits + 3 * plan.burst_id_bits +
            3 * plan.source_bits + 24 * endpoint_word(plan, target) + half(t.upsize, direction) +
-           (t.ahb5 ? plan.burst_user_bits : 0);
+           (t.ahb5 ? plan.burst_user_bits : 0) + 3 * groups + 2 * exokay;
   if (t.protocol == Protocol::AhbLite)
     return 49U + 5 * arrival_bits(plan, t) + 4 * plan.packet_len_bits + 4 * plan.burst_id_bits +
            4 * plan.source_bits + 9 * endpoint_word(plan, target) + half(t.upsize, direction) +
-           (t.ahb5 ? 3 * plan.burst_user_bits : 0);
+           (t.ahb5 ? 3 * plan.burst_user_bits : 0) + groups + 3 * exokay;
   // APB: the write side stages each completed packet's B snapshot in two
   // slots (address, result, size, [id,] [source]); the read side keeps two
   // full entries (address, result, data, size, [id,] [source]). A serial
@@ -256,9 +260,14 @@ unsigned dedicated_bus_bits(const NetworkPlan &plan, const std::string &target) 
     return wishbone_storage_bits(plan, t, 2);
   if (t.log_bank)
     return 0U;
+  // AHB5 also latches HEXCL, HAUSER, and the write transfer's lanes and HWUSER.
   if (t.protocol == Protocol::AhbLite)
     return 7U + t.local_bits + 8 * endpoint_word(plan, target) + t.flow_bits() +
-           (t.ahb5 ? t.hprot_bits - 4 + unsigned(t.hnonsec) + t.hmaster_bits : 0);
+           (t.ahb5 ? t.hprot_bits - 4 + unsigned(t.hnonsec) + t.hmaster_bits +
+                         unsigned(t.exclusive.mode == ExclusiveAccess::Target) +
+                         static_cast<unsigned>(t.user.size()) +
+                         (t.data_user_bits ? endpoint_word(plan, target) + t.data_user_bits : 0U)
+                   : 0);
   const unsigned fixed = t.protocol == Protocol::Apb3 || t.protocol == Protocol::Apb2 ? 36U : 39U;
   const bool single = apb_target(plan, target) && !t.back_to_back && !t.timeout;
   const auto address = apb_target(plan, target)
@@ -329,20 +338,23 @@ struct Obligations {
       if (axi5_echo_ports(sp.axi5).trace && plan.byte_groups.trace &&
           data_side(plan, sp.axi5, sp.data_user_bits))
         source_state.source_return[0] += 1;
-      // The staged R beat's data user bits of an APB5 face, the byte groups of an AXI5 face.
-      if (sp.apb && sp.data_user_bits)
-        source_state.source_return[1] += 4 * plan.byte_groups.user;
+      // The staged R beat's data user bits of an APB5 face (a 32-bit container) or an AHB5 face (a
+      // source word), the byte groups of an AXI5 face.
+      if ((sp.apb || sp.ahb5) && sp.data_user_bits)
+        source_state.source_return[1] += (sp.apb ? 4 : sp.engine_bits / 8) * plan.byte_groups.user;
       else if (data_side(plan, sp.axi5, sp.data_user_bits))
         source_state.source_return[1] += sp.engine_bits / 8 * plan.data_user_bits_per_byte;
       for (unsigned direction = 0; direction < 2; ++direction) {
         const auto operation = direction == 0 ? "write" : "read";
         const auto id = flow_id(source, operation);
         // An AHB face holds its data phase with the read engine: HADDR, HWRITE, HSIZE, HBURST,
-        // HPROT, HMASTLOCK and NONSEQ.
+        // HPROT, HMASTLOCK and NONSEQ, and on AHB5 HNONSEC, HMASTER, HEXCL and HAUSER.
         const unsigned face =
             sp.ahb && direction == 1
                 ? sp.address_bits + 13 +
-                      (sp.ahb5 ? sp.hprot_bits - 4 + unsigned(sp.hnonsec) + sp.hmaster_bits : 0)
+                      (sp.ahb5 ? sp.hprot_bits - 4 + unsigned(sp.hnonsec) + sp.hmaster_bits +
+                                     unsigned(sp.hexcl) + sp.user_bits
+                               : 0)
                 : 0;
         // A decode with conditional mappings holds the plane of a write in service.
         const unsigned plane =

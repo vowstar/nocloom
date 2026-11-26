@@ -48,20 +48,14 @@ void wishbone_fields(Reader &r, const YAML::Node &node, const std::string &path,
 }
 
 Ahb5Properties ahb5_properties(Reader &r, const YAML::Node &node, const std::string &path) {
-  r.object(node, path,
-           {"hprot_width", "hnonsec", "hmaster_width", "exclusive", "hauser_width", "hwuser_width",
-            "hruser_width", "hbuser_width"});
+  r.object(node, path, {"hprot_width", "hnonsec", "hmaster_width", "exclusive"});
   Ahb5Properties out;
   if (node["hnonsec"])
     out.hnonsec = r.boolean(node["hnonsec"], path + ".hnonsec");
   if (node["exclusive"])
     out.exclusive = r.boolean(node["exclusive"], path + ".exclusive");
-  for (const auto &[key, value] : {std::pair{"hprot_width", &out.hprot_width},
-                                   {"hmaster_width", &out.hmaster_width},
-                                   {"hauser_width", &out.hauser_width},
-                                   {"hwuser_width", &out.hwuser_width},
-                                   {"hruser_width", &out.hruser_width},
-                                   {"hbuser_width", &out.hbuser_width}})
+  for (const auto &[key, value] :
+       {std::pair{"hprot_width", &out.hprot_width}, {"hmaster_width", &out.hmaster_width}})
     if (node[key])
       *value = r.integer(node[key], path + "." + key);
   return out;

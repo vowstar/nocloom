@@ -769,6 +769,12 @@ private:
     contract()["data_user"] =
         "each_byte_keeps_its_user_group_through_width_conversion_strobed_off_write_bytes_"
         "have_zero_user_groups_a_failed_source_read_returns_zero_in_every_PRUSER_bit";
+    const auto ahb5_groups = [](const auto &e) { return e.ahb5 && e.data_user_bits; };
+    if (any(p.sources, ahb5_groups) || any(p.targets, ahb5_groups))
+      contract()["data_user"] =
+          "each_byte_keeps_its_user_group_through_width_conversion_strobed_off_write_bytes_and_"
+          "bytes_outside_an_AHB_transfer_have_zero_user_groups_a_failed_source_read_returns_zero_"
+          "in_every_PRUSER_and_HRUSER_bit";
   }
   void user_flags() {
     response_user();
@@ -1057,14 +1063,15 @@ private:
           {"reset", "cancel_the_burst_no_replay"}};
     if (p.ahb5) {
       definition["ahb5_properties"] = {
-          {"initiators",
-           by_name(p.sources,
-                   [](const SourcePlan &s) {
-                     return s.ahb5 ? std::optional{Json{{"hmaster_width", s.hmaster_bits},
-                                                        {"hprot_width", s.hprot_bits},
-                                                        {"hnonsec", s.hnonsec}}}
-                                   : std::nullopt;
-                   })},
+          {"initiators", by_name(p.sources,
+                                 [](const SourcePlan &s) {
+                                   auto record = Json{{"hmaster_width", s.hmaster_bits},
+                                                      {"hprot_width", s.hprot_bits},
+                                                      {"hnonsec", s.hnonsec}};
+                                   if (s.hexcl)
+                                     record["exclusive"] = true;
+                                   return s.ahb5 ? std::optional{record} : std::nullopt;
+                                 })},
           {"targets", by_name(p.targets, [](const TargetPlan &t) {
              return t.ahb5 ? std::optional{Json{{"hmaster_width", t.hmaster_bits},
                                                 {"hprot_width", t.hprot_bits},
@@ -1082,6 +1089,15 @@ private:
         contract()["ahb_ingress"]["attributes"] =
             "AHB5_optional_HNONSEC_as_AxPROT1_HPROT_memory_types_as_AxCACHE_"
             "raw_HPROT_and_HMASTER_in_request_metadata_AxID_and_AxLOCK_zero";
+      }
+      if (any(p.sources, &SourcePlan::hexcl)) {
+        contract()["ahb_ingress"]["attributes"] =
+            "AHB5_optional_HNONSEC_as_AxPROT1_HPROT_memory_types_as_AxCACHE_"
+            "raw_HPROT_and_HMASTER_in_request_metadata_AxID_zero_AxLOCK_from_HEXCL";
+        contract()["ahb_ingress"]["exclusive"] =
+            "HEXCL_with_NONSEQ_SINGLE_or_INCR_is_one_exclusive_beat_HEXCL_with_SEQ_or_another_"
+            "HBURST_answers_ERROR_without_access_exclusive_writes_wait_for_their_response_HEXOKAY_"
+            "with_HREADYOUT_on_EXOKAY_never_with_HRESP";
       }
     }
     if (any(p.sources, lite_face))
@@ -1573,6 +1589,16 @@ private:
       rules["target"] = "AxLOCK_passed_target_ID_flow_in_low_bits_exclusive_owner_flags_above_flow_"
                         "first_flag_in_byte_order_at_top_target_EXOKAY_"
                         "preserved_for_exclusive_bursts";
+    // AHB5 owners and AHB5 targets with their own monitor.
+    if (any(p.targets, [](const auto &t) { return t.exclusive.master_bits != 0; }))
+      rules["key"] = "exclusive_owner_flags_or_initiator_and_AxID_or_AHB5_HMASTER";
+    if (any(p.targets,
+            [](const auto &t) { return t.ahb5 && t.exclusive.mode == ExclusiveAccess::Target; }))
+      rules["ahb5_target"] =
+          "HEXCL_with_the_address_phase_of_a_one_beat_access_of_at_most_one_word_HMASTER_carries_"
+          "the_owner_flags_at_the_top_and_the_source_HMASTER_below_HEXOKAY_with_OKAY_answers_"
+          "EXOKAY_an_ERROR_wins_an_exclusive_write_whose_strobes_do_not_cover_its_beat_fails_"
+          "without_access";
     contract()["exclusive_access"] = rules;
     if (target_mode && contract().value("target_response", std::string{}) ==
                            "OKAY_SLVERR_DECERR_preserved_EXOKAY_rejected")
@@ -1580,8 +1606,8 @@ private:
           "OKAY_SLVERR_DECERR_preserved_EXOKAY_preserved_for_exclusive_bursts_to_"
           "exclusive_target_targets_else_rejected";
     for (const auto &t : p.targets)
-      if (t.exclusive.mode == ExclusiveAccess::Target && t.outstanding < 2)
-        definition["target_id_bits"][t.name] = t.id_bits.value();
+      if (t.exclusive.mode == ExclusiveAccess::Target && t.outstanding < 2 && t.id_bits)
+        definition["target_id_bits"][t.name] = *t.id_bits;
   }
   // Multiple outstanding bursts: listed only when some source or target
   // keeps more than one burst in flight.

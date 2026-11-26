@@ -208,6 +208,8 @@ Table build(const Json &map, bool csv) {
   const auto exclusive = d.value("exclusive_targets", Json::object());
   const auto protocols = d.value("endpoint_protocols", Json::object());
   const auto address_widths = d.value("endpoint_address_widths", Json::object());
+  // AHB5 initiators with HEXCL (definition.ahb5_properties).
+  const auto ahb5 = d.value("ahb5_properties", Json::object()).value("initiators", Json::object());
   Table out;
   out.json = {{"format_version", 1},
               {"generator", "NocLoom"},
@@ -232,8 +234,9 @@ Table build(const Json &map, bool csv) {
         {"ahb5", Protocol::Ahb5},          {"tl_ul", Protocol::TlUl},
         {"tl_uh", Protocol::TlUh},         {"axi5", Protocol::Axi5},
         {"ace5_lite", Protocol::Ace5Lite}};
-    const bool full_axi = detail::full_axi(protocol_values.at(
-        lookup<std::string>(protocols.value("initiators", Json::object()), source, "axi4")));
+    const bool full_axi = detail::full_axi(protocol_values.at(lookup<std::string>(
+                              protocols.value("initiators", Json::object()), source, "axi4"))) ||
+                          lookup(ahb5, source, Json::object()).value("exclusive", false);
     // A narrower source zero-extends its address: it reaches only the low part of the space.
     const auto bits =
         lookup<unsigned>(address_widths.value("initiators", Json::object()), source, width);

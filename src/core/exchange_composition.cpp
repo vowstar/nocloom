@@ -3100,8 +3100,9 @@ private:
     // AHB accepts an address on HREADY even while the engine's reset release is pending.
     // Only the address phase capture follows the bus reset, so its data phase can wait.
     const auto port = c.out.bindings.at("domain/" + domain.name + ".reset_port");
-    for (const auto *field : {"ahb.phase", "ahb.addr", "ahb.write", "ahb.size", "ahb.burst",
-                              "ahb.prot", "ahb.lock", "ahb.first", "ahb.nonsecure", "ahb.master"})
+    for (const auto *field :
+         {"ahb.phase", "ahb.addr", "ahb.write", "ahb.size", "ahb.burst", "ahb.prot", "ahb.lock",
+          "ahb.first", "ahb.nonsecure", "ahb.master", "ahb.exclusive", "ahb.user"})
       if (const auto it = ep.states.find(field); it != ep.states.end())
         b.ir.states.at(b.ir.values.at(it->second.index).state.index).reset->signal = port;
     // The engine must be able to retain the second ERROR cycle before HRESP can start.
@@ -4015,6 +4016,10 @@ private:
         fields.push_back("ahb.nonsecure");
       if (sp.hmaster_bits)
         fields.push_back("ahb.master");
+      if (sp.hexcl)
+        fields.push_back("ahb.exclusive");
+      if (sp.user_bits)
+        fields.push_back("ahb.user");
     }
   }
   static void wishbone_words(const Imported &ep, Names &words) {
@@ -6575,6 +6580,12 @@ private:
           bus_fields.push_back("bus.nonsecure");
         if (profile.hmaster_bits)
           bus_fields.push_back("bus.master");
+        if (profile.exclusive_target.mode == ExclusiveAccess::Target)
+          bus_fields.push_back("bus.exclusive");
+        if (!profile.user.empty())
+          bus_fields.push_back("bus.request_user");
+        if (profile.data_user_port_bits)
+          bus_fields.insert(bus_fields.end(), {"bus.write_lanes", "bus.hwuser"});
       }
       bus_controls = {"bus.address_phase", "bus.data_phase",     "bus.data_write", "bus.write",
                       "bus.open",          "bus.open_write",     "bus.hburst",     "bus.htrans",
@@ -6594,9 +6605,8 @@ private:
     if (profile.exclusive_target.mode == ExclusiveAccess::Network)
       std::ranges::copy(
           ExclusiveMonitor::state_names(
-              "exclusive", {profile.exclusive_target.monitors, profile.exclusive_target.granule,
-                            plan.burst_address_bits, profile.exclusive_target.id_flags,
-                            profile.source_bits, profile.id_bits}),
+              "exclusive", monitor_profile(profile.exclusive_target, plan.burst_address_bits,
+                                           profile.source_bits, profile.id_bits)),
           std::back_inserter(bus_controls));
     return bus;
   }
@@ -6648,9 +6658,10 @@ private:
         // AHB packet contexts and reserved response metadata have their
         // own lifecycle; assign every word once by its explicit role.
         static const std::set<std::string> data_names{
-            "address",   "length",    "size",          "burst",         "cache",  "protection",
-            "id",        "source",    "data",          "mask",          "result", "next_address",
-            "next_data", "next_mask", "issue_address", "initial_result"};
+            "address",        "length",       "size",      "burst",     "cache",
+            "protection",     "id",           "source",    "data",      "mask",
+            "result",         "next_address", "next_data", "next_mask", "issue_address",
+            "initial_result", "data_user",    "exokay"};
         for (const auto &[name, value] : ep.states)
           if (name.starts_with(dir + "."))
             ((data_names.contains(name.substr(name.find_last_of('.') + 1)) ||

@@ -474,14 +474,29 @@ def reject_properties(cli, work):
     trials = []
     for role in ('initiators', 'targets'):
         for key, value in [('hprot_width', 0), ('hprot_width', 5), ('hprot_width', 6),
-                           ('hprot_width', 8), ('hmaster_width', 33), ('exclusive', True), ('hauser_width', 1),
-                           ('hwuser_width', 1), ('hruser_width', 1), ('hbuser_width', 1)]:
+                           ('hprot_width', 8), ('hmaster_width', 33)]:
             d = copy.deepcopy(valid)
             d[role][0]['ahb5'][key] = value
             trials.append((d, 'NCL_AHB5_PROPERTIES'))
+        # The user ports use the endpoint fields: these keys do not exist.
+        for key in ('hauser_width', 'hwuser_width', 'hruser_width', 'hbuser_width'):
+            d = copy.deepcopy(valid)
+            d[role][0]['ahb5'][key] = 0
+            trials.append((d, 'NCL_SCHEMA_UNKNOWN_FIELD'))
         d = copy.deepcopy(valid)
         d[role][0]['protocol'] = 'ahb_lite'
         trials.append((d, 'NCL_AHB5_PROPERTIES'))
+    # A target takes HEXCL and HEXOKAY from exclusive: target.
+    d = copy.deepcopy(valid)
+    d['targets'][0]['ahb5']['exclusive'] = True
+    trials.append((d, 'NCL_AHB5_PROPERTIES'))
+    for role, key, value, code in [('initiators', 'user_width', 129, 'NCL_AHB5_USER_WIDTH'),
+                                   ('initiators', 'response_user_width', 1, 'NCL_AHB5_USER_WIDTH'),
+                                   ('targets', 'response_user_width', 16, 'NCL_AHB5_USER_WIDTH'),
+                                   ('targets', 'data_user_width', 4, 'NCL_DATA_USER_WIDTH')]:
+        d = copy.deepcopy(valid)
+        d[role][0][key] = value
+        trials.append((d, code))
     d = copy.deepcopy(valid)
     d['targets'][0]['ahb5']['hmaster_width'] = 4
     trials.append((d, 'NCL_AHB5_PROPERTIES'))

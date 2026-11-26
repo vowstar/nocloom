@@ -22,7 +22,8 @@ shared names in `transport.user_flags`, drive them in each initiator's
 
 `transport.user_flags` declares named request bits. A driver selects an AMBA
 attribute, user port bit or constant, optionally inverted. [Full AXI](protocols.md),
-AXI4-Lite and APB5 targets map flags into `user`.
+AXI4-Lite, APB5 and AHB5 targets map flags into `user`. AHB5 uses HAUSER,
+HWUSER and HRUSER as in [AHB5 user signals](ahb5.md#ahb5-user-signals).
 
 On AXI endpoints, `user_width` enables initiator AWUSER and ARUSER ports. A
 target's `user` list sets its AWUSER and ARUSER width. `response_user_width`
@@ -53,9 +54,9 @@ preset therefore gives HPROT `0001`.
 Missing required target attributes produce `NCL_TARGET_ATTRIBUTES`.
 
 Flag names must be distinct. Each initiator drives every flag through
-`user_flags`. `user[i]` selects an initiator AxUSER or PAUSER bit within its
-declared width. Target user lists accept constants or declared flag names, with
-optional inversion, low bit first.
+`user_flags`. `user[i]` selects an initiator AxUSER, PAUSER or HAUSER bit
+within its declared width. Target user lists accept constants or declared flag
+names, with optional inversion, low bit first.
 
 Other target protocols reject `user`. Unknown flags produce `NCL_USER_FLAGS`.
 Flags remain unchanged across packet splitting, width conversion and crossings.
@@ -127,8 +128,8 @@ called `k`. It defaults to 0 and accepts 0 to 4. Zero carries no data user.
 Four bits per byte is half the data width, the recommended maximum for
 APB5 PWUSER and PRUSER.
 
-Each APB5 endpoint sets `data_user_width` to 0 or `k * data_width / 8`.
-Zero omits both PWUSER and PRUSER. A nonzero width requires nonzero `k`.
+Each APB5 or AHB5 endpoint sets `data_user_width` to 0 or `k * data_width / 8`.
+Zero omits both data user ports. A nonzero width requires nonzero `k`.
 An `axi5` endpoint uses the same field for WUSER and RUSER (see
 [AXI5 data side](axi5.md#data-side)). Other protocols reject a nonzero
 `data_user_width`. See [diagnostic codes](diagnostics.md) for invalid widths.
@@ -172,11 +173,14 @@ clock crossings and pipes keep every group with its data byte.
 
 | Endpoint without data user ports | Rule |
 | --- | --- |
-| AXI, AHB or APB4 and earlier initiator writing an APB5 target | PWUSER is zero |
-| AXI, AHB or APB4 and earlier initiator reading an APB5 target | Discard PRUSER |
-| APB5 initiator writing a target without data user ports | Discard PWUSER |
-| APB5 initiator reading a target without data user ports | PRUSER is zero |
-| APB5 endpoint with `data_user_width: 0` | Use the same rules as an endpoint without data user ports |
+| AXI, AHB-Lite or APB4 and earlier initiator writing an APB5 or AHB5 target | PWUSER or HWUSER is zero |
+| AXI, AHB-Lite or APB4 and earlier initiator reading an APB5 or AHB5 target | Discard PRUSER or HRUSER |
+| APB5 or AHB5 initiator writing a target without data user ports | Discard PWUSER or HWUSER |
+| APB5 or AHB5 initiator reading a target without data user ports | PRUSER or HRUSER is zero |
+| APB5 or AHB5 endpoint with `data_user_width: 0` | Use the same rules as an endpoint without data user ports |
+
+Between AHB5 and APB5 endpoints, each group stays with its byte through every
+width conversion.
 
 These connections are legal. PAUSER and PBUSER use their own fields.
 Data user parity check signals, PWAKEUP and RME PNSE are unsupported and have

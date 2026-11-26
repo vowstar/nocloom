@@ -134,7 +134,7 @@ TEST_CASE("ACE5-Lite ports take part in exclusive access", "[ace5-lite]") {
   d = parsed(with("ace5_lite"));
   d.targets[1].exclusive = ExclusiveAccess::Target;
   CHECK(has(refused(d), "NCL_TARGET_EXCLUSIVE", "targets[1].exclusive",
-            "Only AXI5, ACE5-Lite, AXI4 and AXI3 targets have AxLOCK"));
+            "Only AXI5, ACE5-Lite, AXI4, AXI3 and AHB5 targets have exclusive ports"));
   // The read-write ACE5-Lite initiator alone can send exclusive accesses.
   d = parsed(with("ace5_lite"));
   d.targets[0].exclusive = ExclusiveAccess::Network;
