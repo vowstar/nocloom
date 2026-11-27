@@ -32,6 +32,17 @@ successful. An unmatched exclusive write reports OKAY. AXI targets receive zero
 WSTRB and WDATA. APB and AHB targets receive no transfer. An overlapping
 ordinary write clears affected reservations.
 
+The monitor checks the overlap on the write as it reaches the target. A burst
+of narrow beats arrives there packed, as [packet shape rules](packets.md#packet-shape-rules)
+describe, and each packed transfer covers its aligned bytes. So a write can
+clear a reservation on bytes that its strobes leave out.
+
+For example, a write of bytes `0x41` to `0x43` in three beats clears a
+reservation of byte `0x40`. The next exclusive write of that reservation then
+fails. The cleared range always covers the written bytes. So an exclusive
+write never succeeds when a write to its bytes reached the target after its
+exclusive read.
+
 Monitor capacity can evict reservations.
 
 Timeout behavior still applies to exclusive traffic. With a network monitor,
