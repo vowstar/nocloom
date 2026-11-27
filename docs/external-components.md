@@ -42,6 +42,8 @@ network and to no component. In C++, `Definition::external_components` holds
 `ExternalComponent` entries with `ComponentWait`, `EndpointChannel` and
 `WaitBuffer` members.
 
+See the [bridge example](../examples/external_bridge.yaml).
+
 ## Channels
 
 A channel is one direction of one endpoint.

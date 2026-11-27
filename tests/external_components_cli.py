@@ -79,6 +79,7 @@ def generate(cli, work, name, text, *flags):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--cli", required=True)
+    parser.add_argument("--examples", required=True)
     parser.add_argument("--work", required=True)
     args = parser.parse_args()
     root = Path(args.work).resolve()
@@ -146,6 +147,17 @@ def main():
     failed = run(args.cli, "validate", refused)
     assert failed.returncode == 1 and (
         "NCL_EXTERNAL_COMPONENT [external_components[0].waits[0].buffer]") in failed.stderr, failed
+
+    # The example: a request wait and a buffered response wait, on separate links, no cycle.
+    example = Path(args.examples) / "external_bridge.yaml"
+    stdout, files = generate(args.cli, work, "example", example.read_text())
+    assert "cycle" not in stdout, stdout
+    graph = json.loads(files["nocloom_external_bridge.dependency.json"])
+    waits = graph["external_components"][0]["waits"]
+    assert [("buffer" in w, "removed" in w) for w in waits] == [(False, False), (True, True)]
+    assert all([*w["edge"], "external_wait", 0] in graph["edges"] for w in waits), waits
+    assert all(graph["nodes"][e[0]]["rank"] < graph["nodes"][e[1]]["rank"]
+               for e in graph["edges"]), "ranks"
 
     # A wrong declaration fails at its line, and nothing is written.
     wrong = work / "wrong.yaml"

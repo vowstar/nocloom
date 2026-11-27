@@ -1,0 +1,36 @@
+schema_version: 10
+name: external_bridge
+address_width: 32
+reset_ports: [{name: reset_n}]
+test_ports: [{name: test}]
+clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n, test_port: test}]
+initiators:
+  - {name: cpu, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, len_width: 8}
+  # The initiator port of the bridge.
+  - {name: bridge_out, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2,
+     len_width: 8}
+targets:
+  - {name: ram, clock_domain: main, protocol: axi4, data_width: 32, attributes: amba,
+     id_width: 4, len_width: 8, mappings: [{base: '0x0', size: '0x10000'}]}
+  # The target port of the bridge.
+  - {name: bridge_in, clock_domain: main, protocol: axi4, data_width: 32, attributes: amba,
+     id_width: 4, len_width: 8, mappings: [{base: '0x10000', size: '0x10000'}]}
+  - {name: uart, clock_domain: main, protocol: apb4, data_width: 32, address_width: 16,
+     attributes: amba, mappings: [{base: '0x20000', size: '0x1000'}]}
+connectivity:
+  cpu: [ram, bridge_in]
+  bridge_out: [uart]
+# The bridge accepts a request on bridge_in only when the network takes its request on
+# bridge_out. It keeps each response of bridge_out in a buffer until the network takes it on
+# bridge_in.
+external_components:
+  - name: bridge
+    initiators: [bridge_out]
+    targets: [bridge_in]
+    waits:
+      - channel: {target: bridge_in, direction: request}
+        waits_for: {initiator: bridge_out, direction: request}
+      - channel: {initiator: bridge_out, direction: response}
+        waits_for: {target: bridge_in, direction: response}
+        buffer: {admission: reserve_before_request, release: after_awaited_transfer}
+output: {backend: verilog, language: verilog_2001}
