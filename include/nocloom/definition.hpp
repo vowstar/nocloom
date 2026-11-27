@@ -1146,11 +1146,39 @@ struct LinkResults {
   std::vector<PathResult> paths = {};
   bool operator==(const LinkResults &) const = default;
 };
+// One path of a static timing report: the cell names of its two registers as the report prints
+// them, its check and its slack.
+enum class TimingCheck { Setup, Hold };
+struct ReportedPath {
+  std::string startpoint, endpoint;
+  TimingCheck check = TimingCheck::Setup;
+  std::int64_t slack_ps = 0;
+  bool operator==(const ReportedPath &) const = default;
+};
+// The paths of one static timing report, in one analysis mode.
+struct TimingReport {
+  std::string mode;
+  std::vector<ReportedPath> paths = {};
+  bool operator==(const TimingReport &) const = default;
+};
+// A reported path with a negative slack that no switch link takes: the worst slack of its mode,
+// check and two cells.
+struct UnplacedFailure {
+  std::string mode;
+  ReportedPath path;
+  bool operator==(const UnplacedFailure &) const = default;
+};
 struct TimingResults {
   // The measured design: fingerprints.rtl of its dependency file.
   std::string design;
   std::vector<std::string> modes = {};
   std::vector<LinkResults> links = {};
+  // From timing reports: the cells that are not named as registers of a generated design and
+  // are no port, the number of paths that no switch link takes, and those of them with a
+  // negative slack.
+  std::vector<std::string> unknown_registers = {};
+  std::uint64_t unplaced_paths = 0;
+  std::vector<UnplacedFailure> unplaced_failures = {};
   bool operator==(const TimingResults &) const = default;
 };
 // Definitions name each endpoint's protocol and data width. A network has 1..256

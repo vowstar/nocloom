@@ -2,6 +2,8 @@
 #include "nocloom/generation.hpp"
 #include "path_report.hpp"
 #include <map>
+#include <nlohmann/json_fwd.hpp>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -54,6 +56,27 @@ std::map<std::string, int> stage_items(const Chain &chain, const LinkPlan &link)
 // under timing_results (NCL_TIMING_RESULT, NCL_TIMING_RESULT_DESIGN).
 std::vector<Diagnostic> check_timing_results(const NetworkPlan &plan, const TimingResults &results,
                                              std::string_view fingerprint);
+// The names of a generated design that a timing report can show: each name nl_internal_v<number>
+// of its RTL by its number, with the resource of the register that owns it (empty for none), and
+// the ports.
+struct DesignNames {
+  std::map<std::uint64_t, std::string> registers;
+  std::set<std::string> ports;
+};
+// The register cells in timing reports whose name nl_internal_v<number> the RTL of the design does
+// not have: the first cell in report order and the number of such names.
+struct ForeignRegisters {
+  std::string first;
+  std::size_t count = 0;
+};
+// The results that timing reports give for the switch links of a plan. A reported path is placed
+// on each hardware link that one of its registers is in, and on each link that every route
+// between its two registers takes.
+TimingResults place_timing_reports(const NetworkPlan &plan, const DesignNames &known,
+                                   const std::vector<TimingReport> &reports, std::string design,
+                                   ForeignRegisters &foreign);
+// The names of the design in generated artifacts and their map.
+DesignNames design_names(const ArtifactSet &artifacts, const nlohmann::json &map);
 // The RTL fingerprint that the dependency file of generated artifacts states.
 std::string rtl_fingerprint(const ArtifactSet &artifacts);
 // The problems of the timing results of the options against the plan and its RTL. Generates the

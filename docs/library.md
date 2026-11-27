@@ -105,11 +105,12 @@ both. A parent CMake project can use `add_subdirectory` and link
 | `generate` | Definition and generation options. Validates, plans and emits artifacts |
 | `add_address_table` | Artifact set with one map and bundle. Adds address table files |
 | `plan_link_stages` | Plan and an optional source location map. Returns the definition with the [planned stage lists](path-report.md#plan). With generation options it plans from their [timing results](timing-results.md) |
-| `config::parse_timing_results` | Text of a results file. Returns typed [timing results](timing-results.md#results-file) |
+| `timing_results` | Plan, timing reports, design fingerprint and generation options. Returns the [timing results](timing-results.md#timing-reports) of the reports |
+| `config::parse_timing_results`, `config::parse_timing_report` | Text of a results file or a timing report. Return typed results or a typed report |
 | `add_ipxact` | Definition, artifact set and IP-XACT options. Adds a component XML file |
 | `version` | Returns the generator version |
 | `io::load_definition` | Path to a `.yaml` or `.yml` file. Returns `ParsedDefinition` |
-| `io::load_timing_results` | Path to a results file. Returns what `config::parse_timing_results` returns |
+| `io::load_timing_results`, `io::load_timing_report` | Path to a results file or a timing report. Return what the parsers return |
 | `io::write_artifacts` | Artifact set and a new output directory. A parsed definition as third argument locates [`NCL_IO_CASE`](cli.md#letter-case-in-file-names) in it. Returns `io::WriteReport`. Its `written_paths` member lists the written artifact paths, relative to the output directory |
 
 `ArtifactSet` contains `Artifact` values with relative `path` and `text` fields.

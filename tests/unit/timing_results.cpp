@@ -6,6 +6,7 @@
 #include <nocloom/config.hpp>
 #include <nocloom/generation.hpp>
 #include <random>
+#include <set>
 #include <sstream>
 #include <tuple>
 
@@ -815,4 +816,422 @@ TEST_CASE("Results of mixed paths name the read link of a separate configured li
   GenerationOptions ok;
   ok.timing_results = shared;
   CHECK(validate(d, ok));
+}
+
+namespace {
+// Two paths as a static timing tool prints them, a latch path with its borrow table and a hold
+// path. Times are in ns.
+const std::string report_text =
+    R"(Startpoint: nl_internal_v12[3]_reg
+            (rising edge-triggered flip-flop clocked by main)
+Endpoint: nl_internal_v40_reg (rising edge-triggered flip-flop clocked by main)
+Path Group: main
+Path Type: max
+
+    Delay      Time   Description
+-------------------------------------------------------------
+   0.0000    0.0000   clock main (rise edge)
+   0.0000    0.0000   clock network delay (ideal)
+   0.0000    0.0000 ^ nl_internal_v12[3]_reg/CK (DFFR_X1)
+   0.3519    0.3519 ^ nl_internal_v12[3]_reg/Q (DFFR_X1)
+   0.0615    0.4135 v _31540_/ZN (OAI21_X1)
+   0.0000    0.4135 v nl_internal_v40_reg/D (DFFR_X1)
+             0.4135   data arrival time
+
+   1.5000    1.5000   clock main (rise edge)
+   0.0000    1.5000   clock network delay (ideal)
+             1.5000 ^ nl_internal_v40_reg/CK (DFFR_X1)
+  -0.0400    1.4600   library setup time
+             1.4600   data required time
+-------------------------------------------------------------
+             1.4600   data required time
+            -0.4135   data arrival time
+-------------------------------------------------------------
+             1.0465   slack (MET)
+
+
+Startpoint: nl_internal_v78_reg (rising edge-triggered flip-flop clocked by main)
+Endpoint: nl_internal_v9_gate/_3_
+          (negative level-sensitive latch clocked by main)
+Path Group: main
+Path Type: max
+
+   0.0000    0.0000 ^ nl_internal_v78_reg/CK (DFFR_X1)
+             3.5487   data arrival time
+-------------------------------------------------------------
+            -2.0948   slack (VIOLATED)
+
+Time Borrowing Information
+----------------------------------------------
+main pulse width                        0.7500
+library setup time                     -0.0461
+----------------------------------------------
+max time borrow                         0.7039
+actual time borrow                      0.7039
+----------------------------------------------
+
+Startpoint: nl_internal_v40_reg (rising edge-triggered flip-flop clocked by main)
+Endpoint: nl_internal_v41_reg (rising edge-triggered flip-flop clocked by main)
+Path Group: main
+Path Type: min
+
+             0.0921   data arrival time
+-------------------------------------------------------------
+             0.0005   slack (MET)
+)";
+} // namespace
+
+TEST_CASE("A static timing report gives the two registers, the check and the slack of each path",
+          "[timing-results][report]") {
+  auto report = config::parse_timing_report(report_text, "func", config::TimeUnit::Ns, "s.rpt");
+  REQUIRE(report);
+  CHECK(report.value().mode == "func");
+  // A slack rounds down to whole ps: 1046.5, -2094.8 and 0.5.
+  CHECK(report.value().paths ==
+        std::vector<ReportedPath>{
+            {"nl_internal_v12[3]_reg", "nl_internal_v40_reg", TimingCheck::Setup, 1046},
+            {"nl_internal_v78_reg", "nl_internal_v9_gate/_3_", TimingCheck::Setup, -2095},
+            {"nl_internal_v40_reg", "nl_internal_v41_reg", TimingCheck::Hold, 0}});
+  // The same text in ps has no fraction left to round.
+  auto ps = config::parse_timing_report(report_text, "func", config::TimeUnit::Ps, "s.rpt");
+  REQUIRE(ps);
+  CHECK(ps.value().paths[0].slack_ps == 1);
+  CHECK(ps.value().paths[1].slack_ps == -3);
+  auto empty = config::parse_timing_report("No paths found.\n", "func", config::TimeUnit::Ns);
+  REQUIRE(empty);
+  CHECK(empty.value().paths.empty());
+  CHECK(config::parse_timing_report("", "func", config::TimeUnit::Ns));
+  const auto fails = [](const std::string &text, unsigned line, const std::string &mode = "m") {
+    auto r = config::parse_timing_report(text, mode, config::TimeUnit::Ns, "s.rpt");
+    if (r)
+      return false;
+    const auto &d = r.diagnostics().front();
+    return d.code == "NCL_TIMING_RESULT" && (line == 0 || (d.location && d.location->line == line));
+  };
+  const std::string path =
+      "Startpoint: a_reg\nEndpoint: b_reg\nPath Type: max\n  0.1 slack (MET)\n";
+  CHECK(config::parse_timing_report(path, "m", config::TimeUnit::Ns));
+  CHECK(fails(path, 0, "2m"));
+  CHECK(fails("wns max -3.40\n" + path, 1));
+  CHECK(fails("Startpoint: a_reg\nEndpoint: b_reg\nPath Type: max\n", 1));
+  CHECK(fails("Startpoint: a_reg\nPath Type: max\n  0.1 slack (MET)\n" + path, 1));
+  CHECK(fails("Startpoint: a_reg\nEndpoint: b_reg\n  0.1 slack (MET)\n", 1));
+  CHECK(fails("Startpoint: a_reg\nEndpoint: b_reg\nPath Type: typ\n  0.1 slack (MET)\n", 3));
+  CHECK(fails("Startpoint: a_reg\nEndpoint: b_reg\nPath Type: max\n  slack (MET)\n", 4));
+  CHECK(fails(path + "  0.2 slack (MET)\n", 5));
+  CHECK(fails("Startpoint:\n", 1));
+  CHECK(fails("Startpoint: a_reg\nEndpoint: b_reg\nPath Type: max\n  2000000 slack (MET)\n", 4));
+}
+
+namespace {
+// The cell that synthesis makes of a register of a resource: its first control register, or its
+// first payload register, with the given suffix.
+struct Design {
+  Definition definition;
+  Json map, report;
+  std::string fingerprint, rtl;
+  std::string cell(const std::string &resource, const std::string &suffix = "_reg",
+                   const char *list = "control") const {
+    const auto &storage = map["network"]["storage"];
+    const auto it = std::ranges::find_if(
+        storage, [&](const Json &s) { return s["resource"] == resource && !s[list].empty(); });
+    INFO("register of " << resource);
+    REQUIRE(it != storage.end());
+    return "nl_internal_v" + (*it)[list][0].get<std::string>().substr(6) + suffix;
+  }
+  // The instance of the first clock gate of the RTL.
+  std::string gate() const {
+    constexpr std::string_view stem = "nocloom_clock_gate nl_internal_v";
+    const auto at = rtl.find(stem);
+    REQUIRE(at != std::string::npos);
+    const auto name = at + stem.size() - std::string_view("nl_internal_v").size();
+    return rtl.substr(name, rtl.find(' ', name) - name);
+  }
+};
+Design design_of(const Definition &d) {
+  GenerationOptions options;
+  options.path_report = true;
+  auto artifacts = generate(d, options);
+  REQUIRE(artifacts);
+  Design out{d, {}, {}, {}, {}};
+  for (const auto &a : artifacts.value()) {
+    if (a.path.ends_with(".map.json"))
+      out.map = Json::parse(a.text);
+    if (a.path.ends_with(".path_report.json"))
+      out.report = Json::parse(a.text);
+    if (a.path.ends_with(".dependency.json"))
+      out.fingerprint = Json::parse(a.text)["fingerprints"]["rtl"];
+  }
+  const auto top = out.map["module"].get<std::string>() + ".v";
+  const auto rtl = std::ranges::find(artifacts.value(), top, &Artifact::path);
+  REQUIRE(rtl != artifacts.value().end());
+  out.rtl = rtl->text;
+  return out;
+}
+TimingResults placed(const Design &design, std::vector<TimingReport> reports) {
+  auto plan = make_plan(design.definition);
+  REQUIRE(plan);
+  auto results = timing_results(plan.value(), reports, design.fingerprint);
+  if (!results)
+    FAIL(results.diagnostics().front().field + ": " + results.diagnostics().front().message);
+  // Placed results pass the check of generation.
+  GenerationOptions options;
+  options.path_report = true;
+  options.timing_results = results.value();
+  auto generated = generate(design.definition, options);
+  if (!generated)
+    FAIL(generated.diagnostics().front().field + ": " + generated.diagnostics().front().message);
+  return results.value();
+}
+// The rows of a hardware link as text: mode from to setup hold.
+std::vector<std::string> rows(const TimingResults &r, LinkGraph graph, const std::string &from,
+                              const std::string &to, LinkCarries carries = LinkCarries::Both) {
+  std::vector<std::string> out;
+  const auto slack = [](const std::optional<std::int64_t> &s) {
+    return s ? std::to_string(*s) : std::string("-");
+  };
+  for (const auto &l : r.links)
+    if (l.graph == graph && l.carries == carries && l.from == from && l.to == to)
+      std::ranges::transform(l.paths, std::back_inserter(out), [&](const PathResult &p) {
+        return p.mode + " " + p.from + " " + p.to + " " + slack(p.setup_slack_ps) + " " +
+               slack(p.hold_slack_ps);
+      });
+  return out;
+}
+} // namespace
+
+TEST_CASE("Reported paths are placed on the links by their registers", "[timing-results][report]") {
+  auto d = graph();
+  merge_branch(d).stages = {
+      {LinkSide::Sender, 4U, std::nullopt, {{PipeSlice::Full}}},
+      {LinkSide::Receiver, std::nullopt, std::nullopt, {{PipeSlice::Forward}}}};
+  const auto design = design_of(d);
+  const std::string near = "pipeline/req/req_node4>req_node0/sender/4/0",
+                    last = "pipeline/req/req_node4>req_node0/receiver/16/0",
+                    adapter = "adapter/req/req_node4>req_node0/link-out/0";
+  const auto setup = TimingCheck::Setup, hold = TimingCheck::Hold;
+  const auto s2 = design.cell("source/s2/pipe/ar"), t1 = design.cell("burst_service/t1/write");
+  const auto gate = design.gate();
+  TimingReport func{
+      "func",
+      {// Between two stages of one link, in three spellings of the cell name.
+       {design.cell(near), design.cell(last, "[7]_reg"), setup, 100},
+       {"\\" + design.cell(near, "_reg[0]"), design.cell(last, "[2]$_DFF_PN0_"), setup, -50},
+       {"u_top/" + design.cell(near), design.cell(last, "_reg_3_"), hold, 30},
+       // A payload register of a stage, and an adapter of the same link.
+       {design.cell(near, "[5]_reg", "payload"), design.cell(adapter), setup, 7},
+       // From an initiator through two links into the stage.
+       {s2, design.cell(near), setup, -3397},
+       // From the last stage through the next link into a target.
+       {design.cell(last), t1, setup, -523},
+       // From a target back to an initiator: the ready direction through the links.
+       {t1, s2, setup, -1991},
+       // From one initiator to another: forward to the switch where their
+       // routes meet, and back as ready.
+       {s2, design.cell("source/s0/pipe/aw"), setup, -2181},
+       // Inside one endpoint, from a port, and cells that are not named as registers: another
+       // name, a register name inside a word and one with more after its number.
+       {s2, design.cell("source/s2/write"), setup, -9},
+       {"nl_i_s0_arvalid", design.cell(near), setup, -8},
+       {"x" + design.cell(near), design.cell(near), setup, -7},
+       {design.cell(near), "u_other_reg[3]", hold, 5},
+       {design.cell(near, "x_reg"), design.cell(near), hold, -6},
+       // A clock gate of the design: its latch is known, and no link takes the path.
+       {gate + "/_3_", gate + "/_2_", setup, -4}}};
+  TimingReport scan{"scan", {{design.cell(near), design.cell(last), setup, 60}}};
+  const auto r =
+      placed(design, {func, scan, {"func", {{design.cell(near), design.cell(last), hold, -2}}}});
+  CHECK(r.design == design.fingerprint);
+  CHECK(r.modes == std::vector<std::string>{"func", "scan"});
+  using Rows = std::vector<std::string>;
+  // The worst slack of each pair of points, in mode and name order.
+  CHECK(rows(r, LinkGraph::Request, "merge", "branch") ==
+        Rows{"func " + last + " receiver_end -523 -", "func " + near + " " + adapter + " 7 -",
+             "func " + near + " " + last + " -50 -2", "func receiver_end sender_end -1991 -",
+             "func sender_end " + near + " -3397 -", "scan " + near + " " + last + " 60 -"});
+  // A path that starts or ends outside a link passes it from end to end when every route
+  // between its registers takes the link.
+  CHECK(rows(r, LinkGraph::Request, "leaf2", "merge") ==
+        Rows{"func receiver_end sender_end -1991 -", "func sender_end receiver_end -3397 -"});
+  // The path between two initiators turns in merge: it is no path of the links after merge.
+  CHECK(rows(r, LinkGraph::Request, "leaf0", "merge") ==
+        Rows{"func receiver_end sender_end -2181 -"});
+  CHECK(rows(r, LinkGraph::Request, "branch", "tail") ==
+        Rows{"func receiver_end sender_end -1991 -", "func sender_end receiver_end -523 -"});
+  CHECK(rows(r, LinkGraph::Request, "leaf1", "merge").empty());
+  // Between a target and an initiator the response graph has a forward route too.
+  CHECK(rows(r, LinkGraph::Response, "merge", "branch") ==
+        Rows{"func sender_end receiver_end -1991 -"});
+  Rows unknown{"x" + design.cell(near), design.cell(near, "x_reg"), "u_other_reg[3]"};
+  std::ranges::sort(unknown);
+  CHECK(r.unknown_registers == unknown);
+  CHECK(r.unplaced_paths == 6);
+  // Each unplaced path with a negative slack is listed, worst slack first by mode, check and
+  // cells.
+  CHECK(r.unplaced_failures.size() == 5);
+  CHECK(std::ranges::find(r.unplaced_failures,
+                          UnplacedFailure{"func", {gate + "/_3_", gate + "/_2_", setup, -4}}) !=
+        r.unplaced_failures.end());
+  CHECK(std::ranges::is_sorted(r.unplaced_failures, {}, [](const UnplacedFailure &f) {
+    return std::tuple{f.mode, f.path.check, f.path.startpoint, f.path.endpoint};
+  }));
+  CHECK(
+      std::ranges::find(r.unplaced_failures,
+                        UnplacedFailure{"func", {s2, design.cell("source/s2/write"), setup, -9}}) !=
+      r.unplaced_failures.end());
+  // Reports of another design are rejected, and a report has a mode.
+  auto plan = make_plan(d);
+  REQUIRE(plan);
+  auto stale = timing_results(plan.value(), {func}, "fnv1a64:0000000000000000");
+  REQUIRE_FALSE(stale);
+  CHECK(stale.diagnostics().front().code == "NCL_TIMING_RESULT_DESIGN");
+  CHECK_FALSE(timing_results(plan.value(), {{"", {}}}, design.fingerprint));
+  // The same reports give the same results.
+  CHECK(placed(design, {func, scan}) == placed(design, {func, scan}));
+}
+
+TEST_CASE("A path with a route around a link is not placed on it", "[timing-results][report]") {
+  std::ifstream input(std::string(NOCLOOM_SOURCE_DIR) + "/examples/explicit_routes.yaml");
+  REQUIRE(input);
+  std::stringstream text;
+  text << input.rdbuf();
+  const auto design = design_of(parsed(text.str()).definition);
+  // Every request link from qa to qd has another route beside it, in both directions.
+  const auto i0 = design.cell("source/i0/pipe/ar"), t0 = design.cell("burst_service/t0/bus");
+  const auto r = placed(
+      design, {{"func", {{i0, t0, TimingCheck::Setup, -1}, {t0, i0, TimingCheck::Setup, 2}}}});
+  CHECK(r.links.empty());
+  CHECK(r.unplaced_paths == 2);
+  CHECK(r.unplaced_failures ==
+        std::vector<UnplacedFailure>{{"func", {i0, t0, TimingCheck::Setup, -1}}});
+}
+
+namespace {
+// The numbers of every name nl_internal_v<number> in an RTL text.
+std::set<std::uint64_t> numbers(const std::string &rtl) {
+  std::set<std::uint64_t> out;
+  constexpr std::string_view stem = "nl_internal_v";
+  for (auto at = rtl.find(stem); at != std::string::npos; at = rtl.find(stem, at + 1)) {
+    auto end = at + stem.size();
+    std::uint64_t n = 0;
+    while (end < rtl.size() && rtl[end] >= '0' && rtl[end] <= '9')
+      n = n * 10 + static_cast<std::uint64_t>(rtl[end++] - '0');
+    if (end > at + stem.size())
+      out.insert(n);
+  }
+  return out;
+}
+} // namespace
+
+TEST_CASE("A report of another design fails whatever fingerprint the caller names",
+          "[timing-results][report]") {
+  // A report with register names whose numbers no name of this RTL has, as a larger design gives.
+  const auto old = design_of(graph());
+  const auto most = *numbers(old.rtl).rbegin();
+  const std::vector<std::string> above{"nl_internal_v" + std::to_string(most + 1),
+                                       "nl_internal_v" + std::to_string(most + 7)};
+  const auto known = old.cell("source/s2/pipe/ar");
+  const auto setup = TimingCheck::Setup;
+  // A known cell first, then two foreign registers, one of them in two bits.
+  const TimingReport report{"func",
+                            {{known, known, setup, 7},
+                             {above[0] + "_reg[0]", above[1] + "_reg", setup, -50},
+                             {above[0] + "_reg[1]", known, setup, -40}}};
+  auto plan = make_plan(old.definition);
+  REQUIRE(plan);
+  auto stale = timing_results(plan.value(), {report}, old.fingerprint);
+  REQUIRE_FALSE(stale);
+  const auto &d = stale.diagnostics().front();
+  CHECK(d.code == "NCL_TIMING_RESULT_DESIGN");
+  CHECK(d.field == "timing_results.design");
+  CHECK(d.message ==
+        "The reports name 2 registers whose names the RTL of this design does not have, the "
+        "first " +
+            above[0] + "_reg[0]. They are of another design than " + old.fingerprint);
+  // The known cells alone give no unknown name.
+  const auto own = placed(old, {{"func", {{known, known, setup, 7}}}});
+  CHECK(own.unknown_registers.empty());
+}
+
+TEST_CASE("A register that synthesis names after a wire belongs to the design",
+          "[timing-results][report]") {
+  // Synthesis can recode a state register and name its bits after the compares that read it.
+  const auto design = design_of(graph());
+  std::set<std::string> stored;
+  for (const auto &store : design.map["network"]["storage"])
+    for (const auto *list : {"control", "payload"})
+      for (const auto &value : store[list])
+        stored.insert(value.get<std::string>().substr(6));
+  std::string wire;
+  for (const auto n : numbers(design.rtl)) {
+    const auto name = "nl_internal_v" + std::to_string(n);
+    if (design.rtl.find("\nwire " + name + ";") != std::string::npos &&
+        design.rtl.find(name + "_") == std::string::npos && !stored.contains(std::to_string(n))) {
+      wire = name;
+      break;
+    }
+  }
+  REQUIRE_FALSE(wire.empty());
+  // A synchronizer register keeps its instance name, which no net of the RTL has.
+  const auto at = design.rtl.find(" nl_internal_v", design.rtl.find("nocloom_synchronizer "));
+  const auto sync = design.rtl.substr(at + 1, design.rtl.find(' ', at + 1) - at - 1);
+  REQUIRE(sync.ends_with("_sync"));
+  const auto near = design.cell("source/s2/pipe/ar");
+  const auto r = placed(design, {{"func",
+                                  {{near, wire + "_reg", TimingCheck::Setup, -12},
+                                   {sync + "/stage_reg[1]", near, TimingCheck::Setup, 30}}}});
+  CHECK(r.unknown_registers.empty());
+  CHECK(r.links.empty());
+  CHECK(r.unplaced_paths == 2);
+  CHECK(r.unplaced_failures ==
+        std::vector<UnplacedFailure>{{"func", {near, wire + "_reg", TimingCheck::Setup, -12}}});
+}
+
+TEST_CASE("Reported paths are placed on the write link or the read link",
+          "[timing-results][report]") {
+  auto d = graph();
+  d.read_write = ReadWritePaths::Separate;
+  merge_branch(d).stages = {{LinkSide::Sender, 4U, std::nullopt, {{PipeSlice::Full}}}};
+  const auto design = design_of(d);
+  const std::string writes = "pipeline/wreq/wreq_node4>wreq_node0/sender/4/0",
+                    reads = "pipeline/rreq/rreq_node4>rreq_node0/sender/4/0",
+                    write_adapter = "adapter/wreq/wreq_node4>wreq_node0/link-out/0",
+                    read_adapter = "adapter/rreq/rreq_node4>rreq_node0/link-out/0";
+  const auto setup = TimingCheck::Setup;
+  const auto s2 = design.cell("source/s2/pipe/ar"), t1 = design.cell("burst_service/t1/write");
+  const auto r = placed(design, {{"func",
+                                  {{design.cell(writes), design.cell(write_adapter), setup, -11},
+                                   {design.cell(reads), design.cell(read_adapter), setup, -22},
+                                   // A write route and a read route join the two endpoints.
+                                   {s2, t1, setup, -33}}}});
+  using Rows = std::vector<std::string>;
+  CHECK(rows(r, LinkGraph::Request, "merge", "branch", LinkCarries::Writes) ==
+        Rows{"func " + writes + " " + write_adapter + " -11 -"});
+  CHECK(rows(r, LinkGraph::Request, "merge", "branch", LinkCarries::Reads) ==
+        Rows{"func " + reads + " " + read_adapter + " -22 -"});
+  CHECK(rows(r, LinkGraph::Request, "merge", "branch").empty());
+  CHECK(r.unplaced_paths == 1);
+  // Placed rows pass the check of their hardware link and reach the path report.
+  const auto report = report_of(d, r);
+  CHECK(lane_of(report, "reads")["result_paths"][0]["setup_slack_ps"] == -22);
+  CHECK(lane_of(report, "writes")["result_paths"][0]["setup_slack_ps"] == -11);
+}
+
+TEST_CASE("A join of mixed paths belongs to the switch at its end", "[timing-results][report]") {
+  auto d = graph();
+  merge_branch(d).read_write = ReadWritePaths::Separate;
+  const auto design = design_of(d);
+  const std::string writes = "adapter/req/req_node4>req_node0/link-out/1",
+                    reads = "adapter/req/req_node4>req_node0/read/link-out/1",
+                    join = "join/req/req_node4>req_node0/receiver";
+  const auto setup = TimingCheck::Setup;
+  const auto r = placed(design, {{"func",
+                                  {{design.cell(writes), design.cell(join), setup, -5},
+                                   {design.cell(reads), design.cell(join), setup, -6}}}});
+  using Rows = std::vector<std::string>;
+  CHECK(rows(r, LinkGraph::Request, "merge", "branch", LinkCarries::Writes) ==
+        Rows{"func " + writes + " receiver_end -5 -"});
+  CHECK(rows(r, LinkGraph::Request, "merge", "branch", LinkCarries::Reads) ==
+        Rows{"func " + reads + " receiver_end -6 -"});
+  CHECK(r.unplaced_paths == 0);
 }

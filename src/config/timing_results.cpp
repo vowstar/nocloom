@@ -1,9 +1,11 @@
-// The text adapter of timing results (docs/timing-results.md).
+// The text adapters of timing results (docs/timing-results.md): the results format of the
+// project and the path blocks that a static timing tool prints.
 #include "nocloom/config.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <cstdint>
+#include <numeric>
 #include <optional>
 #include <string>
 #include <vector>
@@ -303,6 +305,131 @@ private:
   std::vector<Diagnostic> problems_;
 };
 
+// A decimal slack of a report in whole ps, rounded down.
+std::optional<std::int64_t> report_slack(std::string_view s, TimeUnit unit) {
+  const bool negative = !s.empty() && s.front() == '-';
+  if (negative || (!s.empty() && s.front() == '+'))
+    s.remove_prefix(1);
+  const auto dot = s.find('.');
+  const auto head = s.substr(0, dot);
+  const auto tail = dot == std::string_view::npos ? std::string_view{} : s.substr(dot + 1);
+  if ((head.empty() && tail.empty()) || head.size() > 12 ||
+      head.find_first_not_of("0123456789") != std::string_view::npos ||
+      tail.find_first_not_of("0123456789") != std::string_view::npos)
+    return std::nullopt;
+  // Whole ps, and whether a fraction of a ps remains.
+  const std::size_t shift = unit == TimeUnit::Ns ? 3 : 0;
+  auto value = std::accumulate(head.begin(), head.end(), std::int64_t{0},
+                               [](std::int64_t v, char c) { return v * 10 + (c - '0'); });
+  for (std::size_t i = 0; i < shift; ++i)
+    value = value * 10 + (i < tail.size() ? tail[i] - '0' : 0);
+  const bool rest = tail.size() > shift && tail.find_first_not_of('0', shift) != tail.npos;
+  value = negative ? -value - (rest ? 1 : 0) : value;
+  if (value > most_ps || value < -most_ps)
+    return std::nullopt;
+  return value;
+}
+
+// The reader of static timing path blocks. A block runs from its Startpoint line to the next
+// one and has an Endpoint line, a Path Type line and one slack line. Before the first block only
+// blank lines, rule lines and the line No paths found. can stand.
+class ReportReader {
+public:
+  ReportReader(std::string_view text, TimeUnit unit, std::string_view label)
+      : text_(text), unit_(unit), label_(label) {}
+
+  Result<std::vector<ReportedPath>> run() {
+    const auto all = lines(text_);
+    for (line_ = 1; line_ <= all.size() && problems_.empty(); ++line_) {
+      const auto row = tokens(all[line_ - 1]);
+      if (row.empty() || row.front().text.find_first_not_of("-=") == std::string_view::npos)
+        continue;
+      if (row.front().text == "Startpoint:")
+        start(row);
+      else if (open_)
+        inside(row);
+      else if (!(row.size() == 3 && row[0].text == "No" && row[1].text == "paths" &&
+                 row[2].text == "found."))
+        fail(row.front(), "Unexpected text outside a path. A path starts with Startpoint:");
+    }
+    if (open_ && problems_.empty())
+      close();
+    if (!problems_.empty())
+      return Result<std::vector<ReportedPath>>::failure(std::move(problems_));
+    return Result<std::vector<ReportedPath>>::success(std::move(out_));
+  }
+
+private:
+  void fail(const Token &at, std::string message) {
+    problems_.push_back({"NCL_TIMING_RESULT",
+                         "timing_report.paths[" + std::to_string(out_.size()) + "]",
+                         std::move(message),
+                         SourceLocation{label_, line_, at.column},
+                         {}});
+  }
+  // The end of a block: it must have its three lines.
+  void close() {
+    const auto ends = line_;
+    line_ = start_line_;
+    if (path_.endpoint.empty() || !type_ || !slack_)
+      fail({{}, 1}, std::string("The path has no ") +
+                        (path_.endpoint.empty() ? "Endpoint"
+                         : !type_               ? "Path Type"
+                                                : "slack") +
+                        " line");
+    else
+      out_.push_back(std::move(path_));
+    line_ = ends;
+    open_ = false;
+  }
+  void start(const std::vector<Token> &row) {
+    if (open_)
+      close();
+    if (row.size() < 2)
+      return fail(row.front(), "The start point has no name");
+    open_ = true, type_ = false, slack_ = false;
+    start_line_ = line_;
+    path_ = ReportedPath{std::string(row[1].text), {}, TimingCheck::Setup, 0};
+  }
+  void inside(const std::vector<Token> &row) {
+    const auto word = row.front().text;
+    if (word == "Endpoint:") {
+      if (row.size() < 2)
+        return fail(row.front(), "The end point has no name");
+      path_.endpoint = std::string(row[1].text);
+    } else if (word == "Path" && row.size() >= 3 && row[1].text == "Type:") {
+      if (row[2].text != "max" && row[2].text != "min")
+        return fail(row[2], "Expected the path type max or min");
+      path_.check = row[2].text == "min" ? TimingCheck::Hold : TimingCheck::Setup;
+      type_ = true;
+    } else if (const auto at = std::ranges::find(row, "slack", &Token::text); at != row.end()) {
+      finish(row);
+    }
+  }
+  // The slack line holds one number, before or after the word slack.
+  void finish(const std::vector<Token> &row) {
+    std::optional<std::int64_t> slack;
+    for (const auto &t : row)
+      if (!slack && !t.text.empty() && t.text.find_first_of("0123456789") != t.text.npos &&
+          t.text.find_first_not_of("+-.0123456789") == t.text.npos)
+        slack = report_slack(t.text, unit_);
+    if (!slack)
+      return fail(row.front(), "The slack line has no time from -1000000000 to 1000000000 ps");
+    if (slack_)
+      return fail(row.front(), "The path has two slack lines");
+    path_.slack_ps = *slack;
+    slack_ = true;
+  }
+
+  std::string_view text_;
+  TimeUnit unit_;
+  std::string label_;
+  unsigned line_ = 0, start_line_ = 0;
+  bool open_ = false, type_ = false, slack_ = false;
+  ReportedPath path_;
+  std::vector<ReportedPath> out_;
+  std::vector<Diagnostic> problems_;
+};
 } // namespace
 
 Result<ParsedTimingResults> parse_timing_results(std::string_view text,
@@ -313,4 +440,21 @@ Result<ParsedTimingResults> parse_timing_results(std::string_view text,
   return ResultsReader(text, source_label).run();
 }
 
+Result<TimingReport> parse_timing_report(std::string_view text, std::string_view mode,
+                                         TimeUnit unit, std::string_view source_label) {
+  if (text.size() > max_report_bytes)
+    return Result<TimingReport>::failure(Diagnostic{
+        "NCL_RESOURCE_LIMIT", "timing_report", "The report exceeds the size limit", {}, {}});
+  if (!name_token(mode))
+    return Result<TimingReport>::failure(
+        Diagnostic{"NCL_TIMING_RESULT",
+                   "timing_report.mode",
+                   "A mode name is an identifier of 1 to 128 characters",
+                   {},
+                   {}});
+  auto paths = ReportReader(text, unit, source_label).run();
+  if (!paths)
+    return Result<TimingReport>::failure(paths.diagnostics());
+  return Result<TimingReport>::success({std::string(mode), std::move(paths.value())});
+}
 } // namespace nocloom::config

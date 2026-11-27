@@ -140,6 +140,14 @@ Result<config::ParsedTimingResults> load_timing_results(const std::filesystem::p
   return config::parse_timing_results(text.value(), path.string());
 }
 
+Result<TimingReport> load_timing_report(const std::filesystem::path &path, std::string_view mode,
+                                        config::TimeUnit unit) {
+  auto text = read_text(path, config::max_report_bytes);
+  if (!text)
+    return Result<TimingReport>::failure(text.diagnostics());
+  return config::parse_timing_report(text.value(), mode, unit, path.string());
+}
+
 Result<WriteReport> write_artifacts(const ArtifactSet &artifacts,
                                     const std::filesystem::path &output_directory) {
   return detail::write_artifacts(artifacts, output_directory, detail::ignores_letter_case);

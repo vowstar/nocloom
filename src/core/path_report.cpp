@@ -1082,7 +1082,8 @@ void delay_sources(Json &timing, const std::optional<AppliedDelays> &applied) {
     return;
   timing["span_delays"] = std::move(rows);
 }
-// The summary of the timing results: every path row with a negative slack, by hardware link.
+// The summary of the timing results: every path row with a negative slack, by hardware link, and
+// what a timing report named that no link takes.
 Json results_summary(const NetworkPlan &plan, const TimingResults &results) {
   Json failures = Json::array();
   for (const auto &link : plan.links)
@@ -1097,7 +1098,21 @@ Json results_summary(const NetworkPlan &plan, const TimingResults &results) {
                                 {"to", p.to},
                                 {"check", check},
                                 {"slack_ps", *slack}});
-  return {{"design", results.design}, {"modes", results.modes}, {"failures", std::move(failures)}};
+  Json unplaced = Json::array();
+  std::ranges::transform(
+      results.unplaced_failures, std::back_inserter(unplaced), [](const UnplacedFailure &f) {
+        return Json{{"mode", f.mode},
+                    {"from", f.path.startpoint},
+                    {"to", f.path.endpoint},
+                    {"check", f.path.check == TimingCheck::Hold ? "hold" : "setup"},
+                    {"slack_ps", f.path.slack_ps}};
+      });
+  return {{"design", results.design},
+          {"modes", results.modes},
+          {"failures", std::move(failures)},
+          {"unknown_registers", results.unknown_registers},
+          {"unplaced_paths", results.unplaced_paths},
+          {"unplaced_failures", std::move(unplaced)}};
 }
 
 std::string report_text(const NetworkPlan &plan, const Definition &definition,

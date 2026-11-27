@@ -107,6 +107,42 @@ Result<Definition> plan_link_stages(const Plan &plan, const GenerationOptions &o
   return planned;
 }
 
+Result<TimingResults> timing_results(const Plan &plan, const std::vector<TimingReport> &reports,
+                                     std::string_view design, const GenerationOptions &options) {
+  if (!plan.data_)
+    return Result<TimingResults>::failure(
+        detail::error("NCL_INTERNAL_PLAN", "plan", "Plan has been moved from"));
+  nlohmann::json map;
+  auto emitted = detail::emit_axi4_network(*plan.data_, options.register_reset, &map);
+  if (!emitted)
+    return Result<TimingResults>::failure(emitted.diagnostics());
+  const auto rtl = detail::rtl_fingerprint(emitted.value());
+  if (design != rtl)
+    return Result<TimingResults>::failure(detail::error(
+        "NCL_TIMING_RESULT_DESIGN", "timing_results.design",
+        "The reports are of design " + std::string(design) + ". This definition generates " + rtl +
+            ", the fingerprints.rtl value of its dependency file"));
+  if (const auto unnamed =
+          std::ranges::find_if(reports, [](const TimingReport &r) { return r.mode.empty(); });
+      unnamed != reports.end())
+    return Result<TimingResults>::failure(
+        detail::error("NCL_TIMING_RESULT",
+                      "timing_report[" + std::to_string(unnamed - reports.begin()) + "].mode",
+                      "A timing report has a mode name"));
+  detail::ForeignRegisters foreign;
+  auto results = detail::place_timing_reports(
+      *plan.data_, detail::design_names(emitted.value(), map), reports, rtl, foreign);
+  // A register name that no name of the RTL has shows a report of another design, whatever
+  // fingerprint the caller states.
+  if (foreign.count != 0)
+    return Result<TimingResults>::failure(detail::error(
+        "NCL_TIMING_RESULT_DESIGN", "timing_results.design",
+        "The reports name " + std::to_string(foreign.count) +
+            " registers whose names the RTL of this design does not have, the first " +
+            foreign.first + ". They are of another design than " + rtl));
+  return Result<TimingResults>::success(std::move(results));
+}
+
 Result<ArtifactSet> generate(const Definition &definition, const GenerationOptions &options,
                              const SourceMap *sources) {
   if (auto status = detail::check_backend(options, sources); !status)

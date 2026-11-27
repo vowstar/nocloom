@@ -569,6 +569,37 @@ std::string rtl_fingerprint(const ArtifactSet &artifacts) {
   return nlohmann::json::parse(file->text).at("fingerprints").at("rtl").get<std::string>();
 }
 
+DesignNames design_names(const ArtifactSet &artifacts, const nlohmann::json &map) {
+  DesignNames out;
+  const auto top = map.at("module").get<std::string>() + ".v";
+  const auto rtl = std::ranges::find(artifacts, top, &Artifact::path);
+  if (rtl == artifacts.end())
+    throw std::logic_error("The artifacts have no top module file");
+  // Every name nl_internal_v<number> of the RTL: its registers, its wires, and its synchronizer
+  // and clock gate instances. Synthesis can name a register after a wire, for example the bits of
+  // a recoded state register after the compares that read the state.
+  constexpr std::string_view stem = "nl_internal_v";
+  const std::string_view text = rtl->text;
+  for (auto at = text.find(stem); at != std::string_view::npos; at = text.find(stem, at + 1)) {
+    auto end = at + stem.size();
+    std::uint64_t number = 0;
+    while (end < text.size() && text[end] >= '0' && text[end] <= '9')
+      number = number * 10 + static_cast<std::uint64_t>(text[end++] - '0');
+    if (end > at + stem.size())
+      out.registers.try_emplace(number);
+  }
+  for (const auto &store : map.at("network").at("storage"))
+    for (const auto *key : {"control", "payload"})
+      for (const auto &value : store.at(key)) {
+        const auto name = value.get<std::string>();
+        if (name.starts_with("value/"))
+          out.registers[std::stoull(name.substr(6))] = store.at("resource").get<std::string>();
+      }
+  for (const auto &port : map.at("ports"))
+    out.ports.insert(port.at("name").get<std::string>());
+  return out;
+}
+
 Status check_results(const NetworkPlan &plan, const GenerationOptions &options,
                      const ArtifactSet *artifacts) {
   if (!options.timing_results)

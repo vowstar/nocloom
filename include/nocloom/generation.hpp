@@ -34,6 +34,8 @@ private:
   friend Result<Definition> plan_link_stages(const Plan &, const SourceMap *);
   friend Result<Definition> plan_link_stages(const Plan &, const GenerationOptions &,
                                              const SourceMap *);
+  friend Result<TimingResults> timing_results(const Plan &, const std::vector<TimingReport> &,
+                                              std::string_view, const GenerationOptions &);
 };
 
 std::string_view version() noexcept;
@@ -67,4 +69,13 @@ Result<Definition> plan_link_stages(const Plan &plan, const SourceMap *sources =
 // register reset style of the measured RTL.
 Result<Definition> plan_link_stages(const Plan &plan, const GenerationOptions &options,
                                     const SourceMap *sources = nullptr);
+// The timing results that static timing reports give for the switch links of the plan. `design`
+// is the fingerprints.rtl value of the design that the reports measured, and it must be the
+// design that the plan generates with these options. A register name nl_internal_v<number> whose
+// number no name of this RTL has shows a report of another design, and fails like another
+// fingerprint (NCL_TIMING_RESULT_DESIGN). Each reported path is placed by its two register cells.
+// The worst setup and hold slack of each hardware link, mode and pair of points is kept.
+Result<TimingResults> timing_results(const Plan &plan, const std::vector<TimingReport> &reports,
+                                     std::string_view design,
+                                     const GenerationOptions &options = {});
 } // namespace nocloom

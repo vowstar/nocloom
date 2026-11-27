@@ -22,14 +22,16 @@ Related manuals: [Path report](path-report.md), [Pipes](pipes.md).
 | Interface | Input |
 | --- | --- |
 | C++ | `GenerationOptions::timing_results` holds a `TimingResults` value |
+| C++ | `timing_results(plan, reports, design, options)` makes that value from `TimingReport` values |
 | C++ | `plan_link_stages(plan, options)` returns the definition with the planned stage lists |
 
 `validate` and `generate` check the results of the options. With
 `GenerationOptions::path_report`, the path report shows them and plans with
 them. No other output file changes.
 
-The parser `config::parse_timing_results` reads text. The loader
-`io::load_timing_results` reads a file. The core library reads no file.
+The parsers `config::parse_timing_results` and `config::parse_timing_report`
+read text. The loaders `io::load_timing_results` and `io::load_timing_report`
+read files. The core library reads no file.
 
 ## Design fingerprint
 
@@ -41,6 +43,14 @@ the RTL that the definition gives. A difference fails with
 `NCL_TIMING_RESULT_DESIGN`. Another stage list gives another RTL, so results
 from before the change are rejected. A change of `link_timing` alone keeps
 the fingerprint.
+
+A timing report states no fingerprint, so the caller names the design of the
+report. A register cell `nl_internal_v<number>` whose number no name of the
+RTL has also fails with `NCL_TIMING_RESULT_DESIGN`. The message gives the first
+such cell and the number of such names. Synthesis can name a register after
+any name of the RTL, so this check cannot catch a report whose numbers all
+exist in this design. Name the fingerprint that the timing flow took from the
+dependency file of the design it read.
 
 ## Results file
 
@@ -99,6 +109,57 @@ path sender_end receiver_end setup_slack_ps=35
 
 The two links take the same planned pipes, so the plan meets the bounds of
 both. `plan.links[].slack_ps` is the least slack of the two.
+
+## Timing reports
+
+A timing report is the text that OpenSTA `report_checks` prints in a `full`
+format. Each path runs from its `Startpoint:` line to the next one. The
+reader takes the two cell names, the `Path Type:` and the `slack` line.
+Type `max` is a setup check and `min` is a hold check. A recovery check counts
+as setup and a removal check as hold.
+
+A slack is rounded down to whole ps. Other text before the first path is an
+error. A report with the line `No paths found.` alone has no path.
+
+The RTL names each register `nl_internal_v<number>`. A cell name must keep
+that name at the start of a name part. A suffix such as `_reg` or a bit index
+can follow it. A cell of a clock gate has the instance name
+`nl_internal_v<number>_gate` before its own name. A register that synthesis
+names after a wire of the RTL is a cell of the design that no link takes.
+
+| Cell name in a report | Register |
+| --- | --- |
+| `nl_internal_v412_reg[3]` | `nl_internal_v412` |
+| `u_soc/u_net/nl_internal_v412_reg_3_` | `nl_internal_v412` |
+| `nl_internal_v412[3]$_DFF_PN0_` | `nl_internal_v412` |
+| `nl_internal_v77_gate/_3_` | The clock gate `nl_internal_v77_gate` |
+
+Each path is placed by its two registers.
+
+| Registers of the path | Row on the link |
+| --- | --- |
+| Both in stages of the link | From stage to stage |
+| One in a stage, one before the link | That stage and `sender_end` |
+| One in a stage, one after the link | That stage and `receiver_end` |
+| One before the link, one after it | `sender_end` and `receiver_end`, when every route between the registers takes the link |
+
+A register is before a link when its switch, endpoint or link reaches the
+sending switch along the links of that graph. It is after the link when the
+receiving switch reaches it. A register of the join at an end of a write link
+and a read link is in the switch at that end. A path between an initiator and
+a target is placed in the request graph and in the response graph. Each row
+keeps the worst setup slack and the worst hold slack of its paths in one mode.
+
+With separate or mixed paths, a register in a stage of the write link or the
+read link places its paths on that link. A path between two registers outside
+the two links has a route through each of them, so no row of either link has
+it.
+
+| Summary field | Content |
+| --- | --- |
+| `unknown_registers` | Cell names that are not register names of a generated design and no port of the design. Their paths are not placed |
+| `unplaced_paths` | The number of paths that no link takes, such as a path inside an endpoint or from a port |
+| `unplaced_failures` | Each unplaced path with a negative slack: its mode, its two cells, its check and its worst slack |
 
 ## Plan with results
 
@@ -161,6 +222,8 @@ can change the path.
 | `links[].timing.paths[].results` | The slacks of the row with the same two points, for each mode. `null` when the results have no such row |
 | `timing_results.design`, `timing_results.modes` | The fingerprint and the mode names |
 | `timing_results.failures` | Every row with a negative slack: `link`, `mode`, `from`, `to`, `check` and `slack_ps`. `link` is the name of the hardware link in `links[].link`. The check is `setup` or `hold` |
+| `timing_results.unknown_registers`, `unplaced_paths` | The summary of the timing reports |
+| `timing_results.unplaced_failures` | The unplaced paths with a negative slack: `mode`, `from`, `to`, `check` and `slack_ps` |
 
 A report without timing results has none of these fields.
 
@@ -168,5 +231,5 @@ A report without timing results has none of these fields.
 
 | Diagnostic | Condition |
 | --- | --- |
-| `NCL_TIMING_RESULT` | A fault in the results text, at its line and column. A link, position, stage or mode that the design or the results do not have. A `carries` word that the configured link does not have. A repeated row, a row without a value, a value out of range, or a path across a clock crossing |
-| `NCL_TIMING_RESULT_DESIGN` | The results are of a design with another fingerprint |
+| `NCL_TIMING_RESULT` | A fault in the results text or in a timing report, at its line and column. A link, position, stage or mode that the design or the results do not have. A `carries` word that the configured link does not have. A repeated row, a row without a value, a value out of range, or a path across a clock crossing |
+| `NCL_TIMING_RESULT_DESIGN` | The results are of a design with another fingerprint, or a timing report names a register that the design does not have |

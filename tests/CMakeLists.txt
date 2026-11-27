@@ -1393,9 +1393,9 @@ target_link_libraries(nocloom_timing_results_unit PRIVATE nocloom_config nocloom
 target_compile_definitions(nocloom_timing_results_unit PRIVATE NOCLOOM_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 # One process per group of cases keeps each run well inside its time limit with sanitizers.
 add_test(NAME timing_results_structure
-  COMMAND nocloom_timing_results_unit "~[fit]~[plan]~[paths]~[rw]")
+  COMMAND nocloom_timing_results_unit "~[fit]~[plan]~[paths]~[rw]~[report]")
 set_tests_properties(timing_results_structure PROPERTIES TIMEOUT 120 LABELS "unit;quick;ci")
-foreach(part IN ITEMS fit plan paths rw)
+foreach(part IN ITEMS fit plan paths rw report)
   add_test(NAME timing_results_${part} COMMAND nocloom_timing_results_unit "[${part}]")
   set_tests_properties(timing_results_${part} PROPERTIES TIMEOUT 120 LABELS "unit;quick;ci")
 endforeach()

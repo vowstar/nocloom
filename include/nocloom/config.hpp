@@ -18,4 +18,13 @@ struct ParsedTimingResults {
 };
 Result<ParsedTimingResults> parse_timing_results(std::string_view text,
                                                  std::string_view source_label = {});
+// The paths of a static timing report: every block from a Startpoint line to its slack line, as
+// OpenSTA report_checks prints it in a full format. The report states no unit, so the caller
+// names the unit of its times. A slack rounds down to whole ps. Text outside a block fails with
+// its line (NCL_TIMING_RESULT).
+inline constexpr std::size_t max_report_mib = 1024;
+inline constexpr std::size_t max_report_bytes = max_report_mib * 1024 * 1024;
+enum class TimeUnit { Ps, Ns };
+Result<TimingReport> parse_timing_report(std::string_view text, std::string_view mode,
+                                         TimeUnit unit, std::string_view source_label = {});
 } // namespace nocloom::config
