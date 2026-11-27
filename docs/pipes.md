@@ -74,6 +74,9 @@ links:
       - {side: receiver, pipes: [{slice: full}]}
 ```
 
+[axi4_graph_stages.yaml](../examples/axi4_graph_stages.yaml) is a complete
+definition with five stage lists on one link.
+
 In C++, set `ExchangeLink::stages` to `LinkStages` values. A `LinkSide`
 selects the side.
 
