@@ -24,6 +24,9 @@ Both commands take `--target verilog` and use it by default. They also accept
 Each flag enables the checks for that output. `generate` also writes the
 requested [output files](outputs.md).
 
+`--timing-results`, `--timing-report`, `--timing-unit` and `--timing-design`
+give [timing results](timing-results.md) of the design to both commands.
+
 `validate` and `generate` accept two limits of the
 [route cycle report](network.md#route-cycle-report).
 

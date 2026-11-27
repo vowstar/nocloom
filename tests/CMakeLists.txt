@@ -1399,6 +1399,11 @@ foreach(part IN ITEMS fit plan paths rw report)
   add_test(NAME timing_results_${part} COMMAND nocloom_timing_results_unit "[${part}]")
   set_tests_properties(timing_results_${part} PROPERTIES TIMEOUT 120 LABELS "unit;quick;ci")
 endforeach()
+add_test(NAME timing_results_cli
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/timing_results_cli.py
+    --cli $<TARGET_FILE:nocloom_cli> --examples ${PROJECT_SOURCE_DIR}/examples
+    --work ${CMAKE_CURRENT_BINARY_DIR}/timing_results_cli)
+set_tests_properties(timing_results_cli PROPERTIES TIMEOUT 120 LABELS "config;quick;ci")
 add_executable(nocloom_link_pipeline_unit unit/link_pipeline.cpp)
 target_include_directories(nocloom_link_pipeline_unit PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(nocloom_link_pipeline_unit PRIVATE nocloom_config nocloom_core

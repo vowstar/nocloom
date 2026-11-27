@@ -2,11 +2,9 @@
 
 Timing results are the slacks and delays that static timing analysis gives for
 one generated design. The [path report](path-report.md) and the stage plan use
-them in place of the `link_timing` estimates.
-
-Timing results never change the hardware. The hardware changes when the
-definition gets other [stage lists](pipes.md#stage-lists) and is generated
-again.
+them in place of the `link_timing` estimates. Timing results never change the
+hardware. The hardware changes when the definition gets other
+[stage lists](pipes.md#stage-lists) and is generated again.
 
 | Term | Meaning |
 | --- | --- |
@@ -14,43 +12,47 @@ again.
 | Hardware link | A link of shared paths, or the write link or the read link of a configured link with separate or mixed paths |
 
 A configured link is one entry of [graph `links`](network.md#graph-objects).
-
 Related manuals: [Path report](path-report.md), [Pipes](pipes.md).
 
 ## Give the results
 
 | Interface | Input |
 | --- | --- |
+| CLI | `--timing-results <file>` reads a [results file](#results-file) |
+| CLI | `--timing-report <mode>=<file>` reads a [timing report](#timing-reports). Repeat it for each report. It needs `--timing-unit` and `--timing-design` |
+| CLI | `--timing-unit ns` or `ps` is the time unit of the timing reports |
+| CLI | `--timing-design <fingerprint>` names the [design](#design-fingerprint) of the timing reports as `fnv1a64:<hex>` |
 | C++ | `GenerationOptions::timing_results` holds a `TimingResults` value |
 | C++ | `timing_results(plan, reports, design, options)` makes that value from `TimingReport` values |
 | C++ | `plan_link_stages(plan, options)` returns the definition with the planned stage lists |
 
-`validate` and `generate` check the results of the options. With
-`GenerationOptions::path_report`, the path report shows them and plans with
-them. No other output file changes.
+`validate` and `generate` take the CLI options and check the results. With
+`--path-report`, the path report shows them and plans with them. No other
+output file changes. A command takes a results file or timing reports, not
+both. `--timing-unit` and `--timing-design` without `--timing-report` are a
+[command syntax error](cli.md), exit code 2.
 
 The parsers `config::parse_timing_results` and `config::parse_timing_report`
-read text. The loaders `io::load_timing_results` and `io::load_timing_report`
-read files. The core library reads no file.
+read text, and `io::load_timing_results` and `io::load_timing_report` read
+files. The core library reads no file.
 
 ## Design fingerprint
 
-Results belong to one design. The fingerprint of a design is the value of
-`fingerprints.rtl` in its `nocloom_<name>.dependency.json`.
+Results belong to one design. Its fingerprint is `fingerprints.rtl` in
+`nocloom_<name>.dependency.json`. The generator compares it with the RTL
+fingerprint of the definition. A difference fails with
+`NCL_TIMING_RESULT_DESIGN`. Another stage list changes the RTL, so earlier
+results are rejected. A change of `link_timing` alone keeps the fingerprint.
 
-The generator compares the fingerprint of the results with the fingerprint of
-the RTL that the definition gives. A difference fails with
-`NCL_TIMING_RESULT_DESIGN`. Another stage list gives another RTL, so results
-from before the change are rejected. A change of `link_timing` alone keeps
-the fingerprint.
+A timing report states no fingerprint, so the caller names the design. Any
+register cell `nl_internal_v<number>` absent from the RTL also fails with
+`NCL_TIMING_RESULT_DESIGN`, naming the first such cell and the total count.
+Synthesis can name a register after any RTL name, so this check cannot catch a
+report whose numbers all exist in this design.
 
-A timing report states no fingerprint, so the caller names the design of the
-report. A register cell `nl_internal_v<number>` whose number no name of the
-RTL has also fails with `NCL_TIMING_RESULT_DESIGN`. The message gives the first
-such cell and the number of such names. Synthesis can name a register after
-any name of the RTL, so this check cannot catch a report whose numbers all
-exist in this design. Name the fingerprint that the timing flow took from the
-dependency file of the design it read.
+Take the fingerprint for `--timing-design` from the dependency file of the
+design that the timing analysis read. Reports of an earlier design then fail
+with `NCL_TIMING_RESULT_DESIGN`.
 
 ## Results file
 
@@ -78,18 +80,16 @@ path sender_end receiver_end setup_slack_ps=310
 | `mode <name>` | Starts the path rows of one analysis mode. The name is an identifier |
 | `path <from> <to> <items>` | Worst slack of the paths from one point of the link to another. Items are `setup_slack_ps` and `hold_slack_ps` |
 
-Blanks separate the words of a line. An item is `name=value`. A line that
-starts with `#` is a comment. A delay is 0 to 1000000000. A slack is
--1000000000 to 1000000000. A row has one item or more.
+Blanks separate the words of a line. An item is `name=value`. A line starting
+with `#` is a comment. A delay is 0 to 1000000000, a slack is -1000000000 to
+1000000000, and a row has one item or more.
 
 A point is a stage name from `links[].stages[].name` of the path report,
-`sender_end` or `receiver_end`. The name `sender_end` is for every register
-before the link. The name `receiver_end` is for every register after it. Data
-flows from the sender end to the receiver end. A row from an earlier point to
-a later point is a forward path. The opposite order is a ready path.
-
-A link has each span, its crossing and each pair of points in a mode once. No
-path passes a clock crossing, so both points are on one side of it.
+`sender_end` (registers before the link) or `receiver_end` (registers after
+it). Data flows from sender end to receiver end: earlier to later is a forward
+path, and the opposite order is a ready path. Each span, crossing and point
+pair in a mode appears once per link. No path passes a clock crossing, so both
+points lie on one side of it.
 
 ## Separate read and write paths
 
@@ -112,14 +112,19 @@ both. `plan.links[].slack_ps` is the least slack of the two.
 
 ## Timing reports
 
-A timing report is the text that OpenSTA `report_checks` prints in a `full`
-format. Each path runs from its `Startpoint:` line to the next one. The
-reader takes the two cell names, the `Path Type:` and the `slack` line.
-Type `max` is a setup check and `min` is a hold check. A recovery check counts
-as setup and a removal check as hold.
+A timing report is the text OpenSTA `report_checks` prints in `full` format.
+Each path runs from its `Startpoint:` line to the next one. The reader takes
+the two cell names, `Path Type:` and `slack`. Type `max` and recovery checks
+count as setup, and `min` and removal checks count as hold.
 
-A slack is rounded down to whole ps. Other text before the first path is an
-error. A report with the line `No paths found.` alone has no path.
+Slacks round down to whole ps. Other text before the first path is an error. A
+report with the line `No paths found.` alone has no path.
+
+```sh
+nocloom generate soc.yaml --out-dir out --path-report \
+  --timing-report func=sta/setup.rpt --timing-report func=sta/hold.rpt \
+  --timing-unit ns --timing-design fnv1a64:5c1e4b7a90d2f386
+```
 
 The RTL names each register `nl_internal_v<number>`. A cell name must keep
 that name at the start of a name part. A suffix such as `_reg` or a bit index
@@ -189,17 +194,15 @@ A path through an end also runs in a switch. The rule gives the switch the part
 of the period that the allowance leaves, and gives the rest of the path delay
 to the link.
 
-A path with a point in an adapter passes the span of that adapter. A row
-scales nothing when its two points are in one stage. It also scales nothing
-when its path lacks a bound, a stage delay or a span estimate. The same applies
-when the estimates on its path add up to 0.
+A path with a point in an adapter passes the span of that adapter. A row scales
+nothing when its two points are in one stage. It also scales nothing when its
+path lacks a bound, a stage delay or a span estimate. The same applies when the
+estimates on its path add up to 0.
 
 Take a link with six spans of 100 ps and a `through` allowance of 700 ps. The
-row `path sender_end receiver_end setup_slack_ps=-500` gives the link 1200 ps
-on the path. Each span takes 200 ps, and the path has a slack of -500 ps in
-the plan.
-
-The planner then works on these delays and bounds as the
+row `path sender_end receiver_end setup_slack_ps=-500` gives the link 1200 ps on
+the path. Each span takes 200 ps, and the path has a slack of -500 ps in the
+plan. The planner then works on these delays and bounds as the
 [path report](path-report.md#plan) describes. It plans each link that has a
 `link_timing` entry, and puts registers on each failing path that has delay in
 the link. When the link has no delay on a failing path, no stage of this link
@@ -208,7 +211,7 @@ can change the path.
 | Step | Action |
 | --- | --- |
 | 1 | Generate the design. Run synthesis and timing analysis on it |
-| 2 | Generate again with the results and the path report. Read `plan` and `timing_results.failures` |
+| 2 | Generate again with the results and `--path-report`. Read `plan` and `timing_results.failures` |
 | 3 | Copy `stages` of each `plan.links` entry into that link of the definition and generate. This design has a new fingerprint |
 | 4 | Analyse the new design and give its results. Rows with the same points show the new slack |
 

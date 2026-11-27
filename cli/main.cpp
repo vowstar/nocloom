@@ -23,6 +23,41 @@ int report(const std::vector<nocloom::Diagnostic> &diagnostics) {
   }
   return code;
 }
+// The timing results of the command line: a results file, or timing reports of the design.
+struct TimingInput {
+  std::string results, unit, design;
+  std::vector<std::string> reports;
+};
+nocloom::Result<nocloom::TimingResults> timing_results(const TimingInput &input,
+                                                       const nocloom::ParsedDefinition &definition,
+                                                       const nocloom::GenerationOptions &options,
+                                                       nocloom::SourceMap &sources) {
+  using Results = nocloom::Result<nocloom::TimingResults>;
+  if (!input.results.empty()) {
+    auto parsed = nocloom::io::load_timing_results(input.results);
+    if (!parsed)
+      return Results::failure(parsed.diagnostics());
+    sources.insert(parsed.value().sources.begin(), parsed.value().sources.end());
+    return Results::success(std::move(parsed.value().results));
+  }
+  std::vector<nocloom::TimingReport> reports;
+  for (const auto &item : input.reports) {
+    const auto equals = item.find('=');
+    if (equals == std::string::npos)
+      return Results::failure(nocloom::Diagnostic{
+          "NCL_TIMING_RESULT", "timing_report", "Expected <mode>=<file>, got " + item, {}, {}});
+    auto loaded = nocloom::io::load_timing_report(
+        item.substr(equals + 1), item.substr(0, equals),
+        input.unit == "ns" ? nocloom::config::TimeUnit::Ns : nocloom::config::TimeUnit::Ps);
+    if (!loaded)
+      return Results::failure(loaded.diagnostics());
+    reports.push_back(std::move(loaded.value()));
+  }
+  auto plan = nocloom::make_plan(definition.definition, &definition.sources, options.validation);
+  if (!plan)
+    return Results::failure(plan.diagnostics());
+  return nocloom::timing_results(plan.value(), reports, input.design, options);
+}
 int run(int argc, char **argv) {
   CLI::App app{"NocLoom: weave your interconnect"};
   app.set_version_flag("--version", std::string(nocloom::version()));
@@ -38,6 +73,7 @@ int run(int argc, char **argv) {
   bool refinement = false;
   bool path_report = false;
   nocloom::ValidationOptions limits;
+  TimingInput timing;
   auto *validate = app.add_subcommand("validate", "Validate an interconnect definition");
   validate->add_option("input", input, "YAML definition")->required();
   auto *generate = app.add_subcommand("generate", "Generate Verilog-2001 and metadata");
@@ -58,6 +94,24 @@ int run(int argc, char **argv) {
                       "Request a direct AXI4 read refinement map and its netlist");
     command->add_flag("--path-report", path_report,
                       "Request the link path report with its proposed stage lists");
+    // A results file, or timing reports with their unit and the fingerprint of their design.
+    auto *results = command->add_option("--timing-results", timing.results,
+                                        "Timing results of this design for the path report");
+    auto *reports = command->add_option("--timing-report", timing.reports,
+                                        "A static timing report of this design as <mode>=<file>");
+    auto *unit = command
+                     ->add_option("--timing-unit", timing.unit,
+                                  "The time unit of the timing reports: ns or ps")
+                     ->check(CLI::IsMember({"ns", "ps"}));
+    auto *design = command->add_option("--timing-design", timing.design,
+                                       "The fingerprint of the reported design, fnv1a64:<hex>");
+    for (auto *option : {reports, unit, design}) {
+      option->excludes(results);
+      if (option != reports) {
+        reports->needs(option);
+        option->needs(reports);
+      }
+    }
     command->add_option("--cycle-limit", limits.cycle_limit,
                         "Route cycles reported per direction, 1 to 1024 (default 4)");
     command->add_option("--contributor-limit", limits.contributor_limit,
@@ -112,19 +166,26 @@ int run(int argc, char **argv) {
   options.netlist = netlist;
   options.refinement = refinement;
   options.path_report = path_report;
+  auto sources = definition.sources;
+  if (!timing.results.empty() || !timing.reports.empty()) {
+    auto results = timing_results(timing, definition, options, sources);
+    if (!results)
+      return report(results.diagnostics());
+    options.timing_results = std::move(results.value());
+  }
   if (*validate) {
-    auto status = nocloom::validate(definition.definition, options, &definition.sources);
+    auto status = nocloom::validate(definition.definition, options, &sources);
     if (!status)
       return report(status.diagnostics());
     std::cout << "Definition is valid\n";
     // As generate does: the limits that the stage plan does not meet (docs/path-report.md).
     if (path_report)
-      if (auto plan = nocloom::make_plan(definition.definition, &definition.sources, limits))
-        if (auto staged = nocloom::plan_link_stages(plan.value(), &definition.sources); !staged)
+      if (auto plan = nocloom::make_plan(definition.definition, &sources, limits))
+        if (auto staged = nocloom::plan_link_stages(plan.value(), options, &sources); !staged)
           std::cout << "Stage plan limits unmet: " << staged.diagnostics().size() << "\n";
     return 0;
   }
-  auto artifacts = nocloom::generate(definition.definition, options, &definition.sources);
+  auto artifacts = nocloom::generate(definition.definition, options, &sources);
   if (!artifacts)
     return report(artifacts.diagnostics());
   auto written = nocloom::io::write_artifacts(artifacts.value(), output, definition);
