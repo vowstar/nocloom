@@ -28,6 +28,10 @@ MUST_FAIL = {
     "missing_rule_lemma.lean": ("Fields missing: `covered`", "    (h : t.checkRank"),
     "no_axiom_allowed.lean": ("assumed_rule", None),
     "multi_hop_same_slot.lean": ("Tactic `decide` proved that the proposition", "theorem bad"),
+    "declared_wait_falls.lean": ("Tactic `decide` proved that the proposition",
+                                 "theorem declared_ranked"),
+    "declared_wait_absent.lean": ("Tactic `decide` proved that the proposition",
+                                  "theorem declared_in_table"),
 }
 
 # (name, graph, model, expected).  The Kernel cases use the chunked kernel route.
@@ -69,6 +73,13 @@ CASES = [
     ("Withdrawn", "graph_withdrawn", "model_per_word", "ok"),
     ("ScopeMissing", "graph_scope_missing", None, ("gen", "no completion scope")),
     ("ScopeForged", "graph_scope_forged", None, ("gen", "applies with unmet premises")),
+    # Waits that an external component declares: each is an edge of the table and is ranked,
+    # with and without a model.
+    ("Declared", "graph_declared", None, "ok"),
+    ("KernelDeclared", "graph_declared", None, "ok"),
+    ("DeclaredModel", "graph_declared", "model_per_word", "ok"),
+    # A declared wait whose edge the graph does not have.
+    ("DeclaredDropped", "graph_declared_dropped", None, ("gen", "NCL_CERTIFICATE_DECLARATION")),
 ]
 
 # Theorems every instance with a model has to end up with, and those of an instance
@@ -76,16 +87,19 @@ CASES = [
 MODEL_THEOREMS = ("certificate", "acyclic", "structural_ok", "completes", "delivered")
 WITHDRAWN_THEOREMS = ("certificate", "acyclic", "structural_ok", "completion_withdrawn")
 COMPLETION = ("completes", "delivered")
+# The theorems of an instance whose artifact lists waits of external components.
+DECLARED_THEOREMS = ("declared_in_table", "declared_ranked", "declared_no_return")
 
 
 def expected_theorems(source, graph_only=False):
     """The theorems a generated file must list, and those it must not."""
     text = pathlib.Path(source).read_text(encoding="utf-8")
+    declared = DECLARED_THEOREMS if "\ndef declared : " in text else ()
     if graph_only or "def config : Config" not in text:
-        return ("certificate", "acyclic"), COMPLETION
+        return ("certificate", "acyclic") + declared, COMPLETION
     if "theorem completion_withdrawn" in text:
-        return WITHDRAWN_THEOREMS, COMPLETION
-    return MODEL_THEOREMS, ()
+        return WITHDRAWN_THEOREMS + declared, COMPLETION
+    return MODEL_THEOREMS + declared, ()
 
 
 def copy_sources(work):

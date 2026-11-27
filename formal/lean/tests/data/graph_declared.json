@@ -1,0 +1,172 @@
+{
+ "completion": {
+  "applies": false,
+  "theorems": [
+   "completes",
+   "delivered"
+  ],
+  "unmet": [
+   {
+    "clause": "room",
+    "reason": "external_component_bridge_declares_a_wait",
+    "subject": "target/t0"
+   }
+  ]
+ },
+ "edges": [
+  [
+   5,
+   0,
+   "M1",
+   0
+  ],
+  [
+   4,
+   2,
+   "M1",
+   0
+  ],
+  [
+   7,
+   1,
+   "M1",
+   0
+  ],
+  [
+   6,
+   3,
+   "M1",
+   0
+  ],
+  [
+   8,
+   9,
+   "external_wait",
+   0
+  ],
+  [
+   10,
+   8,
+   "external_wait",
+   0
+  ]
+ ],
+ "external_components": [
+  {
+   "initiators": [
+    "s1"
+   ],
+   "name": "bridge",
+   "targets": [
+    "t0"
+   ],
+   "waits": [
+    {
+     "channel": {
+      "direction": "request",
+      "target": "t0"
+     },
+     "edge": [
+      8,
+      9
+     ],
+     "waits_for": {
+      "direction": "request",
+      "initiator": "s1"
+     }
+    },
+    {
+     "buffer": {
+      "admission": "reserve_before_request",
+      "release": "after_awaited_transfer"
+     },
+     "channel": {
+      "direction": "response",
+      "initiator": "s1"
+     },
+     "edge": [
+      10,
+      8
+     ],
+     "removed": [
+      10,
+      11
+     ],
+     "waits_for": {
+      "direction": "response",
+      "target": "t0"
+     }
+    }
+   ]
+  }
+ ],
+ "format": "nocloom.dependency",
+ "format_version": 2,
+ "groups": [],
+ "nodes": [
+  {
+   "key": "0/0",
+   "kind": "target.head",
+   "rank": 1
+  },
+  {
+   "key": "0/1",
+   "kind": "target.head",
+   "rank": 1
+  },
+  {
+   "key": "1/0",
+   "kind": "target.head",
+   "rank": 1
+  },
+  {
+   "key": "1/1",
+   "kind": "target.head",
+   "rank": 1
+  },
+  {
+   "key": "0/0",
+   "kind": "grant.held",
+   "rank": 0
+  },
+  {
+   "key": "0/1",
+   "kind": "grant.held",
+   "rank": 0
+  },
+  {
+   "key": "1/0",
+   "kind": "grant.held",
+   "rank": 0
+  },
+  {
+   "key": "1/1",
+   "kind": "grant.held",
+   "rank": 0
+  },
+  {
+   "key": "s1",
+   "kind": "endpoint.source.req",
+   "rank": 1
+  },
+  {
+   "key": "t0",
+   "kind": "endpoint.target.req",
+   "rank": 2
+  },
+  {
+   "key": "t0",
+   "kind": "endpoint.target.rsp",
+   "rank": 0
+  },
+  {
+   "key": "s1",
+   "kind": "endpoint.source.rsp",
+   "rank": 1
+  }
+ ],
+ "orientation": "blocker_to_blocked",
+ "result": {
+  "status": "no_cycle"
+ }
+}

@@ -23,6 +23,7 @@ kernel does not check. `lean-toolchain` pins the Lean version. See
 | Each `cross` slot can cross in the hardware. A `bound` source has one direction and no ID. The response release equals its release cone | The netlist that the generator prints as Verilog | Test `dependency_release_cone` and the `[dependency]` cases of tests `unit_*` | A structural comparison in one direction. Routes over a link with a pipe, width adapter or clock crossing are skipped, and so are the `scale_*` examples |
 | While a request is open, some handshake occurs within 10 cycles | Generated Verilog of 11 AXI4 network shapes | Tests `liveness_formal_*` with SymbiYosys | A bounded check to depth 24 by default. A case name gives another depth, and L4 and L8_merged_contexts stop before most traffic ends. On L1 and L2, F1 to F4 are each needed, keep the states they must allow, and lose them in a stronger form. Data is not checked |
 | A known hang is detected | The `holding` release policy of `GenericNoC/Instances/TwoTargets.lean`, which keeps a grant across segments, the same fault in generated Verilog, and its graph form | `GenericNoC/Instances/TwoTargets.lean`, `GenericNoC/Instances/MultiHop.lean`, tests `liveness_formal_hang_*` and `hang_controls` | One fault on four shapes. Its graph form is a cycle on the same shapes. This does not describe every hang |
+| Each declared wait is an edge of the checked table. No chain of waits leads from the waiting channel of a declared wait back to the channel that it waits for | The waits in `external_components` of a dependency file | `declared_in_table`, `declared_ranked` and `declared_no_return` of the generated file, by `Wormhole.Import.no_return`, tests `dependency_certificate_lean` and `formal_lean_examples` | Lean takes the declaration as given |
 | Each net and output port of the printed top module carries the netlist value of the module inputs, registers and cell outputs | Generated Verilog and its netlist, see [netlist](../../docs/netlist.md) | `NetlistCheck.check_sound`, test `netlist_roundtrip` | Every example and liveness shape. Registers, clock gates and synchronizer cells are compared one by one. Cell files are not read |
 | A checked edge takes zero or more transport steps and preserves the matching invariant | The [AXI4 read refinement map](../../docs/read-refinement.md) and its model | `NetlistCheck.ReadRefinement.edge_sound`, test `read_refinement` | Single-beat reads on a direct path. Lean evaluates the check on one idle edge. SymbiYosys proves the check on every edge of two designs under endpoint assumptions, see the next table |
 | A checked transaction edge preserves the transport invariant and its transferred payload | The [AXI4 transaction observations](../../docs/read-refinement.md) and their model | `NetlistCheck.TransactionRefinement.edge_sound`, test `transaction_refinement` | One single-beat read or write at a time on a direct path. Lean evaluates the check on one idle edge. SymbiYosys proves the check on every edge of two designs under endpoint assumptions |
@@ -38,6 +39,7 @@ kernel does not check. `lean-toolchain` pins the Lean version. See
 | Every generated Verilog network is free of deadlock | The checked AXI4 exchange model has a reachable state with no finite drain | A service continuation proof for the intended model states and refinement of the full network |
 | A network with unmet clauses in its `completion` field completes its transactions | No completion theorem is stated. The statement does not hold for every run | None. See [output files](../../docs/outputs.md#dependency-graph) for the settings that remove each unmet clause |
 | The four conditions of the `completion` field are all the ways generated logic breaks `Fair` | Each clause has a reason in the table below, not a proof | A proof of each clause for the arbiters, targets and clocks of generated Verilog |
+| An external component keeps its declared waits and has no other wait | The declaration is an input. Nothing compares it with the component | A model of the component and a proof that it refines the declaration |
 | A network without a model table completes its transactions | No model table, so no rule check and no theorem | A model that states more than 4096 endpoint pairs, several outputs for one destination, and bound sources with several paths |
 | Slot capacities and context counts equal the storage of generated Verilog | A rule derives them from the network plan. They are not compared with the Verilog | A comparison with the storage of generated Verilog |
 | Generated Verilog answers every request without a depth bound | Bounded checks only, apart from the two direct AXI4 designs of test `transaction_completion` | Unbounded checks on the small shapes |
@@ -103,11 +105,10 @@ assumes F1 to F4 about the endpoints and checks the rest on the Verilog.
 | `room` at a source | Sources that take responses | Assumed: F1 |
 
 The `completion` field of the dependency file names the clauses that a network
-does not meet. See [output files](../../docs/outputs.md#dependency-graph).
-
-The graph and model tables come from one plan. Rule coverage checks their
-consistency, without comparing their behavior against RTL.
-`wfCheck` requires response coverage in `answers`.
+does not meet. See [output files](../../docs/outputs.md#dependency-graph). The
+graph and model tables come from one plan. Rule coverage checks their
+consistency, without comparing their behavior against RTL. `wfCheck` requires
+response coverage in `answers`.
 
 ## Graph rules
 
@@ -126,11 +127,9 @@ establish required pairs, and `checkCoverage` checks their connections.
 
 Context points rank above graph nodes, block no resource and need no edge. A
 live transaction holds a `ctx` point while a word occupies a slot, or a `wait`
-point otherwise.
-
-Each transaction event reduces its variant: remaining uninjected words times
-`hopMax`, plus remaining transport steps.
-Under `Fair`, held points eventually advance and the transaction completes.
+point otherwise. Each transaction event reduces its variant: remaining
+uninjected words times `hopMax`, plus remaining transport steps. Under `Fair`,
+held points eventually advance and the transaction completes.
 
 `tools/edge_use.py` classifies graph edges as `used`, `helper`, `environment`,
 `summary` or `outside`. Unused edges still constrain rank. An unrequired edge
@@ -190,7 +189,6 @@ with big-number arithmetic. The file checks one theorem at a time.
 `native_decide` adds trust in `Lean.ofReduceBool` and `Lean.trustCompiler`.
 Contention pairs grow cubically without helper nodes. With `contention` rows,
 `Wormhole.row_paths` derives pairs from checked helper edges.
-
 `tools/gen_instance.py` converts a `nocloom.dependency` artifact to Lean. With a
 `model` table in the artifact or a `--model` file, it also checks the transport
 rules. Without a model, or with `--graph-only`, it checks graph acyclicity only.
@@ -214,13 +212,15 @@ lake env lean OUT.lean
 | `edges` | Four columns: `[source, destination, rule, group]` |
 | Edge `group` | Nonnegative integer. Only `0`, an ordinary edge, is supported |
 | Top-level `groups` | Absent or empty |
+| `external_components` | Absent, or components whose waits each have an `edge` that is an `external_wait` edge of `edges` |
 
 Edges point from blocker to blocked node by index. The importer checks the rule
 group and removes duplicates. An edge with a nonzero group fails with
 `NCL_CERTIFICATE_ALTERNATIVE_GROUP`. An edge with a wrong column count or a
 group that is not a nonnegative integer fails with
 `NCL_CERTIFICATE_EDGE_FORMAT`. A nonempty top-level `groups` or a status other
-than `no_cycle` also fails conversion.
+than `no_cycle` also fails conversion. A declared wait without its
+`external_wait` edge fails with `NCL_CERTIFICATE_DECLARATION`.
 
 A missing, malformed or contradictory `completion` field fails with
 `NCL_CERTIFICATE_SCOPE`. With a model table, `caps` and `pool_caps` must give a

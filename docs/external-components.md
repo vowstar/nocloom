@@ -199,6 +199,18 @@ different links. With each wait of the bridge, a connection from `bridge_out`
 to `bridge_in` closes a cycle along its own route. Its fix line asks to
 disconnect that pair.
 
+## Certificate
+
+The [Lean certificate](../formal/lean/README.md) of a dependency file without a
+cycle states the declared waits as `declared`, a list of node pairs.
+`declared_in_table` proves that each pair is an edge of the checked table.
+`declared_ranked` proves that each pair rises in rank. `declared_no_return`
+proves that no chain of waits leads from the waiting channel back to the
+channel that it waits for.
+
+The certificate reads the declaration as given. It does not show that the
+component keeps the declaration.
+
 ## Diagnostics
 
 | Code | Condition |

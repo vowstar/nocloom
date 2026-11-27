@@ -163,6 +163,49 @@ def check_scope(source, work, graphs):
     print('PASS ScopeShaped: a shaper of rate zero withdraws completion')
 
 
+def check_declared(source, work, graphs):
+    """The waits that external components declare enter the Lean file with their edges."""
+    declared = graphs['declared']
+    waits = [w for c in declared['external_components'] for w in c['waits']]
+    require(len(waits) == 2 and all([*w['edge'], 'external_wait', 0] in declared['edges'] for w in waits),
+            f'external_bridge must declare two waits with their edges: {waits}')
+    result, out = convert(source, work, 'Declared', declared)
+    text = out.read_text(encoding='utf-8') if result.returncode == 0 else ''
+    pairs = ', '.join('(%d, %d)' % tuple(e) for e in sorted(w['edge'] for w in waits))
+    for line in ('def declared : List (Nat × Nat) := [%s]\n' % pairs,
+                 'theorem declared_in_table : declared.all (· ∈ table.edges) = true := by '
+                 'decide +kernel\n',
+                 'theorem declared_ranked : declared.all table.edgeOk = true := by decide +kernel\n',
+                 'theorem declared_no_return (e : Nat × Nat) (he : e ∈ declared) :\n'
+                 '    ¬ table.Path e.2 e.1 :=\n'
+                 '  Import.no_return certificate (List.all_eq_true.1 declared_ranked e he)\n'):
+        require(line in text, f'Declared: missing {line!r}: {result.stderr}')
+    result, out = convert(source, work, 'Plain', graphs['ordinary'])
+    require(result.returncode == 0 and 'declared' not in out.read_text(encoding='utf-8'),
+            'a graph without external components states declared waits')
+    print('PASS Declared: the Lean file states the declared waits')
+    first = waits[0]['edge']
+    dropped = copy.deepcopy(declared)
+    dropped['edges'].remove([*first, 'external_wait', 0])
+    rejects(source, work, 'DeclaredDropped', dropped, 'has no external_wait edge %d to %d' % tuple(first))
+    renamed = copy.deepcopy(declared)
+    renamed['edges'][renamed['edges'].index([*first, 'external_wait', 0])][2] = 'request_path'
+    rejects(source, work, 'DeclaredOtherRule', renamed, 'NCL_CERTIFICATE_DECLARATION')
+    for name, change in (('DeclaredNoEdge', lambda w: w.pop('edge')),
+                         ('DeclaredShortEdge', lambda w: w.update(edge=w['edge'][:1])),
+                         ('DeclaredTextEdge', lambda w: w.update(edge=[str(v) for v in w['edge']])),
+                         ('DeclaredFloatEdge', lambda w: w.update(edge=[float(v) for v in w['edge']]))):
+        graph = copy.deepcopy(declared)
+        change(graph['external_components'][0]['waits'][0])
+        rejects(source, work, name, graph, 'NCL_CERTIFICATE_DECLARATION', existing=True)
+    for name, value in (('DeclaredEmpty', []), ('DeclaredObject', {}),
+                        ('DeclaredNoWaits', [{'name': 'bridge'}]),
+                        ('DeclaredNoName', [{'waits': []}])):
+        graph = copy.deepcopy(declared)
+        graph['external_components'] = value
+        rejects(source, work, name, graph, 'NCL_CERTIFICATE_DECLARATION')
+
+
 def check_proofs(source, work, graphs):
     for tool in ('lean', 'lake'):
         require(shutil.which(tool) is not None, f'{tool} is required for certificate verification')
@@ -188,6 +231,13 @@ def check_proofs(source, work, graphs):
               ('ForgedCycleRank', forged, (), False),
               ('Withdrawn', graphs['withdrawn'], (), True),
               ('Shaped', graphs['shaped'], (), True)]
+    # The waits of an external component: ranked as stated, and refused when a rank falls.
+    falls = copy.deepcopy(graphs['declared'])
+    u, v = falls['external_components'][0]['waits'][0]['edge']
+    falls['nodes'][v]['rank'] = falls['nodes'][u]['rank']
+    cases += [('Declared', graphs['declared'], (), True),
+              ('KernelDeclared', graphs['declared'], ('--kernel', '--graph-only'), True),
+              ('DeclaredFalls', falls, (), False)]
     for name, graph, options, valid in cases:
         converted, out = convert(source, work, name, graph, options)
         require(converted.returncode == 0, f'{name}: conversion failed: {converted.stderr}')
@@ -262,9 +312,15 @@ def main():
                 f'{name}: cycle status')
     graphs['withdrawn'] = withdrawn
     graphs['shaped'] = shaped
+    # A bridge outside the network with two declared waits.
+    produced = run([str(args.fixture.resolve()), str(source / 'examples/external_bridge.yaml'),
+                    str(work / 'declared'), 'ordinary'], work, work / 'fixture-declared.log')
+    require(produced.returncode == 0, f'graph generation failed: {produced.stdout}{produced.stderr}')
+    graphs['declared'] = json.loads((work / 'declared' / 'ordinary.json').read_text())
     if args.case == 'import':
         check_imports(source, work, graphs)
         check_scope(source, work, graphs)
+        check_declared(source, work, graphs)
     else:
         check_proofs(source, work, graphs)
     print(f'PASS certificate {args.case}')

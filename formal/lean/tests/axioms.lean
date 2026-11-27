@@ -33,6 +33,7 @@ import GenericNoC
 #print axioms Wormhole.Requests.no_leak
 #print axioms Wormhole.answers_run
 #print axioms Wormhole.no_restart
+#print axioms Wormhole.Import.no_return
 #print axioms Wormhole.Requests.no_phantom
 #print axioms ToyChain.toy_deadlockFree
 #print axioms GenericNoC.CircuitRefinementInv.map_legal

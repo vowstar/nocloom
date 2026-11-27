@@ -154,4 +154,12 @@ theorem capOf_pos {rows : List (Nat × Nat)} (h : rows.all (fun r => decide (0 <
 theorem no_cycle {t : EdgeTable} (h : t.checkRank = true) (u : Nat) : ¬ t.Path u u :=
   fun p => Nat.lt_irrefl _ (EdgeTable.Path.rank_lt h p)
 
+/-- A wait whose rank rises closes no cycle: no chain of waits leads from the
+    waiting node back to the awaited one. -/
+theorem no_return {t : EdgeTable} (h : t.checkRank = true) {e : Nat × Nat}
+    (he : t.edgeOk e = true) : ¬ t.Path e.2 e.1 := by
+  intro p
+  simp only [EdgeTable.edgeOk, Bool.and_eq_true, decide_eq_true_eq] at he
+  exact Nat.lt_asymm (EdgeTable.Path.rank_lt h p) he.2
+
 end Wormhole.Import

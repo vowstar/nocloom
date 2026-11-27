@@ -9,6 +9,12 @@ rule lemmas are checked against come from its `model` field, or from MODEL.json.
 With neither, or with --graph-only, the file proves only the certificate: the
 graph has no cycle.
 
+Where the artifact lists external components, the file states their waits as
+`declared` and proves that each is an edge of the table (`declared_in_table`)
+and rises in rank (`declared_ranked`), so that no chain of waits returns from
+the waiting node (`declared_no_return`).  A wait that names no external_wait edge of the
+graph fails conversion.
+
 The artifact's `completion` scope decides whether the file states `completes`
 and `delivered`.  Where the generator lists unmet clauses of `Fair`, the file
 states `completion_withdrawn` with those rows instead.  A scope that is
@@ -104,6 +110,36 @@ def read_graph(graph):
         ranks.append(node["rank"])
     edges = sorted({(e[0], e[1]) for e in graph["edges"]})
     return len(nodes), edges, ranks
+
+
+def read_declared(graph):
+    """The edges of the waits that external components declare: awaited node, waiting node.
+
+    Each wait must name an edge of the graph with rule external_wait, so an artifact that lists
+    a wait without its edge gives no certificate.
+    """
+    listed = graph.get("external_components")
+    if listed is None:
+        return []
+    if not isinstance(listed, list) or not listed:
+        fail("NCL_CERTIFICATE_DECLARATION: external_components must be a list with an entry")
+    external = {(e[0], e[1]) for e in graph["edges"] if e[2] == "external_wait"}
+    found = set()
+    for component in listed:
+        waits = component.get("waits") if isinstance(component, dict) else None
+        if not isinstance(waits, list) or not isinstance(component.get("name"), str):
+            fail("NCL_CERTIFICATE_DECLARATION: an external component needs a name and waits")
+        for wait in waits:
+            edge = wait.get("edge") if isinstance(wait, dict) else None
+            if (not isinstance(edge, list) or len(edge) != 2
+                    or any(type(v) is not int for v in edge)):
+                fail("NCL_CERTIFICATE_DECLARATION: a wait of external component %s has no "
+                     "edge of two node numbers" % component["name"])
+            if tuple(edge) not in external:
+                fail("NCL_CERTIFICATE_DECLARATION: the graph has no external_wait edge %d to %d for a "
+                     "wait of external component %s" % (edge[0], edge[1], component["name"]))
+            found.add(tuple(edge))
+    return sorted(found)
 
 
 def read_completion(graph):
@@ -271,6 +307,7 @@ def main(argv):
     if args.graph_only:
         model = None
     size, edges, ranks = read_graph(graph)
+    declared = read_declared(graph)
     applies, unmet = read_completion(graph)
     digest = hashlib.sha256(
         json.dumps([size, edges, ranks], separators=(",", ":")).encode()
@@ -303,6 +340,16 @@ def main(argv):
                "  Import.no_cycle certificate u\n\n")
 
     theorems = ["certificate", "acyclic"]
+    if declared:
+        out.append("/-- The waits that external components declare: awaited node, waiting node. -/\n")
+        out.append("def declared : List (Nat × Nat) := %s\n\n" % nat_pairs(declared))
+        out.append("theorem declared_in_table : declared.all (· ∈ table.edges) = true := by %s\n\n"
+                   % prove)
+        out.append("theorem declared_ranked : declared.all table.edgeOk = true := by %s\n\n" % prove)
+        out.append("theorem declared_no_return (e : Nat × Nat) (he : e ∈ declared) :\n"
+                   "    ¬ table.Path e.2 e.1 :=\n"
+                   "  Import.no_return certificate (List.all_eq_true.1 declared_ranked e he)\n\n")
+        theorems += ["declared_in_table", "declared_ranked", "declared_no_return"]
     if model is not None:
         heads = sorted((h["head"][0], h["head"][1], h["node"]) for h in model["holds"] if "head" in h)
         grants = sorted((h["grant"][0], h["grant"][1], h["node"]) for h in model["holds"] if "grant" in h)

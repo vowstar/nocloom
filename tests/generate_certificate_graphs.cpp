@@ -43,6 +43,7 @@ int main(int argc, char **argv) {
   const auto out = std::filesystem::path(argv[2]);
   std::filesystem::create_directories(out);
   auto facts = dependency_facts(plan.value());
+  facts.components = parsed.value().definition.external_components;
   const auto ordinary = build_dependency_graph(plan.value(), facts);
   if (ordinary.edges.empty() || !write_graph(out, "ordinary", ordinary, false))
     return 1;
