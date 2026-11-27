@@ -91,6 +91,13 @@ struct DeclaredWait {
   std::uint32_t component = 0, wait = 0, from = 0, to = 0;
   bool operator==(const DeclaredWait &) const = default;
 };
+// The routes that give an endpoint level edge, by flow pair name. Kept only with declared external
+// components, whose cycle report lists them.
+struct DependencyCause {
+  std::uint32_t from = 0, to = 0;
+  std::vector<std::string> routes; // sorted
+  bool operator==(const DependencyCause &) const = default;
+};
 struct DependencyGraph {
   std::vector<DependencyNode> nodes; // sorted by kind, then key
   std::vector<DependencyEdge> edges; // sorted by from, to, rule
@@ -99,6 +106,9 @@ struct DependencyGraph {
   std::vector<DependencyPremise> unmet;      // in clause, then subject order
   std::vector<ExternalComponent> components; // as declared
   std::vector<DeclaredWait> declared;        // by component, then wait
+  std::vector<DependencyCause> causes;       // by from, then to
+  // The name a cycle report gives an endpoint level node, by node; with causes only.
+  std::vector<std::pair<std::uint32_t, std::string>> shown;
   bool operator==(const DependencyGraph &) const = default;
 };
 // One cycle: its nodes in order, each blocking the next and the last the first, and the rule of

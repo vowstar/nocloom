@@ -149,6 +149,10 @@ Result<SwitchGraphPlan> plan_switch_graph(const DirectedSwitchGraph &graph,
 // last diagnostic has one more note when the direction has more cycles.
 std::vector<Diagnostic> route_cycle_report(const SwitchGraphPlan &plan,
                                            const ValidationOptions &limits);
+// The names of the flow pairs that a route carries, as the cycle reports write them: the
+// initiator first in both directions, a flow index only where the endpoint has several.
+std::vector<std::string> flow_pair_names(const DirectedSwitchGraph &graph,
+                                         const SwitchRoute &route);
 // The return path of a response route: the index of its switches among the distinct switch
 // sequences of the routes into its initiator, in sequence order.
 unsigned return_path(const SwitchGraphPlan &response, const SwitchRoute &route);

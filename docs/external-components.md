@@ -106,14 +106,61 @@ from the `waits_for` channel to the waiting `channel`.
 | Target, `request` | `endpoint.target.req` |
 | Target, `response` | `endpoint.target.rsp` |
 
-A cycle through a declared wait sets `result.status` to `cycle`, as other
-cycles do. Generation does not fail. To remove the cycle, give the routes into
-the component and the routes out of it different links. With each wait of the
-bridge above, a connection from `bridge_out` to `bridge_in` gives a cycle.
-
 A wait of a channel other than an initiator's request removes an endpoint
 assumption of the [completion theorems](outputs.md#dependency-graph). Then
 `completion.applies` is false.
+
+## Cycle report
+
+A cycle through a declared wait sets `result.status` to `cycle`, as other
+cycles do. Generation does not fail. The finding has one line for each wait of
+the cycle and a last line with the fix. The first line is a declared wait. The
+other lines follow in cycle order. The CLI prints these lines as notes.
+
+In this network `cpu` reaches `bridge_in` and `bridge_out` reaches `mem`. Both
+request routes take the link from switch `qa` to switch `qb`. The bridge
+declares the first wait of the example above.
+
+```text
+Dependency cycle reported in nocloom_bridged.dependency.json
+note: target bridge_in request waits for initiator bridge_out request in external component bridge at external_components[0].waits[0]
+note: request link qb -> bridge_in waits for target bridge_in request in 1 request route: cpu to bridge_in
+note: request output qb -> bridge_in waits for request link qb -> bridge_in in 1 request route: cpu to bridge_in
+note: request link qa -> qb waits for request output qb -> bridge_in in 1 request route: cpu to bridge_in
+note: request output qa -> qb waits for request link qa -> qb in 2 request routes: bridge_out to mem, cpu to bridge_in
+note: request link bridge_out -> qa waits for request output qa -> qb in 1 request route: bridge_out to mem
+note: initiator bridge_out request waits for request link bridge_out -> qa in 1 request route: bridge_out to mem
+note: Fix: take every listed route of one wait off its link or output, or change the component so that a declared wait of this cycle does not exist.
+```
+
+| Part of a line | Meaning |
+| --- | --- |
+| `target bridge_in request waits for initiator bridge_out request` | The object that waits, then the object that it waits for |
+| `in external component bridge at external_components[0].waits[0]` | The declaration that gives the wait: the component and the field path |
+| `in 2 request routes: bridge_out to mem, cpu to bridge_in` | The routes that give the wait, with the exact count. The initiator is first in both directions |
+| `and 3 more` | The routes that the line does not list. A line lists eight routes at most |
+| `request link qa -> qb` | A link of the request graph, from its sender to its receiver |
+| `request output qa -> qb` | The output of switch `qa` toward `qb` |
+| `read request link qa -> qb` | With [separate read and write paths](read-write-paths.md), the link of the read path. `write` names the write path |
+
+The route names have the form of the
+[route cycle report](network.md#route-cycle-report). Its limits do not apply to
+these lines. Each strongly connected set of the graph with a cycle gives one
+finding. Such a set is a largest set of nodes in which each node reaches every
+other along waits. The finding shows the shortest cycle through the first
+declared wait in that set.
+
+| Waits of the cycle | Fix line |
+| --- | --- |
+| A wait on a link or a switch output, not closed by one route alone | Take every listed route of one wait off its link or output |
+| One route closes the cycle, or a wait that routes give without links | Disconnect the endpoint pair of every listed route of one wait |
+| Declared waits only | Change the component |
+
+Each fix line also allows a change of the component that removes a declared
+wait of the cycle. To remove the cycle above, give the two request routes
+different links. With each wait of the bridge, a connection from `bridge_out`
+to `bridge_in` closes a cycle along its own route. Its fix line asks to
+disconnect that pair.
 
 ## Diagnostics
 

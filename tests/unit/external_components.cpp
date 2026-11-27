@@ -20,6 +20,8 @@ struct Bridge {
   bool loops = false;
   // Both request routes pass one link, and both response routes pass one link.
   bool shared = false;
+  // More initiators that reach bridge_in, named cpu1 and up.
+  unsigned more = 0;
   // The text of external_components, or empty for none.
   std::string components = "{name: bridge, initiators: [bridge_out], targets: [bridge_in], "
                            "waits: [{channel: {target: bridge_in, direction: request}, "
@@ -31,7 +33,10 @@ std::string bridge_text(const Bridge &b) {
     << "reset_ports: [{name: reset_n}]\ntest_ports: [{name: test}]\n"
     << "clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n, test_port: test}]\n"
     << "initiators:\n";
-  for (const auto *name : {"cpu", "bridge_out"})
+  std::vector<std::string> initiators{"cpu", "bridge_out"};
+  for (unsigned n = 1; n <= b.more; ++n)
+    initiators.push_back("cpu" + std::to_string(n));
+  for (const auto &name : initiators)
     y << "  - {name: " << name << ", clock_domain: main, protocol: axi4, data_width: 32, "
       << "id_width: 2, len_width: 8}\n";
   y << "targets:\n";
@@ -42,14 +47,21 @@ std::string bridge_text(const Bridge &b) {
       << "0000', size: '0x10000'}]}\n";
   y << "connectivity:\n  cpu: [bridge_in]\n  bridge_out: [" << (b.loops ? "bridge_in, mem" : "mem")
     << "]\n";
+  std::string entries, exits;
+  for (const auto &name : initiators) {
+    if (name.starts_with("cpu") && name != "cpu")
+      y << "  " << name << ": [bridge_in]\n";
+    entries += std::string(entries.empty() ? "" : ", ") + "{endpoint: " + name + ", node: qa}";
+    exits += std::string(exits.empty() ? "" : ", ") + "{endpoint: " + name + ", node: rb}";
+  }
   if (b.shared)
     y << "topology:\n"
       << "  request:\n    nodes: [{name: qa}, {name: qb}]\n    links: [{from: qa, to: qb}]\n"
-      << "    entries: [{endpoint: cpu, node: qa}, {endpoint: bridge_out, node: qa}]\n"
+      << "    entries: [" << entries << "]\n"
       << "    exits: [{endpoint: bridge_in, node: qb}, {endpoint: mem, node: qb}]\n"
       << "  response:\n    nodes: [{name: ra}, {name: rb}]\n    links: [{from: ra, to: rb}]\n"
       << "    entries: [{endpoint: bridge_in, node: ra}, {endpoint: mem, node: ra}]\n"
-      << "    exits: [{endpoint: cpu, node: rb}, {endpoint: bridge_out, node: rb}]\n";
+      << "    exits: [" << exits << "]\n";
   if (!b.components.empty())
     y << "external_components:\n  - " << b.components << "\n";
   y << "output: {backend: verilog, language: verilog_2001}\n";
@@ -234,6 +246,143 @@ TEST_CASE("A declared wait closes a cycle through a shared link", "[external-com
   b.components.clear();
   CHECK(plan_of(b).dependency_report.findings.empty());
   CHECK(plan_of(Bridge{}).dependency_report.findings.empty());
+}
+
+TEST_CASE("The report of a declared cycle names the routes and the declaration of each wait",
+          "[external-components]") {
+  Bridge b;
+  b.shared = true;
+  const auto plan = plan_of(b);
+  REQUIRE(plan.dependency_report.findings.size() == 1);
+  const auto lines =
+      dependency_explanation(plan.dependency, plan.dependency_report.findings.front());
+  // One line for each wait of the cycle, from the declared wait in cycle order, then the fix.
+  const std::vector<std::string> expected{
+      "target bridge_in request waits for initiator bridge_out request in external component "
+      "bridge at external_components[0].waits[0]",
+      "request link qb -> bridge_in waits for target bridge_in request in 1 request route: "
+      "cpu to bridge_in",
+      "request output qb -> bridge_in waits for request link qb -> bridge_in in 1 request route: "
+      "cpu to bridge_in",
+      "request link qa -> qb waits for request output qb -> bridge_in in 1 request route: "
+      "cpu to bridge_in",
+      "request output qa -> qb waits for request link qa -> qb in 2 request routes: "
+      "bridge_out to mem, cpu to bridge_in",
+      "request link bridge_out -> qa waits for request output qa -> qb in 1 request route: "
+      "bridge_out to mem",
+      "initiator bridge_out request waits for request link bridge_out -> qa in 1 request route: "
+      "bridge_out to mem",
+      "Fix: take every listed route of one wait off its link or output, or change the component "
+      "so that a declared wait of this cycle does not exist."};
+  CHECK(lines == expected);
+  // The response side names response routes, the initiator first.
+  b.components = component(response_wait);
+  const auto response = plan_of(b);
+  REQUIRE(response.dependency_report.findings.size() == 1);
+  const auto answer =
+      dependency_explanation(response.dependency, response.dependency_report.findings.front());
+  const auto has = [&](const std::string &line) {
+    INFO(line);
+    return std::ranges::find(answer, line) != answer.end();
+  };
+  CHECK(has("initiator bridge_out response waits for target bridge_in response in external "
+            "component bridge at external_components[0].waits[0]"));
+  CHECK(has("response output ra -> rb waits for response link ra -> rb in 2 response routes: "
+            "bridge_out to mem, cpu to bridge_in"));
+  // A bridge that reaches its own target: its own route closes the cycle through the crossbar
+  // links and output, so moving the route to another link cannot break the cycle.
+  Bridge loop;
+  loop.loops = true;
+  const auto direct = plan_of(loop);
+  REQUIRE(direct.dependency_report.findings.size() == 1);
+  CHECK(dependency_explanation(direct.dependency, direct.dependency_report.findings.front()) ==
+        std::vector<std::string>{
+            "target bridge_in request waits for initiator bridge_out request in external "
+            "component bridge at external_components[0].waits[0]",
+            "request link crossbar -> bridge_in waits for target bridge_in request in 2 request "
+            "routes: bridge_out to bridge_in, cpu to bridge_in",
+            "request output crossbar -> bridge_in waits for request link crossbar -> bridge_in in "
+            "2 request routes: bridge_out to bridge_in, cpu to bridge_in",
+            "request link bridge_out -> crossbar waits for request output crossbar -> bridge_in in "
+            "1 request route: bridge_out to bridge_in",
+            "initiator bridge_out request waits for request link bridge_out -> crossbar in 2 "
+            "request routes: bridge_out to bridge_in, bridge_out to mem",
+            "Fix: disconnect the endpoint pair of every listed route of one wait, or change the "
+            "component so that a declared wait of this cycle does not exist."});
+}
+
+TEST_CASE("A wait of a declared cycle lists eight routes and counts the others",
+          "[external-components]") {
+  Bridge b;
+  b.shared = true;
+  b.more = 9;
+  const auto plan = plan_of(b);
+  REQUIRE(plan.dependency_report.findings.size() == 1);
+  const auto lines =
+      dependency_explanation(plan.dependency, plan.dependency_report.findings.front());
+  // Eleven routes take the shared link: ten into the bridge and the one out of it.
+  const std::string all = "request output qa -> qb waits for request link qa -> qb in 11 request "
+                          "routes: bridge_out to mem, cpu to bridge_in, cpu1 to bridge_in, cpu2 "
+                          "to bridge_in, cpu3 to bridge_in, cpu4 to bridge_in, cpu5 to bridge_in, "
+                          "cpu6 to bridge_in and 3 more";
+  CHECK(std::ranges::find(lines, all) != lines.end());
+  // The link into the bridge has the ten routes of its initiators.
+  const std::string ten = "request link qb -> bridge_in waits for target bridge_in request in 10 "
+                          "request routes: cpu to bridge_in, cpu1 to bridge_in, cpu2 to "
+                          "bridge_in, cpu3 to bridge_in, cpu4 to bridge_in, cpu5 to bridge_in, "
+                          "cpu6 to bridge_in, cpu7 to bridge_in and 2 more";
+  CHECK(std::ranges::find(lines, ten) != lines.end());
+}
+
+TEST_CASE("The read lane of a mixed link is named for reads", "[external-components]") {
+  // The shared request link qa to qb has a read lane and a write lane. The report shows the
+  // write lane, which comes first; the same cycle through the read lane names that lane.
+  Bridge b;
+  b.shared = true;
+  auto text = bridge_text(b);
+  const std::string link = "links: [{from: qa, to: qb}]";
+  text.replace(text.find(link), link.size(), "links: [{from: qa, to: qb, read_write: separate}]");
+  auto plan = build_network_plan(parsed(text).definition);
+  REQUIRE(plan);
+  const auto &g = plan.value().dependency;
+  const auto &findings = plan.value().dependency_report.findings;
+  const auto declared = std::ranges::find(findings, "endpoint", &DependencyFinding::level);
+  REQUIRE(declared != findings.end());
+  auto finding = *declared;
+  const auto write = node_of(g, "endpoint.link", "req/req_node0>req_node1");
+  const auto read = node_of(g, "endpoint.link", "req/req_node0>req_node1/read");
+  const auto at = std::ranges::find(finding.cycle, write);
+  REQUIRE(at != finding.cycle.end());
+  *at = read;
+  for (std::size_t i = 0; i < finding.cycle.size(); ++i)
+    CHECK(has_edge(g, finding.cycle[i], finding.cycle[(i + 1) % finding.cycle.size()],
+                   finding.rules[i]));
+  const auto lines = dependency_explanation(g, finding);
+  const auto has = [&](const std::string &line) {
+    INFO(line);
+    return std::ranges::find(lines, line) != lines.end();
+  };
+  CHECK(has("request link qa -> qb for reads waits for request output qb -> bridge_in in 1 "
+            "request route: cpu to bridge_in"));
+  CHECK(has("request output qa -> qb waits for request link qa -> qb for reads in 2 request "
+            "routes: bridge_out to mem, cpu to bridge_in"));
+}
+
+TEST_CASE("The routes of an edge are kept only with a declaration", "[external-components]") {
+  Bridge b;
+  b.shared = true;
+  const auto with = plan_of(b).dependency;
+  CHECK_FALSE(with.causes.empty());
+  CHECK_FALSE(with.shown.empty());
+  CHECK(std::ranges::is_sorted(with.causes, {},
+                               [](const auto &c) { return std::pair{c.from, c.to}; }));
+  b.components.clear();
+  const auto without = plan_of(b).dependency;
+  CHECK(without.causes.empty());
+  CHECK(without.shown.empty());
+  // The declaration adds its edge and nothing else to the graph.
+  CHECK(without.nodes.size() == with.nodes.size());
+  CHECK(without.edges.size() + 1 == with.edges.size());
 }
 
 TEST_CASE("The declarations change the dependency file only", "[external-components]") {

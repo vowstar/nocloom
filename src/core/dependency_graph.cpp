@@ -242,14 +242,49 @@ private:
            (s.outstanding_ids > 1 || (!s.read_only && !s.write_only));
   }
 
+  // With declared components the cycle report names the routes of each endpoint level edge and
+  // gives each of its nodes a name.
+  bool reporting() const { return !facts.components.empty(); }
+  std::map<std::pair<std::uint32_t, std::uint32_t>, std::set<std::string>> causes;
+  std::map<std::uint32_t, std::string> shown;
+  void endpoint_edge(std::uint32_t from, std::uint32_t to, DependencyRule rule,
+                     const std::vector<std::string> &routes) {
+    edge(from, to, rule);
+    if (reporting())
+      causes[{from, to}].insert(routes.begin(), routes.end());
+  }
+  // The endpoint level node of one direction of an endpoint.
+  std::uint32_t endpoint(bool source, const std::string &name, bool response) {
+    const auto at = node(std::string("endpoint.") + (source ? "source" : "target") +
+                             (response ? ".rsp" : ".req"),
+                         name, (source ? "source/" : "target/") + name);
+    if (reporting())
+      shown.try_emplace(at, (source ? "initiator " : "target ") + name +
+                                (response ? " response" : " request"));
+    return at;
+  }
+  // A link or a switch output of a route, named by its graph and its two ends.
+  std::uint32_t path_step(const char *what, const std::string &key, std::string component,
+                          const SwitchGraphPlan &g, const std::string &from,
+                          const std::string &to) {
+    const auto at = node(std::string("endpoint.") + what, key, std::move(component));
+    if (reporting())
+      shown.try_emplace(at, std::string(carried(g) == "/write"  ? "write "
+                                        : carried(g) == "/read" ? "read "
+                                                                : "") +
+                                (g.graph.response ? "response " : "request ") + what + " " + from +
+                                " -> " + to + (key.ends_with("/read") ? " for reads" : ""));
+    return at;
+  }
   void endpoint_level() {
     for (const auto &route : plan.exchange.request.routes) {
       const auto s = route.entry, t = route.exit;
-      const auto treq = node("endpoint.target.req", t, "target/" + t);
-      const auto trsp = node("endpoint.target.rsp", t, "target/" + t);
-      (void)node("endpoint.source.req", s, "source/" + s);
-      (void)node("endpoint.source.rsp", s, "source/" + s);
-      edge(trsp, treq, DependencyRule::ResponseBlocksAccept);
+      const auto routes = reporting() ? flow_pair_names(plan.exchange.request.graph, route)
+                                      : std::vector<std::string>{};
+      const auto treq = endpoint(false, t, false), trsp = endpoint(false, t, true);
+      (void)endpoint(true, s, false);
+      (void)endpoint(true, s, true);
+      endpoint_edge(trsp, treq, DependencyRule::ResponseBlocksAccept, routes);
     }
     for (const auto *g : plan.exchange.graphs())
       for (const auto &route : g->routes) {
@@ -263,28 +298,37 @@ private:
     const bool response = g.graph.response;
     const auto rule = response ? DependencyRule::ResponsePath : DependencyRule::RequestPath;
     const auto scope = g.scope();
-    auto previous = response ? node("endpoint.target.rsp", route.entry, "target/" + route.entry)
-                             : node("endpoint.source.req", route.entry, "source/" + route.entry);
+    const auto routes = reporting() ? flow_pair_names(g.graph, route) : std::vector<std::string>{};
+    // A switch by its configured name, for a report; the two ends of a route are endpoints.
+    const auto switch_name = [&](const std::string &id) {
+      return reporting() ? plan.label("node/" + id).substr(5) : std::string();
+    };
+    auto previous = endpoint(!response, route.entry, response);
     auto from = route.entry;
+    auto from_name = from;
     for (std::size_t i = 0; i <= route.nodes.size(); ++i) {
+      const bool last = i == route.nodes.size();
       const auto &to = i < route.nodes.size() ? route.nodes[i] : route.exit;
+      const auto to_name = last ? to : switch_name(to);
       const auto name = scope + from + ">" + to;
-      const auto link = node("endpoint.link", path_lane(name, read && link_named(name).split));
-      edge(link, previous, rule);
+      const auto link = path_step("link", path_lane(name, read && link_named(name).split), {}, g,
+                                  from_name, to_name);
+      endpoint_edge(link, previous, rule, routes);
       previous = link;
-      if (i < route.nodes.size()) {
+      if (!last) {
+        const bool exits = i + 1 == route.nodes.size();
         const auto &next = i + 1 < route.nodes.size() ? route.nodes[i + 1] : route.exit;
         const auto key =
             path_lane(scope + to + ">" + next, read && g.graph.separate_nodes.contains(to));
-        const auto step = node("endpoint.output", key, scope + to);
-        edge(step, previous, rule);
+        const auto step =
+            path_step("output", key, scope + to, g, to_name, exits ? next : switch_name(next));
+        endpoint_edge(step, previous, rule, routes);
         previous = step;
       }
       from = to;
+      from_name = to_name;
     }
-    const auto end = response ? node("endpoint.source.rsp", route.exit, "source/" + route.exit)
-                              : node("endpoint.target.req", route.exit, "target/" + route.exit);
-    edge(end, previous, rule);
+    endpoint_edge(endpoint(response, route.exit, response), previous, rule, routes);
   }
 
   // The stages of a link in flow order, chained toward the word before them; the node a stall
@@ -1227,10 +1271,8 @@ private:
   }
   // The endpoint level node of a declared channel.
   std::uint32_t channel_node(const EndpointChannel &channel) {
-    const bool source = channel.role == EndpointRole::Initiator;
-    return node(std::string("endpoint.") + (source ? "source" : "target") +
-                    (channel.direction == ChannelDirection::Request ? ".req" : ".rsp"),
-                channel.endpoint, (source ? "source/" : "target/") + channel.endpoint);
+    return endpoint(channel.role == EndpointRole::Initiator, channel.endpoint,
+                    channel.direction == ChannelDirection::Response);
   }
   // Each declared wait: the awaited channel blocks the waiting one (external_wait).
   void declared_waits() {
@@ -1279,6 +1321,13 @@ private:
     }
     g.declared = std::move(declared);
     g.components = facts.components;
+    for (auto &[ends, routes] : causes)
+      g.causes.push_back(
+          {position[ends.first], position[ends.second], {routes.begin(), routes.end()}});
+    std::ranges::sort(g.causes, {}, [](const auto &c) { return std::pair{c.from, c.to}; });
+    for (const auto &[at, name] : shown)
+      g.shown.emplace_back(position[at], name);
+    std::ranges::sort(g.shown);
     return g;
   }
 };
@@ -1352,33 +1401,51 @@ private:
   }
 };
 
-// The shortest cycle through the lowest node of a component, by breadth first search in edge
-// order; the edges kept are those between the component's nodes.
+// The shortest path inside a component from start to a node with an edge to goal, by breadth
+// first search in edge order. With start equal to goal it is the shortest cycle through that node.
 std::vector<std::uint32_t> shortest_cycle(const std::vector<std::vector<std::uint32_t>> &next,
-                                          const std::vector<std::uint32_t> &component) {
+                                          const std::vector<std::uint32_t> &component,
+                                          std::uint32_t goal, std::uint32_t start) {
   std::vector<std::uint32_t> inside(next.size(), 0);
   for (const auto u : component)
     inside[u] = 1;
   std::unordered_map<std::uint32_t, std::uint32_t> before;
-  std::deque<std::uint32_t> todo{component.front()};
+  std::deque<std::uint32_t> todo{start};
   while (!todo.empty()) {
     const auto u = todo.front();
     todo.pop_front();
     for (const auto w : next[u]) {
       if (!inside[w])
         continue;
-      if (w == component.front()) {
+      if (w == goal) {
         std::vector<std::uint32_t> cycle{u};
-        while (cycle.back() != w)
+        while (cycle.back() != start)
           cycle.push_back(before.at(cycle.back()));
         std::ranges::reverse(cycle);
         return cycle;
       }
-      if (before.try_emplace(w, u).second)
+      if (w != start && before.try_emplace(w, u).second)
         todo.push_back(w);
     }
   }
   return component;
+}
+// The cycle that a finding shows. A component with a declared wait shows the shortest cycle
+// through its first such wait, from the awaited node; any other one the shortest cycle through
+// its lowest node.
+std::vector<std::uint32_t> finding_cycle(const DependencyGraph &graph,
+                                         const std::vector<std::vector<std::uint32_t>> &next,
+                                         const std::vector<std::uint32_t> &component) {
+  const auto wait = std::ranges::find_if(graph.declared, [&](const DeclaredWait &w) {
+    return std::ranges::binary_search(component, w.from) &&
+           std::ranges::binary_search(component, w.to);
+  });
+  if (wait != graph.declared.end()) {
+    auto cycle = shortest_cycle(next, component, wait->from, wait->to);
+    cycle.insert(cycle.begin(), wait->from);
+    return cycle;
+  }
+  return shortest_cycle(next, component, component.front(), component.front());
 }
 
 std::string escaped(std::string_view text) {
@@ -1464,7 +1531,7 @@ DependencyReport check_dependency_graph(DependencyGraph &graph) {
     if (report.findings.size() == finding_limit)
       break;
     DependencyFinding finding;
-    finding.cycle = shortest_cycle(next, component);
+    finding.cycle = finding_cycle(graph, next, component);
     for (std::size_t i = 0; i < finding.cycle.size(); ++i) {
       const auto from = finding.cycle[i], to = finding.cycle[(i + 1) % finding.cycle.size()];
       const auto e =
@@ -1480,8 +1547,96 @@ DependencyReport check_dependency_graph(DependencyGraph &graph) {
   return report;
 }
 
+namespace {
+// The routes listed for one wait of a cycle through a declared wait: the default contributor
+// limit of the route cycle report. A file does not depend on the limits of a run.
+constexpr std::size_t listed_routes = 8;
+// "in 3 request routes: a to b, c to d and 1 more"
+std::string route_cause(const std::vector<std::string> &routes, DependencyRule rule) {
+  const bool response = rule == DependencyRule::ResponsePath;
+  auto text = std::to_string(routes.size()) + (response ? " response" : " request") +
+              (routes.size() == 1 ? " route" : " routes");
+  const auto listed = std::min(routes.size(), listed_routes);
+  for (std::size_t k = 0; k < listed; ++k)
+    text += (k ? ", " : ": ") + routes[k];
+  if (listed < routes.size())
+    text += " and " + std::to_string(routes.size() - listed) + " more";
+  return text;
+}
+// The fix of a cycle through a declared wait. A cycle closed by one route's own path requires
+// disconnecting that endpoint pair, a wait on a link or a switch output goes when its routes take
+// other paths, a wait between two endpoints only when its routes do not exist, and a cycle of
+// declared waits alone only in the component.
+std::string declared_fix(bool steps, bool routed, bool self_loop) {
+  const std::string component =
+      "change the component so that a declared wait of this cycle does not exist.";
+  if (steps && !self_loop)
+    return "Fix: take every listed route of one wait off its link or output, or " + component;
+  if (routed)
+    return "Fix: disconnect the endpoint pair of every listed route of one wait, or " + component;
+  return "Fix: " + component;
+}
+// The report of a cycle through a declared wait (docs/external-components.md#cycle-report): one
+// line for each wait in cycle order, with the routes or the declarations that give it. Empty for
+// a cycle without a declared wait.
+std::vector<std::string> declared_cycle(const DependencyGraph &g, const DependencyFinding &f) {
+  const auto declarations = [&](std::uint32_t from, std::uint32_t to) {
+    std::string text;
+    for (const auto &w : g.declared)
+      if (w.from == from && w.to == to)
+        text += (text.empty() ? "external component " : ", external component ") +
+                g.components[w.component].name + " at external_components[" +
+                std::to_string(w.component) + "].waits[" + std::to_string(w.wait) + "]";
+    return text;
+  };
+  const auto name = [&](std::uint32_t node) {
+    const auto at =
+        std::ranges::lower_bound(g.shown, node, {}, [](const auto &s) { return s.first; });
+    return at != g.shown.end() && at->first == node ? at->second
+                                                    : g.nodes[node].kind + " " + g.nodes[node].key;
+  };
+  std::vector<std::string> lines;
+  std::vector<std::string> common_routes;
+  bool declared = false, routed = false, steps = false, all_routed = true;
+  for (std::size_t i = 0; i < f.cycle.size(); ++i) {
+    const auto from = f.cycle[i], to = f.cycle[(i + 1) % f.cycle.size()];
+    auto cause = declarations(from, to);
+    declared = declared || !cause.empty();
+    if (cause.empty()) {
+      if (const auto at =
+              std::ranges::lower_bound(g.causes, std::pair{from, to}, {},
+                                       [](const auto &c) { return std::pair{c.from, c.to}; });
+          at != g.causes.end() && at->from == from && at->to == to) {
+        cause = route_cause(at->routes, f.rules[i]);
+        if (!routed) {
+          common_routes = at->routes;
+        } else {
+          std::vector<std::string> kept;
+          std::ranges::set_intersection(common_routes, at->routes, std::back_inserter(kept));
+          common_routes = std::move(kept);
+        }
+        routed = true;
+      } else {
+        all_routed = false;
+      }
+    }
+    const auto &kind = g.nodes[to].kind;
+    steps = steps || kind == "endpoint.link" || kind == "endpoint.output";
+    lines.push_back(name(to) + " waits for " + name(from) + " in " +
+                    (cause.empty() ? "a dependency outside the network" : cause));
+  }
+  if (!declared)
+    return {};
+  const bool self_loop = routed && all_routed && !common_routes.empty();
+  lines.push_back(declared_fix(steps, routed, self_loop));
+  return lines;
+}
+} // namespace
+
 std::vector<std::string> dependency_explanation(const DependencyGraph &graph,
                                                 const DependencyFinding &finding) {
+  if (auto lines = declared_cycle(graph, finding); !lines.empty())
+    return lines;
   std::vector<std::string> lines;
   auto has = [&](DependencyRule rule) {
     return std::ranges::find(finding.rules, rule) != finding.rules.end();

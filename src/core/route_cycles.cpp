@@ -90,8 +90,9 @@ std::vector<Cycle> first_cycles(const WaitGraph &g, unsigned limit) {
   }
   return found;
 }
-// The names of the flow pairs that a route carries, initiator first in both directions.
-std::vector<std::string> flow_pairs(const DirectedSwitchGraph &g, const SwitchRoute &route) {
+} // namespace
+
+std::vector<std::string> flow_pair_names(const DirectedSwitchGraph &g, const SwitchRoute &route) {
   const auto &initiator = g.response ? route.exit : route.entry;
   const auto target = " to " + (g.response ? route.entry : route.exit) +
                       (route.target_path ? " flow " + std::to_string(*route.target_path) : "");
@@ -103,7 +104,6 @@ std::vector<std::string> flow_pairs(const DirectedSwitchGraph &g, const SwitchRo
   });
   return names;
 }
-} // namespace
 
 std::vector<Diagnostic> route_cycle_report(const SwitchGraphPlan &plan,
                                            const ValidationOptions &limits) {
@@ -136,7 +136,7 @@ std::vector<Diagnostic> route_cycle_report(const SwitchGraphPlan &plan,
       if (const auto at = contributors.find({number(route.nodes[i - 2], route.nodes[i - 1]),
                                              number(route.nodes[i - 1], route.nodes[i])});
           at != contributors.end())
-        std::ranges::copy(flow_pairs(plan.graph, route),
+        std::ranges::copy(flow_pair_names(plan.graph, route),
                           std::inserter(at->second, at->second.end()));
   const std::string direction = plan.graph.response ? "response" : "request";
   std::vector<Diagnostic> report;

@@ -36,6 +36,10 @@ A negative number, a fraction, a word or a value above 4294967295 is a command
 syntax error. A cycle limit of 0, or from 1025 to 4294967295, is rejected with
 `NCL_VALIDATION_OPTION` and exit code 1.
 
+After generation, `Dependency cycle reported in <file>` names a dependency file
+that has a cycle. For a cycle through a declared wait, notes list the
+[waits of the cycle](external-components.md#cycle-report).
+
 `--version` reports the generator version.
 
 | Exit code | Meaning |
