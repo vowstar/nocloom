@@ -50,6 +50,7 @@ Use YAML or C++ `nocloom::Definition`. Both use the same validator.
 | `transport` | Network widths, capacity and sideband fields | Defaults below |
 | `error_logging` | Register window and error logs | Absent |
 | `link_timing` | Delay estimates and limits for the [path report](path-report.md) | Absent |
+| `external_components` | Waits of [external components](external-components.md) between their endpoints | Empty |
 | `output` | Backend, language and register reset style | Required in YAML, with `backend` and `language` |
 | `templates` | YAML endpoint templates | Empty |
 | `groups` | YAML connectivity groups | Empty |
@@ -166,6 +167,7 @@ group of the other kind.
 | Connectivity | `Connectivity`, `ConnectivityEntry` |
 | Topology | `ExchangeTopology`, `ExchangeGraph` |
 | Route | `ExchangeRoute` |
+| External component | `ExternalComponent`, `ComponentWait`, `EndpointChannel` |
 | Generation configuration | `GenerationOptions` |
 
 The complete field types are in
@@ -175,10 +177,8 @@ The complete field types are in
 ## Required fields and diagnostics
 
 Missing endpoint `protocol` or `data_width` produces `NCL_SCHEMA_MISSING_FIELD`.
-These fields belong on each endpoint. `id_table_entries` limits active
-ordering keys.
-
-Only `schema_version: 10` is accepted. Values 1 through 9 produce
+These fields belong on each endpoint. `id_table_entries` limits active ordering
+keys. Only `schema_version: 10` is accepted. Values 1 through 9 produce
 `NCL_SCHEMA_REMOVED`. Other values produce `NCL_SCHEMA_VERSION`.
 
 A derived invalid network width also reports `NCL_NETWORK_DATA_WIDTH` at

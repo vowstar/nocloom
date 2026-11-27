@@ -121,6 +121,7 @@ See [protocols](protocols.md), [transactions](transactions.md),
 | `NCL_LINK_STAGE_CLOCK` | A stage list names a clock domain other than the domain of its position |
 | `NCL_LINK_STAGE_LIST` | A stage list has no pipes or more than 64 pipes, or a listed pipe has no `slice` |
 | `NCL_LINK_TIMING` | A `link_timing` value is out of range, names an absent domain, link, position, initiator or target, or repeats an entry. It can also set `turn_ps` on the link wire or `crossing` on a link without a crossing, or a period other than its domain's `period_ps`. In C++ it can also set an unknown `LinkGraph`, or `return_ps` on a receiver or through allowance. YAML reports those two with `NCL_SCHEMA_TYPE` and `NCL_SCHEMA_UNKNOWN_FIELD` |
+| `NCL_EXTERNAL_COMPONENT` | An [external component](external-components.md) names an unknown or repeated endpoint, or has fewer than two endpoints. A wait is outside the component, inside one endpoint, for a delivery or repeated. A YAML channel names both an initiator and a target, or neither |
 | `NCL_STAGE_PLAN_UNKNOWN` | The stage plan needs an estimate that `link_timing` lacks, or a planned link has a clock crossing other than an asynchronous FIFO |
 | `NCL_STAGE_PLAN_UNMET` | No stage placement meets a period, allowance or latency limit of `link_timing` |
 | `NCL_ENDPOINT_PIPE` | Unsupported endpoint pipe configuration |

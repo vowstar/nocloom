@@ -568,6 +568,64 @@ void link_timing(Reader &r, const YAML::Node &node, Definition &d) {
     }
   }
 }
+// One end of a declared wait: an initiator or a target, and request or response.
+EndpointChannel endpoint_channel(Reader &r, const YAML::Node &item, const char *key,
+                                 const std::string &path) {
+  const auto node = r.field(item, key, path);
+  r.object(node, path, {"initiator", "target", "direction"});
+  if (bool(node["initiator"]) == bool(node["target"]))
+    r.fail("NCL_EXTERNAL_COMPONENT", path, "A channel names one initiator or one target",
+           node.Mark());
+  EndpointChannel out;
+  const char *role = node["initiator"] ? "initiator" : "target";
+  out.role = node["initiator"] ? EndpointRole::Initiator : EndpointRole::Target;
+  out.endpoint = r.string(node[role], path + "." + role);
+  const auto direction = r.field(node, "direction", path + ".direction");
+  if (const auto name = r.string(direction, path + ".direction"); name == "response")
+    out.direction = ChannelDirection::Response;
+  else if (name != "request")
+    r.fail("NCL_SCHEMA_TYPE", path + ".direction", "Expected request or response",
+           direction.Mark());
+  return out;
+}
+// external_components: the endpoints of each component outside the network and its waits.
+void external_components(Reader &r, const YAML::Node &list, Definition &d) {
+  const std::string at = "external_components";
+  r.sequence(list, at);
+  for (std::size_t i = 0; i < list.size(); ++i) {
+    const auto path = at + "[" + std::to_string(i) + "]";
+    const auto &item = list[i];
+    r.note(path, item.Mark());
+    r.object(item, path, {"name", "initiators", "targets", "waits"});
+    auto &c = d.external_components.emplace_back();
+    c.name = r.string(r.field(item, "name", path + ".name"), path + ".name");
+    for (const auto &[key, out] :
+         {std::pair{"initiators", &c.initiators}, std::pair{"targets", &c.targets}}) {
+      if (!item[key])
+        continue;
+      const auto field = path + "." + key;
+      const auto names = r.field(item, key, field);
+      r.sequence(names, field);
+      for (std::size_t j = 0; j < names.size(); ++j) {
+        const auto entry = field + "[" + std::to_string(j) + "]";
+        r.note(entry, names[j].Mark());
+        out->push_back(r.string(names[j], entry));
+      }
+    }
+    if (!item["waits"])
+      continue;
+    const auto waits = r.field(item, "waits", path + ".waits");
+    r.sequence(waits, path + ".waits");
+    for (std::size_t k = 0; k < waits.size(); ++k) {
+      const auto field = path + ".waits[" + std::to_string(k) + "]";
+      r.note(field, waits[k].Mark());
+      r.object(waits[k], field, {"channel", "waits_for"});
+      const auto channel = endpoint_channel(r, waits[k], "channel", field + ".channel");
+      c.waits.push_back(
+          {channel, endpoint_channel(r, waits[k], "waits_for", field + ".waits_for")});
+    }
+  }
+}
 void error_logging(Reader &r, const YAML::Node &node, Definition &d) {
   const std::string at = "error_logging";
   r.object(node, at, {"registers", "audit_flags", "logs", "revision", "capture_class"});
@@ -692,16 +750,35 @@ Result<ParsedDefinition> parse(std::string_view text, std::string_view source_la
              root["schema_version"].Mark());
     // Every endpoint states its own protocol and data width. Network options
     // live under transport, the graphs under topology.
-    r.object(root, "", {"schema_version",  "name",           "address_width",
-                        "reset_ports",     "test_ports",     "enable_ports",
-                        "ungate_ports",    "address_inputs", "address_selectors",
-                        "clock_gating",    "reset_coverage", "cells",
-                        "clock_roots",     "clock_domains",  "synchronizer_stages",
-                        "clock_crossings", "initiators",     "targets",
-                        "arbitration",     "transport",      "topology",
-                        "connectivity",    "output",         "templates",
-                        "groups",          "error_logging",  "link_timing",
-                        "read_write"});
+    r.object(root, "", {"schema_version",
+                        "name",
+                        "address_width",
+                        "reset_ports",
+                        "test_ports",
+                        "enable_ports",
+                        "ungate_ports",
+                        "address_inputs",
+                        "address_selectors",
+                        "clock_gating",
+                        "reset_coverage",
+                        "cells",
+                        "clock_roots",
+                        "clock_domains",
+                        "synchronizer_stages",
+                        "clock_crossings",
+                        "initiators",
+                        "targets",
+                        "arbitration",
+                        "transport",
+                        "topology",
+                        "connectivity",
+                        "output",
+                        "templates",
+                        "groups",
+                        "error_logging",
+                        "link_timing",
+                        "read_write",
+                        "external_components"});
     detail::expand_templates(r, root);
     if (root["arbitration"]) {
       auto arbitration = r.field(root, "arbitration", "arbitration");
@@ -1553,6 +1630,8 @@ Result<ParsedDefinition> parse(std::string_view text, std::string_view source_la
       error_logging(r, root["error_logging"], d);
     if (root["link_timing"])
       link_timing(r, r.field(root, "link_timing", "link_timing"), d);
+    if (root["external_components"])
+      external_components(r, r.field(root, "external_components", "external_components"), d);
     auto output = r.field(root, "output", "output");
     r.object(output, "output", {"backend", "language", "register_reset"});
     for (auto [key, expected] :

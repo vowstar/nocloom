@@ -107,6 +107,30 @@ std::vector<DependencyPremise> unmet_premises(const NetworkPlan &plan) {
       out, {}, [](const DependencyPremise &p) { return std::tie(p.clause, p.subject, p.reason); });
   return out;
 }
+// A declared wait makes an endpoint assumption depend on the network. A target that can refuse a
+// request, or an initiator that can refuse a response, is not the free space the model's `room`
+// reads at an endpoint. A target that can keep back a response does not answer by itself, so a
+// context it holds may never free. An initiator that starts a request later breaks no clause.
+void declared_premises(const std::vector<ExternalComponent> &components,
+                       std::vector<DependencyPremise> &out) {
+  for (const auto &c : components)
+    for (const auto &wait : c.waits) {
+      const bool source = wait.channel.role == EndpointRole::Initiator;
+      const bool request = wait.channel.direction == ChannelDirection::Request;
+      if (source && request)
+        continue;
+      const auto subject = (source ? "source/" : "target/") + wait.channel.endpoint;
+      const auto reason = "external_component_" + c.name + "_declares_a_wait";
+      if (source || request)
+        out.push_back({"room", subject, reason});
+      else
+        for (const char *clause : {"answer", "pool_fair"})
+          out.push_back({clause, subject, reason});
+    }
+  std::ranges::sort(
+      out, {}, [](const DependencyPremise &p) { return std::tie(p.clause, p.subject, p.reason); });
+  out.erase(std::unique(out.begin(), out.end()), out.end());
+}
 struct NodeHash {
   std::size_t operator()(const std::pair<std::string, std::string> &k) const {
     return std::hash<std::string>{}(k.first) ^ (std::hash<std::string>{}(k.second) * 31);
@@ -151,8 +175,10 @@ public:
     exclusions();
     model_tables();
     apply_facts();
+    declared_waits();
     auto g = finish();
     g.unmet = unmet_premises(plan);
+    declared_premises(facts.components, g.unmet);
     return g;
   }
 
@@ -1199,6 +1225,24 @@ private:
       edges.push_back({existing_node(escape.alternative), blocked, DependencyRule::Escape, group});
     }
   }
+  // The endpoint level node of a declared channel.
+  std::uint32_t channel_node(const EndpointChannel &channel) {
+    const bool source = channel.role == EndpointRole::Initiator;
+    return node(std::string("endpoint.") + (source ? "source" : "target") +
+                    (channel.direction == ChannelDirection::Request ? ".req" : ".rsp"),
+                channel.endpoint, (source ? "source/" : "target/") + channel.endpoint);
+  }
+  // Each declared wait: the awaited channel blocks the waiting one (external_wait).
+  void declared_waits() {
+    for (std::uint32_t c = 0; c < facts.components.size(); ++c)
+      for (std::uint32_t w = 0; w < facts.components[c].waits.size(); ++w) {
+        const auto &wait = facts.components[c].waits[w];
+        const auto from = channel_node(wait.waits_for);
+        declared.push_back({c, w, from, channel_node(wait.channel)});
+        edge(from, declared.back().to, DependencyRule::External);
+      }
+  }
+  std::vector<DeclaredWait> declared;
   DependencyGraph finish() {
     std::vector<std::uint32_t> order(nodes.size());
     std::iota(order.begin(), order.end(), 0U);
@@ -1229,6 +1273,12 @@ private:
       for (std::size_t i = 2; i < row.size(); ++i)
         row[i] = position[row[i]];
     g.model = std::move(model);
+    for (auto &wait : declared) {
+      wait.from = position[wait.from];
+      wait.to = position[wait.to];
+    }
+    g.declared = std::move(declared);
+    g.components = facts.components;
     return g;
   }
 };
@@ -1521,6 +1571,37 @@ void emit_environment(std::string &o, const DependencyGraph &g) {
     }
   o += "\n ],\n";
 }
+// The declared external components, each wait with the edge it adds; absent without any.
+void emit_components(std::string &o, const DependencyGraph &g) {
+  if (g.components.empty())
+    return;
+  const auto name_list = [](const std::vector<std::string> &list) {
+    std::string t = "[";
+    for (std::size_t i = 0; i < list.size(); ++i)
+      t += (i ? ", " : "") + quoted(list[i]);
+    return t + "]";
+  };
+  const auto channel = [](const EndpointChannel &c) {
+    return std::string("{") +
+           (c.role == EndpointRole::Initiator ? "\"initiator\": " : "\"target\": ") +
+           quoted(c.endpoint) + ", \"direction\": " +
+           (c.direction == ChannelDirection::Request ? "\"request\"}" : "\"response\"}");
+  };
+  o += " \"external_components\": [\n";
+  auto edge = g.declared.begin();
+  for (std::size_t i = 0; i < g.components.size(); ++i) {
+    const auto &c = g.components[i];
+    o += "  {\"name\": " + quoted(c.name) + ", \"initiators\": " + name_list(c.initiators) +
+         ", \"targets\": " + name_list(c.targets) + ", \"waits\": [";
+    for (std::size_t k = 0; k < c.waits.size(); ++k, ++edge)
+      o += std::string(k ? ",\n" : "\n") + "   {\"channel\": " + channel(c.waits[k].channel) +
+           ", \"waits_for\": " + channel(c.waits[k].waits_for) + ", \"edge\": [" +
+           std::to_string(edge->from) + "," + std::to_string(edge->to) + "]}";
+    o += std::string(c.waits.empty() ? "]}" : "\n  ]}") +
+         (i + 1 < g.components.size() ? ",\n" : "\n");
+  }
+  o += " ],\n";
+}
 template <class Rows, class Row>
 void emit_rows(std::string &o, std::string_view name, const Rows &rows, Row row) {
   o += "  " + quoted(name) + ": [";
@@ -1633,6 +1714,7 @@ std::string dependency_graph_json(const DependencyGraph &graph, const Dependency
   emit_edges(o, graph);
   emit_excluded(o, graph);
   emit_environment(o, graph);
+  emit_components(o, graph);
   emit_model(o, graph.model);
   emit_completion(o, graph);
   emit_result(o, graph, report);

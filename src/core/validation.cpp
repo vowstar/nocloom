@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <bit>
 #include <limits>
+#include <map>
 #include <set>
 #include <tuple>
 
@@ -2340,6 +2341,90 @@ void check_link_timing(Checks &c) {
           "The pair " + l.initiator + ", " + l.target + " has a latency limit twice");
   }
 }
+// The endpoints an external component lists: each exists, is a port of the network and belongs
+// to no other entry. Owners maps a role and name to the component that has it.
+using Owners = std::map<std::pair<EndpointRole, std::string>, std::string>;
+void check_component_endpoints(Checks &c, const ExternalComponent &x, const std::string &at,
+                               Owners &owners) {
+  const auto reject = [&](const std::string &field, std::string message) {
+    c("NCL_EXTERNAL_COMPONENT", field, std::move(message));
+  };
+  for (const auto role : {EndpointRole::Initiator, EndpointRole::Target}) {
+    const bool source = role == EndpointRole::Initiator;
+    const auto &names = source ? x.initiators : x.targets;
+    const std::string kind = source ? "initiator" : "target";
+    for (std::size_t j = 0; j < names.size(); ++j) {
+      const auto field = at + "." + kind + "s[" + std::to_string(j) + "]";
+      const auto target = std::ranges::find(c.d.targets, names[j], &Target::name);
+      if (source ? std::ranges::find(c.d.initiators, names[j], &Initiator::name) ==
+                       c.d.initiators.end()
+                 : target == c.d.targets.end())
+        reject(field, "No " + kind + " " + names[j]);
+      else if (!source && target->log_registers)
+        reject(field, "Target " + names[j] + " is the register window of the network");
+      else if (const auto [owner, added] = owners.try_emplace({role, names[j]}, x.name); !added)
+        reject(field, "External component " + owner->second + " has the " + kind + " " + names[j] +
+                          " already");
+    }
+  }
+  if (x.initiators.size() + x.targets.size() < 2)
+    reject(at, "An external component has two or more endpoints");
+}
+// The waits of an external component: each channel is an endpoint of the component, the two
+// channels are of different endpoints, the awaited channel is one where the component sends
+// (a wait for a delivery has no edge in the dependency graph), and no wait is stated twice.
+void check_component_waits(Checks &c, const ExternalComponent &x, const std::string &at) {
+  const auto reject = [&](const std::string &field, std::string message) {
+    c("NCL_EXTERNAL_COMPONENT", field, std::move(message));
+  };
+  const auto known = [&](const EndpointChannel &channel, const std::string &field) {
+    const bool source = channel.role == EndpointRole::Initiator;
+    if ((!source && channel.role != EndpointRole::Target) ||
+        (channel.direction != ChannelDirection::Request &&
+         channel.direction != ChannelDirection::Response)) {
+      reject(field, "Expected an initiator or a target, and request or response");
+      return false;
+    }
+    const auto &names = source ? x.initiators : x.targets;
+    if (std::ranges::find(names, channel.endpoint) != names.end())
+      return true;
+    reject(field, "External component " + x.name + " has no " +
+                      (source ? "initiator " : "target ") + channel.endpoint);
+    return false;
+  };
+  for (std::size_t k = 0; k < x.waits.size(); ++k) {
+    const auto &wait = x.waits[k];
+    const auto field = at + ".waits[" + std::to_string(k) + "]";
+    const bool channel = known(wait.channel, field + ".channel");
+    if (!known(wait.waits_for, field + ".waits_for") || !channel)
+      continue;
+    if (wait.channel.role == wait.waits_for.role &&
+        wait.channel.endpoint == wait.waits_for.endpoint)
+      reject(field, "A wait is between two endpoints: the waits inside one endpoint are those "
+                    "of its protocol");
+    else if ((wait.waits_for.role == EndpointRole::Initiator) !=
+             (wait.waits_for.direction == ChannelDirection::Request))
+      reject(field + ".waits_for",
+             "A wait is for an initiator's request or a target's response, which the network "
+             "takes from the component; a wait for a delivery is not supported");
+    if (std::ranges::find(x.waits.begin(), x.waits.begin() + static_cast<std::ptrdiff_t>(k),
+                          wait) != x.waits.begin() + static_cast<std::ptrdiff_t>(k))
+      reject(field, "The wait is declared twice");
+  }
+}
+void check_external_components(Checks &c) {
+  std::set<std::string> names;
+  Owners owners;
+  for (std::size_t i = 0; i < c.d.external_components.size(); ++i) {
+    const auto &x = c.d.external_components[i];
+    const auto at = "external_components[" + std::to_string(i) + "]";
+    c.name(x.name, at + ".name");
+    if (!names.insert(x.name).second)
+      c("NCL_NAME_COLLISION", at + ".name", "Duplicate external component name");
+    check_component_endpoints(c, x, at, owners);
+    check_component_waits(c, x, at);
+  }
+}
 bool axi_user_protocol(std::optional<Protocol> p) { return full_axi(p) || p == Protocol::Axi4Lite; }
 // The request and response user port widths of an initiator: AXI 1..256, APB5 PAUSER 0..128 and
 // PBUSER 0..16, and the same widths for AHB5 HAUSER and HBUSER.
@@ -2528,6 +2613,7 @@ Result<PlanData> plan_definition(const Definition &d, const ValidationOptions &l
   check_axi5_pairs(c);
   check_user_flags(c);
   check_link_timing(c);
+  check_external_components(c);
   check_read_write(c);
   if (c.errors.empty())
     check_connected_mappings(d, c);

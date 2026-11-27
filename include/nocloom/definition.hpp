@@ -1076,6 +1076,32 @@ struct LinkTiming {
   std::vector<LatencyLimit> latency_limits = {};
   bool operator==(const LinkTiming &) const = default;
 };
+// A component outside the network that has several of its endpoints, and the waits between
+// them (docs/external-components.md). The waits enter the dependency graph and never change the
+// generated hardware.
+enum class EndpointRole { Initiator, Target };
+enum class ChannelDirection { Request, Response };
+// One direction of an endpoint: the requests or the responses that pass there.
+struct EndpointChannel {
+  EndpointRole role = EndpointRole::Initiator;
+  std::string endpoint;
+  ChannelDirection direction = ChannelDirection::Request;
+  bool operator==(const EndpointChannel &) const = default;
+};
+// The component can keep `channel` without a transfer until the network takes a transfer on
+// `waits_for`, which is an initiator's request or a target's response. The two channels belong
+// to different endpoints of the component.
+struct ComponentWait {
+  EndpointChannel channel, waits_for;
+  bool operator==(const ComponentWait &) const = default;
+};
+// The endpoints of one component, two or more. An endpoint belongs to one component at most.
+struct ExternalComponent {
+  std::string name;
+  std::vector<std::string> initiators = {}, targets = {};
+  std::vector<ComponentWait> waits = {};
+  bool operator==(const ExternalComponent &) const = default;
+};
 // Definitions name each endpoint's protocol and data width. A network has 1..256
 // initiators and targets. Without topology, it has one same-domain switch per direction.
 // With a topology, each connected pair needs an explicit or unique directed route.
@@ -1121,6 +1147,8 @@ struct Definition {
   ErrorLogging error_logging = {};
   // Estimates and limits for the path report and plan; no effect on the hardware.
   std::optional<LinkTiming> link_timing = std::nullopt;
+  // Waits of components outside the network; no effect on the hardware.
+  std::vector<ExternalComponent> external_components = {};
   // Field by field, in order: equal definitions generate the same bytes.
   bool operator==(const Definition &) const = default;
 };

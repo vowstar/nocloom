@@ -1,4 +1,5 @@
 #pragma once
+#include "nocloom/definition.hpp"
 #include "nocloom/result.hpp"
 #include <array>
 #include <cstdint>
@@ -76,19 +77,28 @@ struct DependencyModel {
   std::vector<std::pair<std::uint32_t, unsigned>> caps, pool_caps;
   bool operator==(const DependencyModel &) const = default;
 };
-// A clause of the model's run condition `Fair` (formal/lean/GenericNoC/WormholeLive.lean) that the
-// generated logic does not provide, the object that breaks it and why. The model's completion
-// theorems assume every clause, so one such entry withdraws them for the network.
+// A clause of the model's run condition `Fair` (formal/lean/GenericNoC/WormholeLive.lean), or the
+// model's `room` at an endpoint, that the generated logic or a declared external component does
+// not provide, the object that breaks it and why. The model's completion theorems assume every
+// one, so one such entry withdraws them for the network.
 struct DependencyPremise {
   std::string clause, subject, reason;
   bool operator==(const DependencyPremise &) const = default;
+};
+// The edge of a declared wait (Definition::external_components): the awaited channel blocks the
+// waiting one. component and wait are its positions in the definition.
+struct DeclaredWait {
+  std::uint32_t component = 0, wait = 0, from = 0, to = 0;
+  bool operator==(const DeclaredWait &) const = default;
 };
 struct DependencyGraph {
   std::vector<DependencyNode> nodes; // sorted by kind, then key
   std::vector<DependencyEdge> edges; // sorted by from, to, rule
   std::vector<DependencyExclusion> excluded;
   DependencyModel model;
-  std::vector<DependencyPremise> unmet; // in clause, then subject order
+  std::vector<DependencyPremise> unmet;      // in clause, then subject order
+  std::vector<ExternalComponent> components; // as declared
+  std::vector<DeclaredWait> declared;        // by component, then wait
   bool operator==(const DependencyGraph &) const = default;
 };
 // One cycle: its nodes in order, each blocking the next and the last the first, and the rule of
@@ -123,6 +133,8 @@ struct DependencyFacts {
   std::vector<bool> interleaved;        // by target: interleaved_target
   std::vector<DependencyRawEdge> edges; // dependencies outside the network
   std::vector<DependencyEscape> escapes;
+  // The declared external components; product builds take them from the definition.
+  std::vector<ExternalComponent> components;
 };
 DependencyFacts dependency_facts(const NetworkPlan &plan);
 DependencyGraph build_dependency_graph(const NetworkPlan &plan, const DependencyFacts &facts);

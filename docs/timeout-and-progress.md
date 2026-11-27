@@ -27,8 +27,9 @@ Separate read and write paths keep fewer of these requirements. See
 
 ## Endpoint progress duties
 
-Analyze dependencies through components that have both target and initiator
-ports separately. The definition does not model them.
+A component that has both target and initiator ports can keep one port waiting
+for another. Declare these waits as [external components](external-components.md).
+The dependency graph has only the declared waits.
 
 Unlimited backpressure provides no cross-initiator progress bound. A waiting
 ordering key or full ID table holds later requests, and a busy target can occupy

@@ -1753,7 +1753,9 @@ Result<NetworkPlan> build_network_plan(const Definition &d, const InternalNetwor
       return Result<NetworkPlan>::failure(std::move(violations));
     if (status = verify_axi4_exchange_obligations(plan, plan.clocked()); !status)
       return Result<NetworkPlan>::failure(status.diagnostics());
-    plan.dependency = build_dependency_graph(plan, dependency_facts(plan));
+    auto facts = dependency_facts(plan);
+    facts.components = d.external_components;
+    plan.dependency = build_dependency_graph(plan, facts);
     plan.dependency_report = check_dependency_graph(plan.dependency);
     if (status = dependency_gate(plan.dependency, plan.dependency_report, dependency_rejects);
         !status)
