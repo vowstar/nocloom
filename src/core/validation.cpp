@@ -10,6 +10,7 @@
 #include "shareable.hpp"
 #include "switch_graph.hpp"
 #include "tilelink.hpp"
+#include "timing_results.hpp"
 #include <algorithm>
 #include <bit>
 #include <limits>
@@ -2699,8 +2700,13 @@ Status validate(const Definition &definition, const GenerationOptions &options,
   auto checked = detail::check_axi4_network(*plan.value().data_, definition, options);
   if (!checked)
     return Status::failure(detail::locate(checked.diagnostics(), sources));
+  if (auto results = detail::check_results(*plan.value().data_, options); !results)
+    return Status::failure(detail::locate(results.diagnostics(), sources));
   if (options.path_report)
-    if (auto report = detail::path_report(*plan.value().data_, definition); !report)
+    if (auto report =
+            detail::path_report(*plan.value().data_, definition,
+                                options.timing_results ? &*options.timing_results : nullptr);
+        !report)
       return Status::failure(detail::locate(report.diagnostics(), sources));
   return checked;
 }

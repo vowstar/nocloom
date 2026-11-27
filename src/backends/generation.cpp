@@ -7,6 +7,7 @@
 #include "core/axi4_output.hpp"
 #include "core/diagnostic.hpp"
 #include "core/path_report.hpp"
+#include "core/timing_results.hpp"
 #include <algorithm>
 #include <nlohmann/json.hpp>
 
@@ -54,7 +55,12 @@ Result<ArtifactSet> emit(const Plan &plan, const GenerationOptions &options) {
   auto emitted =
       detail::emit_axi4_network(*plan.data_, options.register_reset, extra ? &map : nullptr,
                                 options.netlist, options.refinement);
-  if (!emitted || !extra)
+  if (!emitted)
+    return emitted;
+  // Timing results are checked against the plan and this RTL before any output uses them.
+  if (auto checked = detail::check_results(*plan.data_, options, &emitted.value()); !checked)
+    return Result<ArtifactSet>::failure(checked.diagnostics());
+  if (!extra)
     return emitted;
   auto &artifacts = emitted.value();
   const auto bundle_path = map.at("module").get<std::string>() + ".bundle.json";
@@ -65,7 +71,8 @@ Result<ArtifactSet> emit(const Plan &plan, const GenerationOptions &options) {
   if (!status)
     return Result<ArtifactSet>::failure(status.diagnostics());
   if (options.path_report) {
-    auto report = detail::path_report(*plan.data_, *plan.definition_);
+    auto report = detail::path_report(*plan.data_, *plan.definition_,
+                                      options.timing_results ? &*options.timing_results : nullptr);
     if (!report)
       return Result<ArtifactSet>::failure(report.diagnostics());
     output.add(map.at("module").get<std::string>() + ".path_report.json", "path_report",
@@ -81,6 +88,20 @@ Result<Definition> plan_link_stages(const Plan &plan, const SourceMap *sources) 
     return Result<Definition>::failure(
         detail::error("NCL_INTERNAL_PLAN", "plan", "Plan has been moved from"));
   auto planned = detail::link_stage_plan(*plan.data_, *plan.definition_);
+  if (!planned)
+    return Result<Definition>::failure(detail::locate(planned.diagnostics(), sources));
+  return planned;
+}
+
+Result<Definition> plan_link_stages(const Plan &plan, const GenerationOptions &options,
+                                    const SourceMap *sources) {
+  if (!plan.data_)
+    return Result<Definition>::failure(
+        detail::error("NCL_INTERNAL_PLAN", "plan", "Plan has been moved from"));
+  if (auto checked = detail::check_results(*plan.data_, options); !checked)
+    return Result<Definition>::failure(detail::locate(checked.diagnostics(), sources));
+  auto planned = detail::link_stage_plan(
+      *plan.data_, *plan.definition_, options.timing_results ? &*options.timing_results : nullptr);
   if (!planned)
     return Result<Definition>::failure(detail::locate(planned.diagnostics(), sources));
   return planned;

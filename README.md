@@ -126,6 +126,7 @@ domains), `axi4_graph.yaml` (declared topology),
 | Endpoint clock gating | One gate per zone, one shared gate, a transport gate only, a protocol gate only, or no endpoint gate. See [clock gates](docs/clocks-and-resets.md#clock-gates) |
 | AXI5 interface checks | [Odd parity](docs/axi5-interface-checks.md) on data or on all supported AXI5 and ACE5-Lite port signal groups |
 | Link parity | Optional odd [parity](docs/link-parity.md) on the header and payload of each transfer on a link. An error output for each clock domain that holds an endpoint or a switch, and optional error log records |
+| Timing results | The [path report](docs/path-report.md) and the stage plan can take [timing results](docs/timing-results.md) of static timing analysis in place of delay estimates |
 | Transactions | Several AXI transactions in flight, exclusive access, target timeouts and an error response on a decode miss |
 | Scheduling | Fixed levels from 0 to 7 on [full AXI](docs/protocols.md), AHB-Lite and AHB5 sources to full AXI targets, or on 32-bit APB networks. Full AXI sources support AxQOS maps. AXI5, ACE5-Lite and AXI4 targets can drive AxQOS from the level. Full AXI and 32-bit APB sources support bandwidth limits |
 | Routing | NocLoom fixes each route at generation. It rejects routes that form a cycle of waits and [reports](docs/network.md#route-cycle-report) the routes of each wait. Declared waits of [external components](docs/external-components.md) enter the dependency graph. Unlike a route cycle, a cycle through a declared wait is reported in the dependency file and does not stop generation |
@@ -168,6 +169,7 @@ field path, a message, the file line and column when known, and a [diagnostic co
 | [Transactions](docs/transactions.md) | Bursts in flight, target IDs, read interleaving, exclusive access and timeouts |
 | [Scheduling](docs/scheduling.md) | Levels, AxQOS maps, bandwidth shapers and bandwidth markers |
 | [Output files](docs/outputs.md) | Map, bundle, dependency graph, [IP-XACT](docs/ipxact.md), address table, CDC constraints, C headers and [path report](docs/path-report.md) |
+| [Timing results](docs/timing-results.md) | Slacks and delays of static timing analysis for the path report and the stage plan |
 | [C headers](docs/c-headers.md) | Address and error log register macros |
 | [Error logging](docs/error-logging.md) | Register windows, [capture](docs/error-log-capture.md), filters and alarms |
 | [Library](docs/library.md) | Build requirements, CMake packages, C++ API, tree and mesh topology helpers |

@@ -6,6 +6,9 @@ checks the paths of each estimated switch link and proposes
 [stage lists](pipes.md#stage-lists) that meet the limits. The generator checks
 a proposed plan like any other stage list before it returns it.
 
+[Timing results](timing-results.md) of the generated design replace the
+estimates.
+
 Related manuals: [Pipes](pipes.md), [Network](network.md).
 
 ## Request the report

@@ -2,9 +2,11 @@
 #include "diagnostic.hpp"
 #include "network_plan_profiles.hpp"
 #include "nocloom/generation.hpp"
+#include "timing_results.hpp"
 #include "width_adapter.hpp"
 #include <algorithm>
 #include <array>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <nlohmann/json.hpp>
@@ -62,11 +64,6 @@ MaybePs allowance(const LinkAllowances &b, TimingLimit limit) {
   }
   return std::nullopt;
 }
-MaybePs bound_of(const Chain &c, TimingLimit limit, bool receiver) {
-  if (limit == TimingLimit::Period)
-    return receiver ? c.receiver_period : c.sender_period;
-  return allowance(c.allowances, limit);
-}
 // The pipe a slot choice adds; none adds no pipe.
 LinkPipeline added_pipe(PipeSlice s) { return LinkPipeline{.slice = s}; }
 std::string added_name(const Chain &c, unsigned position) {
@@ -97,7 +94,6 @@ std::vector<Element> elements(const Chain &c, const SlotChoice &added) {
   }
   return out;
 }
-const std::string sender_end = "sender_end", receiver_end = "receiver_end";
 ChainItem item_of(ChainItem::Kind kind, bool receiver, std::string name = {},
                   std::optional<unsigned> position = std::nullopt) {
   ChainItem item;
@@ -108,6 +104,12 @@ ChainItem item_of(ChainItem::Kind kind, bool receiver, std::string name = {},
   return item;
 }
 } // namespace
+
+MaybePs bound_of(const Chain &c, TimingLimit limit, bool receiver) {
+  if (limit == TimingLimit::Period)
+    return receiver ? c.receiver_period : c.sender_period;
+  return allowance(c.allowances, limit);
+}
 
 Chain link_chain(const NetworkPlan &plan, const Definition &definition, const LinkPlan &link,
                  const LinkDelays *delays, std::string_view field) {
@@ -410,31 +412,40 @@ namespace {
 // The dynamic program over the chain. The state at a point is what the paths through it still
 // need: the forward delay from the last in-link launch and from the sender end, and the ready
 // delay back to the farthest in-link capture and to the sender end. These decide every later
-// check, so the best choice per state is kept, by forward registers, bits and slack.
+// check, so the best choice per state is kept, by forward registers, bits and slack. Chains of
+// one structure take the same added pipes: the state holds one such tuple per chain, and a choice
+// is kept only when it meets the bounds of every chain.
 class ChainPlanner {
 public:
-  explicit ChainPlanner(const Chain &c) : c_(c) {
-    const auto &st = c.stage;
+  explicit ChainPlanner(const std::vector<const Chain *> &chains) : chains_(chains) {
+    const auto &first = *chains.front();
+    const auto &st = first.stage;
     if (!st.launch_ps || !st.capture_ps || !st.forward_pass_ps || !st.ready_pass_ps)
       throw std::logic_error("Planning a chain without stage delays");
+    if (std::ranges::any_of(chains, [&](const Chain *c) {
+          return c->items.size() != first.items.size() ||
+                 c->positions.size() != first.positions.size() || c->stage != st;
+        }))
+      throw std::logic_error("Planning chains of another structure together");
     launch_ = *st.launch_ps, capture_ = *st.capture_ps, fpass_ = *st.forward_pass_ps,
     rpass_ = *st.ready_pass_ps;
-    states_[State{std::nullopt, Ps{0}, std::nullopt, Ps{0}}] =
-        Best{0, 0, std::numeric_limits<std::int64_t>::max(), SlotChoice(c.positions.size())};
+    states_[State(chains.size(), Lane{std::nullopt, Ps{0}, std::nullopt, Ps{0}})] =
+        Best{0, 0, std::numeric_limits<std::int64_t>::max(), SlotChoice(first.positions.size())};
   }
 
   std::optional<SlotChoice> run() {
-    for (const auto &item : c_.items) {
+    for (std::size_t i = 0; i < chains_.front()->items.size(); ++i) {
       std::map<State, Best> next;
       for (const auto &[s, best] : states_)
-        step(item, s, best, next);
+        step(i, s, best, next);
       states_ = std::move(next);
     }
     return finish();
   }
 
 private:
-  using State = std::tuple<MaybePs, MaybePs, MaybePs, MaybePs>; // fcut, fend, rcap, rend
+  using Lane = std::tuple<MaybePs, MaybePs, MaybePs, MaybePs>; // fcut, fend, rcap, rend
+  using State = std::vector<Lane>;
   struct Best {
     unsigned cycles = 0;
     std::uint64_t bits = 0;
@@ -460,25 +471,26 @@ private:
       into[s] = std::move(b);
   }
 
-  // A check: false when the value exceeds its bound or the bound is absent.
-  bool fits(Best &b, const MaybePs &value, TimingLimit limit, bool side) const {
+  // A check of a chain: false when the value exceeds its bound or the bound is absent.
+  static bool fits(const Chain &c, Best &b, const MaybePs &value, TimingLimit limit, bool side) {
     if (!value)
       return true;
-    const auto bound = bound_of(c_, limit, side);
+    const auto bound = bound_of(c, limit, side);
     if (!bound || *value > *bound)
       return false;
     b.slack = std::min(b.slack, static_cast<std::int64_t>(*bound - *value));
     return true;
   }
 
-  // One pipe at the current point: its captures, launches and passes.
-  std::optional<State> through(const State &s, Best &b, const LinkPipeline &pipe, bool side) const {
+  // One pipe at the current point of a chain: its captures, launches and passes.
+  std::optional<Lane> through(const Chain &c, const Lane &s, Best &b, const LinkPipeline &pipe,
+                              bool side) const {
     auto [fc, fe, rc, re] = s;
-    if (!fits(b, add(fc, capture_), TimingLimit::Period, side) ||
-        !fits(b, add(fe, capture_), TimingLimit::SenderForward, side))
+    if (!fits(c, b, add(fc, capture_), TimingLimit::Period, side) ||
+        !fits(c, b, add(fe, capture_), TimingLimit::SenderForward, side))
       return std::nullopt;
-    if (launches_ready(pipe) && (!fits(b, add(rc, launch_), TimingLimit::Period, side) ||
-                                 !fits(b, add(re, launch_), TimingLimit::SenderReady, side)))
+    if (launches_ready(pipe) && (!fits(c, b, add(rc, launch_), TimingLimit::Period, side) ||
+                                 !fits(c, b, add(re, launch_), TimingLimit::SenderReady, side)))
       return std::nullopt;
     const MaybePs fc_pass = add(fc, fpass_), fe_pass = add(fe, fpass_);
     if (!passes_forward(pipe))
@@ -489,25 +501,44 @@ private:
       rc = capture_, re = std::nullopt;
     else
       rc = max_of(MaybePs{capture_}, add(rc, rpass_)), re = add(re, rpass_);
-    return State{fc, fe, rc, re};
+    return Lane{fc, fe, rc, re};
+  }
+  // The same pipe at the current point of every chain.
+  std::optional<State> through_all(std::size_t i, const State &s, Best &b,
+                                   const LinkPipeline &pipe) const {
+    State out;
+    for (std::size_t k = 0; k < chains_.size(); ++k) {
+      const auto &c = *chains_[k];
+      const auto t = through(c, s[k], b, pipe, c.items[i].receiver);
+      if (!t)
+        return std::nullopt;
+      out.push_back(*t);
+    }
+    return out;
   }
 
-  void step(const ChainItem &item, const State &s, const Best &best, States &next) const {
+  void step(std::size_t i, const State &s, const Best &best, States &next) const {
+    const auto &item = chains_.front()->items[i];
+    if (std::ranges::any_of(chains_, [&](const Chain *c) {
+          return c->items[i].kind != item.kind || c->items[i].position != item.position;
+        }))
+      throw std::logic_error("Planning chains of another structure together");
     if (item.kind == ChainItem::Kind::Pipe) {
       auto b = best;
-      if (const auto t = through(s, b, item.pipe, item.receiver))
+      if (const auto t = through_all(i, s, b, item.pipe))
         keep(next, *t, std::move(b));
     } else if (item.kind == ChainItem::Kind::Slot) {
-      slot(item, s, best, next);
+      slot(i, s, best, next);
     } else if (item.kind == ChainItem::Kind::Crossing) {
       crossing(s, best, next);
     } else {
-      span(item, s, best, next);
+      span(i, s, best, next);
     }
   }
 
   // A free position: no pipe, or one pipe of each slice kind.
-  void slot(const ChainItem &item, const State &s, const Best &best, States &next) const {
+  void slot(std::size_t i, const State &s, const Best &best, States &next) const {
+    const auto &item = chains_.front()->items[i];
     for (const auto slice :
          {PipeSlice::None, PipeSlice::Forward, PipeSlice::Backward, PipeSlice::Full}) {
       auto b = best;
@@ -517,8 +548,9 @@ private:
       }
       b.choice.at(*item.position) = slice;
       b.cycles += added_pipe(slice).forward_stage() ? 1 : 0;
-      b.bits += added_pipe(slice).slot_count() * c_.positions.at(*item.position).slot_bits;
-      if (const auto t = through(s, b, added_pipe(slice), item.receiver))
+      b.bits +=
+          added_pipe(slice).slot_count() * chains_.front()->positions.at(*item.position).slot_bits;
+      if (const auto t = through_all(i, s, b, added_pipe(slice)))
         keep(next, *t, std::move(b));
     }
   }
@@ -526,40 +558,57 @@ private:
   // A clock crossing ends every path of the sender side.
   void crossing(const State &s, const Best &best, States &next) const {
     auto b = best;
-    const auto &[fc, fe, rc, re] = s;
-    if (fits(b, fc, TimingLimit::Period, false) && fits(b, fe, TimingLimit::SenderForward, false) &&
-        fits(b, rc, TimingLimit::Period, false) && fits(b, re, TimingLimit::SenderReady, false))
-      keep(next, State{Ps{0}, std::nullopt, Ps{0}, std::nullopt}, std::move(b));
+    for (std::size_t k = 0; k < chains_.size(); ++k) {
+      const auto &c = *chains_[k];
+      const auto &[fc, fe, rc, re] = s[k];
+      if (!fits(c, b, fc, TimingLimit::Period, false) ||
+          !fits(c, b, fe, TimingLimit::SenderForward, false) ||
+          !fits(c, b, rc, TimingLimit::Period, false) ||
+          !fits(c, b, re, TimingLimit::SenderReady, false))
+        return;
+    }
+    keep(next, State(chains_.size(), Lane{Ps{0}, std::nullopt, Ps{0}, std::nullopt}), std::move(b));
   }
 
   // A wire span, with the turn path of a width adapter.
-  void span(const ChainItem &item, const State &s, const Best &best, States &next) const {
+  void span(std::size_t i, const State &s, const Best &best, States &next) const {
     auto b = best;
-    const auto &[fc, fe, rc, re] = s;
-    if (item.adapter) {
-      const Ps turn = item.turn.value();
-      const auto via = [&](const MaybePs &a, const MaybePs &z) {
-        return a && z ? MaybePs{*a + turn + *z} : std::nullopt;
-      };
-      if (!fits(b, via(fc, rc), TimingLimit::Period, item.receiver) ||
-          !fits(b, via(fc, re), TimingLimit::SenderReady, item.receiver) ||
-          !fits(b, via(fe, rc), TimingLimit::SenderForward, item.receiver) ||
-          !fits(b, via(fe, re), TimingLimit::SenderReturn, item.receiver))
-        return;
+    State out;
+    for (std::size_t k = 0; k < chains_.size(); ++k) {
+      const auto &c = *chains_[k];
+      const auto &item = c.items[i];
+      const auto &[fc, fe, rc, re] = s[k];
+      if (item.adapter) {
+        const Ps turn = item.turn.value();
+        const auto via = [&](const MaybePs &a, const MaybePs &z) {
+          return a && z ? MaybePs{*a + turn + *z} : std::nullopt;
+        };
+        if (!fits(c, b, via(fc, rc), TimingLimit::Period, item.receiver) ||
+            !fits(c, b, via(fc, re), TimingLimit::SenderReady, item.receiver) ||
+            !fits(c, b, via(fe, rc), TimingLimit::SenderForward, item.receiver) ||
+            !fits(c, b, via(fe, re), TimingLimit::SenderReturn, item.receiver))
+          return;
+      }
+      const Ps f = item.forward.value(), r = item.ready.value();
+      out.push_back(Lane{add(fc, f), add(fe, f), add(rc, r), add(re, r)});
     }
-    const Ps f = item.forward.value(), r = item.ready.value();
-    keep(next, State{add(fc, f), add(fe, f), add(rc, r), add(re, r)}, std::move(b));
+    keep(next, out, std::move(b));
   }
 
   std::optional<SlotChoice> finish() const {
     std::optional<Best> best;
     for (const auto &[s, b] : states_) {
       auto end = b;
-      const auto &[fc, fe, rc, re] = s;
-      if (fits(end, fc, TimingLimit::ReceiverForward, true) &&
-          fits(end, fe, TimingLimit::ThroughForward, true) &&
-          fits(end, rc, TimingLimit::ReceiverReady, true) &&
-          fits(end, re, TimingLimit::ThroughReady, true) && (!best || end.better(*best)))
+      bool fit = true;
+      for (std::size_t k = 0; k < chains_.size() && fit; ++k) {
+        const auto &c = *chains_[k];
+        const auto &[fc, fe, rc, re] = s[k];
+        fit = fits(c, end, fc, TimingLimit::ReceiverForward, true) &&
+              fits(c, end, fe, TimingLimit::ThroughForward, true) &&
+              fits(c, end, rc, TimingLimit::ReceiverReady, true) &&
+              fits(c, end, re, TimingLimit::ThroughReady, true);
+      }
+      if (fit && (!best || end.better(*best)))
         best = std::move(end);
     }
     if (!best)
@@ -567,16 +616,27 @@ private:
     return best->choice;
   }
 
-  const Chain &c_;
+  std::vector<const Chain *> chains_;
   Ps launch_ = 0, capture_ = 0, fpass_ = 0, rpass_ = 0;
   States states_;
 };
 } // namespace
 
-std::optional<SlotChoice> plan_chain(const Chain &c) {
-  if (c.unmodeled)
+std::optional<SlotChoice> plan_chain(const Chain &c) { return plan_chains({&c}); }
+
+Carried carried_by(const LinkPlan &link) {
+  for (const auto carried : {Carried::Writes, Carried::Reads})
+    if (link.name.starts_with(graph_scope(link.response, carried)))
+      return carried;
+  return !link.split ? Carried::Both : link.read_lane ? Carried::Reads : Carried::Writes;
+}
+
+std::optional<SlotChoice> plan_chains(const std::vector<const Chain *> &chains) {
+  if (chains.empty())
+    throw std::logic_error("Planning no chain");
+  if (std::ranges::any_of(chains, [](const Chain *c) { return c->unmodeled; }))
     return std::nullopt;
-  return ChainPlanner(c).run();
+  return ChainPlanner(chains).run();
 }
 } // namespace nocloom::detail
 
@@ -606,13 +666,6 @@ std::vector<const LinkPlan *> timed_links(const NetworkPlan &plan, const LinkDel
     if (timed_by(link, delays))
       out.push_back(&link);
   return out;
-}
-// The packets a link carries: both directions, or the writes or the reads of separate paths.
-Carried carried_by(const LinkPlan &link) {
-  for (const auto carried : {Carried::Writes, Carried::Reads})
-    if (link.name.starts_with(graph_scope(link.response, carried)))
-      return carried;
-  return !link.split ? Carried::Both : link.read_lane ? Carried::Reads : Carried::Writes;
 }
 const char *carried_name(Carried carried) {
   static constexpr std::array table{"both", "writes", "reads"};
@@ -753,11 +806,13 @@ std::map<std::string, unsigned> link_cycles(const LinkPlan &link, unsigned *bypa
     }
   return out;
 }
-// One hardware link of a planned entry, with its chain and the paths the plan claims for it.
+// One hardware link of a planned entry, with its chain and the paths the plan claims for it, and
+// its delays with its timing results when it has results.
 struct PlannedLane {
   const LinkPlan *link = nullptr;
   Chain chain;
   ChainResult result;
+  std::optional<AppliedDelays> applied = std::nullopt;
 };
 // A planned link_timing entry: the pipes added to its configured link and each hardware link
 // that takes them (timed_links).
@@ -783,6 +838,22 @@ std::string path_label(const RoutePath &path) {
 std::string link_label(const LinkDelays &d) {
   return "Link " + d.from + " -> " + d.to + " (" + graph_name(d.graph == LinkGraph::Response) + ")";
 }
+// The chain of a hardware link of a link_timing entry: its estimates, or its delays with the
+// results of the link.
+struct EntryChain {
+  Chain chain;
+  std::optional<AppliedDelays> applied = std::nullopt;
+};
+EntryChain entry_chain(const NetworkPlan &plan, const Definition &definition, const LinkPlan &link,
+                       const LinkDelays &delays, const std::string &field,
+                       const TimingResults *results) {
+  if (const auto *measured = results_of(results, link)) {
+    auto applied = apply_results(plan, definition, link, &delays, *measured, field);
+    auto chain = applied_chain(plan, definition, link, applied, field);
+    return {std::move(chain), std::move(applied)};
+  }
+  return {link_chain(plan, definition, link, &delays, field), std::nullopt};
+}
 // Each hardware link of a planned entry gives the claimed paths in the planned definition.
 void check_planned(const NetworkPlan &rebuilt, const Definition &applied, const LinkDelays &delays,
                    const PlannedLink &p) {
@@ -792,7 +863,9 @@ void check_planned(const NetworkPlan &rebuilt, const Definition &applied, const 
   const auto field = "link_timing.links[" + std::to_string(p.entry) + "]";
   for (std::size_t i = 0; i < links.size(); ++i) {
     const auto &claimed = p.lanes[i].result;
-    const auto chain = link_chain(rebuilt, applied, *links[i], &delays, field);
+    const auto chain = p.lanes[i].applied
+                           ? applied_chain(rebuilt, applied, *links[i], *p.lanes[i].applied, field)
+                           : link_chain(rebuilt, applied, *links[i], &delays, field);
     const auto result = evaluate_chain(chain, SlotChoice(chain.positions.size()));
     if (links[i]->name != p.lanes[i].link->name || !result.met || result.paths != claimed.paths ||
         result.cycles != claimed.cycles || result.slack != claimed.slack)
@@ -800,7 +873,51 @@ void check_planned(const NetworkPlan &rebuilt, const Definition &applied, const 
                              " do not give the claimed paths");
   }
 }
-PlanOutcome plan_outcome(const NetworkPlan &plan, const Definition &definition) {
+// The bounds of a link_timing entry that even a full pipe at each position misses, each once with
+// its worst path over the lanes. With timing results the lanes differ, and the message names the
+// lane of the path.
+void unmet_bounds(const std::vector<EntryChain> &chains, const std::vector<const LinkPlan *> &lanes,
+                  const LinkDelays &delays, const std::string &field,
+                  std::vector<Diagnostic> &problems) {
+  const auto over = [](const TimedPath &x) {
+    return x.bound ? static_cast<std::int64_t>(*x.delay) - static_cast<std::int64_t>(*x.bound)
+                   : std::numeric_limits<std::int64_t>::max();
+  };
+  const bool measured = lanes.size() > 1 && std::ranges::any_of(chains, [](const EntryChain &c) {
+                          return c.applied.has_value();
+                        });
+  std::map<std::string, std::pair<TimedPath, std::size_t>> missed;
+  for (std::size_t j = 0; j < chains.size(); ++j) {
+    const auto &chain = chains[j].chain;
+    const auto most = evaluate_chain(chain, SlotChoice(chain.positions.size(), PipeSlice::Full));
+    for (const auto &p : most.paths) {
+      if (p.bound && p.delay && *p.delay <= *p.bound)
+        continue;
+      const auto at = bound_field(chain, p, field);
+      if (!missed.contains(at) || over(p) > over(missed.at(at).first))
+        missed.insert_or_assign(at, std::pair{p, j});
+    }
+  }
+  if (missed.empty())
+    throw std::logic_error("No placement plans " + lanes.front()->name + " but every bound holds");
+  for (const auto &[at, worst] : missed) {
+    const auto &[p, j] = worst;
+    const auto lane = measured
+                          ? std::string(" on its ") + carried_name(carried_by(*lanes[j])) + " link"
+                          : std::string();
+    problems.push_back(error("NCL_STAGE_PLAN_UNMET", at,
+                             link_label(delays) + ": with a full pipe at every position, the " +
+                                 signal_name(p.signal) + " path" + lane + " from " + p.from +
+                                 " to " + p.to + (p.via.empty() ? "" : " through " + p.via) +
+                                 " takes " + std::to_string(*p.delay) + " ps" +
+                                 (p.bound ? ", over its " + std::string(limit_name(p.limit)) +
+                                                " bound of " + std::to_string(*p.bound) + " ps"
+                                          : ", and the link has no " +
+                                                std::string(limit_name(p.limit)) + " allowance")));
+  }
+}
+PlanOutcome plan_outcome(const NetworkPlan &plan, const Definition &definition,
+                         const TimingResults *results) {
   PlanOutcome out;
   out.applied = definition;
   if (!definition.link_timing)
@@ -813,10 +930,14 @@ PlanOutcome plan_outcome(const NetworkPlan &plan, const Definition &definition) 
     const auto lanes = timed_links(plan, delays);
     if (lanes.empty())
       throw std::logic_error("A checked link_timing entry names no switch link");
-    // The lanes of one configured link have the same words, pipes, crossing and delays, so the
-    // first one plans them all.
+    // The lanes of one configured link have the same words, pipes, crossing and estimates. Each
+    // has its own timing results, and the added pipes meet the bounds of every lane.
+    std::vector<EntryChain> chains;
+    std::ranges::transform(lanes, std::back_inserter(chains), [&](const LinkPlan *lane) {
+      return entry_chain(plan, definition, *lane, delays, field, results);
+    });
     const auto *link = lanes.front();
-    auto chain = link_chain(plan, definition, *link, &delays, field);
+    const auto &chain = chains.front().chain;
     if (chain.unmodeled) {
       out.problems.push_back(error("NCL_STAGE_PLAN_UNKNOWN", field,
                                    link_label(delays) +
@@ -824,54 +945,36 @@ PlanOutcome plan_outcome(const NetworkPlan &plan, const Definition &definition) 
                                        "whose paths the planner does not model"));
       continue;
     }
-    const auto missing = missing_delays(chain);
+    std::vector<std::string> missing;
+    for (const auto &c : chains)
+      for (auto &at : missing_delays(c.chain))
+        if (std::ranges::find(missing, at) == missing.end())
+          missing.push_back(std::move(at));
     for (const auto &at : missing)
       out.problems.push_back(error("NCL_STAGE_PLAN_UNKNOWN", at,
                                    link_label(delays) + " needs this estimate to be planned"));
     if (!missing.empty())
       continue;
-    const auto choice = plan_chain(chain);
+    std::vector<const Chain *> planned_chains;
+    std::ranges::transform(chains, std::back_inserter(planned_chains),
+                           [](const EntryChain &c) { return &c.chain; });
+    const auto choice = plan_chains(planned_chains);
     if (!choice) {
-      // Every placement fails: report the bounds that even a full pipe at each position misses.
-      const auto most = evaluate_chain(chain, SlotChoice(chain.positions.size(), PipeSlice::Full));
-      std::map<std::string, TimedPath> missed;
-      for (const auto &p : most.paths) {
-        if (p.bound && p.delay && *p.delay <= *p.bound)
-          continue;
-        const auto at = bound_field(chain, p, field);
-        const auto over = [](const TimedPath &x) {
-          return x.bound ? static_cast<std::int64_t>(*x.delay) - static_cast<std::int64_t>(*x.bound)
-                         : std::numeric_limits<std::int64_t>::max();
-        };
-        if (!missed.contains(at) || over(p) > over(missed.at(at)))
-          missed.insert_or_assign(at, p);
-      }
-      if (missed.empty())
-        throw std::logic_error("No placement plans " + link->name + " but every bound holds");
-      for (const auto &[at, p] : missed)
-        out.problems.push_back(
-            error("NCL_STAGE_PLAN_UNMET", at,
-                  link_label(delays) + ": with a full pipe at every position, the " +
-                      signal_name(p.signal) + " path from " + p.from + " to " + p.to +
-                      (p.via.empty() ? "" : " through " + p.via) + " takes " +
-                      std::to_string(*p.delay) + " ps" +
-                      (p.bound ? ", over its " + std::string(limit_name(p.limit)) + " bound of " +
-                                     std::to_string(*p.bound) + " ps"
-                               : ", and the link has no " + std::string(limit_name(p.limit)) +
-                                     " allowance")));
+      unmet_bounds(chains, lanes, delays, field, out.problems);
       continue;
     }
     PlannedLink planned{k, *choice, {}};
-    for (const auto *lane : lanes) {
-      auto lane_chain = link_chain(plan, definition, *lane, &delays, field);
-      auto result = evaluate_chain(lane_chain, *choice);
+    for (std::size_t j = 0; j < lanes.size(); ++j) {
+      auto result = evaluate_chain(chains[j].chain, *choice);
       if (!result.met)
-        throw std::logic_error("The plan of " + lane->name + " misses a bound");
-      planned.lanes.push_back({lane, std::move(lane_chain), std::move(result)});
+        throw std::logic_error("The plan of " + lanes[j]->name + " misses a bound");
+      planned.lanes.push_back(
+          {lanes[j], std::move(chains[j].chain), std::move(result), std::move(chains[j].applied)});
     }
     if (std::ranges::any_of(*choice, [](PipeSlice s) { return s != PipeSlice::None; })) {
       const auto [links, at] = definition_link(out.applied, *link);
-      (*links)[at].stages = with_added(chain, *link, (*links)[at].stages, *choice);
+      (*links)[at].stages =
+          with_added(planned.lanes.front().chain, *link, (*links)[at].stages, *choice);
     }
     out.planned.push_back(std::move(planned));
   }
@@ -934,8 +1037,72 @@ PlanOutcome plan_outcome(const NetworkPlan &plan, const Definition &definition) 
 } // namespace
 
 namespace {
-std::string report_text(const NetworkPlan &plan, const Definition &definition) {
-  const auto outcome = plan_outcome(plan, definition);
+Json slack_json(const std::optional<std::int64_t> &slack) {
+  return slack ? Json(*slack) : Json(nullptr);
+}
+// The path rows of the results of a link.
+Json result_paths(const LinkResults &results) {
+  Json out = Json::array();
+  std::ranges::transform(results.paths, std::back_inserter(out), [](const PathResult &p) {
+    return Json{{"mode", p.mode},
+                {"from", p.from},
+                {"to", p.to},
+                {"setup_slack_ps", slack_json(p.setup_slack_ps)},
+                {"hold_slack_ps", slack_json(p.hold_slack_ps)}};
+  });
+  return out;
+}
+// The measured slacks of a path of the plan by mode: null when the results have no such path.
+Json path_results(const LinkResults &results, const TimedPath &path) {
+  Json out = Json::array();
+  for (const auto &p : results.paths)
+    if (p.from == path.from && p.to == path.to)
+      out.push_back({{"mode", p.mode},
+                     {"setup_slack_ps", slack_json(p.setup_slack_ps)},
+                     {"hold_slack_ps", slack_json(p.hold_slack_ps)}});
+  return out.empty() ? Json(nullptr) : out;
+}
+// The source of the delays of a link: estimate, results or mixed, with each delay of a link
+// that has results.
+void delay_sources(Json &timing, const std::optional<AppliedDelays> &applied) {
+  static constexpr std::array labels{"estimate", "result", "scaled"};
+  const auto ps = [](const MaybePs &v) { return v ? Json(*v) : Json(nullptr); };
+  bool estimate = !applied, measured = false;
+  Json rows = Json::array();
+  for (const auto &d : applied ? applied->rows : std::vector<AppliedDelay>{}) {
+    (d.source == DelaySource::Estimate ? estimate : measured) = true;
+    rows.push_back({{"span", d.span},
+                    {"signal", signal_name(d.signal)},
+                    {"estimate_ps", ps(d.estimate)},
+                    {"delay_ps", ps(d.value)},
+                    {"source", labels.at(static_cast<std::size_t>(d.source))}});
+  }
+  timing["source"] = !measured ? "estimate" : estimate ? "mixed" : "results";
+  if (!applied)
+    return;
+  timing["span_delays"] = std::move(rows);
+}
+// The summary of the timing results: every path row with a negative slack, by hardware link.
+Json results_summary(const NetworkPlan &plan, const TimingResults &results) {
+  Json failures = Json::array();
+  for (const auto &link : plan.links)
+    if (const auto *r = results_of(&results, link))
+      for (const auto &p : r->paths)
+        for (const auto &[check, slack] :
+             {std::pair{"setup", p.setup_slack_ps}, std::pair{"hold", p.hold_slack_ps}})
+          if (slack && *slack < 0)
+            failures.push_back({{"link", link.name},
+                                {"mode", p.mode},
+                                {"from", p.from},
+                                {"to", p.to},
+                                {"check", check},
+                                {"slack_ps", *slack}});
+  return {{"design", results.design}, {"modes", results.modes}, {"failures", std::move(failures)}};
+}
+
+std::string report_text(const NetworkPlan &plan, const Definition &definition,
+                        const TimingResults *results) {
+  const auto outcome = plan_outcome(plan, definition, results);
   Json report{{"format", "nocloom.path_report"}, {"format_version", 1}, {"module", plan.name}};
   const LinkTiming none{};
   const auto &timing = definition.link_timing ? *definition.link_timing : none;
@@ -984,11 +1151,15 @@ std::string report_text(const NetworkPlan &plan, const Definition &definition) {
       cycles[domain] = n;
     row["pipe_cycles"] = std::move(cycles);
     row["bypass_cycles"] = bypassed;
+    const auto *measured = results_of(results, link);
+    if (measured)
+      row["result_paths"] = result_paths(*measured);
     for (std::size_t k = 0; k < timing.links.size(); ++k) {
       if (!timed_by(link, timing.links[k]))
         continue;
       const auto field = "link_timing.links[" + std::to_string(k) + "]";
-      const auto chain = link_chain(plan, definition, link, &timing.links[k], field);
+      const auto [chain, applied] =
+          entry_chain(plan, definition, link, timing.links[k], field, results);
       const auto result = evaluate_chain(chain, SlotChoice(chain.positions.size()));
       Json t{{"delays", field}};
       if (chain.unmodeled) {
@@ -1001,9 +1172,14 @@ std::string report_text(const NetworkPlan &plan, const Definition &definition) {
         t["status"] = result.met ? "met" : unknown ? "unknown" : "unmet";
         t["missing"] = missing_delays(chain);
         t["paths"] = Json::array();
-        for (const auto &p : result.paths)
+        for (const auto &p : result.paths) {
           t["paths"].push_back(path_json(p));
+          if (measured)
+            t["paths"].back()["results"] = path_results(*measured, p);
+        }
       }
+      if (results)
+        delay_sources(t, applied);
       row["timing"] = std::move(t);
     }
     links.push_back(std::move(row));
@@ -1063,33 +1239,41 @@ std::string report_text(const NetworkPlan &plan, const Definition &definition) {
               {{"name", added_name(lane.chain, i)}, {"slice", slice_name(p.added[i])}});
       bits += lane.result.added_bits;
     }
-    const auto &first = p.lanes.front().result;
+    // The least slack of the lanes, which differ only with timing results.
+    std::optional<std::int64_t> slack;
+    for (const auto &lane : p.lanes)
+      if (lane.result.slack && (!slack || *lane.result.slack < *slack))
+        slack = lane.result.slack;
     row["pipe_cycles_added"] = static_cast<unsigned>(
         std::ranges::count_if(p.added, [](PipeSlice s) { return added_pipe(s).forward_stage(); }));
     row["bits_added"] = bits;
-    row["slack_ps"] = first.slack ? Json(*first.slack) : Json(nullptr);
+    row["slack_ps"] = slack_json(slack);
     proposal["links"].push_back(std::move(row));
   }
   for (const auto &d : outcome.problems)
     proposal["unmet"].push_back({{"code", d.code}, {"field", d.field}, {"message", d.message}});
   report["plan"] = std::move(proposal);
+  if (results)
+    report["timing_results"] = results_summary(plan, *results);
   return report.dump(2) + "\n";
 }
 
 } // namespace
 
-Result<std::string> path_report(const NetworkPlan &plan, const Definition &definition) {
+Result<std::string> path_report(const NetworkPlan &plan, const Definition &definition,
+                                const TimingResults *results) {
   try {
-    return Result<std::string>::success(report_text(plan, definition));
+    return Result<std::string>::success(report_text(plan, definition, results));
   } catch (const std::logic_error &e) {
     return Result<std::string>::failure(
         error("NCL_INTERNAL_PLAN", "link_timing", std::string("Path report fault: ") + e.what()));
   }
 }
 
-Result<Definition> link_stage_plan(const NetworkPlan &plan, const Definition &definition) {
+Result<Definition> link_stage_plan(const NetworkPlan &plan, const Definition &definition,
+                                   const TimingResults *results) {
   try {
-    auto outcome = plan_outcome(plan, definition);
+    auto outcome = plan_outcome(plan, definition, results);
     if (!outcome.problems.empty())
       return Result<Definition>::failure(std::move(outcome.problems));
     return Result<Definition>::success(std::move(outcome.applied));

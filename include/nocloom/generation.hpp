@@ -32,6 +32,8 @@ private:
   friend Result<ArtifactSet> emit(const Plan &, const GenerationOptions &);
   friend Status validate(const Definition &, const GenerationOptions &, const SourceMap *);
   friend Result<Definition> plan_link_stages(const Plan &, const SourceMap *);
+  friend Result<Definition> plan_link_stages(const Plan &, const GenerationOptions &,
+                                             const SourceMap *);
 };
 
 std::string_view version() noexcept;
@@ -59,4 +61,10 @@ Result<ArtifactSet> add_address_table(ArtifactSet artifacts);
 // placement meets (NCL_STAGE_PLAN_UNMET) and at each estimate a planned link lacks
 // (NCL_STAGE_PLAN_UNKNOWN).
 Result<Definition> plan_link_stages(const Plan &plan, const SourceMap *sources = nullptr);
+// The same plan with GenerationOptions::timing_results in place of the estimates
+// (docs/timing-results.md). The results are checked first: results of another design fail with
+// NCL_TIMING_RESULT_DESIGN, any other problem with NCL_TIMING_RESULT. The options also give the
+// register reset style of the measured RTL.
+Result<Definition> plan_link_stages(const Plan &plan, const GenerationOptions &options,
+                                    const SourceMap *sources = nullptr);
 } // namespace nocloom

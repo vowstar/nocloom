@@ -48,7 +48,8 @@ add_library(nocloom::nocloom ALIAS nocloom)
 target_link_libraries(nocloom INTERFACE nocloom_core)
 if(NOCLOOM_BUILD_CONFIG)
   find_package(yaml-cpp 0.8.0 CONFIG REQUIRED)
-  add_library(nocloom_config STATIC src/config/yaml.cpp src/config/shorthand.cpp)
+  add_library(nocloom_config STATIC src/config/yaml.cpp src/config/shorthand.cpp
+    src/config/timing_results.cpp)
   add_library(nocloom::config ALIAS nocloom_config)
   set_target_properties(nocloom_config PROPERTIES EXPORT_NAME config)
   target_link_libraries(nocloom_config PUBLIC nocloom_core PRIVATE yaml-cpp::yaml-cpp)
@@ -145,7 +146,8 @@ target_sources(nocloom_core PRIVATE src/core/switch_graph.cpp src/core/route_cyc
 
 target_sources(nocloom_core PRIVATE src/core/exchange_composition.cpp src/core/exchange_clocking.cpp
   src/core/dependency_graph.cpp src/core/network_plan.cpp src/core/network_plan_profiles.cpp src/core/plan_obligations.cpp
-  src/core/compose_checks.cpp src/core/capability.cpp src/core/read_refinement.cpp src/core/path_report.cpp)
+  src/core/compose_checks.cpp src/core/capability.cpp src/core/read_refinement.cpp src/core/path_report.cpp
+  src/core/timing_results.cpp)
 target_sources(nocloom_core PRIVATE src/core/treadle.cpp)
 target_sources(nocloom_core PRIVATE src/core/register_bank.cpp src/core/log_bank_outlet.cpp
                                      src/core/error_logger.cpp)

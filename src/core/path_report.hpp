@@ -96,12 +96,22 @@ ChainResult evaluate_chain(const Chain &chain, const SlotChoice &added);
 // The added pipes with the fewest forward registers, then the fewest bits, then the largest
 // slack, among those that meet every bound; none when no choice does. Requires every delay.
 std::optional<SlotChoice> plan_chain(const Chain &chain);
+// The same for chains of one structure that take the same added pipes, such as the write link and
+// the read link of a configured link: every chain meets every bound, and the bits are those of
+// the first chain.
+std::optional<SlotChoice> plan_chains(const std::vector<const Chain *> &chains);
 // The delays the chain lacks: definition fields, empty when every delay is given.
 std::vector<std::string> missing_delays(const Chain &chain);
+// The bound of a limit of the chain: the period of the side, or the allowance.
+MaybePs bound_of(const Chain &chain, TimingLimit limit, bool receiver);
+// The packets a link carries: both directions, or the writes or the reads of separate paths.
+Carried carried_by(const LinkPlan &link);
 
-// The JSON text of <top>.path_report.json.
-Result<std::string> path_report(const NetworkPlan &plan, const Definition &definition);
+// The JSON text of <top>.path_report.json. Checked timing results replace the estimates.
+Result<std::string> path_report(const NetworkPlan &plan, const Definition &definition,
+                                const TimingResults *results = nullptr);
 // The planned stage lists applied to the definition, or the unmet and unknown diagnostics
-// (unlocated).
-Result<Definition> link_stage_plan(const NetworkPlan &plan, const Definition &definition);
+// (unlocated). Checked timing results replace the estimates.
+Result<Definition> link_stage_plan(const NetworkPlan &plan, const Definition &definition,
+                                   const TimingResults *results = nullptr);
 } // namespace nocloom::detail

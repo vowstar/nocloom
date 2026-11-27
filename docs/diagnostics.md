@@ -125,6 +125,8 @@ See [protocols](protocols.md), [transactions](transactions.md),
 | `NCL_EXTERNAL_COMPONENT` | An [external component](external-components.md) names an unknown or repeated endpoint, or has fewer than two endpoints. A wait is outside the component, inside one endpoint, for a transfer that the network delivers, or repeated. A buffer is on a channel other than an initiator's response. A YAML channel names both an initiator and a target, or neither |
 | `NCL_STAGE_PLAN_UNKNOWN` | The stage plan needs an estimate that `link_timing` lacks, or a planned link has a clock crossing other than an asynchronous FIFO |
 | `NCL_STAGE_PLAN_UNMET` | No stage placement meets a period, allowance or latency limit of `link_timing` |
+| `NCL_TIMING_RESULT` | [Timing results](timing-results.md#diagnostics) have a fault, or do not fit the links, positions, stages and modes |
+| `NCL_TIMING_RESULT_DESIGN` | Timing results are of a design with another fingerprint |
 | `NCL_ENDPOINT_PIPE` | Unsupported endpoint pipe configuration |
 | `NCL_NODE_PIPE_CONFLICT`, `NCL_NODE_PIPE_UNUSED` | Ambiguous or unused node pipe defaults |
 | `NCL_LINK_PARITY` | A `parity_error_port` is missing or not allowed, or a parity log has no link parity or sets an option that it cannot use. See [link parity](link-parity.md#configuration) and its [error log](link-parity.md#error-log) |

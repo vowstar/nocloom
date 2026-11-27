@@ -1,6 +1,7 @@
 #include "files.hpp"
 #include "nocloom/config.hpp"
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -101,21 +102,42 @@ std::optional<bool> ignores_letter_case(const std::filesystem::path &directory) 
 }
 } // namespace detail
 
+namespace {
+// The text of a file, or one byte more than the limit when it is larger.
+Result<std::string> read_text(const std::filesystem::path &path, std::size_t limit) {
+  std::ifstream input(path, std::ios::binary);
+  if (!input)
+    return Result<std::string>::failure(
+        failure("NCL_IO_READ", "Cannot open input file: " + path.string()));
+  std::string text;
+  std::array<char, 1 << 16> block{};
+  while (input && text.size() <= limit) {
+    input.read(block.data(), static_cast<std::streamsize>(block.size()));
+    text.append(block.data(), static_cast<std::size_t>(input.gcount()));
+  }
+  if (input.bad())
+    return Result<std::string>::failure(
+        failure("NCL_IO_READ", "Cannot read input file: " + path.string()));
+  text.resize(std::min(text.size(), limit + 1));
+  return Result<std::string>::success(std::move(text));
+}
+} // namespace
+
 Result<ParsedDefinition> load_definition(const std::filesystem::path &path) {
   if (path.extension() != ".yaml" && path.extension() != ".yml")
     return Result<ParsedDefinition>::failure(
         failure("NCL_INPUT_FORMAT", "Expected a .yaml or .yml file"));
-  std::ifstream input(path, std::ios::binary);
-  if (!input)
-    return Result<ParsedDefinition>::failure(
-        failure("NCL_IO_READ", "Cannot open input file: " + path.string()));
-  std::string text(config::max_input_bytes + 1, '\0');
-  input.read(text.data(), static_cast<std::streamsize>(text.size()));
-  if (input.bad())
-    return Result<ParsedDefinition>::failure(
-        failure("NCL_IO_READ", "Cannot read input file: " + path.string()));
-  text.resize(static_cast<std::size_t>(input.gcount()));
-  return config::parse(text, path.string());
+  auto text = read_text(path, config::max_input_bytes);
+  if (!text)
+    return Result<ParsedDefinition>::failure(text.diagnostics());
+  return config::parse(text.value(), path.string());
+}
+
+Result<config::ParsedTimingResults> load_timing_results(const std::filesystem::path &path) {
+  auto text = read_text(path, config::max_input_bytes);
+  if (!text)
+    return Result<config::ParsedTimingResults>::failure(text.diagnostics());
+  return config::parse_timing_results(text.value(), path.string());
 }
 
 Result<WriteReport> write_artifacts(const ArtifactSet &artifacts,

@@ -1118,6 +1118,41 @@ struct ExternalComponent {
   std::vector<ComponentWait> waits = {};
   bool operator==(const ExternalComponent &) const = default;
 };
+// Timing results measured on one generated design (docs/timing-results.md). The path report and
+// the stage planner use them in place of the estimates of Definition::link_timing. They never
+// change the generated hardware. A delay is in ps, 0 to 1000000000; a slack is in ps,
+// -1000000000 to 1000000000.
+struct PathResult {
+  // The analysis mode of the measurement, one of TimingResults::modes.
+  std::string mode;
+  // A stage of the link by the name the path report gives it, sender_end or receiver_end.
+  std::string from, to;
+  std::optional<std::int64_t> setup_slack_ps = std::nullopt, hold_slack_ps = std::nullopt;
+  bool operator==(const PathResult &) const = default;
+};
+// The packets of one hardware link: both directions on shared paths, or the writes or the reads
+// of a configured link with separate read and write paths (docs/read-write-paths.md).
+enum class LinkCarries { Both, Writes, Reads };
+// The results of one hardware link: its configured link, named like its LinkDelays entry, and
+// what it carries. A span or crossing delay replaces the estimate of the same field. The worst
+// setup slack of a path row gives the delay that the link has on the path, its bound minus the
+// slack, which scales the estimates of the spans that the path passes.
+struct LinkResults {
+  LinkGraph graph = LinkGraph::Request;
+  LinkCarries carries = LinkCarries::Both;
+  std::string from, to;
+  std::vector<SpanDelays> spans = {};
+  std::optional<CrossingDelays> crossing = std::nullopt;
+  std::vector<PathResult> paths = {};
+  bool operator==(const LinkResults &) const = default;
+};
+struct TimingResults {
+  // The measured design: fingerprints.rtl of its dependency file.
+  std::string design;
+  std::vector<std::string> modes = {};
+  std::vector<LinkResults> links = {};
+  bool operator==(const TimingResults &) const = default;
+};
 // Definitions name each endpoint's protocol and data width. A network has 1..256
 // initiators and targets. Without topology, it has one same-domain switch per direction.
 // With a topology, each connected pair needs an explicit or unique directed route.
@@ -1200,6 +1235,10 @@ struct GenerationOptions {
   bool path_report = false;
   // Adds the read refinement map and the netlist it refers to for supported networks.
   bool refinement = false;
+  // Timing results of this design (docs/timing-results.md). They are checked against the plan
+  // and the generated RTL. The path report and plan_link_stages then use them in place of the
+  // link_timing estimates. Every other artifact keeps its bytes.
+  std::optional<TimingResults> timing_results = std::nullopt;
 };
 using SourceMap = std::map<std::string, SourceLocation>;
 struct ParsedDefinition {
