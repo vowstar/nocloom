@@ -1378,6 +1378,15 @@ add_test(NAME external_components_cli
     --cli $<TARGET_FILE:nocloom_cli> --examples ${PROJECT_SOURCE_DIR}/examples
     --work ${CMAKE_CURRENT_BINARY_DIR}/external_components_cli)
 set_tests_properties(external_components_cli PROPERTIES TIMEOUT 120 LABELS "config;quick;ci")
+# The synthesis inputs: the bundle sources, the kept wrapper modules, the preserve list and the
+# cells of the CDC constraints after Yosys synthesis.
+if(NOCLOOM_TOOL_yosys)
+  add_test(NAME synthesis_inputs
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/synthesis_inputs.py
+      --cli $<TARGET_FILE:nocloom_cli> --source ${PROJECT_SOURCE_DIR}
+      --yosys ${NOCLOOM_TOOL_yosys} --work ${CMAKE_CURRENT_BINARY_DIR}/synthesis_inputs)
+  set_tests_properties(synthesis_inputs PROPERTIES TIMEOUT 120 LABELS "config;quick;ci")
+endif()
 add_executable(nocloom_link_pipeline_unit unit/link_pipeline.cpp)
 target_include_directories(nocloom_link_pipeline_unit PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(nocloom_link_pipeline_unit PRIVATE nocloom_config nocloom_core
