@@ -365,6 +365,13 @@ add_test(NAME netlist_roundtrip
     --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/netlist_roundtrip)
 set_tests_properties(netlist_roundtrip PROPERTIES TIMEOUT 900 LABELS "formal;release"
   PROCESSORS 1)
+add_test(NAME netlist_split
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_netlist_split.py
+    --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/netlist_split
+    ${PROJECT_SOURCE_DIR}/examples/axi4_graph.yaml
+    ${PROJECT_SOURCE_DIR}/examples/scale_axi_32.yaml)
+set_tests_properties(netlist_split PROPERTIES TIMEOUT 120 LABELS "formal;release"
+  PROCESSORS 1)
 add_test(NAME read_refinement
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_read_refinement.py
     --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/read_refinement)

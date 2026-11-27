@@ -5,8 +5,10 @@ that model. It also checks the rank certificate of each generated dependency
 file. Ranks that rise along every edge exclude a wait cycle. The tables also
 list the solver checks and the netlist check of generated Verilog.
 
-For dependency files above 3000 distinct edges, `native_decide` trusts the
-Lean compiler as well as the kernel. `lean-toolchain` pins the Lean version. See
+For dependency files above 3000 distinct edges, `native_decide` trusts the Lean
+compiler as well as the kernel. The netlist, refinement and netlist cut tests
+run their per-design checks as compiled or interpreted Lean programs, which the
+kernel does not check. `lean-toolchain` pins the Lean version. See
 [Fair and generated Verilog](#fair-and-generated-verilog) for run assumptions.
 
 ## What is checked
@@ -24,6 +26,7 @@ Lean compiler as well as the kernel. `lean-toolchain` pins the Lean version. See
 | Each net and output port of the printed top module carries the netlist value of the module inputs, registers and cell outputs | Generated Verilog and its netlist, see [netlist](../../docs/netlist.md) | `NetlistCheck.check_sound`, test `netlist_roundtrip` | Every example and liveness shape. Registers, clock gates and synchronizer cells are compared one by one. Cell files are not read |
 | A checked edge takes zero or more transport steps and preserves the matching invariant | The [AXI4 read refinement map](../../docs/read-refinement.md) and its model | `NetlistCheck.ReadRefinement.edge_sound`, test `read_refinement` | Single-beat reads on a direct path. Lean evaluates the check on one idle edge. SymbiYosys proves the check on every edge of two designs under endpoint assumptions, see the next table |
 | A checked transaction edge preserves the transport invariant and its transferred payload | The [AXI4 transaction observations](../../docs/read-refinement.md) and their model | `NetlistCheck.TransactionRefinement.edge_sound`, test `transaction_refinement` | One single-beat read or write at a time on a direct path. Lean evaluates the check on one idle edge. SymbiYosys proves the check on every edge of two designs under endpoint assumptions |
+| Equations of netlist cut components that agree on their inputs compose to the netlist equations | The [netlist component cut](../../docs/netlist.md#component-cuts) | `NetlistCheck.Split.compose_edge`, test `netlist_split` | One shared sampled edge. The test checks cuts from two generated networks |
 
 ## What has no proof
 
@@ -50,20 +53,18 @@ python3 tools/run_checks.py
 `run_checks.py` rejects missing `lean` or `lake` and another Lean version. It
 writes beneath `.lake/build/checks`, or `--work DIR`, and does not clear that
 directory first. CTest registers `formal_lean` and `netlist_roundtrip` in tier
-`release`.
-
-`dependency_certificate_import` (`quick`, `ci`) checks edge import without
-Lean. `dependency_certificate_lean` (`formal`, `release`) checks certificates
-and rank rejection with Lean, and fails without Lean or with another version.
+`release`. `dependency_certificate_import` (`quick`, `ci`) checks edge import
+without Lean. `dependency_certificate_lean` (`formal`, `release`) checks
+certificates and rank rejection with Lean, and fails without Lean or with
+another version.
 
 ## Model and assumptions
 
 `Wormhole.lean` defines a transition system. Each slot presents one head word.
-An output belongs to one input until a word with `tail` set passes.
-
-Downstream storage is a bounded slot, a bounded target-context pool or a sink.
-A word without `tail` retains the grant. The holder needs its next word to keep
-the same destination.
+An output belongs to one input until a word with `tail` set passes. A word
+without `tail` retains the grant. The holder needs its next word to keep the
+same destination. Downstream storage is a bounded slot, a bounded target-context
+pool or a sink.
 
 | Declaration | Meaning | Evidence and limitation |
 | --- | --- | --- |
@@ -158,10 +159,9 @@ the whole request to arrive first. Context accounting excludes ended
 transactions by definition, so it cannot expose a context leak. A target that
 never answers violates `Fair`.
 
-`CircuitRefinementInv` maps each circuit step to one or more model steps in an invariant.
-
-`map_legal` and `stall_map` carry a legal circuit run and a circuit stall to
-the model. `CircuitRefinement` uses one model step per circuit step.
+`CircuitRefinementInv` maps each circuit step to one or more model steps in an
+invariant. `CircuitRefinement` uses one model step per circuit step. `map_legal`
+and `stall_map` carry a legal circuit run and a circuit stall to the model.
 `Toy` satisfies `ServiceContinuation`.
 
 | Hardware detail | Model limitation |

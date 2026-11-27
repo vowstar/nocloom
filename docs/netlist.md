@@ -15,7 +15,7 @@ prints, and rejects any other text.
 | --- | --- |
 | Text | Printing the parsed module gives back the text, byte for byte |
 | Ports and declarations | Equal to the ports and values of the netlist |
-| Combinational drivers | Each continuous assignment or parity buffer drives its value or output. The theorem `check_sound` proves that each declared net and output port carries the netlist value for the same inputs, register and clock gate outputs |
+| Combinational drivers | Each continuous assignment or parity keep buffer drives its value or output. The theorem `check_sound` proves that each declared net and output port carries the netlist value for the same inputs, register and clock gate outputs. A compiled Lean program applies the check to each design, so this result also trusts the Lean compiler |
 | Registers, clock gates, synchronizer cells | Compared one by one with the netlist |
 | Parity keep buffers | One instance per `keep` value, with the exact width, instance name and pin connections |
 
@@ -33,6 +33,38 @@ The check covers the top module and netlist. Cell files are outside its
 scope. CTest runs `netlist_roundtrip` on every example and on definitions
 with link parity enabled. See the [read refinement map](read-refinement.md)
 for the transport step checker.
+
+## Component cuts
+
+`formal/lean/tools/split_netlist.py` takes a netlist, its map, and a path for
+the component cut. It uses the map's storage resources to group registers. It
+assigns a component to every value and lists each value's inputs from other
+components. A component is one group of values in the cut. The register inputs
+include the clock and reset.
+
+From the repository root, generate a netlist and its cut. The commands use
+the installed CLI and the Lean toolchain for this repository.
+
+```sh
+mkdir -p build
+nocloom generate examples/apb_simple.yaml --netlist --out-dir build/component-cut
+out="$PWD/build/component-cut"
+python3 formal/lean/tools/split_netlist.py "$out/nocloom_peripheral_bus.netlist.txt" \
+    "$out/nocloom_peripheral_bus.map.json" "$out/peripheral_bus.cut"
+cd formal/lean
+lake build +NetlistCheck.Split +NetlistCheck.NetlistText
+lake env lean --run NetlistCheck/SplitMain.lean \
+    "$out/nocloom_peripheral_bus.netlist.txt" "$out/peripheral_bus.cut"
+```
+
+The checker verifies the owners, imports and combinational order. Lean
+proves that local equations with matching imports give the full netlist
+equations on a common rising edge. The cut describes the circuit equations.
+Transport model steps and clock crossing behavior require their own checks.
+
+`GenericNoC.QueueComposition.Chain.sound` joins queue contracts that agree on
+their shared transfers. The joined queue keeps delivery order and holds at most
+the sum of the component capacities.
 
 ## Format
 

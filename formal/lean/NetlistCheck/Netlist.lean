@@ -103,31 +103,33 @@ def isGate (N : Netlist) (i : Nat) : Bool :=
 /-- `w` bits of `x`. -/
 abbrev bv (w x : Nat) : BitVec w := BitVec.ofNat w x
 
-/-- The combinational meaning of value `i`, given the input port values `inp`
-and the leaf values `leaf` (states and clock gate outputs). -/
-def eval (N : Netlist) (inp : Nat → Nat) (leaf : Nat → Nat) (i : Nat) : Nat :=
+/-- Evaluate one operation with its operand values supplied by the caller. -/
+@[simp] def evalValue (N : Netlist) (inp leaf arg : Nat → Nat) (i : Nat) (v : Value) : Nat :=
+  let w := v.width
+  match v.op with
+  | .input p => (bv w (inp p)).toNat
+  | .const l => (bv w l).toNat
+  | .state _ | .gate .. => (bv w (leaf i)).toNat
+  | .zext a => (BitVec.setWidth w (bv (N.width a) (arg a))).toNat
+  | .ult a b => if (bv (N.width a) (arg a)).ult (bv (N.width a) (arg b)) then 1 else 0
+  | .eq a b => if bv (N.width a) (arg a) = bv (N.width a) (arg b) then 1 else 0
+  | .not a => (~~~bv w (arg a)).toNat
+  | .and a b => (bv w (arg a) &&& bv w (arg b)).toNat
+  | .or a b => (bv w (arg a) ||| bv w (arg b)).toNat
+  | .xor a b => (bv w (arg a) ^^^ bv w (arg b)).toNat
+  | .keep a => (bv w (arg a)).toNat
+  | .sub a b => (bv w (arg a) - bv w (arg b)).toNat
+  | .select c a b =>
+    if bv 1 (arg c) = 1#1 then (bv w (arg a)).toNat else (bv w (arg b)).toNat
+  | .slice a o => (BitVec.extractLsb' (N.lit o) w (bv (N.width a) (arg a))).toNat
+  | .concat a b => (bv (N.width a) (arg a) ++ bv (N.width b) (arg b)).toNat
+
+/-- The combinational meaning of value `i`, given input port values and the
+current leaf values. -/
+def eval (N : Netlist) (inp leaf : Nat → Nat) (i : Nat) : Nat :=
   match N.values[i]? with
   | none => 0
-  | some v =>
-    let w := v.width
-    let arg := fun a => if _h : a < i then N.eval inp leaf a else 0
-    match v.op with
-    | .input p => (bv w (inp p)).toNat
-    | .const l => (bv w l).toNat
-    | .state _ | .gate .. => (bv w (leaf i)).toNat
-    | .zext a => (BitVec.setWidth w (bv (N.width a) (arg a))).toNat
-    | .ult a b => if (bv (N.width a) (arg a)).ult (bv (N.width a) (arg b)) then 1 else 0
-    | .eq a b => if bv (N.width a) (arg a) = bv (N.width a) (arg b) then 1 else 0
-    | .not a => (~~~bv w (arg a)).toNat
-    | .and a b => (bv w (arg a) &&& bv w (arg b)).toNat
-    | .or a b => (bv w (arg a) ||| bv w (arg b)).toNat
-    | .xor a b => (bv w (arg a) ^^^ bv w (arg b)).toNat
-    | .keep a => (bv w (arg a)).toNat
-    | .sub a b => (bv w (arg a) - bv w (arg b)).toNat
-    | .select c a b =>
-      if bv 1 (arg c) = 1#1 then (bv w (arg a)).toNat else (bv w (arg b)).toNat
-    | .slice a o => (BitVec.extractLsb' (N.lit o) w (bv (N.width a) (arg a))).toNat
-    | .concat a b => (bv (N.width a) (arg a) ++ bv (N.width b) (arg b)).toNat
+  | some v => N.evalValue inp leaf (fun a => if _h : a < i then N.eval inp leaf a else 0) i v
 termination_by i
 
 /-- The widest signal the generator builds. -/

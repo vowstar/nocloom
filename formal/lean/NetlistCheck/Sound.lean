@@ -184,7 +184,7 @@ theorem ev_exprOf {N : Netlist} {Γ : Ident → Option Nat} {σ : Ident → Nat}
   all_goals
     simp only [Netlist.refs, Netlist.op?, hv, hop, Option.map_some, Op.operands,
       List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at hops
-    simp only [Netlist.exprOf, Netlist.op?, hv, hop, Option.map_some, hwi]
+    simp only [Netlist.evalValue, Netlist.exprOf, Netlist.op?, hv, hop, Option.map_some, hwi]
     simp only [Netlist.valueOk, hop, Op.operands, List.all_cons, List.all_nil,
       Bool.and_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq, and_assoc] at hok
   case input p =>
@@ -389,7 +389,7 @@ theorem eval_lt {N : Netlist} (hwf : N.wf = true) (inp leaf : Nat → Nat) {i : 
   rw [hwi, Netlist.eval, hv]
   rcases v with ⟨w, op⟩
   cases op
-  all_goals dsimp only
+  all_goals dsimp only [Netlist.evalValue]
   case ult a b | eq a b =>
     have hw1 : w = 1 := by
       simp only [Netlist.valueOk, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hok
