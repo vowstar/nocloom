@@ -167,7 +167,7 @@ group of the other kind.
 | Connectivity | `Connectivity`, `ConnectivityEntry` |
 | Topology | `ExchangeTopology`, `ExchangeGraph` |
 | Route | `ExchangeRoute` |
-| External component | `ExternalComponent`, `ComponentWait`, `EndpointChannel` |
+| External component | `ExternalComponent`, `ComponentWait`, `EndpointChannel`, `WaitBuffer` |
 | Generation configuration | `GenerationOptions` |
 
 The complete field types are in

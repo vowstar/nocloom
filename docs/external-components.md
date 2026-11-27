@@ -31,7 +31,7 @@ external_components:
 | `name` | Component name | Required. A unique identifier |
 | `initiators` | Initiators of the network that the component drives | Names of `initiators` entries |
 | `targets` | Targets of the network that the component answers | Names of `targets` entries |
-| `waits` | The waits between these endpoints | Optional. Each entry has `channel` and `waits_for` |
+| `waits` | The waits between these endpoints | Optional. Each entry has `channel`, `waits_for` and an optional [`buffer`](#buffers) |
 | `channel` | The channel that waits | One of `initiator` or `target`, and `direction` |
 | `waits_for` | The channel that must move first | An initiator with `request`, or a target with `response` |
 | `direction` | `request` or `response` | Required |
@@ -39,7 +39,8 @@ external_components:
 A component has two or more endpoints. An endpoint belongs to one component at
 most. The target of the [error log registers](error-logging.md) belongs to the
 network and to no component. In C++, `Definition::external_components` holds
-`ExternalComponent` entries with `ComponentWait` and `EndpointChannel` members.
+`ExternalComponent` entries with `ComponentWait`, `EndpointChannel` and
+`WaitBuffer` members.
 
 ## Channels
 
@@ -93,11 +94,45 @@ network to its response.
 | A wait ends when the network takes a transfer on `waits_for` | The graph has no other condition for the channel |
 | The component completes each request and each response that it starts, without a wait for the network | The graph has no edge for a transfer that stops part way. This is also an [endpoint requirement](timeout-and-progress.md#shared-request-and-response-paths) |
 
+## Buffers
+
+A component with a buffer of whole responses can accept every response of an
+initiator without a wait. Declare the buffer on the wait of that initiator's
+`response`.
+
+```yaml
+      - channel: {initiator: bridge_out, direction: response}
+        waits_for: {target: bridge_in, direction: response}
+        buffer: {admission: reserve_before_request, release: after_awaited_transfer}
+```
+
+| Field | Value | Duty of the component |
+| --- | --- | --- |
+| `admission` | `reserve_before_request` | It starts a request on the initiator only after it has reserved buffer room for the whole response of that request |
+| `release` | `after_awaited_transfer` | It frees the room of a response only after the network takes the transfer on `waits_for` that the response waited for |
+
+YAML requires both fields. The C++ `WaitBuffer` has these two rules as its
+defaults. The buffer must hold the whole response of the largest request that
+the component sends.
+
+With these duties the component accepts each response at once. The graph then
+has no wait of the initiator's `response`. A new request waits for buffer room,
+so the initiator's `request` waits for `waits_for` in its place.
+
+| Declaration | Wait in the graph |
+| --- | --- |
+| Without `buffer` | `initiator bridge_out response` waits for `target bridge_in response` |
+| With `buffer` | `initiator bridge_out request` waits for `target bridge_in response` |
+
+A buffer on another channel is rejected, because it removes no wait there.
+
 ## Effect on the dependency file
 
 The dependency file lists the components in `external_components`. Each wait has
 an `edge`, a pair of node numbers. The edge has rule `external_wait` and points
-from the `waits_for` channel to the waiting `channel`.
+from the `waits_for` channel to the waiting `channel`. A wait with a buffer also
+has `buffer` and `removed`. `removed` is the pair of the wait that the buffer
+removes, and `edge` is the wait of the initiator's request.
 
 | Channel | Node kind |
 | --- | --- |
@@ -108,7 +143,7 @@ from the `waits_for` channel to the waiting `channel`.
 
 A wait of a channel other than an initiator's request removes an endpoint
 assumption of the [completion theorems](outputs.md#dependency-graph). Then
-`completion.applies` is false.
+`completion.applies` is false. A wait with a buffer removes no assumption.
 
 ## Cycle report
 
@@ -166,5 +201,5 @@ disconnect that pair.
 
 | Code | Condition |
 | --- | --- |
-| `NCL_EXTERNAL_COMPONENT` | An unknown or repeated endpoint, or fewer than two endpoints. A channel outside the component. A wait inside one endpoint, for a delivery or repeated |
+| `NCL_EXTERNAL_COMPONENT` | An unknown or repeated endpoint, or fewer than two endpoints. A channel outside the component. A wait inside one endpoint, a wait for a transfer that the network delivers, or a repeated wait. A buffer on a channel other than an initiator's response |
 | `NCL_NAME_INVALID`, `NCL_NAME_COLLISION` | An invalid or repeated component name |

@@ -1088,11 +1088,27 @@ struct EndpointChannel {
   ChannelDirection direction = ChannelDirection::Request;
   bool operator==(const EndpointChannel &) const = default;
 };
+// A buffer of whole responses in the component, with the two rules that the component keeps.
+// It takes the wait off an initiator's response: the initiator's request waits in its place.
+enum class BufferAdmission {
+  // A request starts on the initiator only with room reserved for its whole response.
+  ReserveBeforeRequest
+};
+enum class BufferRelease {
+  // The room of a response is free again after the network takes its transfer on waits_for.
+  AfterAwaitedTransfer
+};
+struct WaitBuffer {
+  BufferAdmission admission = BufferAdmission::ReserveBeforeRequest;
+  BufferRelease release = BufferRelease::AfterAwaitedTransfer;
+  bool operator==(const WaitBuffer &) const = default;
+};
 // The component can keep `channel` without a transfer until the network takes a transfer on
 // `waits_for`, which is an initiator's request or a target's response. The two channels belong
-// to different endpoints of the component.
+// to different endpoints of the component. A buffer needs an initiator's response as `channel`.
 struct ComponentWait {
   EndpointChannel channel, waits_for;
+  std::optional<WaitBuffer> buffer = std::nullopt;
   bool operator==(const ComponentWait &) const = default;
 };
 // The endpoints of one component, two or more. An endpoint belongs to one component at most.

@@ -3,6 +3,7 @@
 #include "nocloom/result.hpp"
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -86,9 +87,12 @@ struct DependencyPremise {
   bool operator==(const DependencyPremise &) const = default;
 };
 // The edge of a declared wait (Definition::external_components): the awaited channel blocks the
-// waiting one. component and wait are its positions in the definition.
+// waiting one. component and wait are its positions in the definition. With a buffer the edge
+// ends at the initiator's request, and `removed` is the node of its response, where the edge
+// would end without the buffer.
 struct DeclaredWait {
   std::uint32_t component = 0, wait = 0, from = 0, to = 0;
+  std::optional<std::uint32_t> removed = std::nullopt;
   bool operator==(const DeclaredWait &) const = default;
 };
 // The routes that give an endpoint level edge, by flow pair name. Kept only with declared external

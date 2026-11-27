@@ -48,6 +48,13 @@ BRIDGE = """external_components:
       - channel: {target: bridge_in, direction: request}
         waits_for: {initiator: bridge_out, direction: request}
 """
+# The response wait of the same bridge, and its form with a buffer of whole responses.
+RESPONSE = BRIDGE.replace("channel: {target: bridge_in, direction: request}",
+                          "channel: {initiator: bridge_out, direction: response}").replace(
+    "waits_for: {initiator: bridge_out, direction: request}",
+    "waits_for: {target: bridge_in, direction: response}")
+BUFFERED = RESPONSE + ("        buffer: {admission: reserve_before_request, "
+                       "release: after_awaited_transfer}\n")
 TAIL = "output: {backend: verilog, language: verilog_2001}\n"
 DECLARED = ("note: target bridge_in request waits for initiator bridge_out request in external "
             "component bridge at external_components[0].waits[0]")
@@ -122,6 +129,23 @@ def main():
     assert len(findings) == 1 and len(declared) == 1, findings
     notes = ["note: " + line for line in declared[0]["explanation"]]
     assert stdout.splitlines()[2:] == notes, stdout
+
+    # The response wait closes a cycle on the shared response link. A buffer removes that wait.
+    stdout, _ = generate(args.cli, work, "response", HEAD + SHARED + RESPONSE + TAIL)
+    assert ("note: initiator bridge_out response waits for target bridge_in response in "
+            "external component bridge at external_components[0].waits[0]") in stdout, stdout
+    stdout, files = generate(args.cli, work, "buffered", HEAD + SHARED + BUFFERED + TAIL)
+    assert "cycle" not in stdout, stdout
+    wait = json.loads(files[dependency])["external_components"][0]["waits"][0]
+    assert wait["buffer"] == {"admission": "reserve_before_request",
+                              "release": "after_awaited_transfer"}, wait
+    assert wait["removed"][0] == wait["edge"][0] and wait["removed"][1] != wait["edge"][1], wait
+    # A buffer on the request wait is rejected: a target cannot limit what the network delivers.
+    refused = work / "refused.yaml"
+    refused.write_text(HEAD + BRIDGE + BUFFERED.splitlines()[-1] + "\n" + TAIL)
+    failed = run(args.cli, "validate", refused)
+    assert failed.returncode == 1 and (
+        "NCL_EXTERNAL_COMPONENT [external_components[0].waits[0].buffer]") in failed.stderr, failed
 
     # A wrong declaration fails at its line, and nothing is written.
     wrong = work / "wrong.yaml"

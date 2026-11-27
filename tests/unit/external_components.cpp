@@ -101,6 +101,10 @@ const std::string request_wait = "{channel: {target: bridge_in, direction: reque
                                  "waits_for: {initiator: bridge_out, direction: request}}";
 const std::string response_wait = "{channel: {initiator: bridge_out, direction: response}, "
                                   "waits_for: {target: bridge_in, direction: response}}";
+const std::string buffered_wait = "{channel: {initiator: bridge_out, direction: response}, "
+                                  "waits_for: {target: bridge_in, direction: response}, "
+                                  "buffer: {admission: reserve_before_request, "
+                                  "release: after_awaited_transfer}}";
 std::string component(const std::string &waits,
                       const std::string &ends = "initiators: [bridge_out], targets: [bridge_in]") {
   return "{name: bridge, " + ends + ", waits: [" + waits + "]}";
@@ -383,6 +387,165 @@ TEST_CASE("The routes of an edge are kept only with a declaration", "[external-c
   // The declaration adds its edge and nothing else to the graph.
   CHECK(without.nodes.size() == with.nodes.size());
   CHECK(without.edges.size() + 1 == with.edges.size());
+}
+
+TEST_CASE("A buffer of whole responses takes the wait off the response", "[external-components]") {
+  Bridge b;
+  b.shared = true;
+  b.components = component(response_wait);
+  REQUIRE(plan_of(b).dependency_report.findings.size() == 1);
+  b.components = component(buffered_wait);
+  const auto plan = plan_of(b);
+  CHECK(plan.dependency_report.findings.empty());
+  const auto &g = plan.dependency;
+  const auto in_response = node_of(g, "endpoint.target.rsp", "bridge_in");
+  const auto out_response = node_of(g, "endpoint.source.rsp", "bridge_out");
+  const auto out_request = node_of(g, "endpoint.source.req", "bridge_out");
+  // The response has no wait. The next request waits for the room in its place.
+  CHECK_FALSE(has_edge(g, in_response, out_response, DependencyRule::External));
+  CHECK(has_edge(g, in_response, out_request, DependencyRule::External));
+  CHECK(g.declared == std::vector<DeclaredWait>{{0, 0, in_response, out_request, out_response}});
+  // The buffer takes every response, so no endpoint assumption goes.
+  CHECK(g.unmet.empty());
+  // A buffer on the response leaves the request wait: the shared request link still closes it.
+  b.components = component(request_wait + ", " + buffered_wait);
+  const auto both = plan_of(b);
+  REQUIRE(both.dependency_report.findings.size() == 1);
+  const auto lines =
+      dependency_explanation(both.dependency, both.dependency_report.findings.front());
+  CHECK(lines.front() == "target bridge_in request waits for initiator bridge_out request in "
+                         "external component bridge at external_components[0].waits[0]");
+  CHECK(std::ranges::none_of(
+      lines, [](const std::string &line) { return line.find("response") != std::string::npos; }));
+  // On separate links both waits leave no cycle.
+  b.shared = false;
+  CHECK(plan_of(b).dependency_report.findings.empty());
+}
+
+TEST_CASE("The wait that a buffer leaves on the request can close a cycle",
+          "[external-components]") {
+  // The bridge answers on bridge_in only after the network takes its request on bridge_out,
+  // and it sends that request only with room that a response on bridge_in sets free. No route
+  // gives a wait of this cycle, so only the component can remove it.
+  Bridge b;
+  b.components = component(buffered_wait + ", {channel: {target: bridge_in, direction: response}, "
+                                           "waits_for: {initiator: bridge_out, direction: "
+                                           "request}}");
+  const auto plan = plan_of(b);
+  REQUIRE(plan.dependency_report.findings.size() == 1);
+  const std::string at = " in external component bridge at external_components[0].waits[";
+  CHECK(dependency_explanation(plan.dependency, plan.dependency_report.findings.front()) ==
+        std::vector<std::string>{
+            "initiator bridge_out request waits for target bridge_in response" + at + "0]",
+            "target bridge_in response waits for initiator bridge_out request" + at + "1]",
+            "Fix: change the component so that a declared wait of this cycle does not exist."});
+}
+
+TEST_CASE("The dependency file states a buffer and the wait that it removes",
+          "[external-components]") {
+  Bridge b;
+  b.components = component(request_wait + ", " + buffered_wait);
+  const auto definition = parsed(bridge_text(b));
+  const auto &waits = definition.definition.external_components.front().waits;
+  REQUIRE(waits.size() == 2);
+  CHECK_FALSE(waits[0].buffer);
+  CHECK(waits[1].buffer ==
+        WaitBuffer{BufferAdmission::ReserveBeforeRequest, BufferRelease::AfterAwaitedTransfer});
+  const auto files = generate(definition.definition);
+  REQUIRE(files);
+  const auto text = std::ranges::find_if(
+      files.value(), [](const Artifact &a) { return a.path.ends_with(".dependency.json"); });
+  REQUIRE(text != files.value().end());
+  const auto file = nlohmann::json::parse(text->text);
+  const auto &listed = file.at("external_components")[0].at("waits");
+  CHECK_FALSE(listed[0].contains("buffer"));
+  CHECK_FALSE(listed[0].contains("removed"));
+  CHECK(listed[1].at("buffer") == nlohmann::json{{"admission", "reserve_before_request"},
+                                                 {"release", "after_awaited_transfer"}});
+  const auto &nodes = file.at("nodes");
+  const auto kind = [&](const nlohmann::json &index) {
+    return nodes[index.get<std::size_t>()].at("kind").get<std::string>();
+  };
+  // The removed wait ends at the response, the edge that stands for it at the request.
+  CHECK(kind(listed[1].at("removed")[0]) == "endpoint.target.rsp");
+  CHECK(kind(listed[1].at("removed")[1]) == "endpoint.source.rsp");
+  CHECK(kind(listed[1].at("edge")[0]) == "endpoint.target.rsp");
+  CHECK(kind(listed[1].at("edge")[1]) == "endpoint.source.req");
+  const auto has = [&](const nlohmann::json &pair) {
+    return std::ranges::find(file.at("edges"), nlohmann::json{pair[0], pair[1], "external_wait",
+                                                              0}) != file.at("edges").end();
+  };
+  CHECK(has(listed[1].at("edge")));
+  CHECK_FALSE(has(listed[1].at("removed")));
+  // Only the request wait withdraws an assumption.
+  CHECK(file.at("completion").at("unmet").size() == 1);
+  CHECK(file.at("completion").at("unmet")[0].at("subject") == "target/bridge_in");
+}
+
+TEST_CASE("A buffer is accepted on an initiator's response only", "[external-components]") {
+  const std::string buffer = ", buffer: {admission: reserve_before_request, "
+                             "release: after_awaited_transfer}}";
+  const std::string message = "A buffer takes the wait off an initiator's response only: the "
+                              "component causes each response there and can reserve room for it";
+  for (const std::string channel :
+       {"{target: bridge_in, direction: request}", "{target: bridge_in, direction: response}"}) {
+    const auto d =
+        rejected(component("{channel: " + channel +
+                           ", waits_for: {initiator: bridge_out, direction: request}" + buffer));
+    CHECK(d.code == "NCL_EXTERNAL_COMPONENT");
+    CHECK(d.field == "external_components[0].waits[0].buffer");
+    CHECK(d.message == message);
+    CHECK(d.location);
+  }
+  const auto request = rejected(component("{channel: {initiator: bridge_out, direction: request}, "
+                                          "waits_for: {target: bridge_in, direction: response}" +
+                                          buffer));
+  CHECK(request.field == "external_components[0].waits[0].buffer");
+  CHECK(request.message == message);
+  // The same two channels with and without a buffer are one wait stated twice.
+  const auto twice = rejected(component(response_wait + ", " + buffered_wait));
+  CHECK(twice.field == "external_components[0].waits[1]");
+  CHECK(twice.message == "The wait is declared twice");
+  // A C++ definition with a rule outside the enumerations.
+  Bridge b;
+  b.components = component(buffered_wait);
+  auto definition = parsed(bridge_text(b)).definition;
+  definition.external_components.front().waits.front().buffer->release =
+      static_cast<BufferRelease>(3);
+  const auto status = validate(definition);
+  REQUIRE_FALSE(status);
+  CHECK(status.diagnostics().front().code == "NCL_EXTERNAL_COMPONENT");
+  CHECK(status.diagnostics().front().field == "external_components[0].waits[0].buffer");
+  CHECK(status.diagnostics().front().message ==
+        "Expected reserve_before_request and after_awaited_transfer");
+}
+
+TEST_CASE("The YAML reader takes a buffer with both rules written out", "[external-components]") {
+  struct Case {
+    std::string buffer, code, field;
+  };
+  const std::string at = "external_components[0].waits[0].buffer";
+  const std::vector<Case> cases{
+      {"{admission: reserve_before_request}", "NCL_SCHEMA_MISSING_FIELD", at + ".release"},
+      {"{release: after_awaited_transfer}", "NCL_SCHEMA_MISSING_FIELD", at + ".admission"},
+      {"{admission: always, release: after_awaited_transfer}", "NCL_SCHEMA_TYPE",
+       at + ".admission"},
+      {"{admission: reserve_before_request, release: at_once}", "NCL_SCHEMA_TYPE", at + ".release"},
+      {"{admission: reserve_before_request, release: after_awaited_transfer, words: 4}",
+       "NCL_SCHEMA_UNKNOWN_FIELD", at + ".words"},
+      {"whole_response", "NCL_SCHEMA_TYPE", at},
+  };
+  for (const auto &x : cases) {
+    INFO(x.buffer);
+    Bridge b;
+    b.components = component(response_wait.substr(0, response_wait.size() - 1) +
+                             ", buffer: " + x.buffer + "}");
+    const auto result = config::parse(bridge_text(b), "bridged");
+    REQUIRE_FALSE(result);
+    CHECK(result.diagnostics().front().code == x.code);
+    CHECK(result.diagnostics().front().field == x.field);
+    CHECK(result.diagnostics().front().location);
+  }
 }
 
 TEST_CASE("The declarations change the dependency file only", "[external-components]") {

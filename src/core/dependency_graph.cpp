@@ -110,14 +110,16 @@ std::vector<DependencyPremise> unmet_premises(const NetworkPlan &plan) {
 // A declared wait makes an endpoint assumption depend on the network. A target that can refuse a
 // request, or an initiator that can refuse a response, is not the free space the model's `room`
 // reads at an endpoint. A target that can keep back a response does not answer by itself, so a
-// context it holds may never free. An initiator that starts a request later breaks no clause.
+// context it holds may never free. An initiator that starts a request later breaks no clause,
+// and so does one whose buffer takes every response.
 void declared_premises(const std::vector<ExternalComponent> &components,
                        std::vector<DependencyPremise> &out) {
   for (const auto &c : components)
     for (const auto &wait : c.waits) {
       const bool source = wait.channel.role == EndpointRole::Initiator;
       const bool request = wait.channel.direction == ChannelDirection::Request;
-      if (source && request)
+      // A buffered response is always taken: the wait stands on the request.
+      if (source && (request || wait.buffer))
         continue;
       const auto subject = (source ? "source/" : "target/") + wait.channel.endpoint;
       const auto reason = "external_component_" + c.name + "_declares_a_wait";
@@ -1274,13 +1276,18 @@ private:
     return endpoint(channel.role == EndpointRole::Initiator, channel.endpoint,
                     channel.direction == ChannelDirection::Response);
   }
-  // Each declared wait: the awaited channel blocks the waiting one (external_wait).
+  // Each declared wait: the awaited channel blocks the waiting one (external_wait). A buffer of
+  // whole responses, with room reserved before each request, takes every response of its initiator:
+  // the response has no wait, and the next request waits for the room instead.
   void declared_waits() {
     for (std::uint32_t c = 0; c < facts.components.size(); ++c)
       for (std::uint32_t w = 0; w < facts.components[c].waits.size(); ++w) {
         const auto &wait = facts.components[c].waits[w];
-        const auto from = channel_node(wait.waits_for);
-        declared.push_back({c, w, from, channel_node(wait.channel)});
+        const auto from = channel_node(wait.waits_for), waiting = channel_node(wait.channel);
+        if (wait.buffer)
+          declared.push_back({c, w, from, endpoint(true, wait.channel.endpoint, false), waiting});
+        else
+          declared.push_back({c, w, from, waiting, std::nullopt});
         edge(from, declared.back().to, DependencyRule::External);
       }
   }
@@ -1318,6 +1325,8 @@ private:
     for (auto &wait : declared) {
       wait.from = position[wait.from];
       wait.to = position[wait.to];
+      if (wait.removed)
+        wait.removed = position[*wait.removed];
     }
     g.declared = std::move(declared);
     g.components = facts.components;
@@ -1748,10 +1757,15 @@ void emit_components(std::string &o, const DependencyGraph &g) {
     const auto &c = g.components[i];
     o += "  {\"name\": " + quoted(c.name) + ", \"initiators\": " + name_list(c.initiators) +
          ", \"targets\": " + name_list(c.targets) + ", \"waits\": [";
-    for (std::size_t k = 0; k < c.waits.size(); ++k, ++edge)
+    for (std::size_t k = 0; k < c.waits.size(); ++k, ++edge) {
       o += std::string(k ? ",\n" : "\n") + "   {\"channel\": " + channel(c.waits[k].channel) +
-           ", \"waits_for\": " + channel(c.waits[k].waits_for) + ", \"edge\": [" +
-           std::to_string(edge->from) + "," + std::to_string(edge->to) + "]}";
+           ", \"waits_for\": " + channel(c.waits[k].waits_for);
+      if (edge->removed)
+        o += ", \"buffer\": {\"admission\": \"reserve_before_request\", \"release\": "
+             "\"after_awaited_transfer\"}, \"removed\": [" +
+             std::to_string(edge->from) + "," + std::to_string(*edge->removed) + "]";
+      o += ", \"edge\": [" + std::to_string(edge->from) + "," + std::to_string(edge->to) + "]}";
+    }
     o += std::string(c.waits.empty() ? "]}" : "\n  ]}") +
          (i + 1 < g.components.size() ? ",\n" : "\n");
   }

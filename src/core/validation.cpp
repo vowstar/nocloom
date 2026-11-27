@@ -2373,6 +2373,7 @@ void check_component_endpoints(Checks &c, const ExternalComponent &x, const std:
 // The waits of an external component: each channel is an endpoint of the component, the two
 // channels are of different endpoints, the awaited channel is one where the component sends
 // (a wait for a delivery has no edge in the dependency graph), and no wait is stated twice.
+// A buffer has the two supported rules and stands on an initiator's response.
 void check_component_waits(Checks &c, const ExternalComponent &x, const std::string &at) {
   const auto reject = [&](const std::string &field, std::string message) {
     c("NCL_EXTERNAL_COMPONENT", field, std::move(message));
@@ -2407,8 +2408,18 @@ void check_component_waits(Checks &c, const ExternalComponent &x, const std::str
       reject(field + ".waits_for",
              "A wait is for an initiator's request or a target's response, which the network "
              "takes from the component; a wait for a delivery is not supported");
-    if (std::ranges::find(x.waits.begin(), x.waits.begin() + static_cast<std::ptrdiff_t>(k),
-                          wait) != x.waits.begin() + static_cast<std::ptrdiff_t>(k))
+    if (wait.buffer && (wait.buffer->admission != BufferAdmission::ReserveBeforeRequest ||
+                        wait.buffer->release != BufferRelease::AfterAwaitedTransfer))
+      reject(field + ".buffer", "Expected reserve_before_request and after_awaited_transfer");
+    else if (wait.buffer && (wait.channel.role != EndpointRole::Initiator ||
+                             wait.channel.direction != ChannelDirection::Response))
+      reject(field + ".buffer",
+             "A buffer takes the wait off an initiator's response only: the component causes "
+             "each response there and can reserve room for it");
+    if (std::any_of(x.waits.begin(), x.waits.begin() + static_cast<std::ptrdiff_t>(k),
+                    [&](const ComponentWait &w) {
+                      return w.channel == wait.channel && w.waits_for == wait.waits_for;
+                    }))
       reject(field, "The wait is declared twice");
   }
 }

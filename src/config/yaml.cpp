@@ -619,10 +619,22 @@ void external_components(Reader &r, const YAML::Node &list, Definition &d) {
     for (std::size_t k = 0; k < waits.size(); ++k) {
       const auto field = path + ".waits[" + std::to_string(k) + "]";
       r.note(field, waits[k].Mark());
-      r.object(waits[k], field, {"channel", "waits_for"});
+      r.object(waits[k], field, {"channel", "waits_for", "buffer"});
       const auto channel = endpoint_channel(r, waits[k], "channel", field + ".channel");
       c.waits.push_back(
-          {channel, endpoint_channel(r, waits[k], "waits_for", field + ".waits_for")});
+          {channel, endpoint_channel(r, waits[k], "waits_for", field + ".waits_for"), {}});
+      if (!waits[k]["buffer"])
+        continue;
+      // Both rules are written out: the declaration states what the component does.
+      const auto buffer = r.field(waits[k], "buffer", field + ".buffer");
+      r.object(buffer, field + ".buffer", {"admission", "release"});
+      for (const auto &[key, rule] : {std::pair{"admission", "reserve_before_request"},
+                                      std::pair{"release", "after_awaited_transfer"}}) {
+        const auto place = field + ".buffer." + key;
+        if (const auto value = r.field(buffer, key, place); r.string(value, place) != rule)
+          r.fail("NCL_SCHEMA_TYPE", place, std::string("Expected ") + rule, value.Mark());
+      }
+      c.waits.back().buffer.emplace();
     }
   }
 }
