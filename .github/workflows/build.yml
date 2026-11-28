@@ -46,8 +46,9 @@ jobs:
     # check runs the version the project is developed with.
     - name: Format
       run: |
-        git ls-files 'include/*.hpp' 'src/*.hpp' 'src/*.cpp' 'cli/*.cpp' \
-          'tests/*.cpp' 'examples/*.cpp' > "$RUNNER_TEMP/sources.txt"
+        git ls-files 'include/*.hpp' 'src/*.hpp' 'src/*.cpp' 'cli/*.hpp' \
+          'cli/*.cpp' 'tests/*.hpp' 'tests/*.cpp' 'examples/*.cpp' \
+          > "$RUNNER_TEMP/sources.txt"
         test -s "$RUNNER_TEMP/sources.txt"
         pipx run --spec clang-format==23.1.5 clang-format --version
         xargs pipx run --spec clang-format==23.1.5 clang-format \

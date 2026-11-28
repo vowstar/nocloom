@@ -119,7 +119,7 @@ if(PROJECT_IS_TOP_LEVEL)
   find_program(NOCLOOM_CLANG_FORMAT clang-format ${NOCLOOM_DEV_TOOL_REQUIRED})
   if(NOCLOOM_CLANG_FORMAT)
     file(GLOB_RECURSE NOCLOOM_FORMAT_SOURCES CONFIGURE_DEPENDS include/*.hpp src/*.hpp src/*.cpp
-      cli/*.cpp tests/*.cpp examples/*.cpp)
+      cli/*.hpp cli/*.cpp tests/*.hpp tests/*.cpp examples/*.cpp)
     add_custom_target(clang-format COMMAND ${NOCLOOM_CLANG_FORMAT} -i ${NOCLOOM_FORMAT_SOURCES} VERBATIM)
   endif()
   find_program(NOCLOOM_CPPCHECK cppcheck ${NOCLOOM_DEV_TOOL_REQUIRED})
