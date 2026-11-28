@@ -30,6 +30,15 @@ gaps within a segment do not release the output.
 | `level_round_robin` | One position per scheduling level | Keep each level's turn |
 | `fixed_priority` | No policy state | Give a chosen requester first priority |
 
+These sizes follow the fixed priority, variable priority and matrix arbiters in
+Dally and Towles, Principles and Practices of Interconnection Networks,
+sections 18.3 to 18.5. One bit per candidate pair is `n(n-1)/2` bits.
+
+The DesignWare Building Block library lists the same kinds of arbiter.
+Round robin is `DW_arb_rr`, first come first served is `DW_arb_fcfs` and
+static priority is `DW_arb_sp`. The arbiter with priority tiers and fair
+service among equals is `DW_arb_2t`.
+
 A node can override its individual outputs with another explicit policy.
 
 The top-level `arbitration` object has an optional `policy`. The default is `round_robin`.
