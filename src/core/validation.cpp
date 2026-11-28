@@ -660,9 +660,10 @@ std::optional<Diagnostic> check_widths(const Checks &c) {
   const bool downsize = (source_bits == 64 || source_bits == 128 || source_bits == 256 ||
                          source_bits == 512 || source_bits == 1024) &&
                         c.network_bits == 32;
-  const bool wishbone = std::ranges::all_of(
-      c.d.initiators, [](const Initiator &i) { return i.protocol == Protocol::Wishbone; });
-  if (source_bits != c.network_bits && !downsize && !wishbone)
+  const bool dedicated = std::ranges::all_of(c.d.initiators, [](const Initiator &i) {
+    return i.protocol == Protocol::Wishbone || detail::tilelink_protocol(i.protocol);
+  });
+  if (source_bits != c.network_bits && !downsize && !dedicated)
     return detail::error("NCL_WIDTH_CONVERSION", "targets",
                          "Endpoint widths must match except AXI64/128/256/512/1024 to AXI32");
   if (!downsize && source_bits != 32 && source_bits != 64)
@@ -1516,6 +1517,7 @@ void check_initiator_face(Checks &c, const Initiator &initiator, const std::stri
       check_ahb_initiator(d, initiator, field, c);
     else if (initiator.data_width.value_or(c.source_bits) != c.network_bits &&
              !full_axi(initiator.protocol) && initiator.protocol != Protocol::Wishbone &&
+             !detail::tilelink_protocol(initiator.protocol) &&
              !(*initiator.protocol == Protocol::Axi4Lite &&
                initiator.data_width.value_or(c.source_bits) == 64))
       c("NCL_UNSUPPORTED_PROTOCOL", field + ".protocol",
@@ -1526,7 +1528,7 @@ void check_initiator_face(Checks &c, const Initiator &initiator, const std::stri
   }
   // check_apb_initiator owns the width rules of an APB initiator.
   if (initiator.data_width && !apb_initiator(initiator) &&
-      initiator.protocol != Protocol::Wishbone) {
+      initiator.protocol != Protocol::Wishbone && !detail::tilelink_protocol(initiator.protocol)) {
     const auto bits = *initiator.data_width;
     if (bits != c.network_bits &&
         !(c.network_bits == 32 &&
@@ -1783,6 +1785,7 @@ void check_target_face(Checks &c, const Target &t, const std::string &field) {
         "Target data width must be 32, 64, 128, 256, 512 or 1024");
     else if (width != network_bits && width >= 32 && !full_axi(protocol) &&
              !detail::ahb_protocol(protocol) && protocol != Protocol::Wishbone &&
+             !detail::tilelink_protocol(protocol) &&
              !(protocol == Protocol::Axi4Lite && width <= 64))
       c("NCL_ENDPOINT_DATA_WIDTH", field + ".data_width",
         "A target data width different from the network data width needs a full AXI, AHB, "

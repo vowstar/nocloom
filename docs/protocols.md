@@ -16,8 +16,8 @@ Related manuals: [AXI5](axi5.md), [ACE5-Lite](ace5-lite.md), [Wishbone](wishbone
 
 | YAML value | Role | Data width in bits |
 | --- | --- | --- |
-| `tl_ul` | Initiator or target | 32 |
-| `tl_uh` | Initiator or target | 32 |
+| `tl_ul` | Initiator or target | 32, 64 |
+| `tl_uh` | Initiator or target | 32, 64 |
 | `axi5` | Initiator or target with the properties of its `axi5` object | 32, 64, 128, 256, 512, 1024 |
 | `ace5_lite` | Initiator or target with shareable transactions | 32, 64, 128, 256, 512, 1024 |
 | `axi4` | Initiator or target | 32, 64, 128, 256, 512, 1024 |
@@ -26,12 +26,12 @@ Related manuals: [AXI5](axi5.md), [ACE5-Lite](ace5-lite.md), [Wishbone](wishbone
 | `apb5` | Initiator or target | 8, 16, 32 |
 | `apb4` | Initiator or target | 8, 16, 32 |
 | `apb3` | Initiator or target | 8, 16, 32 |
-| `wishbone` | Initiator or target, classic or pipelined cycles | 32 |
+| `wishbone` | Initiator or target, classic or pipelined cycles | 32, 64 |
 | `apb2` | Target only | 8, 16, 32 |
 | `ahb_lite` | AHB-Lite initiator or target | 32, 64, 128, 256, 512, 1024 |
 | `ahb5` | AHB5 initiator or target with basic properties | 32, 64, 128, 256, 512, 1024 |
 
-APB, Wishbone and TileLink endpoints require a 32-bit network.
+APB endpoints require a 32-bit network.
 Wishbone requires an explicit `address_unit: byte` or `word`. Optional
 `burst_tags: true` adds CTI and BTE to classic endpoints. See
 [Wishbone cycles](wishbone.md) for fields, signals, rejected combinations and
@@ -212,7 +212,7 @@ See [TL-UH initiators](tilelink-uh-initiators.md#tl-uh-initiators).
 
 ## TL-UH targets
 
-TL-UH targets use 32-bit data and 1 to 16 packet contexts shared between
+TL-UH targets use 32-bit or 64-bit data and share 1 to 16 packet contexts between
 reads and writes. `max_outstanding` defaults to 1. Message limits, size and
 source widths, mapping alignment and rejected fields are in
 [TL-UH targets](tilelink-uh-targets.md#tl-uh-targets).

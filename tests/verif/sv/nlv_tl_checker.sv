@@ -4,7 +4,7 @@
 // HOLD_A=1 adds a stronger rule for the A sender of a generated target: an
 // offered A beat stays valid until it is accepted (TL.A.HOLD).
 module nlv_tl_checker #(
-    parameter NAME="tl", ADDR_W=32, SOURCE_W=4, SIZE_W=2, UH=0, SOURCE_LIMIT=0,
+    parameter NAME="tl", ADDR_W=32, DATA_W=32, SOURCE_W=4, SIZE_W=2, UH=0, SOURCE_LIMIT=0,
     HOLD_A=0
 )(
     input wire clk, rst_n,
@@ -13,16 +13,17 @@ module nlv_tl_checker #(
     input wire [SIZE_W-1:0] a_size,
     input wire [SOURCE_W-1:0] a_source,
     input wire [ADDR_W-1:0] a_address,
-    input wire [3:0] a_mask,
-    input wire [31:0] a_data,
+    input wire [DATA_W/8-1:0] a_mask,
+    input wire [DATA_W-1:0] a_data,
     input wire a_corrupt, a_valid, a_ready,
     input wire [2:0] d_opcode,
     input wire [1:0] d_param,
     input wire [SIZE_W-1:0] d_size,
     input wire [SOURCE_W-1:0] d_source,
-    input wire [31:0] d_data,
+    input wire [DATA_W-1:0] d_data,
     input wire d_corrupt, d_denied, d_valid, d_ready
 );
+  localparam LANES=DATA_W/8, WORD_SIZE=$clog2(LANES), FULL_MASK=(1<<LANES)-1;
   reg busy[0:(1<<SOURCE_W)-1];
   reg [2:0] response_opcode[0:(1<<SOURCE_W)-1];
   reg [SIZE_W-1:0] sizes[0:(1<<SOURCE_W)-1];
@@ -58,7 +59,7 @@ module nlv_tl_checker #(
             a_source!=a_owner_source || a_address!=a_owner_address)
           tb.nlv_fail_report("TL.4.1.A_OWNER", NAME, a_source);
         if (a_ready) begin
-          if (a_opcode!=1 && a_mask!=15) tb.nlv_fail_report("TL.4.5.MASK", NAME, a_mask);
+          if (a_opcode!=1 && a_mask!=FULL_MASK) tb.nlv_fail_report("TL.4.5.MASK", NAME, a_mask);
           a_left=a_left-1;
         end
       end
@@ -68,22 +69,22 @@ module nlv_tl_checker #(
         // Sections 7.2.1 to 7.2.3: single-beat access operations.
         if (!allow_reject && a_opcode!=0 && a_opcode!=1 && a_opcode!=4 && !(UH && a_opcode==5))
           tb.nlv_fail_report("TL.7.2.OPCODE", NAME, a_opcode);
-        if (!UH && !allow_reject && a_size>2) tb.nlv_fail_report("TL.7.2.SIZE", NAME, a_size);
+        if (!UH && !allow_reject && a_size>WORD_SIZE) tb.nlv_fail_report("TL.7.2.SIZE", NAME, a_size);
         // Section 4.5: aligned power-of-two size and legal byte lanes.
         n=1<<a_size;
-        active_mask=n>=4 ? 15 : ((1<<n)-1) << (a_address % 4);
+        active_mask=n>=LANES ? FULL_MASK : ((1<<n)-1) << (a_address % LANES);
         if (a_address % n) tb.nlv_fail_report("TL.4.5.ALIGN", NAME, a_address);
         if ((a_mask & ~active_mask)!=0 || (a_opcode!=1 && a_mask!=active_mask))
           tb.nlv_fail_report("TL.4.5.MASK", NAME, a_mask);
         if (!allow_reject && (a_param!=0 || (a_opcode==4 && a_corrupt)))
           tb.nlv_fail_report("TL.7.2.PARAM", NAME, a_param);
-        a_left=a_opcode<4 && a_size>2 ? (1<<(a_size-2))-1 : 0;
+        a_left=a_opcode<4 && a_size>WORD_SIZE ? (1<<(a_size-WORD_SIZE))-1 : 0;
         a_owner_opcode=a_opcode; a_owner_param=a_param; a_owner_size=a_size;
         a_owner_source=a_source; a_owner_address=a_address;
         busy[a_source]=1;
         inflight=inflight+1;
         response_opcode[a_source]=(a_opcode==4 || a_opcode==2 || a_opcode==3) ? 1 : a_opcode==5 ? 2 : 0;
-        left[a_source]=response_opcode[a_source]==1 && a_size>2 ? (1<<(a_size-2))-1 : 0;
+        left[a_source]=response_opcode[a_source]==1 && a_size>WORD_SIZE ? (1<<(a_size-WORD_SIZE))-1 : 0;
         sizes[a_source]=a_size;
       end
       if (d_valid && d_owner) begin

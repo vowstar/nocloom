@@ -4,6 +4,9 @@
 #include "logic.hpp"
 
 namespace nocloom::detail {
+// Byte lanes of an aligned transfer on an eight-byte TileLink beat.
+ValueId tilelink_mask64(logic::Logic &logic, ValueId address, ValueId size);
+
 // Single-beat channel adaptation onto the AXI initiator kernel.
 class TileLinkIngress {
 public:
@@ -15,6 +18,7 @@ public:
 private:
   logic::Logic &l;
   const Axi4InitiatorProfile &p;
+  const unsigned word_size;
   logic::Fields a, held;
   ValueId pending, aw, w, ar, full, turn, drain, local, local_left;
   ValueId ready, take, first, free_slot, d_take, local_response;

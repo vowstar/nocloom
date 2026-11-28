@@ -7,8 +7,8 @@ module nlv_tl_master #(parameter NAME="tl", ADDR_W=32, DATA_W=32, ID_W=4, SIZE_W
     output reg [SIZE_W-1:0] a_size,
     output reg [ID_W-1:0] a_source,
     output reg [ADDR_W-1:0] a_address,
-    output reg [4-1:0] a_mask,
-    output reg [32-1:0] a_data,
+    output reg [DATA_W/8-1:0] a_mask,
+    output reg [DATA_W-1:0] a_data,
     output reg a_corrupt,
     output reg a_valid,
     input wire a_ready,
@@ -17,7 +17,7 @@ module nlv_tl_master #(parameter NAME="tl", ADDR_W=32, DATA_W=32, ID_W=4, SIZE_W
     input wire [SIZE_W-1:0] d_size,
     input wire [ID_W-1:0] d_source,
     input wire [SINK_W-1:0] d_sink,
-    input wire [32-1:0] d_data,
+    input wire [DATA_W-1:0] d_data,
     input wire d_corrupt,
     input wire d_denied,
     input wire d_valid,
@@ -37,7 +37,7 @@ module nlv_tl_master #(parameter NAME="tl", ADDR_W=32, DATA_W=32, ID_W=4, SIZE_W
   wire x_awready;
   wire [ID_W-1:0] x_wid;
   wire [DATA_W-1:0] x_wdata;
-  wire [4-1:0] x_wstrb;
+  wire [DATA_W/8-1:0] x_wstrb;
   wire x_wlast;
   wire x_wvalid;
   wire x_wready;
@@ -65,7 +65,7 @@ module nlv_tl_master #(parameter NAME="tl", ADDR_W=32, DATA_W=32, ID_W=4, SIZE_W
   wire x_rlast;
   wire x_rvalid;
   wire x_rready;
-  nlv_axi_master #(.NAME(NAME), .ADDR_W(ADDR_W), .DATA_W(32), .ID_W(ID_W), .LEN_W(8)) peer (
+  nlv_axi_master #(.NAME(NAME), .ADDR_W(ADDR_W), .DATA_W(DATA_W), .ID_W(ID_W), .LEN_W(8)) peer (
     .clk(clk), .rst_n(rst_n),
     .awid(x_awid),
     .awaddr(x_awaddr),
@@ -131,8 +131,8 @@ module nlv_tl_master #(parameter NAME="tl", ADDR_W=32, DATA_W=32, ID_W=4, SIZE_W
   reg [ADDR_W-1:0] wa, ra;
   reg [ID_W-1:0] wi, ri;
   reg [2:0] ws, rs;
-  reg [31:0] wd;
-  reg [3:0] wm;
+  reg [DATA_W-1:0] wd;
+  reg [DATA_W/8-1:0] wm;
   integer write_left=0;
   reg choose=0;
   integer read_left[0:(1<<ID_W)-1];
@@ -170,11 +170,11 @@ module nlv_tl_master #(parameter NAME="tl", ADDR_W=32, DATA_W=32, ID_W=4, SIZE_W
       if (a_valid && a_ready) a_valid<=0;
       if (!a_valid && retracted!=1) begin
         if (awfull && wfull && (!arfull || !choose)) begin
-          a_valid<=1; a_opcode<=raw_opcode<8 ? raw_opcode : wm==15 ? 0 : 1; a_size<=raw_size!=0 ? raw_size-1 : ws; a_source<=repeat_source ? 0 : wi; a_corrupt<=raw_corrupt;
+          a_valid<=1; a_opcode<=raw_opcode<8 ? raw_opcode : wm=={(DATA_W/8){1'b1}} ? 0 : 1; a_size<=raw_size!=0 ? raw_size-1 : ws; a_source<=repeat_source ? 0 : wi; a_corrupt<=raw_corrupt;
           a_address<=wa; a_param<=raw_param; a_mask<=wm; a_data<=wd; awfull<=write_left!=0; write_left<=write_left-1; wfull<=0; choose<=1;
         end else if (arfull) begin
           a_valid<=1; a_opcode<=raw_opcode<8 ? raw_opcode : 4; a_size<=raw_size!=0 ? raw_size-1 : rs; a_source<=repeat_source ? 0 : ri; a_corrupt<=0;
-          a_address<=ra; a_param<=raw_param; a_mask<=((1 << (1 << rs))-1) << (ra % 4);
+          a_address<=ra; a_param<=raw_param; a_mask<=((1 << (1 << rs))-1) << (ra % (DATA_W/8));
           a_data<=0; arfull<=0; choose<=0;
         end
       end
@@ -182,7 +182,7 @@ module nlv_tl_master #(parameter NAME="tl", ADDR_W=32, DATA_W=32, ID_W=4, SIZE_W
       if (withdraw!=0 && retracted==0 && a_valid && !a_ready) begin a_valid<=0; retracted<=1; end
     end
   end
-  nlv_tl_checker #(.NAME(NAME), .ADDR_W(ADDR_W), .SOURCE_W(ID_W), .SIZE_W(SIZE_W)) check (
+  nlv_tl_checker #(.NAME(NAME), .ADDR_W(ADDR_W), .DATA_W(DATA_W), .SOURCE_W(ID_W), .SIZE_W(SIZE_W)) check (
     .clk(clk), .rst_n(rst_n), .allow_reject(raw_opcode<8 || raw_corrupt || raw_size!=0),
     .a_opcode(a_opcode),
     .a_param(a_param),

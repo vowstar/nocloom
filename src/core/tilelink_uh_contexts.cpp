@@ -79,7 +79,7 @@ ContextPool::ContextPool(const TileLinkUhOutletProfile &profile, const NodeHardw
   for (unsigned k = 0; k < receive.size(); ++k) {
     const auto name = "tl.dbuffer" + std::to_string(k);
     receive[k] = {l.state(name + ".valid", 1), l.state(name + ".owner", index_bits),
-                  l.state(name + ".data", 32), l.state(name + ".error", 1)};
+                  l.state(name + ".data", p.packet.data_bits), l.state(name + ".error", 1)};
   }
   for (const auto &port : kernel.ir.ports) {
     if (port.endpoint.starts_with("domain:") || port.endpoint == "hint")

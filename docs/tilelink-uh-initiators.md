@@ -20,10 +20,10 @@ initiators:
 
 ## Messages
 
-Get has one A beat and `max(1, bytes / 4)` D beats. Put has that many A
-beats and one AccessAck. Keep A control fields constant across a Put.
-Data, mask and corrupt are sampled only on each handshake. An unaccepted
-beat can be withdrawn or changed.
+Get has one A beat and `max(1, bytes / w)` D beats. `w` is the port data
+width in bytes, 4 or 8. Put has that many A beats and one AccessAck. Keep A
+control fields constant across a Put. Data, mask and corrupt are sampled only
+on each handshake. An unaccepted beat can be withdrawn or changed.
 
 Each corrupt Put beat sends zero write strobes and makes the final AccessAck
 denied. The port does not roll back the other writes.
@@ -35,17 +35,16 @@ Get, PutFullData and PutPartialData use naturally aligned power-of-two
 messages (sections 7.2.1 to 7.2.3 and 8.3). PutPartialData accepts a separate
 byte mask on every beat, including zero (section 4.5).
 
-Messages of up to 4 bytes use one AXI INCR beat with size equal to A size.
+Messages of up to one port word use one AXI INCR beat with size equal to A size.
 Larger messages use full-word AXI INCR transactions.
 
-| Message bytes | Transactions | Beats per transaction |
+| Port data width | Bytes per transaction | Transactions for 4096 bytes |
 | --- | --- | --- |
-| 8 to 1024 | 1 | Message bytes divided by 4 |
-| 2048 | 2 | 256 |
-| 4096 | 4 | 256 |
+| 32 bits | Up to 1024 | 4 |
+| 64 bits | Up to 2048 | 2 |
 
-Each transaction starts 1024 bytes after the previous one. All write
-results merge into one AccessAck, with the original source and size.
+Each transaction has at most 256 beats. All write results merge into one
+AccessAck, with the original source and size.
 Reads retain their requested byte range through packet formation and width
 conversion, subject to the target's physical read granularity.
 
@@ -93,6 +92,6 @@ Reads and writes share an internal network transaction capacity of
 map. The internal AXI engine has that many request slots per direction.
 Requests in these slots can wait for shared network capacity.
 
-A 4096-byte message to one destination can issue four transactions without
+A 4096-byte message to one destination can issue its transactions without
 waiting for write responses. The transactions of one message complete in
 order. A change of destination can wait for earlier transactions to drain.

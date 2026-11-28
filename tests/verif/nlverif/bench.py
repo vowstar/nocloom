@@ -39,7 +39,7 @@ WB_MASTER = [("cyc", "o", 1), ("stb", "o", 1), ("we", "o", 1),
              ("dat_r", "i", "DATA_W"), ("ack", "i", 1), ("err", "i", 1), ("stall", "i", 1),
              ("cti", "o", 3), ("bte", "o", 2)]
 WB_SLAVE = [(n, "i" if d == "o" else "o", w) for n, d, w in WB_MASTER] + [("rty", "o", 1)]
-TL_MASTER = [('a_opcode', 'o', 3), ('a_param', 'o', 3), ('a_size', 'o', 'SIZE_W'), ('a_source', 'o', 'ID_W'), ('a_address', 'o', 'ADDR_W'), ('a_mask', 'o', 4), ('a_data', 'o', 32), ('a_corrupt', 'o', 1), ('a_valid', 'o', 1), ('a_ready', 'i', 1), ('d_opcode', 'i', 3), ('d_param', 'i', 2), ('d_size', 'i', 'SIZE_W'), ('d_source', 'i', 'ID_W'), ('d_sink', 'i', 'SINK_W'), ('d_data', 'i', 32), ('d_corrupt', 'i', 1), ('d_denied', 'i', 1), ('d_valid', 'i', 1), ('d_ready', 'o', 1)]
+TL_MASTER = [('a_opcode', 'o', 3), ('a_param', 'o', 3), ('a_size', 'o', 'SIZE_W'), ('a_source', 'o', 'ID_W'), ('a_address', 'o', 'ADDR_W'), ('a_mask', 'o', 'STRB_W'), ('a_data', 'o', 'DATA_W'), ('a_corrupt', 'o', 1), ('a_valid', 'o', 1), ('a_ready', 'i', 1), ('d_opcode', 'i', 3), ('d_param', 'i', 2), ('d_size', 'i', 'SIZE_W'), ('d_source', 'i', 'ID_W'), ('d_sink', 'i', 'SINK_W'), ('d_data', 'i', 'DATA_W'), ('d_corrupt', 'i', 1), ('d_denied', 'i', 1), ('d_valid', 'i', 1), ('d_ready', 'o', 1)]
 TL_SLAVE = [(n, "i" if d == "o" else "o", w) for n, d, w in TL_MASTER]
 KINDS = {"tl_master": ("nlv_tl_master", TL_MASTER), "tl_slave": ("nlv_tl_slave", TL_SLAVE),
          "wishbone_master": ("nlv_wishbone_master", WB_MASTER),
@@ -245,7 +245,7 @@ def generate(case, components, faulted=False, probes=None):
         params = dict(ID_W=width_of("awid", "arid", "bid", "rid", "a_source", "d_source", default=1),
                       ADDR_W=width_of("awaddr", "araddr", "paddr", "haddr", "adr", "a_address",
                                       default=32),
-                      DATA_W=width_of("wdata", "rdata", "pwdata", "prdata", "hwdata", "hrdata", "dat_w", "dat_r",
+                      DATA_W=width_of("wdata", "rdata", "pwdata", "prdata", "hwdata", "hrdata", "dat_w", "dat_r", "a_data", "d_data",
                                       default=32),
                       LEN_W=width_of("awlen", "arlen", default=8),
                       LOCK_W=width_of("awlock", "arlock", default=1),

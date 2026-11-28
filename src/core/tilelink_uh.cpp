@@ -1,17 +1,18 @@
 #include "tilelink_uh.hpp"
+#include "tilelink.hpp"
 #include <bit>
 
 namespace nocloom::detail {
 using logic::Fields;
 TileLinkUhIngress::TileLinkUhIngress(logic::Logic &logic, const Axi4InitiatorProfile &profile)
-    : l(logic), p(profile) {
+    : l(logic), p(profile), word_size(std::countr_zero(p.data_bits / 8)) {
   for (const auto &[name, bits] :
        std::vector<std::pair<std::string, unsigned>>{{"opcode", 3},
                                                      {"param", 3},
                                                      {"size", p.tl_size_bits},
                                                      {"address", p.address_bits},
-                                                     {"mask", 4},
-                                                     {"data", 32},
+                                                     {"mask", p.data_bits / 8},
+                                                     {"data", p.data_bits},
                                                      {"corrupt", 1},
                                                      {"valid", 1}})
     a[name] = l.in("tl", "a_" + name, bits);
@@ -41,7 +42,8 @@ TileLinkUhIngress::TileLinkUhIngress(logic::Logic &logic, const Axi4InitiatorPro
   }
   for (unsigned k = 0; k < 2; ++k) {
     const auto key = "tl.q" + std::to_string(k);
-    queue.push_back({{"data", l.state(key + ".data", 32)}, {"mask", l.state(key + ".mask", 4)}});
+    queue.push_back({{"data", l.state(key + ".data", p.data_bits)},
+                     {"mask", l.state(key + ".mask", p.data_bits / 8)}});
   }
   for (unsigned k = 0; k < p.tl_message_slots; ++k) {
     Fields slot;
@@ -68,7 +70,7 @@ TileLinkUhIngress::TileLinkUhIngress(logic::Logic &logic, const Axi4InitiatorPro
                                                      {"opcode", 3},
                                                      {"denied", 1},
                                                      {"corrupt", 1},
-                                                     {"data", 32}})
+                                                     {"data", p.data_bits}})
     d[name] = l.state("tl.d_" + name, bits);
   admission();
   continuation();
@@ -81,8 +83,13 @@ ValueId TileLinkUhIngress::select(const std::string &field, ValueId index) {
   return result;
 }
 ValueId TileLinkUhIngress::beat_count(ValueId size) {
-  return l.per_size(size, (1U << p.tl_size_bits) - 1,
-                    [&](unsigned n) { return l.num(14, n <= 2 ? 1 : 1U << (n - 2)); });
+  return l.per_size(size, (1U << p.tl_size_bits) - 1, [&](unsigned n) {
+    return l.num(14, n <= word_size ? 1 : 1U << (n - word_size));
+  });
+}
+ValueId TileLinkUhIngress::multibeat(ValueId size) {
+  return word_size == 2 ? l.inv(l.below(size, l.num(p.tl_size_bits, 3)))
+                        : l.below(l.num(p.tl_size_bits, word_size), size);
 }
 void TileLinkUhIngress::admission() {
   write = l.either(l.eq(a.at("opcode"), 0), l.eq(a.at("opcode"), 1));
@@ -106,17 +113,15 @@ void TileLinkUhIngress::admission() {
     duplicate.push_back(l.both(s.at("busy"), l.same(s.at("source"), a.at("source"))));
     const auto read = l.both(s.at("busy"), l.both(l.inv(s.at("local")), l.eq(s.at("opcode"), 1)));
     reads.push_back(read);
-    long_reads.push_back(l.both(read, l.inv(l.below(s.at("size"), l.num(p.tl_size_bits, 3)))));
+    long_reads.push_back(l.both(read, multibeat(s.at("size"))));
   }
   for (unsigned k = static_cast<unsigned>(slots.size()); k-- > 0;)
     free_slot = l.pick(available[k], l.num(6, k), free_slot);
-  const auto blocked_read = l.both(
-      get, l.either(l.any(long_reads),
-                    l.both(l.inv(l.below(a.at("size"), l.num(p.tl_size_bits, 3))), l.any(reads))));
-  const auto multibeat =
-      l.both(l.eq(select("opcode", owner_slot), 1),
-             l.inv(l.below(select("size", owner_slot), l.num(p.tl_size_bits, 3))));
-  const auto locked = l.both(owner, multibeat);
+  const auto blocked_read =
+      l.both(get, l.either(l.any(long_reads), l.both(multibeat(a.at("size")), l.any(reads))));
+  const auto long_response =
+      l.both(l.eq(select("opcode", owner_slot), 1), multibeat(select("size", owner_slot)));
+  const auto locked = l.both(owner, long_response);
   const auto room = l.inv(l.eq(q_count, 2));
   const auto head_ready = l.every(
       std::vector<ValueId>{l.any(available), l.inv(l.any(duplicate)), l.inv(ar_pending),
@@ -137,15 +142,21 @@ void TileLinkUhIngress::continuation() {
              l.pick(first, l.dec(beats), l.pick(l.both(take, collecting), l.dec(a_left), a_left)));
   const auto push = l.both(take, l.pick(collecting, l.inv(collect_local), l.both(legal, write)));
   l.bind("tl.w_push", push);
-  const auto lane = l.b.slice(a.at("address"), 0, 2);
-  auto byte_mask = l.num(4, 1);
-  for (unsigned k = 1; k < 4; ++k)
-    byte_mask = l.pick(l.eq(lane, k), l.num(4, 1U << k), byte_mask);
-  const auto mask = l.pick(
-      l.eq(a.at("size"), 0), byte_mask,
-      l.pick(l.eq(a.at("size"), 1),
-             l.pick(l.b.slice(a.at("address"), 1, 1), l.num(4, 12), l.num(4, 3)), l.num(4, 15)));
-  const auto strobe = l.pick(a.at("corrupt"), l.num(4, 0), l.both(a.at("mask"), mask));
+  ValueId mask;
+  if (word_size == 3) {
+    mask = tilelink_mask64(l, a.at("address"), a.at("size"));
+  } else {
+    const auto lane = l.b.slice(a.at("address"), 0, 2);
+    auto byte_mask = l.num(4, 1);
+    for (unsigned k = 1; k < 4; ++k)
+      byte_mask = l.pick(l.eq(lane, k), l.num(4, 1U << k), byte_mask);
+    mask = l.pick(l.eq(a.at("size"), 0), byte_mask,
+                  l.pick(l.eq(a.at("size"), 1),
+                         l.pick(l.b.slice(a.at("address"), 1, 1), l.num(4, 12), l.num(4, 3)),
+                         l.num(4, 15)));
+  }
+  const auto strobe =
+      l.pick(a.at("corrupt"), l.num(p.data_bits / 8, 0), l.both(a.at("mask"), mask));
   for (unsigned k = 0; k < queue.size(); ++k) {
     const auto enable = l.both(push, l.eq(q_tail, k));
     l.b.update(queue[k].at("data"), l.pick(enable, a.at("data"), queue[k].at("data")));
@@ -180,15 +191,18 @@ void TileLinkUhIngress::request_fields() {
                                    l.inv(select("local", owner_slot))}));
 }
 void TileLinkUhIngress::descriptor(const Fields &fields, ValueId start, ValueId advance) {
-  const auto size =
-      l.pick(l.below(a.at("size"), l.num(p.tl_size_bits, 3)), l.fit(a.at("size"), 3), l.num(3, 2));
+  const auto size = l.pick(word_size == 2 ? l.below(a.at("size"), l.num(p.tl_size_bits, 3))
+                                          : l.inv(multibeat(a.at("size"))),
+                           l.fit(a.at("size"), 3), l.num(3, word_size));
   const auto length = l.fit(l.dec(l.lesser(beats, l.num(14, 256))), p.axi_len_bits);
   const Fields next{
       {"slot", free_slot}, {"address", a.at("address")}, {"size", size}, {"len", length}};
   for (const auto &[name, value] : fields) {
-    const auto stepped = name == "address"
-                             ? l.plus(value, l.num(p.address_bits, p.address_bits > 10 ? 1024 : 0))
-                             : value;
+    const auto stepped =
+        name == "address"
+            ? l.plus(value, l.num(p.address_bits,
+                                  p.address_bits > word_size + 8 ? 1U << (word_size + 8) : 0))
+            : value;
     l.b.update(value, l.pick(start, next.at(name), l.pick(advance, stepped, value)));
   }
 }
@@ -260,7 +274,7 @@ void TileLinkUhIngress::d_select(const Fields &outputs) {
       {"denied", l.pick(local, select("denied", owner_slot),
                         l.both(l.inv(data), select("error", owner_slot)))},
       {"corrupt", l.both(data, l.either(local, failed))},
-      {"data", l.pick(l.both(r_fire, l.inv(failed)), outputs.at("rdata"), l.num(32, 0))}};
+      {"data", l.pick(l.both(r_fire, l.inv(failed)), outputs.at("rdata"), l.num(p.data_bits, 0))}};
   for (const auto &[name, value] : d) {
     l.b.update(value, l.pick(load, next.at(name), value));
     if (name != "source" || p.tl_source_bits)
@@ -312,7 +326,9 @@ void TileLinkUhIngress::slot_updates() {
         {"issued", l.num(3, 0)},
         {"done", l.num(3, 0)},
         {"total", l.per_size(a.at("size"), 12,
-                             [&](unsigned n) { return l.num(3, n > 10 ? 1U << (n - 10) : 1); })},
+                             [&](unsigned n) {
+                               return l.num(3, n > word_size + 8 ? 1U << (n - word_size - 8) : 1);
+                             })},
         {"d_left", l.pick(data_response, beats, l.num(14, 1))}};
     const Fields next{{"busy", l.pick(retire, l.bit(0), s.at("busy"))},
                       {"a_done", l.either(s.at("a_done"), a_done)},

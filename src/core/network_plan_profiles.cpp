@@ -908,10 +908,10 @@ static PacketLimits target_packet_defaults(const NetworkPlan &plan, std::size_t 
     }
   const bool axi = t.protocol == Protocol::Axi4, ahb = t.protocol == Protocol::AhbLite;
   PacketLimits out;
-  out.bytes =
-      axi || ahb || t.protocol == Protocol::Axi4Lite || t.external_protocol == Protocol::Wishbone
-          ? endpoint_word(plan, t.name)
-          : 4;
+  out.bytes = axi || ahb || t.protocol == Protocol::Axi4Lite ||
+                      t.external_protocol == Protocol::Wishbone || t.tilelink_packet_outlet()
+                  ? endpoint_word(plan, t.name)
+                  : 4;
   out.boundary_bytes = std::min(protocol_boundary(t), std::uint64_t{1} << std::countr_zero(bounds));
   out.max_bytes = axi   ? std::min<std::uint64_t>(out.bytes << t.axi_len_bits.value(), 4096)
                   : ahb ? std::min<std::uint64_t>(16 * out.bytes, 1024)

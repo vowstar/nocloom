@@ -12,7 +12,8 @@ void uh_fields(const Endpoint &e, const std::string &path, std::vector<Diagnosti
       out.push_back(error("NCL_TILELINK_PROFILE", path + "." + key, message));
   };
   const auto maximum = e.max_transfer_bytes.value_or(64), width = e.size_width.value_or(3);
-  reject(e.data_width && e.data_width != 32, "data_width", "TL-UH requires 32-bit data");
+  reject(e.data_width && e.data_width != 32 && e.data_width != 64, "data_width",
+         "TL-UH supports 32-bit or 64-bit data");
   reject(e.source_width > 16U, "source_width", "TileLink source_width must be 0 to 16");
   reject(e.sink_width > 16U, "sink_width", "TileLink sink_width must be 0 to 16");
   reject(width < 2 || width > 4, "size_width", "TileLink size_width must be 2 to 4");
@@ -43,13 +44,16 @@ void fields(const Endpoint &e, const std::string &path, std::vector<Diagnostic> 
       reject(value.has_value(), key, "This field requires protocol tl_ul or tl_uh");
     return;
   }
-  reject(e.data_width && e.data_width != 32, "data_width", "TL-UL supports only 32-bit data");
+  reject(e.data_width && e.data_width != 32 && e.data_width != 64, "data_width",
+         "TL-UL supports 32-bit or 64-bit data");
   reject(e.source_width > 16U, "source_width", "TL-UL source_width must be 0 to 16");
   reject(e.sink_width > 16U, "sink_width", "TL-UL sink_width must be 0 to 16");
   reject(e.size_width.value_or(2) < 2 || e.size_width.value_or(2) > 4, "size_width",
          "TL-UL size_width must be 2 to 4");
-  reject(e.max_transfer_bytes.value_or(4) != 4, "max_transfer_bytes",
-         "TL-UL max_transfer_bytes must be 4");
+  const unsigned bytes = e.data_width.value_or(32) == 64 ? 8U : 4U;
+  if (e.max_transfer_bytes.value_or(bytes) != bytes)
+    out.push_back(error("NCL_TILELINK_PROFILE", path + ".max_transfer_bytes",
+                        "TL-UL max_transfer_bytes must be " + std::to_string(bytes)));
   reject(e.id_width.has_value(), "id_width", "TL-UL uses source_width instead of id_width");
   reject(e.len_width.has_value(), "len_width", "TL-UL has only single-beat messages");
 }
@@ -73,8 +77,8 @@ std::vector<Diagnostic> check_tilelink(const Definition &d) {
                address_bits < static_cast<unsigned>(std::bit_width(maximum - 1)),
            path + ".address_width",
            "TL-UH address_width must be at least log2(max_transfer_bytes)");
-    reject(d.transport && d.transport->data_width == 64, "transport.data_width",
-           "TileLink endpoints require a 32-bit network");
+    reject(s.data_width == 64 && address_bits < 3, path + ".address_width",
+           "A 64-bit TileLink initiator needs at least 3 address bits");
     const std::string level = s.protocol == Protocol::TlUh ? "TL-UH" : "TL-UL";
     reject(s.access.has_value(), path + ".access", level + " initiators support both Get and Put");
     reject(s.narrow_bursts.has_value(), path + ".narrow_bursts",
@@ -104,10 +108,9 @@ std::vector<Diagnostic> check_tilelink(const Definition &d) {
           reject((mapping.base | mapping.size | mapping.local_address) % maximum != 0,
                  path + ".mappings", "A TL-UH target mapping must align to max_transfer_bytes");
     }
-    reject(d.transport && d.transport->data_width == 64, "transport.data_width",
-           "TileLink endpoints require a 32-bit network");
+    const unsigned bytes = t.data_width.value_or(32) == 64 ? 8U : 4U;
     for (const auto &mapping : t.mappings)
-      reject(mapping.size < 4, path + ".mappings",
+      reject(mapping.size < bytes, path + ".mappings",
              "A TileLink target mapping must hold one data word");
     reject(capacity < 1 || capacity > max_tilelink_target_contexts, path + ".max_outstanding",
            "A TileLink target supports 1 to 16 packet contexts");

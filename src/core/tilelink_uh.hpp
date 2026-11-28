@@ -12,6 +12,7 @@ public:
 private:
   logic::Logic &l;
   const Axi4InitiatorProfile &p;
+  const unsigned word_size;
   logic::Fields a, wr, rd, d;
   std::vector<logic::Fields> slots;
   ValueId collecting, collect_slot, a_left, collect_local;
@@ -23,6 +24,7 @@ private:
   ValueId w_pop, last_w, aw_fire, ar_fire, b_fire, r_fire, bid, b_error, rlast;
   ValueId select(const std::string &field, ValueId index);
   ValueId beat_count(ValueId size);
+  ValueId multibeat(ValueId size);
   void admission();
   void continuation();
   void request_fields();

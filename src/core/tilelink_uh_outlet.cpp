@@ -24,7 +24,7 @@ using logic::Logic;
 struct TileLinkUhOutlet {
   const TileLinkUhOutletProfile &p;
   const BurstOutletProfile &b;
-  unsigned bits;
+  const unsigned bits, lanes, word_size;
   Logic l;
   Fields w, r, packet, word;
   ValueId busy, write, cursor, left, first;
@@ -50,7 +50,8 @@ struct TileLinkUhOutlet {
   void retire();
 };
 TileLinkUhOutlet::TileLinkUhOutlet(const TileLinkUhOutletProfile &profile)
-    : p(profile), b(p.packet), bits(b.transport_address_bits ? b.transport_address_bits : 32) {
+    : p(profile), b(p.packet), bits(b.transport_address_bits ? b.transport_address_bits : 32),
+      lanes(b.data_bits / 8), word_size(std::countr_zero(lanes)) {
   l.block = b.arrival;
   l.block_bits = bits;
   BurstProfile shape{b.id_bits, b.packet_len_bits, true, bits};
@@ -59,8 +60,8 @@ TileLinkUhOutlet::TileLinkUhOutlet(const TileLinkUhOutletProfile &profile)
   shape.user_bits = b.user_bits;
   shape.response_user_bits = b.response_user_bits;
   shape.data_user_bits_per_byte = b.data_user_bits_per_byte;
-  w = l.arrive(l.face("wreq", burst_request_fields(32, shape, b.source_bits)));
-  r = l.arrive(l.face("rreq", burst_request_fields(32, shape, b.source_bits)));
+  w = l.arrive(l.face("wreq", burst_request_fields(b.data_bits, shape, b.source_bits)));
+  r = l.arrive(l.face("rreq", burst_request_fields(b.data_bits, shape, b.source_bits)));
   busy = l.state("tl.busy", 1);
   write = l.state("tl.write", 1);
   cursor = l.address_state("tl.cursor", bits);
@@ -77,11 +78,11 @@ TileLinkUhOutlet::TileLinkUhOutlet(const TileLinkUhOutletProfile &profile)
   wfull = l.state("tl.wfull", 1);
   rfull = l.state("tl.rfull", 1);
   dfull = l.state("tl.dfull", 1);
-  ddata = l.state("tl.ddata", 32);
-  dmask = l.state("tl.dmask", 4);
+  ddata = l.state("tl.ddata", b.data_bits);
+  dmask = l.state("tl.dmask", lanes);
   derror = l.state("tl.derror", 1);
-  assembly = l.state("tl.assembly", 32);
-  assembled = l.state("tl.assembled", 4);
+  assembly = l.state("tl.assembly", b.data_bits);
+  assembled = l.state("tl.assembled", lanes);
   read_error = l.state("tl.read_error", 1);
   packet_error = l.state("tl.packet_error", 2);
   local_code = l.state("tl.local_code", 2);
@@ -93,7 +94,7 @@ TileLinkUhOutlet::TileLinkUhOutlet(const TileLinkUhOutletProfile &profile)
   for (const auto *field : {"data", "be", "last"})
     word[field] = l.state_like("tl.word." + std::string(field), w.at(field));
   response_address = l.address_state("tl.response.address", bits);
-  response_data = l.state("tl.response.data", 32);
+  response_data = l.state("tl.response.data", b.data_bits);
   response_code = l.state("tl.response.code", 2);
   response_first = l.state("tl.response.first", 1);
   response_last = l.state("tl.response.last", 1);
@@ -105,26 +106,27 @@ TileLinkUhOutlet::TileLinkUhOutlet(const TileLinkUhOutletProfile &profile)
   retire();
 }
 ValueId TileLinkUhOutlet::aligned(ValueId address, ValueId exponent) {
-  return l.per_size(exponent, 2, [&](unsigned n) {
+  return l.per_size(exponent, word_size, [&](unsigned n) {
     return l.both(address,
                   l.num(bits, ((std::uint64_t{1} << bits) - 1) ^ ((std::uint64_t{1} << n) - 1)));
   });
 }
 ValueId TileLinkUhOutlet::mask(ValueId address, ValueId bytes) {
-  const auto offset = l.b.slice(address, 0, 2);
-  std::vector<ValueId> lanes;
-  for (unsigned k = 0; k < 4; ++k)
-    lanes.push_back(l.both(l.inv(l.below(l.num(3, k), l.fit(offset, 3))),
-                           l.below(l.num(3, k), l.plus(l.fit(offset, 3), bytes))));
-  return std::accumulate(std::next(lanes.begin()), lanes.end(), lanes.front(),
+  const auto offset = l.b.slice(address, 0, word_size);
+  const unsigned extent = word_size + 1;
+  std::vector<ValueId> selected;
+  for (unsigned k = 0; k < lanes; ++k)
+    selected.push_back(l.both(l.inv(l.below(l.num(extent, k), l.fit(offset, extent))),
+                              l.below(l.num(extent, k), l.plus(l.fit(offset, extent), bytes))));
+  return std::accumulate(std::next(selected.begin()), selected.end(), selected.front(),
                          [&](ValueId value, ValueId lane) { return l.b.concat(lane, value); });
 }
 ValueId TileLinkUhOutlet::clean(ValueId data, ValueId enables) {
-  auto result = l.num(32, 0);
-  for (unsigned k = 0; k < 4; ++k) {
+  auto result = l.num(b.data_bits, 0);
+  for (unsigned k = 0; k < lanes; ++k) {
     const auto byte = l.pick(l.b.slice(enables, k, 1), l.b.slice(data, k * 8, 8), l.num(8, 0));
     const auto shifted = k ? l.b.concat(byte, l.num(k * 8, 0)) : byte;
-    result = l.either(result, l.fit(shifted, 32));
+    result = l.either(result, l.fit(shifted, b.data_bits));
   }
   return result;
 }
@@ -135,7 +137,7 @@ ValueId TileLinkUhOutlet::code(const Fields &f, ValueId address) {
   auto refused = l.bit(0);
   if (!b.fixed_single)
     refused = l.eq(f.at("burst"), 0);
-  refused = l.either(refused, l.below(l.num(3, 2), f.at("size")));
+  refused = l.either(refused, l.below(l.num(3, word_size), f.at("size")));
   if (b.read_only || b.write_only)
     refused = l.either(refused, b.read_only ? write : l.inv(write));
   return l.pick(miss, l.num(2, 1), l.pick(refused, l.num(2, 2), l.num(2, 0)));
@@ -157,15 +159,15 @@ void TileLinkUhOutlet::context_allocate() {
     l.b.update(state, l.pick(w_take, w.at(field), state));
 }
 void TileLinkUhOutlet::select_block() {
-  const auto stride = l.pow2(packet.at("size"), bits, 2);
+  const auto stride = l.pow2(packet.at("size"), bits, word_size);
   word_end = l.plus(aligned(cursor, packet.at("size")), stride);
   const auto offset = l.minus(cursor, aligned(cursor, packet.at("size")));
-  const auto remaining = l.minus(l.shl(l.fit(left, bits), packet.at("size"), 2), offset);
+  const auto remaining = l.minus(l.shl(l.fit(left, bits), packet.at("size"), word_size), offset);
   auto available = l.pick(l.eq(packet.at("burst"), 0), l.minus(word_end, cursor), remaining);
-  const auto narrow_write = l.both(write, l.below(packet.at("size"), l.num(3, 2)));
+  const auto narrow_write = l.both(write, l.below(packet.at("size"), l.num(3, word_size)));
   available = l.pick(narrow_write, l.lesser(available, l.minus(word_end, cursor)), available);
   // A WRAP message stops at the container top before continuing at its base.
-  const auto span = l.shl(l.inc(l.fit(packet.at("length"), bits)), packet.at("size"), 2);
+  const auto span = l.shl(l.inc(l.fit(packet.at("length"), bits)), packet.at("size"), word_size);
   const auto wrap_base = l.floor(packet.at("address"), span);
   const auto wrap_top = l.plus(wrap_base, span);
   available = l.pick(l.eq(packet.at("burst"), 2), l.lesser(available, l.minus(wrap_top, cursor)),
@@ -194,8 +196,9 @@ void TileLinkUhOutlet::select_block() {
   l.b.update(base, l.pick(message_start, l.fit(address, b.address_bits), base));
 }
 void TileLinkUhOutlet::a_schedule() {
-  step_bytes = l.per_size(size, 12, [&](unsigned n) { return l.num(bits, n < 2 ? 1U << n : 4); });
-  requested_mask = mask(cursor, l.fit(step_bytes, 3));
+  step_bytes = l.per_size(size, 12,
+                          [&](unsigned n) { return l.num(bits, n < word_size ? 1U << n : lanes); });
+  requested_mask = mask(cursor, l.fit(step_bytes, word_size + 1));
   partial_mask = l.both(requested_mask, word.at("be"));
   auto valid = l.both(message, l.both(l.inv(a_done), l.eq(local_code, 0)));
   if (p.skip_empty_blocks) {
@@ -208,7 +211,7 @@ void TileLinkUhOutlet::a_schedule() {
   valid = l.active(l.both(valid, l.either(l.inv(write), wfull)));
   a_take = l.bind("tl.a_take", l.both(valid, l.in("tl", "a_ready", 1)));
   const auto full = l.both(l.eq(a_left, 1), l.same(partial_mask, requested_mask));
-  const auto single = l.inv(l.below(l.num(p.size_bits, 2), size));
+  const auto single = l.inv(l.below(l.num(p.size_bits, word_size), size));
   l.out("tl", "a_valid", valid);
   l.out("tl", "a_opcode",
         l.pick(write, l.pick(l.both(single, full), l.num(3, 0), l.num(3, 1)), l.num(3, 4)));
@@ -216,7 +219,7 @@ void TileLinkUhOutlet::a_schedule() {
   l.out("tl", "a_size", size);
   l.out("tl", "a_address", base);
   l.out("tl", "a_mask", l.pick(write, partial_mask, requested_mask));
-  l.out("tl", "a_data", l.pick(write, clean(word.at("data"), partial_mask), l.num(32, 0)));
+  l.out("tl", "a_data", l.pick(write, clean(word.at("data"), partial_mask), l.num(b.data_bits, 0)));
   l.out("tl", "a_corrupt", l.bit(0));
   if (p.source_bits)
     l.out("tl", "a_source", l.num(p.source_bits, 0));
@@ -229,7 +232,7 @@ void TileLinkUhOutlet::d_receive() {
   d_take = l.bind("tl.d_take", l.both(ready, l.in("tl", "d_valid", 1)));
   const auto denied = l.in("tl", "d_denied", 1);
   const auto corrupt = l.in("tl", "d_corrupt", 1);
-  const auto data = l.in("tl", "d_data", 32);
+  const auto data = l.in("tl", "d_data", b.data_bits);
   l.in("tl", "d_opcode", 3);
   l.in("tl", "d_param", 2);
   l.in("tl", "d_size", p.size_bits);
@@ -243,8 +246,9 @@ void TileLinkUhOutlet::d_receive() {
   // D data are held independently of the A handshake and of network readiness.
 }
 ValueId TileLinkUhOutlet::after_word(ValueId address) {
-  auto next = l.plus(aligned(address, packet.at("size")), l.pow2(packet.at("size"), bits, 2));
-  const auto span = l.shl(l.inc(l.fit(packet.at("length"), bits)), packet.at("size"), 2);
+  auto next =
+      l.plus(aligned(address, packet.at("size")), l.pow2(packet.at("size"), bits, word_size));
+  const auto span = l.shl(l.inc(l.fit(packet.at("length"), bits)), packet.at("size"), word_size);
   const auto bottom = l.floor(packet.at("address"), span);
   next =
       l.pick(l.both(l.eq(packet.at("burst"), 2), l.same(next, l.plus(bottom, span))), bottom, next);
@@ -253,10 +257,11 @@ ValueId TileLinkUhOutlet::after_word(ValueId address) {
 void TileLinkUhOutlet::packet_response() {
   response_take = l.bind("tl.response_take", l.both(rfull, l.in("rrsp", "ready", 1)));
   const auto response_at = l.address_state("tl.response_cursor", bits);
-  const auto need = mask(response_at, l.fit(l.minus(l.plus(aligned(response_at, packet.at("size")),
-                                                           l.pow2(packet.at("size"), bits, 2)),
-                                                    response_at),
-                                            3));
+  const auto need =
+      mask(response_at, l.fit(l.minus(l.plus(aligned(response_at, packet.at("size")),
+                                             l.pow2(packet.at("size"), bits, word_size)),
+                                      response_at),
+                              word_size + 1));
   consumed = l.both(dmask, need);
   read_step = l.both(dfull, l.inv(rfull));
   const auto joined = l.either(assembled, consumed);
@@ -266,11 +271,12 @@ void TileLinkUhOutlet::packet_response() {
   const auto push = l.either(read_complete, local);
   const auto merged = l.either(assembly, clean(ddata, consumed));
   const auto failed = l.either(read_error, derror);
-  l.b.update(assembly, l.pick(push, l.num(32, 0), l.pick(read_step, merged, assembly)));
-  l.b.update(assembled, l.pick(push, l.num(4, 0), l.pick(read_step, joined, assembled)));
+  l.b.update(assembly, l.pick(push, l.num(b.data_bits, 0), l.pick(read_step, merged, assembly)));
+  l.b.update(assembled, l.pick(push, l.num(lanes, 0), l.pick(read_step, joined, assembled)));
   l.b.update(read_error, l.pick(push, l.bit(0), l.either(read_error, l.both(read_step, derror))));
-  l.b.update(response_data,
-             l.pick(push, l.pick(l.either(local, failed), l.num(32, 0), merged), response_data));
+  l.b.update(
+      response_data,
+      l.pick(push, l.pick(l.either(local, failed), l.num(b.data_bits, 0), merged), response_data));
   l.b.update(response_code,
              l.pick(push, l.pick(local, local_code, l.pick(failed, l.num(2, 2), l.num(2, 0))),
                     response_code));
@@ -288,18 +294,18 @@ void TileLinkUhOutlet::packet_response() {
   shape.tag_bits = b.tag_bits;
   shape.response_user_bits = b.response_user_bits;
   shape.data_user_bits_per_byte = b.data_user_bits_per_byte;
-  for (const auto &[name, width] : burst_response_fields(32, shape, b.source_bits))
+  for (const auto &[name, width] : burst_response_fields(b.data_bits, shape, b.source_bits))
     out[name] = packet.contains(name) ? packet.at(name) : l.num(width, 0);
   out["address"] = response_address;
   out["result"] = response_code;
-  out["count"] = l.pow2(packet.at("size"), burst_count_bits(32), 2);
+  out["count"] = l.pow2(packet.at("size"), burst_count_bits(b.data_bits), word_size);
   out["data"] = response_data;
   out["first"] = response_first;
   out["last"] = response_last;
-  l.drive("rrsp", out, burst_response_fields(32, shape, b.source_bits));
+  l.drive("rrsp", out, burst_response_fields(b.data_bits, shape, b.source_bits));
   l.out("rrsp", "valid", l.active(rfull));
-  l.bind("wrap_end", burst_run_end(l, packet, response_address, 32,
-                                   b.response_run_bits ? b.response_run_bits : 2));
+  l.bind("wrap_end", burst_run_end(l, packet, response_address, b.data_bits,
+                                   b.response_run_bits ? b.response_run_bits : word_size));
   auto cut = l.bit(0);
   if (p.segmented) {
     cut = l.state("tl.response.cut", 1);
@@ -313,10 +319,11 @@ void TileLinkUhOutlet::packet_response() {
   const auto write_ready = l.both(busy, l.both(write, l.both(l.eq(left, 0), l.inv(message))));
   out["address"] = packet.at("address");
   out["result"] = packet_error;
-  out["count"] = l.num(burst_count_bits(32), 4);
-  out["data"] = l.num(32, 0);
+  // No data: a 32-bit word keeps a write response one fragment toward any narrower source.
+  out["count"] = l.num(burst_count_bits(b.data_bits), 4);
+  out["data"] = l.num(b.data_bits, 0);
   out["first"] = out["last"] = l.bit(1);
-  l.drive("wrsp", out, burst_response_fields(32, shape, b.source_bits));
+  l.drive("wrsp", out, burst_response_fields(b.data_bits, shape, b.source_bits));
   l.out("wrsp", "valid", l.active(write_ready));
   release = l.bind("tl.release", l.either(l.both(write_ready, l.in("wrsp", "ready", 1)),
                                           l.both(response_take, response_last)));
@@ -333,7 +340,7 @@ void TileLinkUhOutlet::retire() {
   const auto read_advance = l.both(d_take, l.inv(write));
   advance = l.either(write_step, read_advance);
   const auto incremented = l.plus(cursor, step_bytes);
-  const auto span = l.shl(l.inc(l.fit(packet.at("length"), bits)), packet.at("size"), 2);
+  const auto span = l.shl(l.inc(l.fit(packet.at("length"), bits)), packet.at("size"), word_size);
   const auto bottom = l.floor(packet.at("address"), span);
   const auto wrapped =
       l.pick(l.both(l.eq(packet.at("burst"), 2), l.same(incremented, l.plus(bottom, span))), bottom,
@@ -357,8 +364,9 @@ void TileLinkUhOutlet::retire() {
     complete = l.either(complete, empty_block);
   message_complete = l.bind("tl.message_complete", complete);
   l.b.update(message, l.either(message_start, l.both(message, l.inv(message_complete))));
-  const auto beats = l.per_size(chosen_size, 12,
-                                [&](unsigned n) { return l.num(11, n <= 2 ? 1 : 1U << (n - 2)); });
+  const auto beats = l.per_size(chosen_size, 12, [&](unsigned n) {
+    return l.num(11, n <= word_size ? 1 : 1U << (n - word_size));
+  });
   l.b.update(a_left, l.pick(message_start, l.pick(write, beats, l.num(11, 1)),
                             l.pick(a_take, l.dec(a_left), a_left)));
   l.b.update(d_left, l.pick(message_start, l.pick(write, l.num(11, 1), beats),
@@ -372,9 +380,9 @@ void TileLinkUhOutlet::retire() {
   l.b.update(d_done, l.pick(message_start, selected_local,
                             l.either(d_done, l.both(d_take, l.eq(d_left, 1)))));
   const auto incoming = l.both(d_take, l.inv(write));
-  l.b.update(dmask,
-             l.pick(incoming, requested_mask,
-                    l.pick(read_step, l.both(dmask, l.b.unary(Op::BitNot, consumed, 4)), dmask)));
+  l.b.update(dmask, l.pick(incoming, requested_mask,
+                           l.pick(read_step, l.both(dmask, l.b.unary(Op::BitNot, consumed, lanes)),
+                                  dmask)));
   l.b.update(dfull, l.pick(incoming, l.bit(1),
                            l.both(dfull, l.inv(l.both(read_step, l.same(consumed, dmask))))));
   const auto failure = l.pick(local, local_code, l.pick(ack_error, l.num(2, 2), l.num(2, 0)));
@@ -403,7 +411,8 @@ Result<NodeHardware> lower_tilelink_uh_outlet(const TileLinkUhOutletProfile &p) 
     return Result<NodeHardware>::failure(
         error("NCL_TILELINK_PROFILE", "timeout_cycles", "Timeout cycles must be 16 to 1048576"));
   const auto capacity = p.packet.max_outstanding;
-  if (capacity < 1 || capacity > max_tilelink_target_contexts || p.source_bits > 16 ||
+  if ((p.packet.data_bits != 32 && p.packet.data_bits != 64) || capacity < 1 ||
+      capacity > max_tilelink_target_contexts || p.source_bits > 16 ||
       p.source_bits < static_cast<unsigned>(std::bit_width(capacity - 1)) || p.size_bits < 2 ||
       p.size_bits > 4 ||
       static_cast<unsigned>(std::bit_width(p.max_transfer_bytes)) > (1U << p.size_bits) ||

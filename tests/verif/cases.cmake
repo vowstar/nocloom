@@ -1234,12 +1234,38 @@ foreach(pair IN ITEMS tl_ul:tl_ul tl_ul:axi4 axi4:tl_ul tl_ul:apb4 apb4:tl_ul tl
       --param source=${source} --param target=${target})
   nocloom_test_memory(3584 verif_tilelink_${source}_${target})
 endforeach()
+# A 64-bit TileLink endpoint against every protocol, the other endpoint 32 or 64 bits wide.
+foreach(entry IN ITEMS tl_ul:tl_ul:64 tl_ul:axi4:32 tl_ul:axi4:64 axi4:tl_ul:32 axi4:tl_ul:64
+    tl_ul:apb4:32 apb4:tl_ul:32 tl_ul:ahb_lite:32 ahb_lite:tl_ul:32
+    ahb_lite:tl_ul:64)
+  string(REPLACE ":" ";" ends "${entry}")
+  list(GET ends 0 source)
+  list(GET ends 1 target)
+  list(GET ends 2 other)
+  set(name verif_tilelink64_${source}_${target}_${other})
+  nocloom_verif_case(NAME ${name} LAYER rtl TIER focused TIMEOUT 300
+    FEATURES tilelink width ci MEMORY_MB 1024
+    CONTRACTS AXI.ROUTE.LOCAL_OFFSET AXI.ERR.READ_ZERO AXI.W.UNSTROBED_ZERO TL.ACCESS
+    COMMAND ${NLV_RUN} --case ${NLV_CASES}/tilelink.py --cli $<TARGET_FILE:nocloom_cli>
+      --param source=${source} --param target=${target} --param width=64 --param other=${other})
+  nocloom_test_memory(3584 ${name})
+endforeach()
 nocloom_verif_case(NAME verif_tilelink_cdc LAYER rtl TIER focused TIMEOUT 300
   FEATURES tilelink cdc MEMORY_MB 1024
   CONTRACTS AXI.ROUTE.LOCAL_OFFSET AXI.ERR.READ_ZERO AXI.W.UNSTROBED_ZERO TL.ACCESS
   COMMAND ${NLV_RUN} --case ${NLV_CASES}/tilelink.py --cli $<TARGET_FILE:nocloom_cli> --param cdc=1)
 set_tests_properties(verif_tilelink_cdc PROPERTIES LABELS "rtl;focused;tilelink;cdc;ci")
 nocloom_test_memory(3584 verif_tilelink_cdc)
+
+foreach(protocol IN ITEMS tl_ul tl_uh)
+  foreach(network IN ITEMS 32 64)
+    nocloom_verif_case(NAME verif_tilelink_widths_${protocol}_${network} LAYER negative TIER focused
+      TIMEOUT 120 FEATURES tilelink width ci MEMORY_MB 2048 CONTRACTS TL.ACCESS
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tilelink_widths.py
+        --case ${NLV_CASES}/tilelink_widths.py --bench ${CMAKE_CURRENT_SOURCE_DIR}/tilelink_widths.svh
+        --cli $<TARGET_FILE:nocloom_cli> --protocol ${protocol} --network ${network})
+  endforeach()
+endforeach()
 foreach(group IN ITEMS fields options source_limits target_limits small_capacity
     capacity_9_10 capacity_11_12 capacity_13_14 capacity_15_16 clocked_targets)
   nocloom_verif_case(NAME verif_tilelink_config_${group} LAYER config TIER quick TIMEOUT 120

@@ -85,7 +85,7 @@ Endpoint `data_width` sets physical bus width. Nodes and links can override the
 | `compact_failure_responses` | Use one internal failure class | `true` or `false`, default `false`. Set `true` only if every AXI initiator sets `slverr_only: true` and no log records failure classes |
 | `link_parity` | Parity on every link, `header` and `payload` | Both `false`. See [link parity](link-parity.md) |
 
-APB and Wishbone endpoints require a 32-bit network. Endpoint widths can
+APB endpoints require a 32-bit network. Endpoint widths can
 differ from the network width under the [protocol rules](protocols.md). The
 [transactions manual](transactions.md) describes capacity and ordering keys.
 
@@ -124,7 +124,7 @@ Protocol-specific endpoint fields are rejected on other protocols.
 
 | Protocol | YAML fields | C++ types and rules |
 | --- | --- | --- |
-| TileLink (`tl_ul`, `tl_uh`) | `source_width`, `size_width`, `sink_width`, `max_transfer_bytes` | `Protocol::TlUl`, `Protocol::TlUh`. 32-bit data. See [TL-UL](tilelink-ul.md), [TL-UH initiators](tilelink-uh-initiators.md#tl-uh-initiators) and [TL-UH targets](tilelink-uh-targets.md#tl-uh-targets) |
+| TileLink (`tl_ul`, `tl_uh`) | `source_width`, `size_width`, `sink_width`, `max_transfer_bytes` | `Protocol::TlUl`, `Protocol::TlUh`. 32-bit or 64-bit data. See [TL-UL](tilelink-ul.md), [TL-UH initiators](tilelink-uh-initiators.md#tl-uh-initiators) and [TL-UH targets](tilelink-uh-targets.md#tl-uh-targets) |
 | AXI5 and ACE5-Lite (`axi5`, `ace5_lite`) | `axi4` fields plus optional `axi5` object | `Protocol::Axi5`, `Protocol::Ace5Lite`, optional `Axi5Properties axi5`. See [AXI5 properties](axi5.md) and [ACE5-Lite](ace5-lite.md) |
 | AHB5 (`ahb5`) | Optional `ahb5` object: `hprot_width` (4 or 7), `hnonsec`, `hmaster_width` (0 to 32), initiator `exclusive` (`NCL_AHB5_PROPERTIES`), `user_width` and `user` for HAUSER. Targets require `attributes: amba` and 1-bit `hresp_width` | `Protocol::Ahb5`, optional `Ahb5Properties ahb5`. See [AHB5](ahb5.md) |
 | Wishbone (`wishbone`) | Required `address_unit` (`byte` or `word`), optional `cycles` (`classic` or `pipelined`), `burst_tags` (classic only), target `retry: error`, pipelined initiator `max_outstanding` (1 to 64). No `granularity` or `endianness` (`NCL_WISHBONE_OPTION`) | `Protocol::Wishbone`, `AddressUnit::Byte` or `Word`, `WishboneCycles::Classic` or `Pipelined`, optional `WishboneRetry::Error`, optional `bool burst_tags`. 32-bit or 64-bit data and network. See [Wishbone](wishbone.md) |
@@ -182,7 +182,7 @@ keys. Only `schema_version: 10` is accepted. Values 1 through 9 produce
 `NCL_SCHEMA_REMOVED`. Other values produce `NCL_SCHEMA_VERSION`.
 
 A derived invalid width reports `NCL_NETWORK_DATA_WIDTH`. In a 64-bit network,
-Wishbone initiators can be 32 or 64 bits. Other initiators must be 64 bits.
+Wishbone and TileLink initiators accept 32 or 64 bits. Other initiators use 64.
 
 A 32-bit endpoint defaults the network to 32 bits. Set `transport.data_width`
 to 64 to select a 64-bit network with 32-bit AXI targets.

@@ -25,6 +25,7 @@ def add_arguments(parser):
 # All emitted completion markers must be registered here.
 PASS_MARKERS = (
     "ACE5_CMO_PASS",
+    "TL_WIDTH_PASS",
     "PACKET_LENGTHS_PASS", "UH_PASS", "UH_CONTEXTS_PASS", "UH_LARGE_PASS",
     "ADDRESS_PASS", "ARBITER_PASS", "AXI4_INITIATOR_PASS", "AXI4_LOOPBACK_PASS", "AXI4_TARGET_PASS",
     "AXI_NETWORK_PASS", "BASELINE_PASS",

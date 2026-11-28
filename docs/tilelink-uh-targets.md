@@ -77,8 +77,8 @@ The target covers each received byte interval with aligned power-of-two
 messages. Each block fits the remaining interval, mapping and maximum size.
 Messages use bytes from one network packet. A 4096-byte-aligned 128-bit AXI4
 request with 256 full-width beats can form one 4096-byte target message.
-A 4096-byte message from a TL-UH initiator first splits into four network
-transactions and can form four 1024-byte target messages.
+A 4096-byte message from a TL-UH initiator splits into four 1024-byte
+transactions for a 32-bit port or two 2048-byte transactions for a 64-bit port.
 
 The following intervals assume a 4096-byte mapping boundary and no earlier
 packet split:
@@ -100,9 +100,9 @@ With `fixed_bursts: single`, every repeated beat still causes its own access.
 With read side effects enabled, eligible WRAP runs use exact blocks.
 
 A single-beat write with all bytes of its size selected uses PutFullData.
-Other writes use PutPartialData. With packet transfers smaller than 4 bytes,
-each word uses separate messages. Packet transfers of 4 bytes can use
-multibeat messages.
+Other writes use PutPartialData. A write with packet transfers smaller than
+one target word uses separate messages. Whole words can use multibeat
+messages.
 
 An independent zero-mask word causes no target access. Zero-mask beats inside
 a multibeat Put are sent. `a_param` and `a_corrupt` are zero. Unselected data

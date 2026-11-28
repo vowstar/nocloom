@@ -302,9 +302,10 @@ struct Obligations {
       const auto &source = sp.name;
       if (sp.external_protocol == Protocol::TlUl) {
         const unsigned source_bits = std::max(1U, sp.tl_source_bits);
-        const unsigned reject_bits = (1U << sp.tl_size_bits) - 3;
-        const unsigned bits = 84 + 2 * reject_bits + sp.address_bits +
-                              2 * (source_bits + sp.tl_size_bits) +
+        const unsigned beat_exponents = std::bit_width(sp.engine_bits / 8);
+        const unsigned reject_bits = std::max(1U, (1U << sp.tl_size_bits) - beat_exponents);
+        const unsigned bits = 16 + 2 * sp.engine_bits + sp.engine_bits / 8 + 2 * reject_bits +
+                              sp.address_bits + 2 * (source_bits + sp.tl_size_bits) +
                               sp.engine_slots * (1 + source_bits + sp.tl_size_bits);
         resource("source/" + source + "/tilelink", "protocol_adapter", bits,
                  "single-beat request and response", "D channel consumption");
@@ -313,7 +314,8 @@ struct Obligations {
         const auto profile =
             initiator_profile(plan, static_cast<unsigned>(&sp - plan.sources.data()));
         const unsigned source_bits = std::max(1U, profile.tl_source_bits);
-        const unsigned bits = 68 + 2 * (9 + profile.address_bits + profile.axi_len_bits) + 72 + 37 +
+        const unsigned bits = 68 + 2 * (9 + profile.address_bits + profile.axi_len_bits) +
+                              2 * (sp.engine_bits + sp.engine_bits / 8) + sp.engine_bits + 5 +
                               source_bits + profile.tl_size_bits +
                               profile.tl_message_slots * (32 + source_bits + profile.tl_size_bits);
         resource("source/" + source + "/tilelink", "protocol_adapter", bits,
@@ -429,14 +431,16 @@ struct Obligations {
       const auto &tp = plan.target(target);
       const bool tilelink_packets = tp.tilelink_packet_outlet();
       if (tp.external_protocol == Protocol::TlUl && !tilelink_packets)
-        resource(service + "/tilelink", "protocol_adapter", 69 + tp.local_bits + tp.tl_size_bits,
+        resource(service + "/tilelink", "protocol_adapter",
+                 5 + 2 * tp.data_bits + tp.local_bits + tp.tl_size_bits,
                  "single-beat request and response", "D channel consumption");
       if (tilelink_packets)
         resource(service + "/tilelink", "protocol_adapter",
-                 tp.outstanding > 1 ? tilelink_context_bits(plan, tp)
-                                    : 5 * arrival_bits(plan, tp) + tp.local_bits + tp.tl_size_bits +
-                                          plan.packet_len_bits + 147 + plan.burst_id_bits +
-                                          plan.source_bits + plan.burst_tag_bits,
+                 tp.outstanding > 1
+                     ? tilelink_context_bits(plan, tp)
+                     : 5 * arrival_bits(plan, tp) + tp.local_bits + tp.tl_size_bits +
+                           plan.packet_len_bits + 7 + tp.data_bits * 4 + tp.data_bits / 8 * 3 +
+                           plan.burst_id_bits + plan.source_bits + plan.burst_tag_bits,
                  "packet context and independent A and D progress", "packet response consumption");
       const bool ahb = ahb_target(plan, target);
       const bool apb = apb_target(plan, target);
@@ -648,6 +652,7 @@ Status verify_axi4_exchange_obligations(const NetworkPlan &plan, bool clocked) {
   if (std::ranges::any_of(plan.sources, [&](const auto &source) {
         const auto bits = source.engine_bits;
         return bits != plan.burst_data_bits && source.external_protocol != Protocol::Wishbone &&
+               !tilelink_protocol(source.external_protocol) &&
                !(plan.burst_data_bits == 32 &&
                  (bits == 64 || bits == 128 || bits == 256 || bits == 512 || bits == 1024));
       }))
@@ -698,7 +703,8 @@ Status verify_axi4_exchange_obligations(const NetworkPlan &plan, bool clocked) {
   if (std::ranges::any_of(plan.targets, [&](const TargetPlan &t) {
         return (t.protocol != Protocol::Axi4 && !dedicated_protocol(t.protocol)) ||
                (dedicated_protocol(t.protocol) && plan.burst_data_bits != 32 &&
-                t.protocol != Protocol::Axi4Lite && t.external_protocol != Protocol::Wishbone);
+                t.protocol != Protocol::Axi4Lite && t.external_protocol != Protocol::Wishbone &&
+                !tilelink_protocol(t.external_protocol));
       }))
     return fail("Invalid target protocol binding");
   auto ordered = order_cross_domain_graph(plan.graph);

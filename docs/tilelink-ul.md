@@ -8,10 +8,10 @@ Set `protocol: tl_ul` on an initiator or target and use the shared
 
 | Field | TL-UL values |
 | --- | --- |
-| `max_transfer_bytes` | 4 bytes, the default |
-| `size_width` | Default 2. Any allowed width still limits legal size values to 0, 1 and 2 for 1, 2 and 4 bytes |
+| `max_transfer_bytes` | One data word, the default. This is 4 bytes for 32-bit data or 8 bytes for 64-bit data |
+| `size_width` | Default 2. The maximum A size is 2 on a 32-bit port and 3 on a 64-bit port |
 | Target `max_outstanding` | 1 to 16 packet contexts, default 1 |
-| Target `source_width` | Defaults to zero because capacity is one. Each bit of a wider source port is zero |
+| Target `source_width` | Defaults to the minimum width for the configured capacity. With one context, source is zero |
 
 ```yaml
 initiators:
@@ -50,10 +50,10 @@ Use natural alignment. The initiator clears the low address bits according
 to the size before sending an accepted request to the network.
 
 Only Get and Put opcodes are valid on TL-UL. The initiator rejects all other
-opcodes regardless of param. It also rejects sizes above 2 and writes with
-`a_corrupt` set. A rejected message makes no target access. The initiator
-consumes its A beats, then returns the original size and source. D param is
-zero on every response.
+opcodes regardless of param. It also rejects requests larger than one port
+word and writes with `a_corrupt` set. A rejected message makes no target
+access. The initiator consumes its A beats, then returns the original size
+and source. D param is zero on every response.
 
 | Rejected request | Response | TileLink sections |
 | --- | --- | --- |
@@ -70,7 +70,7 @@ value. The default `source_width` is the smallest width that holds all context
 indices. An explicit width must be at least that large.
 
 The external slave supports Get, PutFullData and PutPartialData at every mapped
-address. Sizes range from 0 to 2 on 32-bit ports.
+address. Sizes range from 0 to 2 on 32-bit ports and from 0 to 3 on 64-bit ports.
 
 A network packet becomes naturally aligned single-beat messages. A read
 interval becomes aligned blocks.

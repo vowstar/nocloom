@@ -558,7 +558,7 @@ private:
       return Json{{"source_width", endpoint.tl_source_bits},
                   {"size_width", endpoint.tl_size_bits},
                   {"sink_width", endpoint.tl_sink_bits},
-                  {"max_transfer_bytes", 4},
+                  {"max_transfer_bytes", endpoint.tl_max_transfer_bytes},
                   {"max_outstanding", endpoint.outstanding}};
     };
     auto sources = by_name(p.sources, record);

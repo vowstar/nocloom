@@ -2,8 +2,9 @@
 
 This page covers TileLink endpoint setup, port integration and progress.
 
-Both endpoint roles use channels A and D with 32-bit data on a 32-bit
-network. The rules use [TileLink 1.8.1][spec], sections 3, 4, 6, 7 and 8.
+Both endpoint roles use channels A and D. Endpoint data width and network
+data width can each be 32 or 64 bits. The rules use [TileLink 1.8.1][spec],
+sections 3, 4, 6, 7 and 8.
 
 | Protocol value | Setup and behavior |
 | --- | --- |
@@ -17,7 +18,7 @@ profile-specific fields and defaults.
 
 | Field | Meaning | Values and defaults |
 | --- | --- | --- |
-| `data_width` | A and D data bits | Required in YAML |
+| `data_width` | A and D data bits | 32 or 64, required in YAML |
 | `source_width` | A and D source bits | 0 to 16 bits. Initiators default to 4. Target defaults depend on capacity |
 | `size_width` | A and D size encoding bits | 2 to 4 bits |
 | `sink_width` | D sink bits | 0 to 16 bits, default 0 |
@@ -30,8 +31,9 @@ Zero source or sink width omits that signal. An omitted source has value
 zero. Initiators drive D sink to zero. Targets ignore it.
 
 Addresses are byte addresses. Initiators accept 2 to 48 address bits, up to
-the global width. Targets accept 2 to 32 local address bits. Each mapping
-must hold at least one target word.
+the global width. A 64-bit initiator needs at least 3 address bits for its
+byte lanes. Targets accept up to 32 local address bits. Each mapping must
+hold at least one target word.
 
 ## TL-UH size encoding
 

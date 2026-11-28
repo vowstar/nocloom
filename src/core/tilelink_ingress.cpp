@@ -1,18 +1,31 @@
 #include "tilelink.hpp"
 #include <algorithm>
+#include <bit>
 #include <numeric>
 
 namespace nocloom::detail {
 using logic::Fields;
+ValueId tilelink_mask64(logic::Logic &l, ValueId address, ValueId size) {
+  auto mask = l.num(8, 255);
+  for (unsigned n = 0; n < 3; ++n) {
+    const unsigned bytes = 1U << n;
+    std::vector<ValueId> groups;
+    for (unsigned lane = 0; lane < 8; lane += bytes)
+      groups.push_back(l.num(8, ((1U << bytes) - 1) << lane));
+    const auto index = l.b.slice(address, n, 3 - n);
+    mask = l.pick(l.eq(size, n), l.by_index(index, groups), mask);
+  }
+  return mask;
+}
 TileLinkIngress::TileLinkIngress(logic::Logic &logic, const Axi4InitiatorProfile &profile)
-    : l(logic), p(profile) {
+    : l(logic), p(profile), word_size(std::countr_zero(p.data_bits / 8)) {
   for (const auto &[name, bits] :
        std::vector<std::pair<std::string, unsigned>>{{"opcode", 3},
                                                      {"param", 3},
                                                      {"size", p.tl_size_bits},
                                                      {"address", p.address_bits},
-                                                     {"mask", 4},
-                                                     {"data", 32},
+                                                     {"mask", p.data_bits / 8},
+                                                     {"data", p.data_bits},
                                                      {"corrupt", 1},
                                                      {"valid", 1}})
     a[name] = l.in("tl", "a_" + name, bits);
@@ -23,7 +36,7 @@ TileLinkIngress::TileLinkIngress(logic::Logic &logic, const Axi4InitiatorProfile
   ar = l.state("tl.ar", 1);
   full = l.state("tl.full", 1);
   turn = l.state("tl.turn", 1);
-  const unsigned reject_bits = (1U << p.tl_size_bits) - 3;
+  const unsigned reject_bits = std::max(1U, (1U << p.tl_size_bits) - word_size - 1);
   drain = l.state("tl.drain", reject_bits);
   local = l.state("tl.local", 1);
   local_response = l.state("tl.local_response", 1);
@@ -32,7 +45,7 @@ TileLinkIngress::TileLinkIngress(logic::Logic &logic, const Axi4InitiatorProfile
        std::vector<std::pair<std::string, unsigned>>{{"opcode", 3},
                                                      {"size", p.tl_size_bits},
                                                      {"source", std::max(1U, p.tl_source_bits)},
-                                                     {"data", 32},
+                                                     {"data", p.data_bits},
                                                      {"denied", 1},
                                                      {"corrupt", 1}})
     d[name] = l.state("tl.d_" + name, bits);
@@ -61,14 +74,16 @@ void TileLinkIngress::request() {
   const auto opcode = a.at("opcode"), size = a.at("size");
   const auto write = l.either(l.eq(opcode, 0), l.eq(opcode, 1));
   const auto legal =
-      l.both(l.either(write, l.eq(opcode, 4)), l.both(l.below(size, l.num(p.tl_size_bits, 3)),
-                                                      l.inv(l.both(write, a.at("corrupt")))));
+      l.both(l.either(write, l.eq(opcode, 4)),
+             l.both(word_size == 2 ? l.below(size, l.num(p.tl_size_bits, 3))
+                                   : l.inv(l.below(l.num(p.tl_size_bits, word_size), size)),
+                    l.inv(l.both(write, a.at("corrupt")))));
   const auto issue = l.both(first, legal), reject = l.both(first, l.inv(legal));
   const auto has_data = l.below(opcode, l.num(3, 4));
   const unsigned top = (1U << p.tl_size_bits) - 1;
   auto count = l.num(l.width(drain), 0);
-  for (unsigned n = 3; n <= top; ++n)
-    count = l.pick(l.eq(size, n), l.num(l.width(drain), (1U << (n - 2)) - 1), count);
+  for (unsigned n = word_size + 1; n <= top; ++n)
+    count = l.pick(l.eq(size, n), l.num(l.width(drain), (1U << (n - word_size)) - 1), count);
   l.b.update(drain, l.pick(reject, l.pick(has_data, count, l.num(l.width(drain), 0)),
                            l.pick(l.both(take, l.inv(l.eq(drain, 0))), l.dec(drain), drain)));
   const auto local_done = l.both(d_take, l.both(local_response, l.eq(local_left, 0)));
@@ -88,19 +103,24 @@ void TileLinkIngress::request() {
   }
   auto address = held.at("address");
   const auto size_held = held.at("size");
-  for (unsigned n = 1; n <= 2; ++n)
+  for (unsigned n = 1; n <= word_size; ++n)
     address = l.pick(
         l.eq(size_held, n),
         l.both(address, l.num(p.address_bits, ((1ULL << p.address_bits) - 1) & ~((1ULL << n) - 1))),
         address);
-  ValueId mask = l.num(4, 15);
-  const auto lane = l.b.slice(address, 0, 2);
-  auto byte_mask = l.num(4, 1);
-  for (unsigned k = 1; k < 4; ++k)
-    byte_mask = l.pick(l.eq(lane, k), l.num(4, 1U << k), byte_mask);
-  mask = l.pick(l.eq(size_held, 0), byte_mask,
-                l.pick(l.eq(size_held, 1),
-                       l.pick(l.b.slice(address, 1, 1), l.num(4, 12), l.num(4, 3)), mask));
+  ValueId mask;
+  if (word_size == 3) {
+    mask = tilelink_mask64(l, address, size_held);
+  } else {
+    mask = l.num(4, 15);
+    const auto lane = l.b.slice(address, 0, 2);
+    auto byte_mask = l.num(4, 1);
+    for (unsigned k = 1; k < 4; ++k)
+      byte_mask = l.pick(l.eq(lane, k), l.num(4, 1U << k), byte_mask);
+    mask = l.pick(l.eq(size_held, 0), byte_mask,
+                  l.pick(l.eq(size_held, 1),
+                         l.pick(l.b.slice(address, 1, 1), l.num(4, 12), l.num(4, 3)), mask));
+  }
   for (const auto &ch : {std::string("aw"), std::string("ar")}) {
     inputs[ch + "addr"] = address;
     inputs[ch + "id"] = l.fit(held.at("source"), std::max(1U, p.id_bits));
@@ -148,7 +168,7 @@ void TileLinkIngress::response(const Fields &outputs) {
                         l.pick(rfire, l.num(3, 1), l.num(3, 0)))},
       {"denied", l.either(local_fire, l.both(bfire, failed))},
       {"corrupt", l.either(l.both(local_fire, local_data), l.both(rfire, failed))},
-      {"data", l.pick(l.both(rfire, l.inv(failed)), outputs.at("rdata"), l.num(32, 0))}};
+      {"data", l.pick(l.both(rfire, l.inv(failed)), outputs.at("rdata"), l.num(p.data_bits, 0))}};
   for (const auto &[name, value] : d) {
     l.b.update(value, l.pick(load, next.at(name), value));
     if (name != "source" || p.tl_source_bits)

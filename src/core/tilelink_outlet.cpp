@@ -6,13 +6,15 @@ namespace {
 using logic::Fields;
 struct OutletFace {
   logic::Logic l;
+  const unsigned data_bits;
   ValueId phase = l.state("tl.phase", 3);
   ValueId error = l.state("tl.error", 1);
-  ValueId data = l.state("tl.data", 32);
+  ValueId data = l.state("tl.data", data_bits);
   ValueId ready = l.active(
       l.either(l.eq(phase, 0), l.either(l.both(l.eq(phase, 4), l.inv(error)), l.eq(phase, 5))));
   std::optional<ValueId> a_ready, d_valid;
   Fields bus;
+  explicit OutletFace(unsigned bits) : data_bits(bits) {}
   void build(const NodeHardware &core, unsigned source_bits, unsigned size_bits,
              unsigned sink_bits) {
     IrComponent imported(l.b, core.ir);
@@ -71,7 +73,7 @@ struct OutletFace {
         l.bind("tl.d_take", l.both(dr, d_valid ? *d_valid : l.in("tl", "d_valid", 1)));
     const auto denied = l.in("tl", "d_denied", 1);
     const auto corrupt = l.in("tl", "d_corrupt", 1);
-    const auto rdata = l.in("tl", "d_data", 32);
+    const auto rdata = l.in("tl", "d_data", data_bits);
     l.in("tl", "d_opcode", 3);
     l.in("tl", "d_param", 2);
     l.in("tl", "d_size", size_bits);
@@ -81,36 +83,44 @@ struct OutletFace {
       l.in("tl", "d_sink", sink_bits);
     const auto failed = l.either(denied, l.both(l.inv(write), corrupt));
     l.b.update(error, l.pick(d_fire, failed, error));
-    l.b.update(data, l.pick(d_fire, l.pick(failed, l.num(32, 0), rdata), data));
+    l.b.update(data, l.pick(d_fire, l.pick(failed, l.num(data_bits, 0), rdata), data));
     auto next = l.pick(capture_data, l.num(3, 2), phase);
     next = l.pick(a_fire, l.num(3, 3), next);
     next = l.pick(d_fire, l.num(3, 4), next);
     next = l.pick(l.both(l.eq(phase, 4), error), l.num(3, 5), next);
     next = l.pick(ready, l.pick(address_taken, l.num(3, 1), l.num(3, 0)), next);
     l.b.update(phase, next);
-    auto mask = l.num(4, 15);
-    const auto lane = l.b.slice(address, 0, 2);
-    auto byte = l.num(4, 1);
-    for (unsigned k = 1; k < 4; ++k)
-      byte = l.pick(l.eq(lane, k), l.num(4, 1U << k), byte);
-    mask = l.pick(
-        l.eq(size, 0), byte,
-        l.pick(l.eq(size, 1), l.pick(l.b.slice(address, 1, 1), l.num(4, 12), l.num(4, 3)), mask));
-    auto cleaned = l.num(32, 0);
-    for (unsigned k = 0; k < 4; ++k) {
+    const unsigned lanes = data_bits / 8;
+    ValueId mask;
+    if (lanes == 8) {
+      mask = tilelink_mask64(l, address, size);
+    } else {
+      mask = l.num(4, 15);
+      const auto lane = l.b.slice(address, 0, 2);
+      auto byte = l.num(4, 1);
+      for (unsigned k = 1; k < 4; ++k)
+        byte = l.pick(l.eq(lane, k), l.num(4, 1U << k), byte);
+      mask = l.pick(
+          l.eq(size, 0), byte,
+          l.pick(l.eq(size, 1), l.pick(l.b.slice(address, 1, 1), l.num(4, 12), l.num(4, 3)), mask));
+    }
+    auto cleaned = l.num(data_bits, 0);
+    for (unsigned k = 0; k < lanes; ++k) {
       const auto chunk = l.pick(l.b.slice(mask, k, 1), l.b.slice(word, 8 * k, 8), l.num(8, 0));
-      const auto widened = l.fit(chunk, 32);
-      cleaned = l.either(cleaned, k ? l.b.concat(l.b.slice(widened, 0, 32 - 8 * k), l.num(8 * k, 0))
-                                    : widened);
+      const auto widened = l.fit(chunk, data_bits);
+      cleaned = l.either(cleaned,
+                         k ? l.b.concat(l.b.slice(widened, 0, data_bits - 8 * k), l.num(8 * k, 0))
+                           : widened);
     }
     l.out("tl", "a_valid", av);
     l.out("tl", "a_opcode",
-          l.pick(write, l.pick(l.eq(mask, 15), l.num(3, 0), l.num(3, 1)), l.num(3, 4)));
+          l.pick(write, l.pick(l.eq(mask, (1U << lanes) - 1), l.num(3, 0), l.num(3, 1)),
+                 l.num(3, 4)));
     l.out("tl", "a_param", l.num(3, 0));
     l.out("tl", "a_size", size);
     l.out("tl", "a_address", address);
     l.out("tl", "a_mask", mask);
-    l.out("tl", "a_data", l.pick(write, cleaned, l.num(32, 0)));
+    l.out("tl", "a_data", l.pick(write, cleaned, l.num(data_bits, 0)));
     l.out("tl", "a_corrupt", l.bit(0));
     if (source_bits)
       l.out("tl", "a_source", l.num(source_bits, 0));
@@ -126,7 +136,7 @@ Result<NodeHardware> lower_tilelink_outlet(const BurstOutletProfile &profile, un
   const auto kernel = lower_tl_ul_ahb_kernel(kernel_profile);
   if (!kernel)
     return kernel;
-  OutletFace face;
+  OutletFace face(profile.data_bits);
   face.build(kernel.value(), source_bits, size_bits, sink_bits);
   return face.l.finish("nocloom_tl_ul_outlet_" + profile.name);
 }

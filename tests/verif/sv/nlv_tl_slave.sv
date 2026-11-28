@@ -7,8 +7,8 @@ module nlv_tl_slave #(parameter NAME="tl", ADDR_W=32, DATA_W=32, ID_W=4, SIZE_W=
     input wire [SIZE_W-1:0] a_size,
     input wire [ID_W-1:0] a_source,
     input wire [ADDR_W-1:0] a_address,
-    input wire [4-1:0] a_mask,
-    input wire [32-1:0] a_data,
+    input wire [DATA_W/8-1:0] a_mask,
+    input wire [DATA_W-1:0] a_data,
     input wire a_corrupt,
     input wire a_valid,
     output reg a_ready,
@@ -17,7 +17,7 @@ module nlv_tl_slave #(parameter NAME="tl", ADDR_W=32, DATA_W=32, ID_W=4, SIZE_W=
     output reg [SIZE_W-1:0] d_size,
     output reg [ID_W-1:0] d_source,
     output reg [SINK_W-1:0] d_sink,
-    output reg [32-1:0] d_data,
+    output reg [DATA_W-1:0] d_data,
     output reg d_corrupt,
     output reg d_denied,
     output reg d_valid,
@@ -38,8 +38,8 @@ module nlv_tl_slave #(parameter NAME="tl", ADDR_W=32, DATA_W=32, ID_W=4, SIZE_W=
   wire x_hresp;
   wire [DATA_W-1:0] x_hrdata;
   // TileLink 1.8.1 sections 4.5 and 7.2.3: only selected bytes are written.
-  reg [3:0] mask=0;
-  nlv_ahb_slave #(.NAME(NAME), .ADDR_W(ADDR_W), .DATA_W(32), .MEM_BYTES(MEM_BYTES),
+  reg [DATA_W/8-1:0] mask=0;
+  nlv_ahb_slave #(.NAME(NAME), .ADDR_W(ADDR_W), .DATA_W(DATA_W), .MEM_BYTES(MEM_BYTES),
                   .SALT(SALT), .MASKED_WRITES(1)) peer (
     .clk(clk), .rst_n(rst_n), .sideband(sideband),
     .hsel(x_hsel),
@@ -63,7 +63,7 @@ module nlv_tl_slave #(parameter NAME="tl", ADDR_W=32, DATA_W=32, ID_W=4, SIZE_W=
   reg [ADDR_W-1:0] addr=0;
   reg [2:0] size=0;
   reg wr=0;
-  reg [31:0] data=0;
+  reg [DATA_W-1:0] data=0;
   reg [ID_W-1:0] source=0;
   assign x_hsel = phase == 1;
   assign x_htrans = phase == 1 ? 2 : 0;
@@ -82,7 +82,7 @@ module nlv_tl_slave #(parameter NAME="tl", ADDR_W=32, DATA_W=32, ID_W=4, SIZE_W=
   reg [SIZE_W-1:0] stored_d_size;
   reg [ID_W-1:0] stored_d_source;
   reg [SINK_W-1:0] stored_d_sink;
-  reg [31:0] stored_d_data;
+  reg [DATA_W-1:0] stored_d_data;
   reg stored_d_denied;
   reg stored_d_corrupt;
   initial begin stored_d_valid=0; stored_d_opcode=0; stored_d_param=0; stored_d_size=0; stored_d_source=0;
@@ -123,10 +123,10 @@ module nlv_tl_slave #(parameter NAME="tl", ADDR_W=32, DATA_W=32, ID_W=4, SIZE_W=
         ($realtime*1000.0), peer.cyc, NAME, a_address, a_opcode!=4, a_size);
       $fwrite(tb.nlv_fd,
         "{\"t\":%0.0f,\"c\":%0d,\"p\":\"%0s\",\"k\":\"ahb_data\",\"a\":\"%0h\",\"w\":%0d,\"d\":\"%0h\",\"r\":1,\"waits\":0,\"s\":\"%0h\"}\n",
-        ($realtime*1000.0), peer.cyc, NAME, a_address, a_opcode!=4, a_opcode==4 ? 32'd0 : a_data, a_mask);
+        ($realtime*1000.0), peer.cyc, NAME, a_address, a_opcode!=4, a_opcode==4 ? {DATA_W{1'b0}} : a_data, a_mask);
     end
   end
-  nlv_tl_checker #(.NAME(NAME), .ADDR_W(ADDR_W), .SOURCE_W(ID_W), .SIZE_W(SIZE_W), .HOLD_A(1)) check (
+  nlv_tl_checker #(.NAME(NAME), .ADDR_W(ADDR_W), .DATA_W(DATA_W), .SOURCE_W(ID_W), .SIZE_W(SIZE_W), .HOLD_A(1)) check (
     .clk(clk), .rst_n(rst_n), .allow_reject(1'b0),
     .a_opcode(a_opcode),
     .a_param(a_param),

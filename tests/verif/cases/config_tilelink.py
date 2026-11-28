@@ -35,7 +35,7 @@ for source_width in (0, 1, 16):
 for kind in ("initiators", "targets"):
     for field, value, code in (
             ("protocol", "tl_uh", "NCL_UNSUPPORTED_PROTOCOL"),
-            ("data_width", 64, "NCL_TILELINK_PROFILE"),
+            ("data_width", 128, "NCL_TILELINK_PROFILE"),
             ("source_width", 17, "NCL_TILELINK_PROFILE"),
             ("size_width", 1, "NCL_TILELINK_PROFILE"),
             ("size_width", 5, "NCL_TILELINK_PROFILE"),
@@ -195,6 +195,14 @@ options.append(dict(name="tl_source_route_class", config=cfg, expect="reject",
                   code="NCL_SOURCE_PATH"))
 
 source_limits = []
+for protocol in ("tl_ul", "tl_uh"):
+    cfg = deepcopy(BASE)
+    cfg["address_width"] = 2
+    cfg["targets"][0]["mappings"][0]["size"] = "0x4"
+    cfg["initiators"][0].update(protocol=protocol, data_width=64, max_transfer_bytes=8)
+    source_limits.append(dict(name=f"{protocol}_wide_address_two_bits", config=cfg,
+                              expect="reject", code="NCL_TILELINK_PROFILE",
+                              field="initiators[0].address_width"))
 # Each maximum is checked with its minimum size encoding and adjacent failures.
 for maximum in (4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096):
     cfg = deepcopy(BASE)

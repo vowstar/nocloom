@@ -1,10 +1,17 @@
-"""Single-beat TileLink traffic through the public CLI and shared peers."""
+"""Single-beat TileLink traffic through the public CLI and shared peers.
+
+--param width=<bits> sets the TileLink endpoint's data width (32 or 64) and other=<bits> the
+other endpoint's (32 by default); every size and lane of the initiator is exercised."""
 from nlverif import config as nlconfig
 
 SOURCE = PARAMS.get("source", "tl_ul")
 TARGET = PARAMS.get("target", "tl_ul")
 CDC = PARAMS.get("cdc", "0") == "1"
 SOURCE_WIDTH = int(PARAMS.get("source_width", "4"))
+WIDTH = int(PARAMS.get("width", "32"))
+OTHER = int(PARAMS.get("other", "32"))
+SOURCE_BITS = WIDTH if SOURCE.startswith("tl_") else OTHER
+TARGET_BITS = WIDTH if TARGET.startswith("tl_") else OTHER
 
 
 def configuration():
@@ -12,8 +19,9 @@ def configuration():
                reset_ports=[dict(name="reset_n")], test_ports=[dict(name="test")],
                clock_domains=[dict(name="main", clock_port="clk_main", reset_port="reset_n",
                                    test_port="test")],
-               initiators=[dict(name="s", protocol=SOURCE, data_width=32, clock_domain="main")],
-               targets=[dict(name="t", protocol=TARGET, data_width=32,
+               initiators=[dict(name="s", protocol=SOURCE, data_width=SOURCE_BITS,
+                                clock_domain="main")],
+               targets=[dict(name="t", protocol=TARGET, data_width=TARGET_BITS,
                              clock_domain="far" if CDC else "main",
                              mappings=[dict(base="0x0", size="0x1000")])],
                connectivity="all", output=dict(backend="verilog", language="verilog_2001"))
@@ -22,6 +30,9 @@ def configuration():
         s["max_outstanding"] = 1 if SOURCE=="tl_ul" and SOURCE_WIDTH==0 else 4
     if SOURCE == "tl_ul":
         s["source_width"] = SOURCE_WIDTH
+        if SOURCE_BITS == 64:
+            # One size above the word stays expressible, so that its rejection is checked.
+            s["size_width"] = 3
     if SOURCE == "axi4":
         s.update(id_width=4, len_width=8)
     if TARGET != "tl_ul":
@@ -73,9 +84,11 @@ def scenario(t, seed, duplicate=False):
         t.ready("t", "ar", "delay", 5)
     else:
         t.set("t", "wait", 5)
-    sizes = [0, 1, 2] if MASTER in ("tl_master", "axi_master") else [2]
+    lanes = SOURCE_BITS // 8
+    full = lanes.bit_length() - 1
+    sizes = list(range(full + 1)) if MASTER in ("tl_master", "axi_master") else [full]
     for size in sizes:
-        for lane in range(0, 4, 1 << size):
+        for lane in range(0, lanes, 1 << size):
             addr = 0x40 + lane
             if MASTER=="tl_master":
                 t.set("s", "opcode", 0)
@@ -85,8 +98,9 @@ def scenario(t, seed, duplicate=False):
                 t.set("s", "opcode", 8)
             t.read("s", addr, size=size, id=source_id(2), prot=2)
             t.drain(limit=3000, label="READ_SIZE")
-    for mask in range(16):
-        t.strobes("s", [mask]) if MASTER != "ahb_master" else None
+    masks = range(16) if lanes == 4 else [*range(16), *(m << 4 for m in range(16)), 0x81, 0x7E]
+    for mask in masks:
+        t.strobes("s", [mask], lanes=lanes) if MASTER != "ahb_master" else None
         t.write("s", 0x80, id=source_id(3), prot=2, strobe="table" if MASTER != "ahb_master" else "full", salt=mask)
         t.drain(limit=3000, label="MASK_WRITE")
         t.read("s", 0x80, id=source_id(4), prot=2)
@@ -99,7 +113,7 @@ def scenario(t, seed, duplicate=False):
         if MASTER=="tl_master":
             t.set("s", "withdraw", 1)
         for k in range(5 if MASTER=="tl_master" else 4):
-            t.read("s", 0x100 + 4*k, id=source_id(k), prot=2)
+            t.read("s", 0x100 + lanes * k, id=source_id(k), prot=2)
         t.wait("s", "ar", ">=", 4, label="MULTIPLE_REQUESTS")
         t.delay(160)
         if MASTER=="tl_master" and not duplicate:
@@ -131,7 +145,7 @@ def scenario(t, seed, duplicate=False):
         t.write("s", 0x140, id=source_id(3), prot=2, target="none", resp=2)
         t.drain(limit=3000, label="REJECT_CORRUPT")
         t.set("s", "corrupt", 0)
-        t.set("s", "size_override", 4)
+        t.set("s", "size_override", full + 2)
         t.read("s", 0x140, beats=2, id=source_id(4), prot=2, target="none", resp=2)
         t.drain(limit=3000, label="REJECT_SIZE")
         t.write("s", 0x140, beats=2, id=source_id(5), prot=2, target="none", resp=2)
@@ -150,7 +164,7 @@ def scenario(t, seed, duplicate=False):
             t.write("s", 0x240, id=source_id(10), prot=2)
             t.delay(12)
             before = t.snap("s", "rlast")
-            t.set("s", "size_override", 4)
+            t.set("s", "size_override", full + 2)
             t.read("s", 0x240, beats=2, id=source_id(11), prot=2, target="none", resp=2)
             t.wait("s", "rvalid", "==", 1, limit=2000, label="LOCAL_RESPONSE_STARTED")
             t.set("s", "size_override", 0)
@@ -166,20 +180,20 @@ def scenario(t, seed, duplicate=False):
     if MASTER=="tl_master" and SOURCE_WIDTH!=0:
         t.ready("s", "b", "never")
         for k in range(4):
-            t.write("s", 0x200 + 4*k, id=source_id(8)+k, prot=2)
+            t.write("s", 0x200 + lanes * k, id=source_id(8)+k, prot=2)
         t.delay(160)
         t.ready("s", "b", "always")
         t.drain(limit=6000, label="MULTIPLE_WRITES")
     if MASTER=="axi_master" and TARGET=="tl_ul":
         for beats in (3, 7, 17):
-            for size in (0, 1, 2):
+            for size in range(full + 1):
                 t.write("s", 0x280, beats=beats, size=size, id=source_id(1), prot=2)
                 t.drain(limit=6000, label="SPLIT_AXI_WRITE")
                 t.read("s", 0x280, beats=beats, size=size, id=source_id(2), prot=2)
                 t.drain(limit=6000, label="SPLIT_AXI_READ")
-        t.write("s", 0x304, beats=4, burst="wrap", id=source_id(1), prot=2)
+        t.write("s", 0x300 + lanes, beats=4, burst="wrap", id=source_id(1), prot=2)
         t.drain(limit=6000, label="WRAP_WRITE")
-        t.read("s", 0x304, beats=4, burst="wrap", id=source_id(2), prot=2)
+        t.read("s", 0x300 + lanes, beats=4, burst="wrap", id=source_id(2), prot=2)
         t.drain(limit=6000, label="WRAP_READ")
         t.write("s", 0x300, beats=4, burst="fixed", id=source_id(1), prot=2, target="none", resp=2)
         t.drain(limit=3000, label="FIXED_REJECT")

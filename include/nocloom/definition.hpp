@@ -520,8 +520,8 @@ struct Initiator {
   // initiator is 32 to 1024 bits wide under the AXI4 width rules and sets none of them either.
   std::optional<Protocol> protocol = std::nullopt;
   // Required. In a 32-bit network an AXI4 source may be 64 to
-  // 1024 bits wide and attaches at its own width. Wishbone supports 32 or 64
-  // bits on either network width.
+  // 1024 bits wide and attaches at its own width. Wishbone and TileLink
+  // support 32 or 64 bits on either network width.
   std::optional<unsigned> data_width = std::nullopt;
   // AXI4 and AXI3 sources only: the AxID port width, 0..16 (absent 4), and the AxLEN
   // port width, 0..8 (AXI3 0..4; absent 4). The network widens its own ID and length
@@ -620,7 +620,8 @@ struct Initiator {
   std::optional<unsigned> source_width = std::nullopt;
   std::optional<unsigned> size_width = std::nullopt;
   std::optional<unsigned> sink_width = std::nullopt;
-  // TL-UL permits 4 bytes. TL-UH initiators permit powers of two from 4 to 4096, default 64.
+  // TL-UL permits its data word size (4 bytes for 32-bit, 8 bytes for 64-bit). TL-UH initiators
+  // permit powers of two from 4 to 4096, default 64.
   std::optional<unsigned> max_transfer_bytes = std::nullopt;
   // AXI4, AXI3 and AXI4-Lite only. True returns SLVERR for every failure.
   // Omission and false preserve DECERR.
@@ -661,7 +662,8 @@ struct Target {
   // Required: APB 8, 16 or 32 bits; other targets 32, 64,
   // 128, 256, 512 or 1024 bits (AxSIZE 7,
   // 128 bytes, is the widest AXI beat). A width other than the network data
-  // width needs an AXI4, AHB, 32/64-bit AXI4-Lite or Wishbone, or 8/16-bit APB target (with
+  // width needs a full AXI, AHB, 32/64-bit AXI4-Lite, Wishbone or TileLink, or 8/16-bit APB
+  // target (with
   // or without an explicit topology). APB targets use a 32-bit internal container and
   // split each beat into enabled physical words, gathering its read response.
   // Bursts narrower than an AXI4 or AHB target are merged into target words
@@ -796,7 +798,8 @@ struct Target {
   std::optional<unsigned> source_width = std::nullopt;
   std::optional<unsigned> size_width = std::nullopt;
   std::optional<unsigned> sink_width = std::nullopt;
-  // TL-UL accepts 4 bytes. TL-UH accepts powers of two from 4 to 4096, default 64.
+  // TL-UL accepts its data word size (4 bytes for 32-bit, 8 bytes for 64-bit). TL-UH accepts
+  // powers of two from 4 to 4096, default 64.
   std::optional<unsigned> max_transfer_bytes = std::nullopt;
 };
 struct TreeNode {
@@ -943,8 +946,9 @@ struct LinkParity {
 // AXI4-Lite source with more than one outstanding transaction and without its own value (absent
 // derives the bound, see Initiator::id_table_entries). data_width: the network width, 32 or 64
 // bits. If absent, take the smallest endpoint data_width, capped at 64, counting APB engines as 32.
-// APB endpoints require a 32-bit network. Targets of another width are AXI4, AHB, 32/64-bit
-// AXI4-Lite or Wishbone, or 8/16-bit APB. transport_word_bytes: 4, 8, 16 or 32; defaults to the
+// APB endpoints require a 32-bit network. Targets of another width are full AXI, AHB, 32/64-bit
+// AXI4-Lite, Wishbone or TileLink, or 8/16-bit APB. transport_word_bytes: 4, 8, 16 or 32;
+// defaults to the
 // network data width / 8. packet_limits narrows the packet limits of
 // connected source-target pairs (see PacketLimit).
 struct TransportOptions {

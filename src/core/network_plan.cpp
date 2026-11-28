@@ -450,13 +450,13 @@ void tilelink_source(SourcePlan &s, const Initiator &initiator) {
   s.tl_source_bits = initiator.source_width.value_or(4);
   const bool uh = initiator.protocol == Protocol::TlUh;
   s.tl_size_bits = initiator.size_width.value_or(uh ? 3 : 2);
-  s.tl_max_transfer_bytes = initiator.max_transfer_bytes.value_or(uh ? 64 : 4);
+  const auto lanes = s.engine_bits / 8;
+  s.tl_max_transfer_bytes = initiator.max_transfer_bytes.value_or(uh ? 64 : lanes);
   s.tl_sink_bits = initiator.sink_width.value_or(0);
   s.protocol = Protocol::Axi4;
   s.id_bits = s.tl_source_bits;
-  s.axi_len_bits = uh ? static_cast<unsigned>(
-                            std::clamp<int>(std::bit_width(s.tl_max_transfer_bytes / 4 - 1), 4, 8))
-                      : 4;
+  const auto beats = std::max(1U, s.tl_max_transfer_bytes / lanes);
+  s.axi_len_bits = uh ? static_cast<unsigned>(std::clamp<int>(std::bit_width(beats - 1), 4, 8)) : 4;
   if (uh)
     s.id_bits = static_cast<unsigned>(
         std::max<int>(1, std::bit_width(initiator.max_outstanding.value_or(1) - 1)));
@@ -586,6 +586,8 @@ void target_engine(TargetPlan &x, const Target &t) {
   x.tl_sink_bits = t.sink_width.value_or(0);
   if (x.tilelink_packet_outlet())
     x.tl_source_bits = t.source_width.value_or(std::bit_width(x.outstanding - 1));
+  if (t.protocol == Protocol::TlUl)
+    x.tl_max_transfer_bytes = t.data_width.value_or(32) / 8;
   if (t.protocol == Protocol::TlUh) {
     x.tl_size_bits = t.size_width.value_or(3);
     x.tl_max_transfer_bytes = t.max_transfer_bytes.value_or(64);
