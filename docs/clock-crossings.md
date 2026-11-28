@@ -21,8 +21,10 @@ The 2 to 10 stage range matches the `DEST_SYNC_FF` range of AMD Xilinx
 
 When either period is unknown, the fallback depth is 6 for `n` from 2 to 4 and
 `2n + 2` for `n` from 5 to 10. For `n` equal to 3 or 4, full throughput at
-equal clocks requires declared periods or an explicit depth of 8 or 10. The map
-records the depth and its origin.
+equal clocks requires declared periods or an explicit depth of 8 or 10. The
+fallback keeps 6 slots there to save area. At equal aligned clocks it then
+moves 6 words per 8 cycles for `n = 3` and 6 words per 10 cycles for `n = 4`.
+The map records the depth and its origin.
 
 A stopped domain retains buffered words. The reset handshake blocks traffic
 until both sides finish their reset exchange. A cut packet still needs common
