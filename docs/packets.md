@@ -57,7 +57,7 @@ initiator word. A narrow WRAP write folds when its container fits one initiator
 word. Paths to [TL-UH targets](tilelink-uh-targets.md#tl-uh-targets) keep
 separate tail and head runs.
 
-An exclusive or locked burst stays in one packet. A shape beyond its packet
+An exclusive burst stays in one packet. A shape beyond its packet
 or window boundary returns an error without target access.
 
 Narrow INCR transfers normally pack into the narrower endpoint word.
@@ -196,7 +196,7 @@ target word's data and result for the initiator beats it contains. Other reads
 gather only the target words that contribute to each initiator beat. A failed
 target word affects only the initiator beats that use it.
 
-An AxLOCK WRAP always becomes INCR from its start. An exclusive or locked burst
+An AxLOCK WRAP always becomes INCR from its start. An exclusive burst
 requiring a cut returns SLVERR without target access. FIXED and unmapped
 sub-page tail portions remain single packets.
 

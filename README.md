@@ -149,8 +149,8 @@ domains), `axi4_graph.yaml` (declared topology),
 | Scheduling | Nonzero levels exclude AHB targets, other mixed protocol networks, exclusive access, target timeouts and targets wider than the network. AXI graphs also exclude one-direction endpoints. AHB sources have no AxQOS map, shaper or marker |
 | Separate read and write paths | Scheduling levels, AxQOS maps, shapers and markers. TileLink and Wishbone endpoints and error logs. An initiator issue pipe and target arrival, dispatch and response pipes. These produce `NCL_READ_WRITE_PATHS`. See [read and write paths](docs/read-write-paths.md#unsupported-options) |
 | APB5 optional signals | PWAKEUP, parity check signals and RME PNSE are unsupported |
-| AXI3 locked writes and write data interleaving | An AXI3 target receives neither |
-| Unchanged non-modifiable narrow bursts | With the default `narrow_bursts: merge`, an AXI target that is wider than the beats of a burst merges them regardless of AxCACHE. This can change non-modifiable transactions beyond the transformations that AXI A4.3 permits. See [width transformation details](docs/width-conversion.md#width-transformation-details) |
+| AXI3 locked accesses and write data interleaving | AxLOCK `10` returns SLVERR without target access. W follows AW order at each port. See [AXI3](docs/protocols.md#axi3) |
+| Preservation of non-modifiable narrow bursts | The default `narrow_bursts: merge` can pack narrow beats regardless of AxCACHE. See [width transformation details](docs/width-conversion.md#width-transformation-details) |
 
 The CLI rejects an invalid definition before it writes files. It reports a
 field path, a message, the file line and column when known, and a [diagnostic code](docs/diagnostics.md).

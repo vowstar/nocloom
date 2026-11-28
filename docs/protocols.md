@@ -93,12 +93,23 @@ Later writes can enter while earlier responses wait. See
 | AxLEN | 0 to 4 bits, default 4 | Exactly 4 bits |
 | AxLOCK | Two bits | Two bits |
 | WID | Same width as AWID | Same width as AWID |
-| Write interleaving | Not supported | Not produced |
+| Write data order | W follows AW order | W follows AW order |
 
-AxLOCK `00` is normal and `01` is exclusive. An initiator burst with AxLOCK `10`
-or `11` returns an error without target access. W beats follow AW order. A WID
-mismatch still performs the write and marks its response as an error. An AXI3
-target receives at most 16 target words per packet.
+AxLOCK `00` is normal and `01` is exclusive. AxLOCK `10` means locked and
+`11` is reserved. Both return SLVERR without target access. A rejected write
+consumes the declared W beats before B. A rejected read returns the declared
+zero-data beats with their original ID and RLAST.
+
+An AXI3 locked sequence requires the interconnect to reserve the target region
+for one initiator until its unlocking transaction completes. The network
+arbitrates packets individually and has no such reservation. See AMBA AXI and ACE
+IHI 0022E, chapter A7, Locked accesses.
+
+The target adapter binds its W stream to one AW until the last W beat. Its WID
+repeats that burst's AWID, even when several writes await responses. For an
+admitted write, a WID mismatch sends the beat with the current AW and causes
+SLVERR on B. See AMBA AXI and ACE IHI 0022E, chapter A5, Write data interleaving.
+An AXI3 target receives at most 16 target words per packet.
 
 With `exclusive: target`, an exclusive access to an AXI3 target is
 non-cacheable. After attribute mapping, the network clears AxCACHE bits 3 to 1

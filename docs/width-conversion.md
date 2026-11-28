@@ -39,11 +39,17 @@ See [axi4_endpoint_widths.yaml](../examples/axi4_endpoint_widths.yaml) and
 
 ## Width transformation details
 
-The AXI target merge combines narrower bursts regardless of AxCACHE. It can
-change non-modifiable transaction addresses, sizes, lengths and burst types
-beyond the transformations AXI A4.3 permits. Use this profile only with targets
-that accept those transformations. A uniform-width network passes narrow INCR
-unchanged after initiator packing rules.
+The default `narrow_bursts: merge` packs narrow beats into words regardless of
+AxCACHE. A wider AXI target can merge them again. Packing reduces the number
+of transfers. It can change the address, size, length or burst type beyond the
+rules for non-modifiable transactions in AMBA AXI and ACE IHI 0022E, section A4.3.
+Use this profile only with targets that accept those transformations. On a
+uniform-width path, target width conversion leaves the narrow INCR descriptor
+from the initiator unchanged after initiator packing.
+
+`narrow_bursts: merge_modifiable` sends each eligible non-modifiable narrow INCR
+beat as a separate packet. It also changes the transaction shape. See
+[bounded packets](packets.md#bounded-packets) for the scope of this option.
 
 A merged INCR keeps its start address and counts covered target words. Several
 words use full target size. A single word uses the smallest size covering its
