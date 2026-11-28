@@ -100,7 +100,8 @@ applies to other A and D signals.
 Initiator D outputs come from local state or constants. Handshake outputs
 have no combinational dependency on external handshake inputs. TL-UH
 initiator A ready uses the offered opcode, size and source to check admission.
-TL-UH target D ready uses the offered source when the source port is present.
+TL-UH and multi-context TL-UL target D ready uses the offered source when the
+source port is present.
 
 | Output | TileLink information |
 | --- | --- |

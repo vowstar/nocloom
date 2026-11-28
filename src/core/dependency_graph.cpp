@@ -70,9 +70,10 @@ std::string_view assumption_of(std::string_view kind) {
 // levels serve the highest inherited level first, so a lower one can wait forever behind any
 // policy; each source that sets a level is named. Answers: a target that times out with
 // on_expiry: report never answers its open or later work, so a context it holds never frees
-// (pool_fair) and a transaction waiting on it never gets its words (answer); a TL-UH target keeps
-// taking normal completions after expiry. With separate read and write paths an output has a write
-// arbiter and a read arbiter: the read one is the subject with the suffix /read.
+// (pool_fair) and a transaction waiting on it never gets its words (answer); a TL-UH or
+// multi-context TL-UL target keeps taking normal completions after expiry. With separate read and
+// write paths an output has a write arbiter and a read arbiter: the read one is the subject with
+// the suffix /read.
 std::vector<DependencyPremise> unmet_premises(const NetworkPlan &plan) {
   std::vector<DependencyPremise> out;
   const auto read_arbiter = [&](const std::string &key, bool response) {

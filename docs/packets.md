@@ -61,7 +61,8 @@ WRAP needing decomposition becomes INCR runs in wrap address order.
 Narrow WRAP reads fold only when their container fits one physical target word
 and one initiator word. Narrow WRAP writes fold when their container fits one
 initiator word. Paths to [TL-UH targets](tilelink-uh-targets.md#tl-uh-targets)
-keep separate tail and head runs.
+and multi-context [TL-UL targets](tilelink-ul.md#targets) keep separate tail
+and head runs.
 
 An exclusive burst stays in one packet. A shape beyond its packet or window
 boundary returns an error without target access.
@@ -234,7 +235,8 @@ into one initiator beat.
 Decode misses do not use exact blocks. An AHB target can read a narrower block
 with that HSIZE. AXI shapers reject any connected target with read side effects.
 
-For TL-UH targets, eligible WRAP tail and head runs also use exact blocks.
+For TL-UH and multi-context TL-UL targets, eligible WRAP tail and head runs
+also use exact blocks.
 FIXED, modifiable and exclusive bursts keep their packet rules, WRAP uses the
 target's packet policy, and APB/AXI4-Lite initiators remain single aligned
 transfers. Targets with whole-word read granularity still read the whole word.

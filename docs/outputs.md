@@ -102,7 +102,7 @@ The remaining clauses of `Fair` are premises of the theorems.
 | Clause | Configuration that excludes the theorem |
 | --- | --- |
 | `arb_fair` | An output with `fixed_priority`. A source with `qos.levels` above 0, `qos.marker` or `qos.axqos_map`. A source with a `qos.shaper` of rate zero and no `qos.marker`, which starts no transfer past `burst_bytes` |
-| `answer`, `pool_fair` | A target timeout with `on_expiry: report`, except on a TL-UH target. A declared wait of a target's response |
+| `answer`, `pool_fair` | A target timeout with `on_expiry: report`, except on a TL-UH or multi-context TL-UL target. A declared wait of a target's response |
 | `room` | A declared wait of a target's request, or of an initiator's response without a buffer |
 
 The file has the waits between endpoints that

@@ -134,9 +134,9 @@ backpressure.
 
 After a target timeout, the target protocol zone keeps its clock gate open
 until common reset. The status port `nl_t_<target>_timed_out` stays high for
-the same time. A TL-UH target is an exception. Its status stays high, but its
-gate can close when no work is pending. See
-[TL-UH targets](tilelink-uh-targets.md#tl-uh-targets).
+the same time. TL-UH and multi-context TL-UL targets are exceptions. Their
+status stays high, but their gates can close when no work is pending. See
+[TileLink progress](tilelink.md#errors-and-progress).
 
 A high test or ungate input opens its gates.
 
