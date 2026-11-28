@@ -81,7 +81,7 @@ enum class ResetCoverage { All, Minimal };
 // The paths of reads and writes through the network. Shared (the default): one request graph and
 // one response graph carry both. Separate: reads and writes each take their own request and
 // response graphs, with their own switches, arbiters, links, pipes and crossings, built from the
-// one configured topology (see "Separate read and write paths" in the network manual).
+// one configured topology (see docs/read-write-paths.md).
 enum class ReadWritePaths { Shared, Separate };
 enum class Backend { Verilog2001 };
 // How a register with a reset pin clears. Asynchronous (the default): at once while its reset is
@@ -102,15 +102,13 @@ enum class Access { ReadWrite, ReadOnly, WriteOnly };
 // are clear as its own packet (an exclusive burst is not split into single
 // beats) and merges the other bursts like Merge.
 enum class NarrowBursts { Merge, MergeModifiable };
-// FIXED bursts at a dedicated APB4, APB3, APB2, AXI4-Lite or AHB
-// target, which has no fixed-address burst of its own. Reject answers SLVERR
-// on every beat without target access. Single serves each beat as its own
-// single transfer at the repeated address with the beat's size and strobes:
-// every read beat returns its own result, and a write answers one B that
-// fails if any beat failed.
+// FIXED bursts at a dedicated APB, AXI4-Lite, AHB, Wishbone or TileLink target. Reject answers
+// SLVERR on every beat without target access. Single serves each beat as its own single transfer
+// at the repeated address with the beat's size and strobes: every read beat returns its own
+// result, and a write answers one B that fails if any beat failed.
 enum class FixedBursts { Reject, Single };
 // Exclusive access (AXI A7.2) at a target. None: the target does not
-// support exclusive access; an AXI4 exclusive burst to it is performed as a
+// support exclusive access; an exclusive access to it is performed as a
 // normal access and answered OKAY, never EXOKAY (A7.2.3, A7.2.5), so an
 // exclusive write always updates the target and reports failure. Network: a
 // monitor in the target's outlet records exclusive reads by initiator and AxID
@@ -151,12 +149,12 @@ enum class AttributeSource {
 struct AttributeBit {
   AttributeSource source = AttributeSource::Zero;
   bool invert = false;
-  unsigned index = 0; // the AxUSER bit of AttributeSource::User
+  unsigned index = 0; // the AxUSER, PAUSER or HAUSER bit of AttributeSource::User
 
   bool operator==(const AttributeBit &) const = default;
 };
-// Bit i of each array drives bit i of the target signal: AXI4 ARCACHE and
-// AWCACHE, AXI4 and AXI4-Lite AxPROT or APB4 PPROT, and the AHB mapping m with
+// Bit i of each array drives bit i of the target signal: full AXI ARCACHE and
+// AWCACHE, full AXI and AXI4-Lite AxPROT or APB5 and APB4 PPROT, and the AHB mapping m with
 // HPROT = {m[3], m[2], m[1], ~m[0]}. A target uses the arrays of its protocol.
 struct TargetAttributes {
   std::array<AttributeBit, 4> read_cache{};
@@ -176,7 +174,7 @@ struct TargetAttributes {
   static TargetAttributes zero() { return {}; }
   bool operator==(const TargetAttributes &) const = default;
 };
-// One AxUSER bit of a target: the network user flag named `flag`, or the
+// One AxUSER, PAUSER or HAUSER bit of a target: the network user flag named `flag`, or the
 // constant `value` when flag is empty, optionally inverted.
 struct UserBit {
   std::string flag;
@@ -547,7 +545,7 @@ struct Initiator {
   // The bursts that this source splits into several packets, folds, or packs
   // from several beats share four packets in flight for reads and four for
   // writes. max_outstanding does not change that count
-  // (docs/packets.md#split-packet-limit). Every AXI4 and
+  // (docs/packets.md#split-packet-limit). Every full AXI and
   // AXI4-Lite source also keeps at most n = max_outstanding transactions in
   // flight, reads and writes together: a burst takes one entry as its first
   // packet leaves and holds it until the last packet of its response arrives
@@ -659,16 +657,16 @@ struct Target {
   // or tl_uh port.
   std::optional<Protocol> protocol = std::nullopt;
   // A read-only target never sees a write: the outlet absorbs it and
-  // answers one SLVERR after W. A read-only AXI4 target has no AW/W/B ports.
+  // answers one SLVERR after W. A read-only full AXI target has no AW/W/B ports.
   // A write-only target never sees a read: the outlet answers SLVERR with zero
-  // data on every beat. A write-only AXI4 target has no AR/R ports.
+  // data on every beat. A write-only full AXI target has no AR/R ports.
   std::optional<Access> access = std::nullopt;
   // Required: APB 8, 16 or 32 bits; other targets 32, 64,
   // 128, 256, 512 or 1024 bits (AxSIZE 7,
   // 128 bytes, is the widest AXI beat). AXI4-Lite, Wishbone and TileLink use 32
   // or 64 bits. APB targets use a 32-bit internal container and
   // split each beat into enabled physical words, gathering its read response.
-  // Bursts narrower than an AXI4 or AHB target are merged into target words
+  // Bursts narrower than a full AXI or AHB target are merged into target words
   // (see NarrowBursts). A wider source is clamped to the target width.
   std::optional<unsigned> data_width = std::nullopt;
   // Required on full AXI (AXI5, ACE5-Lite, AXI4 and AXI3), AXI4-Lite, APB5, APB4 and AHB
@@ -689,7 +687,7 @@ struct Target {
   // An explicit block size enables interleaving unless read_interleaving_disabled is true.
   std::optional<unsigned> read_block_words = std::nullopt;
   // Dedicated APB, AXI4-Lite, AHB, Wishbone and TileLink targets; absent
-  // means Reject. AXI4 targets receive FIXED bursts unchanged and reject this
+  // means Reject. Full AXI targets receive FIXED bursts unchanged and reject this
   // field.
   std::optional<FixedBursts> fixed_bursts = std::nullopt;
   // AHB targets only; absent means true. False never drives HBURST
@@ -710,12 +708,12 @@ struct Target {
   // on_expiry: report, or SLVERR with on_expiry: error. TileLink targets reject
   // on_expiry: error; TL-UH and multi-context TL-UL targets keep pending work after expiry.
   std::optional<TargetTimeout> timeout = std::nullopt;
-  // Bursts an AXI4 target keeps in flight, reads and writes combined in one
+  // Bursts a full AXI target keeps in flight, reads and writes combined in one
   // pool, 1..16; for a dedicated AXI4-Lite target, packets of one direction
   // in flight at once, 1..256 (a direction change waits for every earlier
   // packet's response; the words of a burst always issue back to back).
   // TileLink targets keep 1..16 packet contexts. Pipelined Wishbone targets keep
-  // 1..16 accepted requests. Absent means 1. Other dedicated targets keep 1. An AXI4 burst
+  // 1..16 accepted requests. Absent means 1. Other dedicated targets keep 1. A full AXI burst
   // holds a pool entry from its head until its last response word leaves the
   // outlet; a head of either direction enters only while an entry is free.
   // Reads overlap whatever their target IDs (docs/transactions.md#target-identifiers), behind a
@@ -751,10 +749,10 @@ struct Target {
   // entry 0. Empty has no port.
   std::vector<unsigned> axqos_levels = {};
   // Every target protocol; absent means false. True marks reads (and writes) with side effects:
-  // an AXI4 or AHB source sends an INCR burst with AxCACHE[1] and AxLOCK clear whose start lies
+  // a full AXI or AHB source sends an INCR burst with AxCACHE[1] and AxLOCK clear whose start lies
   // in this target as naturally aligned power-of-two blocks, one target access each, and
   // gathers the read responses back into its own beats.
-  // TL-UH targets also use exact blocks for the WRAP tail and head runs.
+  // TL-UH and multi-context TL-UL targets also use exact blocks for the WRAP tail and head runs.
   std::optional<bool> read_side_effects = std::nullopt;
   // AXI5, ACE5-Lite, AXI4, AXI3 and AXI4-Lite targets: the AWUSER and ARUSER port, bit i from
   // user[i] (1..256 bits). APB5 PAUSER and AHB5 HAUSER take 0..128 bits. Empty has no port.
@@ -817,8 +815,8 @@ struct TreeNode {
 
 // Arbitration of one physical output of a switch node. output names
 // the output as "node/<successor>" or "endpoint/<target or initiator>"; it must
-// have at least two candidates. policy is RoundRobin, Fifo, RotatingPriority
-// or FixedPriority. priority (FixedPriority only, and required there) lists
+// have at least two candidates. policy is RoundRobin, Fifo, RotatingPriority,
+// FixedPriority or LevelRoundRobin. priority (FixedPriority only, and required there) lists
 // every candidate of the output once, highest priority first: "node/<name>"
 // for a predecessor switch, "endpoint/<name>" for an attached entry. The
 // setting applies to the output's write and read channels alike.
@@ -925,7 +923,7 @@ struct Connectivity {
   std::vector<ConnectivityEntry> pairs = {};
   bool operator==(const Connectivity &) const = default;
 };
-// Narrower packet limits of one connected source-target pair. Every AXI4
+// Narrower packet limits of one connected pair of a full AXI source and a target. Every full AXI
 // source cuts its bursts into packets at the limits of the target a packet
 // reaches (see docs/packets.md#bounded-packets). max_bytes and boundary_bytes are
 // powers of two at or above the pair's alignment word (the wider of the two
@@ -963,7 +961,8 @@ struct TransportOptions {
   std::optional<unsigned> id_table_entries = std::nullopt;
   std::vector<PacketLimit> packet_limits = {};
   // Network user flags, 1..256 distinct names: each one bit of every request packet header, driven
-  // by every source (Initiator::user_flags) and mapped onto target AxUSER bits (Target::user).
+  // by every source (Initiator::user_flags) and mapped onto target AxUSER, PAUSER or HAUSER bits
+  // (Target::user).
   std::vector<std::string> user_flags = {};
   // The response user field of every response packet, 0..256 bits (zero omits it).
   unsigned response_user_bits = 0;
