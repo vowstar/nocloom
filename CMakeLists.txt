@@ -124,10 +124,12 @@ if(PROJECT_IS_TOP_LEVEL)
   endif()
   find_program(NOCLOOM_CPPCHECK cppcheck ${NOCLOOM_DEV_TOOL_REQUIRED})
   if(NOCLOOM_CPPCHECK)
+    cmake_host_system_information(RESULT NOCLOOM_HOST_CORES QUERY NUMBER_OF_LOGICAL_CORES)
+    set(NOCLOOM_CPPCHECK_JOBS ${NOCLOOM_HOST_CORES} CACHE STRING "Parallel cppcheck jobs")
     add_custom_target(cppcheck COMMAND ${NOCLOOM_CPPCHECK}
       --project=${CMAKE_CURRENT_BINARY_DIR}/compile_commands.json --check-level=exhaustive
       --enable=warning,style,performance,portability --error-exitcode=1
-      --suppress=missingIncludeSystem -j16 VERBATIM)
+      --suppress=missingIncludeSystem -j${NOCLOOM_CPPCHECK_JOBS} VERBATIM)
   endif()
 endif()
 if(NOCLOOM_BUILD_TESTS AND BUILD_TESTING)
