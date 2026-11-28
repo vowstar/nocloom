@@ -520,9 +520,10 @@ private:
     }
     return std::max(words, 1U);
   }
-  // The contexts of a target's response slot. AXI4 and AXI3 keep a request's context until its
-  // final response leaves the adapter, as the model does. Other targets free it when the bus
-  // completes, so the responses waiting in the slot can hold one context each on top.
+  // The contexts of a target's response slot. Full AXI targets (AXI4, AXI3, AXI5 and ACE5-Lite)
+  // keep a request's context until its final response leaves the adapter, as the model does. Other
+  // targets free it when the bus completes, so the responses waiting in the slot can hold one
+  // context each on top.
   static unsigned pool_capacity(const TargetPlan &t, unsigned slot_words) {
     return t.protocol == Protocol::Axi4 ? t.outstanding : t.outstanding + slot_words;
   }

@@ -165,7 +165,7 @@ and `stall_map` carry a legal circuit run and a circuit stall to the model.
 
 | Hardware detail | Model limitation |
 | --- | --- |
-| Per-target K and separate read/write pools | One context count per response slot. AXI4 and AXI3 targets have K. Other targets free a context when the bus completes, so they have K plus the slot capacity. AXI4-Lite direction changes are not modeled |
+| Per-target K and separate read/write pools | One context count per response slot. Full AXI targets (AXI4, AXI3, AXI5 and ACE5-Lite) have K. Other targets free a context when the bus completes, so they have K plus the slot capacity. AXI4-Lite direction changes are not modeled |
 | FIFO occupancy and pipeline stages | One capacity per slot: the link pipe slots in front of its head and a target's response pipe, at least 1. Width adapters and crossings do not count |
 | W channel | Request words follow `Step.inject` rules without an RTL comparison |
 | Split packets | Pieces of one burst have no shared relation |
