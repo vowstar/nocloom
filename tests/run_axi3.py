@@ -11,9 +11,10 @@ keep byte memories with an error range. An independent oracle predicts from the 
 - the bursts an AXI4 target of the source's width receives (address, length, size, type);
 - every target's final memory.
 
-Locked and reserved bursts answer SLVERR and reach no target; a WID mismatch writes its beats
-and answers SLVERR. AWID changes once AW is taken, so WID must match the AWID the burst was taken
-with. The bench checks RID, BID and RLAST on every response.
+Locked, reserved and malformed bursts answer SLVERR and reach no target. A WID or WLAST
+mismatch writes its beats and answers SLVERR. AWID changes once AW is taken, so WID must match
+the captured AWID. The bench checks RID, BID and RLAST on every response. It also checks the
+target descriptors of non-modifiable narrow bursts under the default packing rules.
 
 An AXI3 target model takes up to two AW ahead of their W beats and fails the bench on a W beat
 whose WID is not the AWID of the oldest burst still taking W beats, or on AxLOCK above 0b01; it
@@ -36,7 +37,7 @@ from run_ahb_initiator import ERR_HI, ERR_LO, initial_byte, target_model
 from sim_engine import generated_rtl
 
 OKAY, EXOKAY, SLVERR, DECERR = 0, 1, 2, 3
-BURST = {'FIXED': 0, 'INCR': 1, 'WRAP': 2}
+BURST = {'FIXED': 0, 'INCR': 1, 'WRAP': 2, 'RESERVED': 3}
 
 # sources: name -> (protocol, data bits, id bits, max_outstanding);
 # targets: name -> (protocol, data bits, base, exclusive); concurrent sources run at once.
@@ -122,11 +123,13 @@ def directed(mode):
     m = MODES[mode]
     out = []
 
-    def add(src, op, addr, beats=1, size=None, burst='INCR', axid=1, lock=0, wid=None, cache=3):
+    def add(src, op, addr, beats=1, size=None, burst='INCR', axid=1, lock=0, wid=None, cache=3,
+            local_error=False, bad_last=False, target_shape=None):
         full = (m['sources'][src][1] // 8).bit_length() - 1
         out.append({'name': f'{len(out)}-{src}-{op}-{addr:x}', 'src': src, 'op': op, 'addr': addr,
                     'beats': beats, 'size': full if size is None else size, 'burst': burst,
-                    'axid': axid, 'lock': lock, 'wid': axid if wid is None else wid, 'cache': cache})
+                    'axid': axid, 'lock': lock, 'wid': axid if wid is None else wid, 'cache': cache,
+                    'local_error': local_error, 'bad_last': bad_last, 'target_shape': target_shape})
 
     for index, (src, (protocol, bits, ids, _)) in enumerate(m['sources'].items()):
         B = bits // 8
@@ -154,13 +157,25 @@ def directed(mode):
             add(src, 'read', o + 44 * B + 1, beats=3)
             add(src, 'read', base + ERR_LO + region // 16, beats=2)
             add(src, 'write', base + ERR_LO + region // 16, beats=2)
+            if (mode == 'switch' and tname == 'tx') or (m.get('concurrent') and tname == 'tw'):
+                probe = base + 0x900 + 0x80 * index
+                # Four bytes fit in one word. CACHE zero on both AXI3 and AXI4.
+                for op in ('write', 'read'):
+                    add(src, op, probe, beats=4, size=0, cache=0, target_shape=(0, 2, 'INCR'))
+                    add(src, op, probe + 0x10, beats=2, burst='RESERVED', local_error=True)
+                    add(src, op, probe + 0x20, beats=3, burst='WRAP', local_error=True)
+                    add(src, op, probe + 0x30 + 1, beats=2, burst='WRAP', local_error=True)
+                    add(src, op, probe + 0x40, size=full + 1, local_error=True)
+                    add(src, op, base + 0x1000 - B, beats=2, local_error=True)
+                add(src, 'write', probe + 0x50, beats=2, bad_last=True)
+                add(src, 'read', probe + 0x50, beats=2)
             if protocol == 'axi3':
                 # Locked and reserved AxLOCK reach no target; the read after them sees the old bytes.
-                add(src, 'write', o + 48 * B, beats=2, lock=2)
-                add(src, 'read', o + 48 * B, beats=2, lock=2)
-                add(src, 'write', o + 48 * B, lock=3)
-                add(src, 'read', o + 48 * B, lock=3)
-                add(src, 'read', o + 48 * B, beats=2)
+                lock_addr = base + 0xc00 + 0x40 * index
+                for lock in (2, 3):
+                    add(src, 'write', lock_addr, beats=2, lock=lock, local_error=True)
+                    add(src, 'read', lock_addr + 0x20, beats=2, lock=lock, local_error=True)
+                add(src, 'read', lock_addr, beats=2)
                 # A W beat with another ID is written and the burst answers SLVERR.
                 add(src, 'write', o + 52 * B, beats=2, axid=1, wid=2)
                 add(src, 'read', o + 52 * B, beats=2)
@@ -204,8 +219,8 @@ class Oracle:
         addrs = beat_addresses(t['addr'], t['size'], t['burst'], n)
         tname, base = self.target_of(t['addr'])
         write = t['op'] == 'write'
-        if tname is None or t['lock'] >= 2:
-            code = DECERR if tname is None else SLVERR
+        if tname is None or t['local_error']:
+            code = SLVERR if t['local_error'] else DECERR
             return {'resp': [code] if write else [code] * n, 'data': [None] * (1 if write else n)}
         exclusive = t['lock'] == 1 and self.m['targets'][tname][3] == 'network'
         if t['lock'] == 1 and self.m['targets'][tname][3] == 'target':
@@ -240,7 +255,7 @@ class Oracle:
             for k, (rs, rb) in list(self.reservations.items()):
                 if k[0] == tname and rs < hi and lo < rs + rb:
                     del self.reservations[k]
-        if any(failing) or t['wid'] != t['axid']:
+        if any(failing) or t['wid'] != t['axid'] or t['bad_last']:
             code = SLVERR
         else:
             code = EXOKAY if exclusive and performed else OKAY
@@ -269,7 +284,8 @@ task automatic {src}_xfer(input integer k);
    // AW may change once taken: WID compares with the AWID the burst was taken with.
    @(negedge clk_main); {p}awvalid = 0; {p}awid = ~g_id[k];
    for (b = 0; b < g_beats[k]; b = b + 1) begin
-    {p}wdata = beat_data(k, b, {B}); {p}wstrb = g_strb[g_strb_at[k] + b]; {p}wlast = b == g_beats[k] - 1;{wid}
+    {p}wdata = beat_data(k, b, {B}); {p}wstrb = g_strb[g_strb_at[k] + b];
+    {p}wlast = (b == g_beats[k] - 1) ^ g_bad_last[k];{wid}
     {p}wvalid = 1;
     @(posedge clk_main); while (!{p}wready) @(posedge clk_main);
     @(negedge clk_main); {p}wvalid = 0;
@@ -420,6 +436,7 @@ def bench(mode, mapping, every):
         lines.append(f" g_addr[{k}] = 64'h{t['addr']:x}; g_size[{k}] = {t['size']}; g_burst[{k}] = {BURST[t['burst']]}; "
                      f"g_beats[{k}] = {t['beats']}; g_write[{k}] = {int(t['op'] == 'write')}; g_id[{k}] = {t['axid']}; "
                      f"g_wid[{k}] = {t['wid']}; g_lock[{k}] = {t['lock']}; g_cache[{k}] = {t['cache']}; "
+                     f"g_bad_last[{k}] = {int(t['bad_last'])}; "
                      f"g_seed[{k}] = {t['seed']}; g_strb_at[{k}] = {len(strobes)}; g_src[{k}] = {list(m['sources']).index(t['src'])};")
         for a in beat_addresses(t['addr'], t['size'], t['burst'], t['beats']):
             strobes.append(sum(1 << b for b in lanes(a, t['size'], B)))
@@ -464,7 +481,8 @@ task automatic check;
  if (condition !== 1'b1) begin $display("ASSERT_FAIL:AXI3.%0s cycle=%0d", label_, cycle); $fatal(1); end
 endtask
 reg [63:0] g_addr [0:{N - 1}]; reg [2:0] g_size [0:{N - 1}]; reg [1:0] g_burst [0:{N - 1}]; integer g_beats [0:{N - 1}];
-reg g_write [0:{N - 1}]; reg [7:0] g_id [0:{N - 1}]; reg [7:0] g_wid [0:{N - 1}]; reg [1:0] g_lock [0:{N - 1}];
+reg g_write [0:{N - 1}]; reg g_bad_last [0:{N - 1}];
+reg [7:0] g_id [0:{N - 1}]; reg [7:0] g_wid [0:{N - 1}]; reg [1:0] g_lock [0:{N - 1}];
 reg [3:0] g_cache [0:{N - 1}]; integer g_seed [0:{N - 1}]; integer g_strb_at [0:{N - 1}]; integer g_src [0:{N - 1}];
 reg [127:0] g_strb [0:{len(strobes) - 1}];
 {lists}initial begin
@@ -519,13 +537,19 @@ def compare(mode, log, every):
     problems = []
     for k, t in enumerate(every):
         want = oracle.run(t)
+        if t['local_error'] or t['target_shape'] is not None:
+            problem = check_target_shape(oracle, t, got['bursts'])
+            if problem is not None:
+                problems.append(problem)
         beats = got['resp'].get(k, [])
         if [r for r, _ in beats] != want['resp']:
             problems.append({'tx': t['name'], 'want_resp': want['resp'], 'got_resp': [r for r, _ in beats]})
             continue
         B = MODES[mode]['sources'][t['src']][1] // 8
         addrs = beat_addresses(t['addr'], t['size'], t['burst'], t['beats'])
-        for i, ((_, data), expect) in enumerate(zip(beats, want['data'])):
+        for i, ((response, data), expect) in enumerate(zip(beats, want['data'])):
+            if t['op'] == 'read' and response in (SLVERR, DECERR) and data != 0:
+                problems.append({'check': 'ERROR_READ_DATA', 'tx': t['name'], 'beat': i, 'got': data})
             if expect is None:
                 continue
             mask = sum(0xFF << (8 * b) for b in lanes(addrs[i], t['size'], B))
@@ -549,6 +573,23 @@ def compare(mode, log, every):
             problems.append({'target': name, 'memory_bytes_differ': len(bad), 'first': hex(bad[0]),
                              'want': mem[bad[0]], 'got': dumped.get(bad[0])})
     return problems
+
+
+def check_target_shape(oracle, t, bursts):
+    name, base = oracle.target_of(t['addr'])
+    # Only the full AXI target models report burst descriptors.
+    if oracle.m['targets'][name][0] not in ('axi3', 'axi4'):
+        return None
+    addr = t['addr'] - base
+    start = addr & ~((1 << t['size']) - 1)
+    end = addr + (t['beats'] << t['size'])
+    got = [b for b in bursts.get(name, []) if b['op'] == t['op'] and start <= b['addr'] < end]
+    want = []
+    if t['target_shape'] is not None:
+        length, size, burst = t['target_shape']
+        want.append(dict(op=t['op'], addr=addr, len=length, size=size, burst=BURST[burst]))
+    if got != want:
+        return {'check': 'TARGET_SHAPE', 'target': name, 'tx': t['name'], 'want': want, 'got': got}
 
 
 def main():

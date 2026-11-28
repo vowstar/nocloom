@@ -111,6 +111,14 @@ def timeout(t, port, direction):
     t.wait("slow", reply, "==", 1, since=before, limit=80, label="LATE_REPLY_DRAINED")
 
 
+def unexpected_exokay(t):
+    for field, value in (("lo", 8), ("hi", 12), ("r", 1), ("w", 1)):
+        t.set("mem", f"reg0_{field}", value)
+    for port in ("folded", "standard"):
+        completed(t, "w", port, HIT + 8, 2)
+        completed(t, "r", port, HIT + 8, 2)
+
+
 def read_bank(t, state, code):
     completed(t, "r", "csr", state, 0, target="none", skip=True, record_state=code)
 
@@ -146,6 +154,8 @@ def scenario(t, seed):
             transfers(t, port)
             for direction in ("r", "w"):
                 timeout(t, port, direction)
+        if FULL:
+            unexpected_exokay(t)
     t.drain(limit=180, label="DONE")
     t.end()
 
