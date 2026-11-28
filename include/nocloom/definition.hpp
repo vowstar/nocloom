@@ -64,6 +64,7 @@ inline std::string supported_protocols(bool initiator) {
 enum class AddressUnit { Byte, Word };
 enum class WishboneRetry { Error };
 enum class WishboneCycles { Classic, Pipelined };
+enum class TargetIdPolicy { Automatic, Fields, Folded, Pooled };
 // Each endpoint zone has its own gate by default. Both zones must be gated to share one gate.
 struct EndpointClockGates {
   bool protocol = true;
@@ -710,8 +711,8 @@ struct Target {
   // pool, 1..16; for a dedicated AXI4-Lite target, packets of one direction
   // in flight at once, 1..256 (a direction change waits for every earlier
   // packet's response; the words of a burst always issue back to back).
-  // TileLink targets keep 1..16 packet contexts. Absent means 1, and every other dedicated
-  // target keeps 1. An AXI4 burst
+  // TileLink targets keep 1..16 packet contexts. Pipelined Wishbone targets keep
+  // 1..16 accepted requests. Absent means 1. Other dedicated targets keep 1. An AXI4 burst
   // holds a pool entry from its head until its last response word leaves the
   // outlet; a head of either direction enters only while an entry is free.
   // Reads overlap whatever their target IDs (docs/transactions.md#target-identifiers), behind a
@@ -801,6 +802,8 @@ struct Target {
   // TL-UL accepts its data word size (4 bytes for 32-bit, 8 bytes for 64-bit). TL-UH accepts
   // powers of two from 4 to 4096, default 64.
   std::optional<unsigned> max_transfer_bytes = std::nullopt;
+  // Full AXI target ID assignment. Automatic selects fields or folding from the ID width.
+  TargetIdPolicy id_policy = TargetIdPolicy::Automatic;
 };
 struct TreeNode {
   std::string name;

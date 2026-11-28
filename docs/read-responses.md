@@ -2,7 +2,7 @@
 
 ## Interleaved read data
 
-Set these options to describe where an AXI4, AXI5 or ACE5-Lite target changes
+Set these options to describe when an AXI4, AXI5 or ACE5-Lite target changes
 read response IDs.
 
 | Value | Target promise |
@@ -20,12 +20,12 @@ Explicit read interleaving options have these requirements.
 
 | Scope | Requirement |
 | --- | --- |
-| Network | No `topology`, clock gates, one clock domain and no `transport` configuration |
-| Endpoints | One or two AXI4, AXI5 or ACE5-Lite initiators and targets, each with 32 or 64 data bits |
-| Endpoint fields | `len_width: 8`, at most four ID bits and capacity at most four |
-| Targets | Equal data widths and access modes. All omit `max_outstanding`, or all set it to the same value. Each has one flow and one mapping |
-| Target exclusions | No exclusives, timeouts, pipes, user fields or read side effects |
-| Initiators | Equal data widths. All omit `max_outstanding`, or all set it to the same value. Every initiator reaches every target |
+| Network | One clock domain, no `topology` or `transport` configuration |
+| Endpoints | One or two initiators and one or two targets, each with 32 or 64 data bits. The supported protocols are AXI4, AXI5 and ACE5-Lite |
+| Endpoint fields | Each initiator and each target that sets an interleaving option needs `len_width: 8` and the usual ID and capacity limits |
+| Targets | The same protocol, data width and access mode. All omit `max_outstanding`, or all set it to the same value |
+| Targets with an interleaving option | One flow and one mapping. No exclusives, timeouts, pipes, user fields or read side effects |
+| Initiators | Each can use a different supported protocol. Data widths must match. All omit `max_outstanding`, or all set it to the same value. Every initiator must reach each target that sets an interleaving option |
 | Initiator exclusions | No access, narrow-burst, ID-table, default-target, user, scheduling, route-class or pipe configuration |
 | Block size | `read_block_words` is 1, 2, 4 or 8, up to 32 bytes. With `read_interleaving_disabled: true`, it can only be 1 |
 | Larger blocks | A block larger than one target word must contain a whole initiator word |
@@ -33,9 +33,10 @@ Explicit read interleaving options have these requirements.
 
 ## Read response segments
 
-[Full AXI](protocols.md) accepts interleaved IDs by default. Wider initiators
-gather each pending read separately. Reads sharing a target ID cannot
-interleave. See [saved WRAP words](width-conversion.md#width-transformation-details).
+[Full AXI](protocols.md) targets can interleave IDs by default when their
+configuration can keep distinct read IDs in flight. Wider initiators gather each
+pending read separately. Reads sharing a target ID cannot interleave. See
+[saved WRAP words](width-conversion.md#width-transformation-details).
 
 On a shared response path, a waiting B can precede a new R packet or a
 change of read. On separate paths, B uses its own response storage.

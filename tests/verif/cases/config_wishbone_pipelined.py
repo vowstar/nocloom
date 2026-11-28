@@ -16,7 +16,7 @@ for classic in CLASSIC_CASES:
     for endpoint in entry["config"]["initiators"] + entry["config"]["targets"]:
         if endpoint["protocol"] == "wishbone":
             endpoint["cycles"] = "pipelined"
-    if classic["name"] == "source_capacity":
+    if classic["name"] in ("source_capacity", "target_capacity"):
         entry["expect"] = "accept"
         entry.pop("code")
     CASES.append(entry)
@@ -45,3 +45,9 @@ for endpoint in cfg["initiators"] + cfg["targets"]:
     endpoint["cycles"] = "pipelined"
 cfg["transport"] = dict(max_outstanding=4)
 add("inherited_capacity", cfg)
+
+for capacity in (0, 1, 3, 16, 17):
+    cfg = configuration("wishbone", "wishbone")
+    cfg["targets"][0].update(cycles="pipelined", max_outstanding=capacity)
+    add("target_capacity_" + str(capacity), cfg,
+        "NCL_AXI4_CAPACITY" if capacity in (0, 17) else None)

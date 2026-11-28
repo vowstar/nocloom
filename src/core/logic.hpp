@@ -338,5 +338,20 @@ struct Logic {
       return Result<NodeHardware>::failure(checked.diagnostics());
     return Result<NodeHardware>::success({std::move(b.ir), std::move(bindings)});
   }
+  Result<NodeHardware> finish_wired(std::string name) {
+    std::vector<ValueId> kept;
+    for (const auto &[binding, value] : bindings)
+      kept.push_back(value);
+    for (std::size_t i = 0; i < b.ir.values.size(); ++i)
+      if (b.ir.values[i].op == Op::Input)
+        kept.push_back(ValueId{i});
+    const auto mapped = canonicalize(b.ir, kept, {});
+    if (mapped.empty())
+      return Result<NodeHardware>::failure(
+          {{"NCL_INTERNAL_IR", name, "Connected endpoint faces form a cycle", {}, {}}});
+    for (auto &[binding, value] : bindings)
+      value.index = mapped.at(value.index);
+    return finish(std::move(name));
+  }
 };
 } // namespace nocloom::detail::logic

@@ -178,6 +178,7 @@ struct TargetPlan {
   unsigned flows = 1;
   // AxID and AxLEN port widths of an AXI4 target; planning sets the default ID width when absent.
   std::optional<unsigned> id_bits, axi_len_bits;
+  TargetIdPolicy id_policy = TargetIdPolicy::Automatic;
   // The explicit read block size in bytes. Zero disables interleaving.
   std::optional<unsigned> read_interleave_size;
   bool read_only = false, write_only = false, back_to_back = false, fixed_single = false,
@@ -201,6 +202,7 @@ struct TargetPlan {
     return external_protocol == Protocol::TlUh ||
            (external_protocol == Protocol::TlUl && outstanding > 1);
   }
+  bool wishbone_packet_outlet() const { return wishbone_pipelined && outstanding > 1; }
   // The routing windows of its mappings, mapping by mapping in base order; of one flow's mappings
   // only with a flow.
   std::vector<AddressWindow> routes(std::optional<unsigned> flow = std::nullopt) const {

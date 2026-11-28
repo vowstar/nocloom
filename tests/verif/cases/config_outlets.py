@@ -138,6 +138,14 @@ def granule_config(block_words=2, **fields):
                 output=dict(backend="verilog", language="verilog_2001"))
 
 
+def interleave_protocols(first, second):
+    cfg = granule_config(protocol=first)
+    cfg["targets"].append(dict(cfg["targets"][0], name="t1", protocol=second,
+                               mappings=[dict(base="0x8000", size="0x8000")]))
+    cfg["initiators"].append(dict(cfg["initiators"][0], name="s1", protocol="ace5_lite"))
+    return cfg
+
+
 # A shared AHB timeout response must keep READY out of its response code.
 TIMEOUT_RESPONSE_BYPASS = {'schema_version': 10,
  'name': 'timeout_response_bypass',
@@ -268,14 +276,30 @@ CASES = [
           ("below_word", dict(read_block_words=0)),
           ("axi3", dict(protocol="axi3", len_width=4)),
           ("wide_target", dict(data_width=128)),
-          ("five_bursts", dict(max_outstanding=5)),
-          ("five_id_bits", dict(id_width=5)),
           ("write_only", dict(access="write_only", block_words=None, read_interleaving_disabled=True)),
           ("conflict", dict(read_interleaving_disabled=True, read_block_words=2)),
           ("read_only_no_id", dict(access="read_only", id_width=0)),
           ("read_side_effects", dict(read_side_effects=True))]],
     *[dict(name=f"read_interleave_accept_{words}", config=granule_config(block_words=words),
            expect="accept", files=6) for words in (1, 2, 4, 8)],
+    dict(name="read_interleave_wider_id_and_capacity",
+         config=granule_config(max_outstanding=16, id_width=8), expect="accept", files=6),
+    *[dict(name=f"read_interleave_targets_{first}_{second}",
+           config=interleave_protocols(first, second), expect=expect, **extra)
+      for first, second, expect, extra in (
+          ("axi4", "axi4", "accept", {"files": 6}),
+          ("axi5", "axi5", "accept", {"files": 6}),
+          ("ace5_lite", "ace5_lite", "accept", {"files": 6}),
+          ("axi4", "axi5", "reject",
+           {"code": "NCL_TARGET_READ_INTERLEAVE", "field": "targets[0].read_block_words"}))],
+    *[dict(name="target_id_policy_" + policy + "_" + str(width),
+           config=granule_config(block_words=None, id_policy=policy, id_width=width),
+           expect=expect, **({"files": 6} if expect == "accept"
+                             else {"code": "NCL_TARGET_ID_POLICY"}))
+      for policy, width, expect in (("automatic", 1, "accept"), ("fields", 2, "accept"),
+                                    ("fields", 1, "reject"), ("folded", 4, "accept"),
+                                    ("folded", 0, "reject"), ("pooled", 1, "accept"),
+                                    ("pooled", 0, "reject"), ("invalid", 4, "reject"))],
     *[dict(name=f"read_interleave_no_id_{label}",
            config=granule_config(block_words=None, access="read_only", id_width=0, **fields),
            expect=expect, **extra)

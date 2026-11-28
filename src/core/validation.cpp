@@ -1933,13 +1933,20 @@ void check_target_options(Checks &c, const Target &t, const std::string &field) 
   // A dedicated AXI4-Lite target pipelines up to 256 packets of one direction; an AXI4 target
   // keeps 1..16 bursts in flight shared by both.
   const bool lite = t.protocol == Protocol::Axi4Lite;
-  if (t.max_outstanding && (*t.max_outstanding == 0 || *t.max_outstanding > (lite ? 256 : 16)))
+  const bool wb_pipeline =
+      t.protocol == Protocol::Wishbone && t.cycles == WishboneCycles::Pipelined;
+  const auto maximum = lite ? 256U : detail::max_target_packet_contexts;
+  if (t.max_outstanding && (*t.max_outstanding == 0 || *t.max_outstanding > maximum))
     c("NCL_AXI4_CAPACITY", field + ".max_outstanding",
       lite ? "An AXI4-Lite target keeps 1 to 256 packets of one direction in flight"
            : "The in-flight capacity of a target (reads and writes combined) must be 1 to 16");
-  else if (t.max_outstanding > caps.max_outstanding)
+  else if (t.max_outstanding > caps.max_outstanding && !wb_pipeline)
     c("NCL_AXI4_CAPACITY_COMBINATION", field + ".max_outstanding",
       "Dedicated APB, AHB and Wishbone targets keep one burst in flight");
+  if (wb_pipeline && t.max_outstanding > 1 &&
+      t.exclusive.value_or(ExclusiveAccess::None) != ExclusiveAccess::None)
+    c("NCL_AXI4_CAPACITY_COMBINATION", field + ".max_outstanding",
+      "A pipelined Wishbone target with several requests in flight cannot monitor exclusives");
 }
 // The exclusive access mode and monitors of a target.
 void check_target_exclusive(Checks &c, const Target &t, const std::string &field) {
@@ -2064,15 +2071,13 @@ void check_target_place(Checks &c, const Target &t, const std::string &field,
 // mapping naming a flow and every flow reached by a mapping.
 // The shapes a read interleave size was verified on (Target read interleaving options).
 bool interleave_size_target(const Target &t) {
-  return t.len_width == 8U && t.id_width.value_or(0) <= 4 && t.max_outstanding.value_or(1) <= 4 &&
-         t.access != Access::WriteOnly && t.flows == 1 && !t.exclusive && !t.timeout &&
-         t.pipes == TargetPipes{} && !t.response_user_width && !t.data_user_width &&
+  return t.len_width == 8U && t.access != Access::WriteOnly && t.flows == 1 && !t.exclusive &&
+         !t.timeout && t.pipes == TargetPipes{} && !t.response_user_width && !t.data_user_width &&
          t.user.empty() && !t.read_side_effects.value_or(false) && t.mappings.size() == 1;
 }
 bool interleave_size_network(const Definition &d, const Target &t) {
-  return !d.topology && !d.transport && d.clock_gating && d.clock_domains.size() == 1 &&
-         d.initiators.size() <= 2 && d.targets.size() <= 2 &&
-         std::ranges::all_of(d.targets, [&](const Target &other) {
+  return !d.topology && !d.transport && d.clock_domains.size() == 1 && d.initiators.size() <= 2 &&
+         d.targets.size() <= 2 && std::ranges::all_of(d.targets, [&](const Target &other) {
            return other.protocol == t.protocol && other.data_width == t.data_width &&
                   other.max_outstanding == t.max_outstanding && other.access == t.access;
          });
@@ -2082,7 +2087,6 @@ bool interleave_size_source(const Definition &d, const Initiator &i, const Targe
   const auto &first = d.initiators.front();
   return connects(d, i.name, t.name) && i.protocol && axi4_port(i.protocol) &&
          (width == 32 || width == 64) && i.data_width == first.data_width && i.len_width == 8U &&
-         i.id_width.value_or(0) <= 4 && i.max_outstanding.value_or(1) <= 4 &&
          i.max_outstanding == first.max_outstanding && !i.access && !i.narrow_bursts &&
          !i.id_table_entries && !i.default_target && !i.user_width && !i.response_user_width &&
          !i.data_user_width && i.qos == InitiatorQos{} && i.route_classes.empty() &&
@@ -2110,19 +2114,19 @@ void check_read_interleave(Checks &c, const Target &t, const std::string &field)
     return reject("A target with read_interleaving_disabled takes no read_block_words above 1");
   const auto bytes = disabled ? 0 : words * word;
   if (!interleave_size_target(t))
-    return reject("Read interleaving options need a target that reads, with len_width 8, at most 4 "
-                  "ID bits and 4 bursts in flight, one flow and one mapping, and no exclusive "
+    return reject("Read interleaving options need a target that reads, with len_width 8, one flow "
+                  "and one mapping, and no exclusive "
                   "access, timeout, pipes, user fields or read side effects");
   if (!interleave_size_network(d, t))
-    return reject("Read interleaving options need the automatic exchange with clock gating, one "
+    return reject("Read interleaving options need the automatic exchange with one "
                   "clock domain, at most two sources and two targets of one protocol, width, "
                   "access and burst count, and no transport options");
   for (const auto &i : d.initiators) {
     const auto width = source_engine_width(i, c.source_bits);
     if (!interleave_size_source(d, i, t, width))
-      return reject("Read interleaving options need every source to reach the target and be AXI4, "
-                    "AXI5 or ACE5-Lite of 32 or 64 bits like the others, with len_width 8, at "
-                    "most 4 ID bits and 4 bursts in flight, and no other option set: " +
+      return reject("Read interleaving options need every source to reach the target and use "
+                    "AXI4, AXI5 or ACE5-Lite, with matching data widths of 32 or 64 bits, "
+                    "len_width 8, matching capacities and no extra source options: " +
                     i.name);
     if (bytes > word && width / 8 > bytes)
       return reject("A block above one word needs sources with words no wider: " + i.name);
@@ -2130,6 +2134,25 @@ void check_read_interleave(Checks &c, const Target &t, const std::string &field)
   if (!disabled && t.access == Access::ReadOnly && t.id_width.value_or(4) == 0)
     reject("A read-only target with one flow and no ID has nothing to interleave; "
            "set read_interleaving_disabled: true");
+}
+void check_target_id_policy(Checks &c, const Target &t, const std::string &field) {
+  if (t.id_policy == TargetIdPolicy::Automatic)
+    return;
+  const auto reject = [&](const char *message) {
+    c("NCL_TARGET_ID_POLICY", field + ".id_policy", message);
+  };
+  if (!full_axi(t.protocol))
+    return reject("An ID policy needs a full AXI target");
+  if (t.id_policy == TargetIdPolicy::Fields || t.id_policy == TargetIdPolicy::Folded)
+    return;
+  if (t.id_policy != TargetIdPolicy::Pooled)
+    return reject("Unknown target ID policy");
+  if (!axi4_port(t.protocol) || t.flows != 1 || t.timeout ||
+      t.exclusive.value_or(ExclusiveAccess::None) != ExclusiveAccess::None)
+    return reject("Pooled IDs need an AXI4, AXI5 or ACE5-Lite target with one flow and without "
+                  "a timeout or exclusive access");
+  if (!t.id_width.value_or(0) || t.max_outstanding.value_or(1) < 2)
+    reject("Pooled IDs need an explicit nonzero id_width and max_outstanding of at least two");
 }
 void check_target_paths(Checks &c, const Target &t, const std::string &field) {
   if (t.flows < 1 || t.flows > 32) {
@@ -2169,6 +2192,7 @@ void check_targets(Checks &c) {
     check_target_exclusive(c, t, field);
     check_target_place(c, t, field, names);
     check_target_paths(c, t, field);
+    check_target_id_policy(c, t, field);
     check_read_interleave(c, t, field);
   }
   if (!c.errors.empty())

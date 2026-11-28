@@ -30,6 +30,9 @@ smaller window) therefore ends with a directed pair per direction: with
 t0's B (R) held, a burst to t0 and then a miss of another ID, which must
 complete at t1 first; it must overtake in both directions.
 
+With --param pool=1, t0 takes pooled IDs (one ID bit, at least four bursts) and the
+companions are left out (a pooled target has no exclusive access).
+
 Judged by the monitors and the offline checker: holds, WLAST, reset quiet,
 every strobed byte at the target exactly once with the source value, every
 unstrobed target byte zero, no source answer before its target accesses,
@@ -115,6 +118,7 @@ if MODE not in MODES and MODE not in WIDE_ID:
 WIDE = WIDE_ID.get(MODE)
 BASE = WIDE["base"] if WIDE else MODE
 SOURCES, T0, T1, NET = WIDE.get("spec", MODES[BASE]) if WIDE else MODES[MODE]
+POOL = PARAMS.get("pool") == "1"
 MO = BASE in MULTI
 SEGMENTS = 6 if WIDE else 10
 # Multi-burst sources that reach t1: their default target is t1.
@@ -157,7 +161,11 @@ def configuration(exclusive, target_outstanding=None, exact=False):
         targets[0]['max_outstanding'] = WIDE["target_outstanding"]
     if target_outstanding:
         targets[0]['max_outstanding'] = target_outstanding
-    return endpoint_ports(cfg, id_width=2, len_width=8)
+    cfg = endpoint_ports(cfg, id_width=2, len_width=8)
+    if POOL:
+        targets[0].update(id_policy='pooled', id_width=1,
+                          max_outstanding=max(4, targets[0].get('max_outstanding', 1)))
+    return cfg
 
 
 def model(exclusive, target_outstanding=None, exact=False):
@@ -172,7 +180,7 @@ BFMS = ([dict(name=n, kind="axi_master", endpoint=f"initiator:{n}") for n, _ in 
         + ([dict(name="t1", kind="axi_slave", endpoint="target:t1", salt=4)] if T1 else []))
 
 CASE = dict(
-    name=f"width_stress_{MODE}",
+    name=f"width_stress_{MODE}" + ("_pool" if POOL else ""),
     contracts=["AXI.WIDTH.DOWNSIZE.PIECES", "AXI.WIDTH.FIXED_REFUSE", "AXI.MERGE.SEVERITY",
                "AXI.RESET.CANCEL", "AXI.W.UNSTROBED_ZERO", "AXI.ERR.READ_ZERO",
                "AXI.ERR.UNMAPPED_DECERR", "AXI.ROUTE.LOCAL_OFFSET"]
@@ -181,18 +189,18 @@ CASE = dict(
     bfms=BFMS,
     model=model(False),
     seeds=[17] if WIDE else list(range(11, 27)) if MODE == "merge2b" else list(range(11, 17)),
-    configs=[dict(label="")] + ([] if WIDE else [
+    configs=[dict(label="")] + ([] if WIDE or POOL else [
         dict(label="exclusive", dut=dict(source="cli", config=configuration(True)),
              model=model(True), scenario_args=dict(exclusive=True), seeds=[21, 22])]) + (
         # A uniform-width network whose converted source reaches a target of four.
         [dict(label="target2", dut=dict(source="cli", config=configuration(False, 2)),
               model=model(False, 2), seeds=[31, 32],
               oracle=nlmodel.target_pool("t0", 2))]
-        if MODE in CONVERTED_UNIFORM else []) + (
+        if MODE in CONVERTED_UNIFORM and not POOL else []) + (
         [dict(label="exact", dut=dict(source="cli", config=configuration(False, exact=True)),
               model=model(False, exact=True), seeds=[41, 42],
               oracle=nlmodel.exact_access("t0", min(4096, 256 * T0 // 8)))]
-        if MODE in EXACT else []),
+        if MODE in EXACT and not POOL else []),
     max_cycles=2000000,
     run_timeout=600,
     # Designated faults on port assignments of the generated network (the

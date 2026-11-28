@@ -63,8 +63,9 @@ externally.
 Ignoring ERR can leave that master waiting indefinitely.
 
 The target accepts `fixed_bursts`, `read_side_effects`, `access` and `timeout`.
-Configured capacity and flow count are one. A refused direction makes no bus
-access.
+A target has one flow. Classic targets have capacity one. Pipelined targets
+accept `max_outstanding` from 1 to 16, with a default of one. A larger value
+produces `NCL_AXI4_CAPACITY`. A refused direction makes no bus access.
 
 A packet holds at most 128 bytes, or 32 full 32-bit words or 16 full 64-bit
 words. The packetizer splits longer AXI bursts.
@@ -73,7 +74,8 @@ words. The packetizer splits longer AXI bursts.
 beat uses a separate transfer at the same address. A FIXED beat wider than
 the target fails.
 
-A network exclusive monitor can serve AXI exclusive accesses.
+A network exclusive monitor can serve AXI exclusive accesses on targets with
+capacity one.
 `exclusive: target` is rejected.
 
 `retry: error` adds an RTY input at a target. RTY ends the current word with

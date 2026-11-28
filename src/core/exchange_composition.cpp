@@ -2760,7 +2760,9 @@ bool axi4_outlet_control(const std::string &name) {
          name.ends_with(".response_exclusive") || name.ends_with(".tag") ||
          name.ends_with(".exclusive_fail") || name.ends_with(".issued") ||
          name.ends_with(".received") || name == "r.local_error" || name == "r.spare_local_error" ||
-         name == "w.fixed_shown" || name.ends_with(".saved_valid");
+         name == "w.fixed_shown" || name.ends_with(".saved_valid") ||
+         (name.find(".id_pool") != std::string::npos && !name.ends_with(".key")) ||
+         name.ends_with(".id_return.full") || name.ends_with(".id_return.spare");
 }
 
 // A full AXI4 or AXI3 source with one burst in flight and no width conversion holds a request at
@@ -4027,7 +4029,10 @@ private:
   static void wishbone_words(const Imported &ep, Names &words) {
     for (const auto &[name, value] : ep.states)
       if (name.starts_with("wb."))
-        words.second.push_back(name);
+        (name.starts_with("wb.response.") && (name.ends_with(".data") || name.ends_with(".error"))
+             ? words.first
+             : words.second)
+            .push_back(name);
   }
   ValueId source_write_consume(const SourcePlan &sp, const Imported &ep) {
     if (sp.external_protocol == Protocol::Wishbone)
@@ -5371,6 +5376,8 @@ private:
         zone->idle.push_back(at_rest(b, ep.states,
                                      "bus.busy w.filling w.bank0.used w.bank1.used r.pending "
                                      "r.response.t0.count w.response.t0.count"));
+      if (plan.targets[o].wishbone_packet_outlet())
+        zone->idle.push_back(at_rest(b, ep.states, "wb.credits wb.pending wb.stalled"));
       if (plan.targets[o].external_protocol == Protocol::TlUl &&
           !plan.targets[o].tilelink_packet_outlet())
         zone->idle.push_back(at_rest(b, ep.states, "tl.phase"));
@@ -6807,10 +6814,13 @@ private:
       control.push_back(*t.flow);
     if (t.miss_seen)
       control.insert(control.end(), {*t.miss_seen, *t.miss_answer, *t.miss_replied});
-    c.bind(t.key + "/bus.acquire", ep.bound.at("bus.issue"));
-    c.bind(t.key + "/bus.release", ep.bound.at("bus.complete"));
-    c.out.storage.push_back({t.key + "/bus", c.clock, payload, control, ep.bound.at("bus.issue"),
-                             ep.bound.at("bus.complete")});
+    const auto issue =
+        ep.bound.at(plan.targets[o].wishbone_packet_outlet() ? "wb.issue" : "bus.issue");
+    const auto complete =
+        ep.bound.at(plan.targets[o].wishbone_packet_outlet() ? "wb.complete" : "bus.complete");
+    c.bind(t.key + "/bus.acquire", issue);
+    c.bind(t.key + "/bus.release", complete);
+    c.out.storage.push_back({t.key + "/bus", c.clock, payload, control, issue, complete});
     register_tilelink_storage(ep, t.key, assigned);
     for (const auto &[name, value] : ep.states)
       if (!assigned.contains(name))

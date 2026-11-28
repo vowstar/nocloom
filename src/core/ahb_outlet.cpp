@@ -1370,13 +1370,15 @@ void LiteOutlet::write_issue() {
   const auto pkt_room = l.inv(l.eq(wpkt.count[0], cap));
   // A head word also needs a packet slot.
   const auto head_gate = l.either(l.inv(w.at("first")), pkt_room);
+  const auto nonempty = p.wishbone ? l.inv(l.eq(w.at("be"), 0)) : one;
   const auto face_access = l.both(l.eq(wcode, 0), l.inv(failed));
-  const auto wr_ready = active(l.both(head_gate, l.either(l.inv(face_access), bus_take)));
+  const auto access = p.wishbone ? l.both(face_access, nonempty) : face_access;
+  const auto wr_ready = active(l.both(head_gate, l.either(l.inv(access), bus_take)));
   out("wreq", "ready", wr_ready);
   wt = l.bind("w.accept", l.both(w.at("valid"), wr_ready));
   if (monitored)
     l.b.update(fail_tail, l.b.select(l.both(wt, w.at("first")), failing, fail_tail));
-  load = l.both(wt, face_access);
+  load = l.both(wt, access);
   auto prot = w.at("protection");
   if (p.attributes)
     prot = map_attributes(l, p.attributes->prot, w.at("cache"), prot, one);
@@ -1691,6 +1693,8 @@ void LiteOutlet::read_issue() {
   if (p.attributes)
     ar_prot = map_attributes(l, p.attributes->prot, ar_cache, ar_prot, zero);
   out("axil", "araddr", bus_offset(ar_addr));
+  if (p.wishbone)
+    out("hint", "wb_read_mask", o.read_mask(cur_issue_addr, issue_entry.at("size")));
   out("axil", "arprot", ar_prot);
   if (!p.user.empty())
     out("axil", "aruser", map_attributes(l, p.user, ar_cache, ar_prot, zero, ar_user));
@@ -1859,7 +1863,9 @@ void LiteOutlet::build() {
 }
 
 Result<NodeHardware> LiteOutlet::finish() {
-  if (timeout) {
+  if (timeout && p.external_timeout_wait) {
+    o.watchdog(in("axil", "target_wait", 1));
+  } else if (timeout) {
     l.axi_watchdog(failed, timeout, {aw_wait, w_wait, ar_wait, b_wait, r_wait},
                    l.either(b_blocked, r_blocked));
     l.out("status", "timed_out", failed);

@@ -16,9 +16,9 @@ constexpr std::uint32_t narrow = 0xFF, wide = 0xFC; // 8 to 1024 bits, 32 to 102
 constexpr ProtocolCaps caps[] = {
     {P::Wishbone, true, true, 12, 12, true, false, true, false, false, false, 1},
     {P::TlUl, true, true, 12, 12, true, false, true, false, false, false,
-     max_tilelink_target_contexts},
+     max_target_packet_contexts},
     {P::TlUh, true, true, 12, 12, true, false, true, false, false, false,
-     max_tilelink_target_contexts},
+     max_target_packet_contexts},
     {P::Apb5, true, true, narrow, narrow, true, true, true, true, false, false, 1},
     {P::Apb4, true, true, narrow, narrow, true, true, true, true, false, false, 1},
     {P::Axi4Lite, true, true, wide, wide, true, true, true, false, false, false, 256},
@@ -458,6 +458,20 @@ constexpr CapabilityRule rules[] = {
        return when(least && t.id_bits.value() < least, target_field(v.def, t.name, "id_width"),
                    "Target " + t.name + " needs " + std::to_string(least) +
                        " ID bits: the flow and the owner flags of its exclusive accesses");
+     }},
+    {"target.id_policy", "NCL_TARGET_ID_POLICY", Scope::Target, Stage::Plan,
+     [](const RuleView &v) {
+       const auto &t = v.plan.targets[v.at];
+       if (t.id_policy != TargetIdPolicy::Folded && t.id_policy != TargetIdPolicy::Fields)
+         return std::optional<Finding>{};
+       const auto at = target_field(v.def, t.name, "id_policy");
+       const auto width = t.id_bits.value_or(0);
+       if (t.id_policy == TargetIdPolicy::Folded)
+         return when(width <= t.flow_bits(), at,
+                     "Folded IDs need at least one bit above the target flow");
+       const auto needed = v.plan.route_index.target_id_layouts[v.at].bits();
+       return when(width < needed, at,
+                   "The selected ID fields need " + std::to_string(needed) + " bits");
      }},
     {"pair.packet_limit_range", "NCL_AXI4_PACKETS", Scope::Pair, Stage::Plan,
      [](const RuleView &v) {

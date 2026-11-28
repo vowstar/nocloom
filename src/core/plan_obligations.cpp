@@ -142,8 +142,22 @@ unsigned outlet_engine_bits(const NetworkPlan &plan, const std::string &target,
   outlet.port_id_bits = plan.target(target).id_bits;
   outlet.align_wrap =
       aligns_wrap_reads(plan, static_cast<unsigned>(&plan.target(target) - plan.targets.data()));
+  unsigned pool_bits = 0;
+  if (plan.target(target).id_policy == TargetIdPolicy::Pooled) {
+    const auto index = plan.target_index(target);
+    const auto physical = *plan.target(target).id_bits;
+    outlet.port_id_bits = std::max(1U, plan.route_index.target_id_layouts[index].bits());
+    if (direction ? !outlet.write_only : !outlet.read_only) {
+      const auto sidebands = outlet.response_user_port_bits + unsigned(outlet.data_ports.trace);
+      const auto read = outlet.data_bits + 1 + outlet.data_ports.user +
+                        (outlet.data_ports.poison ? (outlet.data_bits / 8 + 7) / 8 : 0);
+      pool_bits =
+          axi4_target_id_payload_bits(physical, outlet.max_outstanding, *outlet.port_id_bits) +
+          2 * (physical + 2 + sidebands + (direction ? read : 0));
+    }
+  }
   return half(axi4_outlet_outstanding_bits(outlet), direction) +
-         half(plan.target(target).upsize, direction);
+         half(plan.target(target).upsize, direction) + pool_bits;
 }
 // Data and byte-lane bits of a dedicated target word beyond 32 bits.
 unsigned dedicated_wide_bits(const NetworkPlan &plan, const std::string &target) {
@@ -281,7 +295,8 @@ unsigned dedicated_bus_bits(const NetworkPlan &plan, const std::string &target) 
                            : t.local_bits;
   return fixed + address + dedicated_wide_bits(plan, target) - (single ? t.data_bits : 0U) +
          static_cast<unsigned>(t.user.size()) + t.flow_bits() +
-         (t.data_user_bits ? 4 * plan.byte_groups.user : 0U);
+         (t.data_user_bits ? 4 * plan.byte_groups.user : 0U) +
+         (t.wishbone_packet_outlet() ? (t.data_bits + 1) * t.outstanding : 0U);
 }
 // The obligations of one plan in the single domain, built source sides first, then target
 // services, packet grants and link stages.
@@ -445,29 +460,30 @@ struct Obligations {
       const bool ahb = ahb_target(plan, target);
       const bool apb = apb_target(plan, target);
       const bool lite = lite_target(plan, target);
-      const bool apb2 = apb && plan.target(target).protocol == Protocol::Apb2;
+      const bool wb_pool = tp.wishbone_packet_outlet();
+      const bool wishbone = wb_pool || tp.wishbone_burst_tags;
+      const bool apb2 = tp.protocol == Protocol::Apb2;
       const bool shared_bus = ahb || apb || lite;
       for (unsigned direction = 0; direction < 2; ++direction) {
         const auto operation = direction == 0 ? "write" : "read";
         const auto engine = service + "/" + operation;
         resource(engine,
-                 tp.wishbone_burst_tags ? "burst_wishbone_outlet"
-                 : tilelink_packets     ? "burst_tilelink_outlet"
-                 : apb                  ? "burst_apb_outlet"
-                 : lite                 ? "burst_axi_lite_outlet"
-                 : ahb                  ? "burst_ahb_outlet"
-                                        : "burst_axi_outlet",
+                 wishbone           ? "burst_wishbone_outlet"
+                 : tilelink_packets ? "burst_tilelink_outlet"
+                 : apb              ? "burst_apb_outlet"
+                 : lite             ? "burst_axi_lite_outlet"
+                 : ahb              ? "burst_ahb_outlet"
+                                    : "burst_axi_outlet",
                  tilelink_packets ? 0
                  : shared_bus     ? dedicated_engine_bits(plan, target, direction)
                                   : outlet_engine_bits(plan, target, direction),
                  "admitted burst", "the response stream is accepted by the response switches");
         if (shared_bus)
           wait(engine, service + "/bus", CrossWaitKind::Capacity,
-               tp.wishbone_burst_tags
-                   ? "the word waits for Wishbone termination and response credit"
-               : apb  ? "the beat waits for its shared APB SETUP/ACCESS transfer grant"
-               : lite ? "the beat waits for its shared AXI4-Lite single-transfer grant"
-                      : "the beat waits for its shared AHB address/data transfer grant");
+               wishbone ? "the word waits for Wishbone termination and response credit"
+               : apb    ? "the beat waits for its shared APB SETUP/ACCESS transfer grant"
+               : lite   ? "the beat waits for its shared AXI4-Lite single-transfer grant"
+                        : "the beat waits for its shared AHB address/data transfer grant");
         else
           wait(engine, target_env, CrossWaitKind::Environment,
                tilelink_packets
@@ -486,13 +502,14 @@ struct Obligations {
       if (shared_bus) {
         resource(
             service + "/bus",
-            tp.wishbone_burst_tags ? "burst_wishbone_grant"
-            : apb                  ? "burst_apb_grant"
-            : lite                 ? "burst_axi_lite_grant"
-                                   : "burst_ahb_grant",
+            wishbone ? "burst_wishbone_grant"
+            : apb    ? "burst_apb_grant"
+            : lite   ? "burst_axi_lite_grant"
+                     : "burst_ahb_grant",
             dedicated_bus_bits(plan, target),
             apb || lite ? "one read or write beat" : "one read or write subtransfer",
-            tp.wishbone_burst_tags ? "ACK, ERR or enabled RTY completes only the current word"
+            wb_pool ? "ACK, ERR or enabled RTY completes the oldest accepted request"
+            : tp.wishbone_burst_tags ? "ACK, ERR or enabled RTY completes only the current word"
             : apb2 ? "PSEL && PENABLE releases the bus after one ACCESS cycle independently of "
                      "response consumption"
             : apb
@@ -502,11 +519,12 @@ struct Obligations {
                    : "the completed AHB data phase releases the bus independently of response "
                      "consumption");
         wait(service + "/bus", target_env, CrossWaitKind::Environment,
-             tp.wishbone_burst_tags ? "ACK, ERR or enabled RTY while STB is high"
-             : apb2                 ? "PSEL && PENABLE"
-             : apb                  ? "PSEL && PENABLE && PREADY"
-             : lite                 ? "the AXI4-Lite B or R handshake"
-                                    : "legal AHB data phase completion");
+             wb_pool                  ? "ACK, ERR or enabled RTY for an accepted request"
+             : tp.wishbone_burst_tags ? "ACK, ERR or enabled RTY while STB is high"
+             : apb2                   ? "PSEL && PENABLE"
+             : apb                    ? "PSEL && PENABLE && PREADY"
+             : lite                   ? "the AXI4-Lite B or R handshake"
+                                      : "legal AHB data phase completion");
         wait(service + "/bus", init, CrossWaitKind::Startup,
              "local reset release before bus issue");
       }
@@ -521,13 +539,14 @@ struct Obligations {
                "packet ownership releases after the target engine accepts its tail");
       }
       resource(target_env, "environment", 0, "target",
-               tp.wishbone_burst_tags ? "ACK, ERR or enabled RTY while STB is high"
-               : tilelink_packets     ? "TileLink A and D message completion"
-               : apb2                 ? "PSEL && PENABLE"
-               : apb                  ? "PSEL && PENABLE && PREADY"
-               : lite                 ? "the AXI4-Lite B or R handshake"
-               : ahb                  ? "legal AHB data phase completion"
-                                      : "legal AXI burst completion");
+               wb_pool                  ? "ACK, ERR or enabled RTY for an accepted request"
+               : tp.wishbone_burst_tags ? "ACK, ERR or enabled RTY while STB is high"
+               : tilelink_packets       ? "TileLink A and D message completion"
+               : apb2                   ? "PSEL && PENABLE"
+               : apb                    ? "PSEL && PENABLE && PREADY"
+               : lite                   ? "the AXI4-Lite B or R handshake"
+               : ahb                    ? "legal AHB data phase completion"
+                                        : "legal AXI burst completion");
     }
   }
   void grants() {

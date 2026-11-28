@@ -44,14 +44,26 @@ def config(granules, bursts):
         'output': {'backend': 'verilog', 'language': 'verilog_2001'}}, id_width=2, len_width=8)
 
 
-def recipe(granules, bursts):
+def recipe(granules, bursts, extended=False, axi5_targets=False):
     cfg = config(granules, bursts)
+    if extended:
+        cfg["clock_gating"] = False
+        for source in cfg["initiators"]:
+            source.update(id_width=5, max_outstanding=8)
+        for target in cfg["targets"]:
+            target.update(id_width=5)
+    model = dict(routes=nlconfig.routes(cfg), keeps_decerr=nlconfig.keeps_decerr(cfg),
+                 targets=nlconfig.targets(cfg, cache="amba", prot=True))
+    if axi5_targets:
+        # These transactions use only the channels and fields shared with AXI4.
+        cfg["initiators"][1]["protocol"] = "axi5"
+        for target in cfg["targets"]:
+            target["protocol"] = "axi5"
     return dict(dut=dict(source="cli", config=cfg),
                 bfms=[dict(name=n, kind="axi_master", endpoint=f"initiator:{n}") for n in SOURCES]
                 + [dict(name=f't{k}', kind="axi_slave", endpoint=f"target:t{k}", salt=k)
                    for k in range(2)],
-                model=dict(routes=nlconfig.routes(cfg), keeps_decerr=nlconfig.keeps_decerr(cfg),
-                           targets=nlconfig.targets(cfg, cache="amba", prot=True)),
+                model=model,
                 scenario_args=dict(granules=granules),
                 oracle=reads_stop_at_blocks(granules))
 
@@ -97,7 +109,9 @@ CASE = dict(
              contract="AXI.TARGET.R_INTERLEAVE", note="the oracle needs reads starting in a block"),
     ],
     **recipe((8, 0), 4),
-    configs=[dict(label=""), dict(label="one_burst", **recipe((16, 16), 1))],
+    configs=[dict(label=""), dict(label="one_burst", **recipe((16, 16), 1)),
+             dict(label="extended", **recipe((32, 4), 6, extended=True)),
+             dict(label="axi5_targets", **recipe((8, 4), 4, axi5_targets=True))],
 )
 
 STARTS = (0x00, 0x04, 0x0c, 0x18, 0x24)

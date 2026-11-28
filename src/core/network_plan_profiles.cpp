@@ -1315,7 +1315,9 @@ unsigned whole_target_id_bits(const NetworkPlan &plan, const TargetPlan &target)
 bool folds_target_id(const NetworkPlan &plan, unsigned target) {
   const auto &tp = plan.targets[target];
   return tp.id_bits.value_or(0) != 0 &&
-         tp.id_bits.value() < plan.route_index.target_id_layouts[target].bits();
+         (tp.id_policy == TargetIdPolicy::Folded ||
+          (tp.id_policy == TargetIdPolicy::Automatic &&
+           tp.id_bits.value() < plan.route_index.target_id_layouts[target].bits()));
 }
 // The ID bits an AXI4 target must have: those of its flow number plus the owner flags of the
 // exclusive accesses a target monitor tells apart.
@@ -1727,6 +1729,10 @@ Axi4OutletProfile axi4_outlet_profile(const NetworkPlan &plan, unsigned index) {
   profile.address_bits = tp.local_bits;
   profile.transport_address_bits = plan.burst_address_bits;
   profile.port_id_bits = tp.id_bits.value();
+  if (tp.id_policy == TargetIdPolicy::Pooled) {
+    profile.pooled_id_bits = *tp.id_bits;
+    profile.port_id_bits = std::max(1U, plan.route_index.target_id_layouts[index].bits());
+  }
   profile.axi_len_bits = tp.axi_len_bits.value();
   profile.max_outstanding = tp.outstanding;
   profile.merged = upsize_targets(plan).contains(tp.name);

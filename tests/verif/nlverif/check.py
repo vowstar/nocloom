@@ -639,6 +639,9 @@ class Checker:
         port = ids["ports"].get(tt.port)
         if port is None:
             return True
+        # A pooled target port carries a slot number of its direction, not a route ID.
+        if port.get("policy") == "pooled":
+            return tt.id < port["slots_per_direction"]
         if tt.lock:
             return self._owner_id_match(target, source, tt)
         classes = source.get("route_classes", [])

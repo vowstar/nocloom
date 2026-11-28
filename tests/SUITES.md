@@ -24,10 +24,11 @@ self-test and asynchronous FIFO transactions with clock skew, jitter and
 one-sided resets. It adds the separate read and write path cases, the link
 parity traffic cases and a sample of the parity fault sweeps. It also runs the
 parity faults of decode miss answers (`link_parity_faults_miss`) and the parity
-log case (`link_parity_log`). It also runs the tagged Wishbone timeout and
-64-bit TileLink cases. Release adds the full FIFO clock ratio matrix, a
-two-compiler output comparison and the full parity fault sweeps. It also adds
-the separate read and write path cases with timeouts or clocked graphs.
+log case (`link_parity_log`). It also runs the tagged Wishbone timeout, 64-bit
+TileLink and pooled target ID cases. Release adds the full FIFO clock ratio
+matrix, a two-compiler output comparison and the full parity fault sweeps. It
+also adds the separate read and write path cases with timeouts or clocked
+graphs.
 
 ## Memory reservations
 

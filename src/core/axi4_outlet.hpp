@@ -158,6 +158,8 @@ struct Axi4OutletProfile {
   // Target AxID and AxLEN port widths (absent: internal). AxLEN is truncated or zero-extended; the
   // ID port takes the target ID of that width.
   std::optional<unsigned> port_id_bits = std::nullopt, axi_len_bits = std::nullopt;
+  // With a pool, port_id_bits is the full key width and pooled_id_bits is the physical port width.
+  unsigned pooled_id_bits = 0;
   // A target merge (axi4_upsize.hpp) takes the R beats: without interleave each waits in one entry,
   // registered as in the two-entry stage, and RREADY is that entry's room: empty, or leaving to the
   // merge in this cycle (the merge takes a word while its word register is empty; a beat it passes
@@ -238,6 +240,10 @@ struct Axi4OutletProfile {
 // AXI ID width at the target port: port_id_bits, else id_bits plus the source
 // index bits when more than one burst is in flight, plus the flow bits.
 unsigned axi4_outlet_id_bits(const Axi4OutletProfile &profile);
+unsigned axi4_target_id_slots(unsigned width, unsigned capacity);
+unsigned axi4_target_id_payload_bits(unsigned width, unsigned capacity, unsigned key_bits);
+Result<NodeHardware> lower_axi4_target_id_pool(const NodeHardware &outlet,
+                                               const Axi4OutletProfile &p);
 // Payload bits of the (write, read) engines of an outlet.
 std::pair<unsigned, unsigned> axi4_outlet_outstanding_bits(const Axi4OutletProfile &profile);
 

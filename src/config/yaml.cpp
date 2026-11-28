@@ -1530,6 +1530,20 @@ Result<ParsedDefinition> parse(std::string_view text, std::string_view source_la
       if (node["read_interleaving_disabled"])
         d.targets.back().read_interleaving_disabled =
             r.boolean(node["read_interleaving_disabled"], path + ".read_interleaving_disabled");
+      if (node["id_policy"]) {
+        const auto at = path + ".id_policy";
+        const auto field = r.field(node, "id_policy", at);
+        const auto policy = r.string(field, at);
+        if (policy == "fields")
+          d.targets.back().id_policy = TargetIdPolicy::Fields;
+        else if (policy == "folded")
+          d.targets.back().id_policy = TargetIdPolicy::Folded;
+        else if (policy == "pooled")
+          d.targets.back().id_policy = TargetIdPolicy::Pooled;
+        else if (policy != "automatic")
+          r.fail("NCL_TARGET_ID_POLICY", at, "Expected automatic, fields, folded or pooled",
+                 field.Mark());
+      }
       d.targets.back().data_width =
           r.integer(r.field(node, "data_width", path + ".data_width"), path + ".data_width");
       d.targets.back().protocol = endpoint_protocol(r, node, path + ".protocol", false);

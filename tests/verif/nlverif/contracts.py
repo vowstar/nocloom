@@ -164,6 +164,9 @@ CONTRACTS = {
     "WB.BUFFER.CREDIT": dict(
         text="Write banks retain packets until completion storage takes their identity and reads reserve response space",
         source="docs/wishbone-registered-feedback.md#registered-feedback-bursts"),
+    "WB.PIPELINED.CREDIT": dict(
+        text="Each accepted pipelined request reserves response storage until retirement",
+        source="docs/wishbone-pipelined.md#target-response-storage"),
     "APB.SUBPAGE.DECODE": dict(
         text="A window below 4 KiB owns its page; beats in the rest of the page answer DECERR "
              "without access",

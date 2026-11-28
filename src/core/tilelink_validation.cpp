@@ -112,9 +112,9 @@ std::vector<Diagnostic> check_tilelink(const Definition &d) {
     for (const auto &mapping : t.mappings)
       reject(mapping.size < bytes, path + ".mappings",
              "A TileLink target mapping must hold one data word");
-    reject(capacity < 1 || capacity > max_tilelink_target_contexts, path + ".max_outstanding",
+    reject(capacity < 1 || capacity > max_target_packet_contexts, path + ".max_outstanding",
            "A TileLink target supports 1 to 16 packet contexts");
-    if (capacity >= 1 && capacity <= max_tilelink_target_contexts)
+    if (capacity >= 1 && capacity <= max_target_packet_contexts)
       reject(t.source_width.value_or(static_cast<unsigned>(std::bit_width(capacity - 1))) <
                  static_cast<unsigned>(std::bit_width(capacity - 1)),
              path + ".source_width", "TileLink source_width cannot encode the packet capacity");

@@ -7,7 +7,7 @@
 #include <string_view>
 
 namespace nocloom::detail {
-inline constexpr unsigned max_tilelink_target_contexts = 16;
+inline constexpr unsigned max_target_packet_contexts = 16;
 // What each protocol supports as an initiator (ingress) and as a target (egress). Width sets hold
 // bit k for an 8 << k bit data word. The definition checks and the capability rules read this
 // table instead of naming protocols.

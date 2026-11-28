@@ -1194,9 +1194,9 @@ TEST_CASE("Full AXI diagnostic texts reflect supported protocol family", "[axi4-
     d.targets[0].len_width = 8;
     d.targets[0].read_interleaving_disabled = true;
     check(d, "NCL_TARGET_READ_INTERLEAVE", "targets[0].read_interleaving_disabled",
-          "Read interleaving options need every source to reach the target and be AXI4, AXI5 or "
-          "ACE5-Lite of 32 or 64 bits like the others, with len_width 8, at most 4 ID bits and 4 "
-          "bursts in flight, and no other option set: cpu0");
+          "Read interleaving options need every source to reach the target and use AXI4, AXI5 or "
+          "ACE5-Lite, with matching data widths of 32 or 64 bits, len_width 8, matching capacities "
+          "and no extra source options: cpu0");
   }
   {
     auto d = profile(32, 64);

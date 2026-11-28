@@ -412,7 +412,7 @@ Result<NodeHardware> lower_tilelink_uh_outlet(const TileLinkUhOutletProfile &p) 
         error("NCL_TILELINK_PROFILE", "timeout_cycles", "Timeout cycles must be 16 to 1048576"));
   const auto capacity = p.packet.max_outstanding;
   if ((p.packet.data_bits != 32 && p.packet.data_bits != 64) || capacity < 1 ||
-      capacity > max_tilelink_target_contexts || p.source_bits > 16 ||
+      capacity > max_target_packet_contexts || p.source_bits > 16 ||
       p.source_bits < static_cast<unsigned>(std::bit_width(capacity - 1)) || p.size_bits < 2 ||
       p.size_bits > 4 ||
       static_cast<unsigned>(std::bit_width(p.max_transfer_bytes)) > (1U << p.size_bits) ||

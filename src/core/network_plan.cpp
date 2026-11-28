@@ -577,6 +577,7 @@ void plan_source(NetworkPlan &plan, const Definition &d, const TransportOptions 
 // The outlet engine behind a target's protocol face.
 void target_engine(TargetPlan &x, const Target &t) {
   x.external_protocol = t.protocol.value_or(Protocol::Axi4);
+  x.id_policy = t.id_policy;
   x.wishbone_pipelined = t.cycles == WishboneCycles::Pipelined;
   x.wishbone_word = t.address_unit == AddressUnit::Word;
   x.wishbone_burst_tags = t.burst_tags.value_or(false);
@@ -596,6 +597,8 @@ void target_engine(TargetPlan &x, const Target &t) {
   x.axi5 = axi5_properties(t.protocol, t.axi5);
   x.protocol = full_axi(t.protocol) ? Protocol::Axi4 : t.protocol.value_or(Protocol::Axi4);
   x.protocol = target_engine_protocol(x.protocol);
+  if (x.wishbone_packet_outlet())
+    x.protocol = Protocol::Axi4Lite;
   x.ahb5 = t.protocol == Protocol::Ahb5;
   x.hmaster_bits = t.ahb5.value_or(Ahb5Properties{}).hmaster_width;
   x.hprot_bits = t.ahb5.value_or(Ahb5Properties{}).hprot_width;

@@ -1,5 +1,6 @@
 #include "axi4_output.hpp"
 #include "ahb_outlet.hpp"
+#include "axi4_outlet.hpp"
 #include "backends/clock_period_json.hpp"
 #include "backends/optional_outputs.hpp"
 #include "backends/output_license.hpp"
@@ -437,9 +438,18 @@ private:
     const bool flow_only =
         !any(p.targets, [](const auto &t) { return t.id_bits.value_or(0) > t.flow_bits(); });
     auto ports = Json::object();
-    bool folded = false, fields = false;
+    bool folded = false, fields = false, pooled = false;
     for (unsigned ti = 0; !flow_only && ti < p.targets.size(); ++ti)
       if (const auto width = p.targets[ti].id_bits.value_or(0)) {
+        const auto &target = p.targets[ti];
+        if (target.id_policy == TargetIdPolicy::Pooled) {
+          pooled = true;
+          ports[target.name] = {
+              {"width", width},
+              {"policy", "pooled"},
+              {"slots_per_direction", axi4_target_id_slots(width, target.outstanding)}};
+          continue;
+        }
         const bool folds = folds_target_id(p, ti);
         (folds ? folded : fields) = true;
         ports[p.targets[ti].name] =
@@ -478,6 +488,9 @@ private:
                        "one_route_class_AxID_and_direction_keep_one_target_ID_"
                        "requests_may_share_a_target_ID_any_change_of_names_endpoints_mappings_"
                        "connectivity_or_source_ID_widths_may_change_all_of_them";
+    if (pooled)
+      rule["pooled"] = "one_live_key_per_ID_reads_and_writes_have_independent_pools_"
+                       "the_last_bus_response_releases_the_ID";
   }
   void network_record() {
     definition = {{"name", p.name},
@@ -1012,6 +1025,8 @@ private:
         }
         if (e.wishbone_pipelined)
           fields["cycles"] = "pipelined";
+        if (target && e.wishbone_pipelined && e.outstanding > 1)
+          fields["max_outstanding"] = e.outstanding;
         if (target && e.wishbone_retry)
           fields["retry"] = "error";
         return fields;
@@ -1041,6 +1056,9 @@ private:
           });
       if (wide)
         contract()["wishbone"]["data_bits"] = "per_endpoint";
+      if (any(p.targets, &TargetPlan::wishbone_packet_outlet))
+        contract()["wishbone"]["pipelined_target"] =
+            "accepted_requests_reserve_response_space_until_retired_FIFO_termination";
       if (std::ranges::any_of(p.sources, [](const auto &e) { return e.wishbone_burst_tags; }) ||
           std::ranges::any_of(p.targets, [](const auto &e) { return e.wishbone_burst_tags; }))
         contract()["wishbone"]["registered_feedback"] = {{"termination", "level_with_stb"},
@@ -1717,7 +1735,7 @@ private:
         widened = true;
       }
     const auto lite_multi = any(p.targets, [](const auto &t) {
-      return t.outstanding > 1 && t.protocol == Protocol::Axi4Lite;
+      return t.outstanding > 1 && t.external_protocol == Protocol::Axi4Lite;
     });
     if (!widened && !lite_multi)
       return;

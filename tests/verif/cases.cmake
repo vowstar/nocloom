@@ -301,6 +301,19 @@ foreach(mode IN ITEMS pw32 pw64 up128 cut128 cut1024 down64 down128 bounded32 bo
     COMMAND ${NLV_RUN} --case ${NLV_CASES}/width_stress.py --param mode=${mode}
       --cli $<TARGET_FILE:nocloom_cli>)
 endforeach()
+# Pooled target IDs under the same random traffic, target errors included.
+foreach(mode IN ITEMS pw32 up128 cut128 down128 bsplit_cut mo_bsplit_cut)
+  set(stress_contracts AXI.WIDTH.DOWNSIZE.PIECES AXI.WIDTH.FIXED_REFUSE AXI.MERGE.SEVERITY
+    AXI.RESET.CANCEL AXI.W.UNSTROBED_ZERO AXI.ERR.READ_ZERO AXI.ERR.UNMAPPED_DECERR
+    AXI.ROUTE.LOCAL_OFFSET)
+  if(mode MATCHES "^mo_")
+    list(APPEND stress_contracts AXI.OUTSTANDING.REACH)
+  endif()
+  nocloom_verif_case(NAME verif_width_stress_${mode}_pool LAYER rtl TIER focused TIMEOUT 600
+    FEATURES axi4 width stress ci MEMORY_MB 2048 CONTRACTS ${stress_contracts}
+    COMMAND ${NLV_RUN} --case ${NLV_CASES}/width_stress.py --param mode=${mode} --param pool=1
+      --cli $<TARGET_FILE:nocloom_cli>)
+endforeach()
 # Designated faults on the stress networks: a narrowing, a merging and a
 # multi-burst mode (text faults on the generated port assignments).
 foreach(mode IN ITEMS cut1024 merge2 mo_bsplit_up)
@@ -1612,6 +1625,39 @@ nocloom_verif_case(NAME verif_tilelink_ul_zero_strobes LAYER rtl TIER focused TI
   FEATURES tilelink ci MEMORY_MB 1024 CONTRACTS AXI.W.UNSTROBED_ZERO TL.ACCESS
   COMMAND ${NLV_RUN} --case ${NLV_CASES}/tilelink_ul_zero_strobes.py
     --cli $<TARGET_FILE:nocloom_cli>)
+
+nocloom_verif_case(NAME verif_target_id_pool LAYER rtl TIER focused TIMEOUT 180
+  FEATURES axi4 ci MEMORY_MB 1024 CONTRACTS AXI.TARGET.R_INTERLEAVE
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/target_id_pool.py
+    --case ${NLV_CASES}/target_id_pool.py
+    --bench ${CMAKE_CURRENT_SOURCE_DIR}/sv/nlv_target_id_pool.svh
+    --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/target_id_pool)
+nocloom_test_memory(3584 verif_target_id_pool)
+
+# Target error responses through each outlet form: every form with one burst in flight at the
+# source, three with four, and the other ID policies on the cut form.
+foreach(entry IN ITEMS cut:pooled:1 cut_alone:pooled:1 up:pooled:1 up_alone:pooled:1
+    same:pooled:1 same_alone:pooled:1 split:pooled:1 split_alone:pooled:1
+    cut:pooled:4 split:pooled:4 up:pooled:4 cut:automatic:4 cut:fields:4 cut:folded:4)
+  string(REPLACE ":" ";" fields "${entry}")
+  list(GET fields 0 form)
+  list(GET fields 1 policy)
+  list(GET fields 2 outstanding)
+  nocloom_verif_case(NAME verif_target_id_errors_${form}_${policy}_${outstanding} LAYER rtl
+    TIER focused TIMEOUT 300 FEATURES axi4 width ci MEMORY_MB 1024
+    CONTRACTS AXI.MERGE.SEVERITY AXI.ERR.READ_ZERO
+    COMMAND ${NLV_RUN} --case ${NLV_CASES}/target_id_errors.py --param form=${form}
+      --param policy=${policy} --param outstanding=${outstanding} --cli $<TARGET_FILE:nocloom_cli>)
+endforeach()
+
+nocloom_verif_case(NAME verif_wishbone_target_capacity LAYER rtl TIER focused TIMEOUT 300
+  FEATURES wishbone ci MEMORY_MB 2048 CONTRACTS WB.PIPELINED.CREDIT
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/wishbone_target_capacity.py
+    --case ${NLV_CASES}/wishbone_target_capacity.py
+    --bench ${CMAKE_CURRENT_SOURCE_DIR}/sv/nlv_wishbone_target_capacity.svh
+    --blocked-bench ${CMAKE_CURRENT_SOURCE_DIR}/sv/nlv_wishbone_target_blocked.svh
+    --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/wishbone_target_capacity)
+nocloom_test_memory(3584 verif_wishbone_target_capacity)
 
 nocloom_verif_case(NAME verif_tilelink_uh_target_large LAYER rtl TIER focused TIMEOUT 600
   FEATURES tilelink ci MEMORY_MB 2048 CONTRACTS TL.ACCESS

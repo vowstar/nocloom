@@ -43,9 +43,9 @@ free entry by turns. AXI4-Lite targets accept `max_outstanding` from 1 to
 256 packets per direction. The 16-burst AXI cap fits a four-bit context table
 index, and the 256-packet Lite cap fits an eight-bit FIFO index.
 
-APB, AHB-Lite, AHB5 and Wishbone targets accept only `max_outstanding: 1`. An
-AHB target can accept another packet before the previous packet's final response
-leaves. The default is 1. Targets do not inherit `transport.max_outstanding`.
+APB, AHB-Lite, AHB5 and classic Wishbone targets use `max_outstanding: 1`.
+Pipelined Wishbone accepts 1 to 16 requests in flight. TileLink accepts 1 to 16
+packet contexts. The default is 1. Targets do not inherit the transport setting.
 
 Full AXI requests hold their entry until their final response leaves the
 target adapter. Their writes can overlap across target IDs. Read overlap follows
@@ -91,22 +91,36 @@ Target port widths come from `id_width` (up to 31 bits so `2^id_width` fits
 A default width for several bursts holds all three fields when each connected
 initiator has one route class.
 
-| Port width | What the port carries |
-| --- | --- |
-| At least F + P + W | The three fields, zeros above them |
-| Less than F + P + W | The [folded form](#folded-target-identifiers) |
-
 A normal key consists of the target flow, initiator route class and source AxID.
 Equal keys share a field ID and distinct keys have distinct field IDs.
 AXI orders reads and writes separately, so a field ID has no direction bit.
 
+Set `id_policy` on a full AXI target to choose the allocation rule.
+
+| Policy | ID assignment |
+| --- | --- |
+| `automatic` | Default. Fields when F + P + W fits, [folded](#folded-target-identifiers) otherwise |
+| `fields` | The three fields above, with zeros above them |
+| `folded` | The flow and [folded word](#folded-target-identifiers), with at least one bit above the flow |
+| `pooled` | One ID per active key in each direction |
+
+On a pooled AXI4, AXI5 or ACE5-Lite target, each direction has the smaller of
+`max_outstanding` and `2^id_width` slots. A direction cannot hold more distinct
+live IDs than its target capacity or its ID port encoding allows. This dynamic
+remapping table follows open AXI ID remappers such as PULP `axi_id_remap`. Set
+a nonzero `id_width`, `max_outstanding` above 1 and one flow. Exclusives and
+timeouts are unsupported.
+
+The first request of a key takes the lowest free ID. Further requests of that
+key share the ID and complete in order. A new key waits when every ID is live.
+The last B or RLAST for the key releases the ID as it leaves the response stage.
+The target must return IDs it owns. The map records `slots_per_direction`.
+
 ## Folded target identifiers
 
-A port that cannot hold the three fields uses a folded ID. Its transaction word
-uses the compact route-class and target-flow indices of the whole network.
-Sources and targets have separate index spaces. Endpoints use name order, with
-each endpoint's route classes or target flows in increasing local index order
-and no padding.
+A folded port uses compact route-class and target-flow indices. Sources and
+targets have separate index spaces, in endpoint name order then local index
+order.
 
 | Map field in `definition.target_ids` | Meaning |
 | --- | --- |
@@ -175,15 +189,14 @@ Target reads issue AR in arrival order and match the oldest pending read of RID.
 Writes issue AW and W in arrival order. AW can precede completion of the
 preceding write's W.
 
-B completes the oldest write of BID. Different target IDs can answer in either
-order. An unmatched R produces SLVERR for its beat. An unmatched B is held with
-BREADY low until it matches a pending write.
+B completes the oldest write of BID. Different IDs can answer in either order.
+With field or folded IDs, unmatched R returns SLVERR for that beat. Unmatched
+B stays pending with BREADY low until it matches a pending write.
 
-Refused directions still occupy target capacity entries until their local
-responses leave. A target-local write completion precedes later writes of its
-target ID. A target-local read completion waits until earlier reads are
-received. APB, AHB and Wishbone reject multi-packet configured capacity. Lite
-can overlap packets in one direction only.
+Refused directions occupy entries until their local responses leave. A local
+write completes before later writes of its target ID. A local read waits for
+earlier reads. AHB can admit another packet before the previous final response.
+AXI4-Lite and pipelined Wishbone overlap packets in one direction at a time.
 
 Splitting, conversion and crossings preserve per-ID order. A split burst does
 not wait for unrelated earlier bursts, and later bursts follow once its requests
@@ -198,26 +211,22 @@ returns.
 | Target ID rule | Guarantee |
 | --- | --- |
 | Stable key | Initiator route class, AxID and target flow. A folded ID also depends on the direction |
-| Sharing, fields | Equal normal keys share an ID. Distinct normal keys have distinct IDs |
-| Sharing, folded | Different keys can share an ID |
 | Flow | Lowest `bit_width(flows - 1)` bits |
 | Target-monitor owner | Upper bits, first flag name in byte order at the top |
 
-Requests sharing a target ID obey that ID's AXI order, including no read
-interleaving within that ID. The field IDs of a target depend only on the
-initiators connected to it: their names, route classes and ID widths. Changes
-elsewhere in the network do not change them. Folded IDs depend on the whole
-network. Renaming endpoints or changing mappings, connectivity or initiator ID
-widths can change all folded IDs.
+Requests sharing a target ID obey its AXI order, without read interleaving
+within that ID. Field IDs depend on connected initiator names, route classes
+and ID widths. Folded IDs depend on network endpoints, mappings, connectivity
+and initiator ID widths. Different keys can share a folded ID.
 
 Target flows share one engine and capacity. AXI without an ID port permits only
 one target flow. APB selects only the active flow's PSEL and PENABLE while
 broadcasting payload signals. AHB selects HSEL for the address flow and samples
 responses from the flow of the accepted data phase.
 
-With no data-phase flow selected, the selected ready value is high.
-The adapter broadcasts this value on `hready_<flow>` outside
-reset. Other outputs except HSEL are also broadcast. See
+With no data-phase flow selected, the ready value is high. The adapter
+broadcasts it on `hready_<flow>` outside reset. Other outputs except HSEL
+are also broadcast. See
 [AHB target ready connections](ahb.md#target-ready-connections).
 
 Lite selects AWVALID, WVALID and ARVALID by flow and drains

@@ -2,6 +2,7 @@
 #include "diagnostic.hpp"
 #include "ir_component.hpp"
 #include "logic.hpp"
+#include "packet_context.hpp"
 #include <bit>
 #include <stdexcept>
 
@@ -261,6 +262,98 @@ Result<NodeHardware> lower_wishbone_initiator(const Axi4InitiatorProfile &profil
   return Result<NodeHardware>::success({std::move(l.b.ir), std::move(l.bindings)});
 }
 
+namespace {
+struct PipelinedTarget {
+  Logic l;
+  ValueId wire(unsigned bits) { return l.num(bits, 0); }
+  // The zero is added before the wire is rewritten: a new value may move the value list.
+  void drive(ValueId into, ValueId value) {
+    const auto bits = l.width(into);
+    const auto zero = l.num(bits, 0);
+    l.b.ir.values.at(into.index) = {bits, Op::BitOr, {value, zero, {}}};
+  }
+  void build(const NodeHardware &kernel, const BurstOutletProfile &p, bool word, bool retry);
+};
+
+void PipelinedTarget::build(const NodeHardware &kernel, const BurstOutletProfile &p, bool word,
+                            bool retry) {
+  const auto stall = l.in("wb", "stall", 1);
+  const auto ack = l.in("wb", "ack", 1), err = l.in("wb", "err", 1);
+  const auto rty = retry ? l.in("wb", "rty", 1) : l.bit(0);
+  const auto data = l.in("wb", "dat_r", p.data_bits);
+  const auto failed_response = l.either(err, rty);
+  const auto terminated = l.either(ack, failed_response);
+  auto response = packet_context::make(l, "wb.response", 1, p.max_outstanding,
+                                       {{"data", data}, {"error", failed_response}});
+  const auto zero = l.bit(0);
+  const auto front = packet_context::front(l, response, zero);
+  const auto valid = packet_context::valid(l, response, zero);
+  const auto writing = l.state("wb.direction", 1);
+  const auto result = l.b.concat(front.at("error"), zero);
+  Fields inputs{{"awready", wire(1)},
+                {"wready", wire(1)},
+                {"arready", wire(1)},
+                {"rvalid", l.both(valid, l.inv(writing))},
+                {"bvalid", l.both(valid, writing)},
+                {"rdata", front.at("data")},
+                {"rresp", result},
+                {"bresp", result}};
+  if (p.timeout_cycles)
+    inputs["target_wait"] = wire(1);
+  const auto bus = import_kernel(l, kernel, "axil", inputs);
+  const auto failed = p.timeout_cycles ? l.bindings.at("timeout.failed") : zero;
+  const auto pop = l.both(valid, l.pick(writing, bus.at("bready"), bus.at("rready")));
+  const auto width = response.count_bits;
+  const auto pending = l.state("wb.pending", width);
+  const auto credits = l.state("wb.credits", width);
+  const auto room = l.inv(l.eq(credits, p.max_outstanding));
+  const auto active = l.inv(l.eq(pending, 0));
+  const auto write = l.both(bus.at("awvalid"), bus.at("wvalid"));
+  const auto offer = l.both(room, l.either(write, bus.at("arvalid")));
+  const auto live = l.both(offer, l.inv(failed));
+  auto stb = live;
+  auto address = l.pick(write, bus.at("awaddr"), bus.at("araddr"));
+  if (word) {
+    const unsigned word_size = std::countr_zero(p.data_bits / 8);
+    address = l.b.slice(address, word_size, p.address_bits - word_size);
+  }
+  const auto payload = l.pick(write, bus.at("wdata"), l.num(p.data_bits, 0));
+  const auto mask = l.pick(write, bus.at("wstrb"), bus.at("wb_read_mask"));
+  Fields pins{{"adr", address}, {"dat_w", payload}, {"sel", mask}, {"we", write}};
+  if (p.timeout_cycles) {
+    const auto held = l.state("wb.stalled", 1);
+    stb = l.pick(failed, held, live);
+    l.b.update(held, l.both(stb, stall));
+    const auto save = l.both(live, stall);
+    for (auto &[name, value] : pins)
+      value = l.pick(failed, l.latch("wb.held." + name, value, save), value);
+  }
+  const auto cyc = l.active(l.either(failed, l.either(active, stb)));
+  const auto take = l.both(l.both(live, cyc), l.inv(stall));
+  const auto done = l.both(cyc, l.both(terminated, l.either(active, take)));
+  const auto advance = l.both(l.both(room, l.inv(stall)), l.inv(failed));
+  drive(inputs.at("awready"), l.both(advance, bus.at("wvalid")));
+  drive(inputs.at("wready"), l.both(advance, bus.at("awvalid")));
+  drive(inputs.at("arready"), l.both(advance, l.inv(write)));
+  l.b.update(writing, l.pick(take, write, writing));
+  l.b.update(pending, l.plus(l.minus(pending, l.fit(done, width)), l.fit(take, width)));
+  l.b.update(credits, l.plus(l.minus(credits, l.fit(pop, width)), l.fit(take, width)));
+  packet_context::step_exact(l, response, l.both(done, l.inv(failed)),
+                             {{"data", data}, {"error", failed_response}}, pop);
+  if (p.timeout_cycles) {
+    const auto waiting = l.either(l.both(live, stall), active);
+    const auto progress = l.either(l.either(done, take), valid);
+    drive(inputs.at("target_wait"), l.both(waiting, l.inv(progress)));
+  }
+  l.out("wb", "cyc", cyc);
+  l.out("wb", "stb", l.active(stb));
+  for (const auto &[signal, value] : pins)
+    l.out("wb", signal, value);
+  l.bind("wb.issue", take);
+  l.bind("wb.complete", l.both(done, l.inv(failed)));
+}
+} // namespace
+
 Result<NodeHardware> lower_wishbone_target(const BurstOutletProfile &profile, bool word, bool retry,
                                            bool pipelined, bool burst_tags) {
   if (pipelined && burst_tags)
@@ -268,6 +361,16 @@ Result<NodeHardware> lower_wishbone_target(const BurstOutletProfile &profile, bo
         error("NCL_WISHBONE_OPTION", "burst_tags", "Burst tags require classic Wishbone cycles"));
   if (burst_tags)
     return lower_wishbone_burst_target(profile, word, retry);
+  if (pipelined && profile.max_outstanding > 1) {
+    auto p = profile;
+    p.external_timeout_wait = p.timeout_cycles != 0;
+    auto kernel = lower_axi_lite_outlet(p);
+    if (!kernel)
+      return kernel;
+    PipelinedTarget target;
+    target.build(kernel.value(), p, word, retry);
+    return target.l.finish_wired("nocloom_wishbone_outlet_" + p.name);
+  }
   if (pipelined) {
     auto kernel_profile = profile;
     kernel_profile.external_timeout_wait = profile.timeout_cycles != 0;

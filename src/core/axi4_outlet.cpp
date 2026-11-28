@@ -2876,7 +2876,10 @@ Result<NodeHardware> lower_axi4_outlet(const Axi4OutletProfile &p) {
   // AxSIZE values the outlet steps by: 0..3 for 32/64-bit outlets, then up to
   // the bus width (AxSIZE 7, 128 bytes, at 1024 bits).
   const unsigned sizes = p.data_bits <= 64 ? 4 : std::bit_width(p.data_bits / 8);
-  return lower_engine(p, address_bits, sizes);
+  auto lowered = lower_engine(p, address_bits, sizes);
+  if (!lowered || !p.pooled_id_bits)
+    return lowered;
+  return lower_axi4_target_id_pool(lowered.value(), p);
 }
 
 unsigned axi4_outlet_id_bits(const Axi4OutletProfile &p) {

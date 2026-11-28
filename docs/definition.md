@@ -85,9 +85,9 @@ Endpoint `data_width` sets physical bus width. Nodes and links can override the
 | `compact_failure_responses` | Use one internal failure class | `true` or `false`, default `false`. Set `true` only if every AXI initiator sets `slverr_only: true` and no log records failure classes |
 | `link_parity` | Parity on every link, `header` and `payload` | Both `false`. See [link parity](link-parity.md) |
 
-APB endpoints require a 32-bit network. Endpoint widths can
-differ from the network width under the [protocol rules](protocols.md). The
-[transactions manual](transactions.md) describes capacity and ordering keys.
+APB endpoints require a 32-bit network. See [protocol widths](protocols.md),
+[capacity and ordering keys](transactions.md), and the target
+[`id_policy`](transactions.md#target-identifiers) field.
 
 APB5 uses endpoint `user_width`, `user_flags`, `user` and `response_user_width`
 for [user signals](user-signals.md#apb5-user-ports). The request port is at most
@@ -127,7 +127,7 @@ Protocol-specific endpoint fields are rejected on other protocols.
 | TileLink (`tl_ul`, `tl_uh`) | `source_width`, `size_width`, `sink_width`, `max_transfer_bytes` | `Protocol::TlUl`, `Protocol::TlUh`. 32-bit or 64-bit data. See [TL-UL](tilelink-ul.md), [TL-UH initiators](tilelink-uh-initiators.md#tl-uh-initiators) and [TL-UH targets](tilelink-uh-targets.md#tl-uh-targets) |
 | AXI5 and ACE5-Lite (`axi5`, `ace5_lite`) | `axi4` fields plus optional `axi5` object | `Protocol::Axi5`, `Protocol::Ace5Lite`, optional `Axi5Properties axi5`. See [AXI5 properties](axi5.md) and [ACE5-Lite](ace5-lite.md) |
 | AHB5 (`ahb5`) | Optional `ahb5` object: `hprot_width` (4 or 7), `hnonsec`, `hmaster_width` (0 to 32), initiator `exclusive` (`NCL_AHB5_PROPERTIES`), `user_width` and `user` for HAUSER. Targets require `attributes: amba` and 1-bit `hresp_width` | `Protocol::Ahb5`, optional `Ahb5Properties ahb5`. See [AHB5](ahb5.md) |
-| Wishbone (`wishbone`) | Required `address_unit` (`byte` or `word`), optional `cycles` (`classic` or `pipelined`), `burst_tags` (classic only), target `retry: error`, pipelined initiator `max_outstanding` (1 to 64). No `granularity` or `endianness` (`NCL_WISHBONE_OPTION`) | `Protocol::Wishbone`, `AddressUnit::Byte` or `Word`, `WishboneCycles::Classic` or `Pipelined`, optional `WishboneRetry::Error`, optional `bool burst_tags`. 32-bit or 64-bit data and network. See [Wishbone](wishbone.md) |
+| Wishbone (`wishbone`) | Required `address_unit` (`byte` or `word`), optional `cycles` (`classic` or `pipelined`), `burst_tags` (classic only), target `retry: error`, pipelined initiator `max_outstanding` (1 to 64) and target `max_outstanding` (1 to 16). No `granularity` or `endianness` (`NCL_WISHBONE_OPTION`) | `Protocol::Wishbone`, `AddressUnit::Byte` or `Word`, `WishboneCycles::Classic` or `Pipelined`, optional `WishboneRetry::Error`, optional `bool burst_tags`. 32-bit or 64-bit data and network. See [Wishbone](wishbone.md) |
 
 ## Endpoint templates
 

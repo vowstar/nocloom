@@ -137,7 +137,7 @@ domains), `axi4_graph.yaml` (declared topology),
 
 | Not supported | Detail |
 | --- | --- |
-| Wishbone options | No LOCK or user tags. Burst tags require classic cycles. Pipelined targets accept one request at a time. See [Wishbone](docs/wishbone.md) |
+| Wishbone options | No LOCK or user tags. Burst tags require classic cycles. Pipelined targets reject `max_outstanding` above 16. See [Wishbone](docs/wishbone.md) |
 | Other protocols | For example ACE, ACE5-LiteDVM, AXI5-Lite and APB2 initiators. ACE5-Lite DVM messages and write cache maintenance. AXI5 atomic transactions and the other rejected properties of the [AXI5 property table](docs/axi5-properties.md) |
 | AXI5 data side widths | Poison, trace and data user ports on AXI5 and ACE5-Lite ports wider than 128 bits. Data user ports on ACE5-Lite. See [AXI5 data side](docs/axi5.md#data-side) |
 | TileLink | TL-UL and TL-UH targets support one flow. Coherent channels are unsupported. TL-UH initiators deny atomic operations, so they do not conform to TL-UH. See [TileLink](docs/tilelink.md#errors-and-progress) for progress rules |

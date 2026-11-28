@@ -63,8 +63,8 @@ whose clock stops cannot report expiry.
 | AHB | HREADY low with an address or data phase still on the bus, or with a transfer ready to replace BUSY |
 | [Full AXI](protocols.md) | AW, W or AR valid without READY. B missing after AW and the last W handshake, or R missing after AR, while the adapter can take the beat |
 | AXI4-Lite | AW, W or AR valid without READY. B missing after AW and W, or R missing after AR, while the adapter can take the beat |
-| TL-UL | A valid without A ready, or no D valid after the A handshake |
-| TL-UH | A beat offered without A ready, or D still due after the last A beat while its context can accept D |
+| TL-UL with one context | A valid without A ready, or no D valid after the A handshake |
+| TL-UH and TL-UL with several contexts | A beat offered without A ready, or D still due after the last A beat while its context can accept D |
 
 APB SETUP, AHB BUSY with no transfer to advance, waits for more write data
 and waits for network response space do not count.
@@ -77,8 +77,8 @@ continued responses on that channel can hide an unanswered request.
 
 TL-UH and multi-context TL-UL use one watchdog per packet context. Each A or D
 handshake restarts that context's count. The
-[TL-UH watchdog](tilelink-uh-targets.md#watchdog) covers shared D channel waits.
-All TileLink targets reject `on_expiry: error`.
+[TL-UH watchdog](tilelink-uh-targets.md#watchdog) covers shared D channel waits
+and responses after expiry. All TileLink targets reject `on_expiry: error`.
 
 Expiry raises `nl_t_<target>_timed_out` until common reset. Under
 `on_expiry: report`, TL-UH and multi-context TL-UL targets can continue to
