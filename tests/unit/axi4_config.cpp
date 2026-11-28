@@ -961,7 +961,8 @@ TEST_CASE("Target option diagnostics list APB5", "[axi4-config][apb5]") {
             "Back-to-back access requires an APB5, APB4, APB3 or APB2 target"},
            {"NCL_TARGET_FIXED_BURSTS", "targets[0].fixed_bursts",
             "Full AXI targets receive FIXED bursts unchanged; fixed_bursts applies to dedicated "
-            "apb5, apb4, apb3, apb2, axi4_lite and AHB targets"}}) {
+            "apb5, apb4, apb3, apb2, axi4_lite, ahb_lite, ahb5, wishbone, tl_ul and tl_uh "
+            "targets"}}) {
     CAPTURE(code);
     const auto at = std::ranges::find_if(result.diagnostics(), [&](const auto &diag) {
       return diag.code == code && diag.field == field;

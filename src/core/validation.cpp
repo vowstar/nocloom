@@ -1870,7 +1870,7 @@ void check_target_options(Checks &c, const Target &t, const std::string &field) 
   else if (t.fixed_bursts && !caps.fixed_single)
     c("NCL_TARGET_FIXED_BURSTS", field + ".fixed_bursts",
       "Full AXI targets receive FIXED bursts unchanged; fixed_bursts applies to dedicated apb5, "
-      "apb4, apb3, apb2, axi4_lite and AHB targets");
+      "apb4, apb3, apb2, axi4_lite, ahb_lite, ahb5, wishbone, tl_ul and tl_uh targets");
   if (t.undefined_length_bursts && !caps.ahb_shape)
     c("NCL_TARGET_AHB_BURSTS", field + ".undefined_length_bursts",
       "Burst shaping applies to AHB targets only");
