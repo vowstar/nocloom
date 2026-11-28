@@ -1440,6 +1440,11 @@ foreach(family IN ITEMS source width backpressure banks)
   nocloom_test_memory(2560 verif_wishbone_bursts_${family})
 endforeach()
 set_property(TEST verif_wishbone_bursts_source APPEND PROPERTY LABELS ci)
+nocloom_verif_case(NAME verif_wishbone_bursts_timeout LAYER rtl TIER focused TIMEOUT 600
+  FEATURES wishbone ci MEMORY_MB 2048
+  CONTRACTS AXI.TIMEOUT.EXACT AXI.ERR.READ_ZERO WB.BURST.SEQUENCE
+  COMMAND ${NLV_RUN} --case ${NLV_CASES}/wishbone_bursts_timeout.py --cli $<TARGET_FILE:nocloom_cli>)
+set_tests_properties(verif_wishbone_bursts_timeout PROPERTIES RESOURCE_LOCK nocloom_rtl_heavy)
 nocloom_verif_case(NAME verif_wishbone_bursts_configuration LAYER config TIER focused TIMEOUT 180
   FEATURES wishbone ci MEMORY_MB 512
   COMMAND ${NLV_CONFIG} --case ${NLV_CASES}/config_wishbone_bursts.py)

@@ -24,9 +24,10 @@ self-test and asynchronous FIFO transactions with clock skew, jitter and
 one-sided resets. It adds the separate read and write path cases, the link
 parity traffic cases and a sample of the parity fault sweeps. It also runs the
 parity faults of decode miss answers (`link_parity_faults_miss`) and the parity
-log case (`link_parity_log`). Release adds the full FIFO clock ratio matrix, a
-two-compiler output comparison and the full parity fault sweeps. It also adds
-the separate read and write path cases with timeouts or clocked graphs.
+log case (`link_parity_log`). It also runs the tagged Wishbone timeout cases.
+Release adds the full FIFO clock ratio matrix, a two-compiler output comparison
+and the full parity fault sweeps. It also adds the separate read and write path
+cases with timeouts or clocked graphs.
 
 ## Memory reservations
 
@@ -197,9 +198,8 @@ not establish coverage of every nested invocation.
 
 Unreadable resource data produces `TELEMETRY_ERROR` and
 `MEASUREMENT_INCOMPLETE`. The invocation becomes `NONPASS` and retains its JUnit
-verdicts.
-`manifest-errors.json` lists unreadable files and rejected symbolic links. Their
-targets are not collected.
+verdicts. `manifest-errors.json` lists unreadable files and rejected symbolic
+links. Their targets are not collected.
 
 `durations.json` and `durations.tsv` classify elapsed time as FAST up to 30
 seconds, MEDIUM up to 120, and SLOW up to 600.
@@ -224,13 +224,11 @@ ctest --test-dir build/suite-runner-contract --output-on-failure
 ```
 
 These checks cover selection, fixtures, resource refusal, JUnit outcomes,
-argument preservation, RSS sampling and a two-engine toy execution.
-They do not execute the complete HDL inventory.
-
-`--history` selects persistent attempt storage. Each invocation exports
-`history-summary/` and queues at most 16 entries in `next-audit/`.
-Use candidate and environment manifests to bind statistics to their inputs. See
-the verification policy for record formats.
+argument preservation, RSS sampling and a two-engine toy execution. They do not
+execute the complete HDL inventory. `--history` selects persistent attempt
+storage. Each invocation exports `history-summary/` and queues at most 16
+entries in `next-audit/`. Use candidate and environment manifests to bind
+statistics to their inputs. See the verification policy for record formats.
 
 ## Local safety checks
 

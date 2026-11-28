@@ -99,7 +99,7 @@ module nlv_wishbone_slave #(
       OVR_I = 17, OVR_C = 21, QUIET = 35, BASE = 41, REG0_LO = 43, REG0_HI = 44,
       REG0_C = 45, REG1_LO = 47, REG1_HI = 48, REG1_C = 49, SEED = 54, ERRM_MASK = 55,
       ERRM_MATCH = 56, SLOW_MASK = 57, SLOW_MATCH = 58, SLOW_WAIT = 59, FIFO_EN = 60,
-      FIFO_ADDR = 61, GAP_HI = 40;
+      FIFO_ADDR = 61, GAP_HI = 40, HANG_AT = 63;
   reg [63:0] n_b2b;
   reg [63:0] n_access, n_write, n_read, base;
   reg [31:0] waited, lfsr, low_run;
@@ -119,6 +119,7 @@ module nlv_wishbone_slave #(
         1: counter = n_write;
         2: counter = n_read;
         8: counter = psel;
+        10: counter = cyc;
         9: counter = n_b2b;
         15: counter = sideband;
         20: counter = cycle_count;
@@ -165,6 +166,9 @@ module nlv_wishbone_slave #(
     held = 0; prdata = 0;
   end
 
+  // HANG_AT n: access n - 1 after BASE waits SLOW_WAIT cycles in every ACK mode.
+  wire hang = ctl[HANG_AT] != 0 && n_access - base == ctl[HANG_AT] - 1;
+
   // PREADY and PSLVERR settle before the clock edge that samples them; they
   // are registered from the cycle count of the current ACCESS phase.
   always @(negedge clk) begin
@@ -174,7 +178,8 @@ module nlv_wishbone_slave #(
         for (i = 0; i < NB; i = i + 1) prdata[i*8+:8] = mem[((paddr & ~(NB - 1)) + i) % MEM_BYTES];
     end
     if (!rst_n || !(psel && penable)) begin
-      ready_r = DIALECT == 2 || (predictive && rst_n && cyc && predicted_valid && ctl[62] == 4);
+      ready_r = DIALECT == 2 ||
+          (predictive && rst_n && cyc && predicted_valid && ctl[62] == 4 && !hang);
       waited = 0;
     end else begin
       ready_r = ctl[READY_MODE] != 0
@@ -184,6 +189,7 @@ module nlv_wishbone_slave #(
       if (REGISTERED_FEEDBACK && ctl[62] >= 4)
         ready_r = waited >= ((ctl[62] == 6 || !predicted_valid ? 1 : 0) +
                              (ctl[62] == 5 ? 2 : 0));
+      if (hang) ready_r = waited >= ctl[SLOW_WAIT];
       err_r = err_code(n_access - base, paddr);
       la = paddr & ~(NB - 1);
       if (!pwrite)

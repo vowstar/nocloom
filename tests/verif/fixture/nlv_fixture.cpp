@@ -1646,12 +1646,15 @@ std::vector<Component> wishbone_unit(const Params &params) {
   profile.arrival = {0, 16};
   profile.wishbone = true;
   profile.fixed_single = true;
+  profile.timeout_cycles = static_cast<unsigned>(std::stoul(param(params, "timeout", "0")));
+  profile.timeout_error_on_expiry = param(params, "error_on_expiry", "0") == "1";
   auto target = take(lower_wishbone_target(profile, param(params, "word", "0") == "1", true, false,
                                            param(params, "tags", "1") == "1"),
                      "wishbone");
   target.ir.name = "nocloom_wishbone_unit";
   for (const auto &[name, value] : target.bindings) {
-    if (!name.starts_with("bus.") && !name.starts_with("r.") && !name.starts_with("w."))
+    if (!name.starts_with("bus.") && !name.starts_with("r.") && !name.starts_with("w.") &&
+        !name.starts_with("timeout."))
       continue;
     auto port = "probe_" + name;
     std::ranges::replace(port, '.', '_');
