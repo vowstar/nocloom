@@ -65,7 +65,7 @@ The codes of the C++ tree helper are in
 | `NCL_TARGET_APB_ACCESS`, `NCL_TARGET_FIXED_BURSTS` | Back-to-back access on a target that is not APB, or an invalid `fixed_bursts` value |
 | `NCL_WISHBONE_ADDRESS_UNIT` | Wishbone has no address unit, or the unit is not `byte` or `word` |
 | `NCL_WISHBONE_CYCLES` | `cycles` is set on another protocol or is not `classic` or `pipelined` |
-| `NCL_WISHBONE_OPTION` | Wishbone-only fields on another protocol, invalid retry, burst tags with pipelined cycles or target timeout, or an unsupported Wishbone endpoint option |
+| `NCL_WISHBONE_OPTION` | Wishbone-only fields on another protocol, invalid retry, burst tags with pipelined cycles, or an unsupported Wishbone endpoint option |
 | `NCL_AHB5_PROPERTIES` | The `ahb5` object requires AHB5. HPROT width must be 4 or 7. HMASTER width must be 0 to 32. A nonzero target width must hold each reaching source. Only initiators accept `exclusive: true`. Targets accept only `attributes: amba`, without per-bit overrides |
 | `NCL_AHB5_USER_WIDTH` | AHB5 HAUSER exceeds 128 bits or HBUSER exceeds 16 bits |
 | `NCL_AXI5_PROPERTIES` | The `axi5` object requires `axi5` or `ace5_lite`. A field is outside its range, `prot: true` comes with `priv_inst` or `pas_width`, or a constraint property does not hold for a connected pair. An `ace5_lite` endpoint breaks an ACE5-Lite rule. See [AXI5 interfaces](axi5.md) and [ACE5-Lite interfaces](ace5-lite.md) |

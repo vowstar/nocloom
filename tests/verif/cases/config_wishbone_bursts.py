@@ -35,7 +35,7 @@ for role in ("initiators", "targets"):
 for error_on_expiry in (False, True):
     cfg = configuration("axi4", "wishbone")
     cfg["targets"][0].update(burst_tags=True, timeout=dict(cycles=32, on_expiry="error" if error_on_expiry else "report"))
-    add("target_timeout_" + str(error_on_expiry), cfg, "NCL_WISHBONE_OPTION")
+    add("target_timeout_" + str(error_on_expiry), cfg)
 # The field on an initiator does not restrict a different endpoint's timeout.
 cfg = configuration("wishbone", "wishbone")
 cfg["initiators"][0]["burst_tags"] = True

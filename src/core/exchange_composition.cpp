@@ -6721,8 +6721,11 @@ private:
       record(t, read, ep.bound.at(read ? "r.accept" : "w.head"), release, payload, {});
     }
     std::vector<ValueId> payload, control{t.count, t.turn};
+    // The timer, the failed flag and the End-of-Burst copy are bus control.
     for (const auto &[name, value] : ep.states)
-      if (!name.starts_with("w.") && !name.starts_with("r."))
+      if (name.starts_with("timeout."))
+        control.push_back(value);
+      else if (!name.starts_with("w.") && !name.starts_with("r."))
         payload.push_back(value);
     if (t.miss_seen)
       control.insert(control.end(), {*t.miss_seen, *t.miss_answer, *t.miss_replied});

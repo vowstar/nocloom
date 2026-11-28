@@ -10,6 +10,9 @@ using outlet::next_address;
 using outlet::stride;
 
 // Write banks are a FIFO before the single bus owner. Responses keep their own identity.
+// After a timeout the packet side answers without the bus. The bus side only finishes the
+// transfer it holds and, when that transfer announced another (CTI 001 or 010), one End-of-Burst
+// transfer at the next burst address, as B4 RULE 4.30, 4.35 and 4.40 require.
 struct WishboneBurstOutlet : outlet::OutletBase {
   struct Bank {
     Fields descriptor;
@@ -23,7 +26,7 @@ struct WishboneBurstOutlet : outlet::OutletBase {
   ValueId busy, write, finished, phase, cursor, address, result, first;
   ValueId prefix, mode, wrap, exclusive, failing;
   ValueId bus_address, bus_data, bus_mask, bus_cti, bus_bte;
-  ValueId ack, error_in, read_data, bus_done, service, packet_done, completion_code;
+  ValueId ack, error_in, read_data, bus_done, live_done, service, packet_done, completion_code;
   ValueId rpop, bpop, rpush, bpush;
   packet_context::Table rq, bq;
   Fields current, following;
@@ -247,6 +250,8 @@ Fields WishboneBurstOutlet::at(ValueId index, ValueId addr) {
     checked = l.pick(l.both(write, l.eq(code, 0)), target_error, checked);
   if (p.write_only)
     checked = l.pick(all({l.inv(write), l.eq(code, 0)}), target_error, checked);
+  // A failed target makes no access: every word is local and fails.
+  checked = isolate(checked);
   auto mask = select(head, l.by_index(l.fit(index, 5), banks[0].mask),
                      l.by_index(l.fit(index, 5), banks[1].mask));
   mask = l.pick(write, mask, read_mask(addr, d.at("size")));
@@ -276,6 +281,11 @@ void WishboneBurstOutlet::issue() {
     error_in = l.either(error_in, l.in("wb", "rty", 1));
   read_data = l.in("wb", "dat_r", 32);
   bus_done = l.bind("bus.complete", active(l.both(l.eq(phase, 1), l.either(ack, error_in))));
+  // A termination after expiry is late: it ends the held transfer and is discarded.
+  live_done = timeout ? l.both(bus_done, l.inv(failed)) : bus_done;
+  // Only a transfer that waits for termination counts.
+  const auto expiry =
+      timeout ? watchdog(active(l.both(l.eq(phase, 1), l.inv(l.either(ack, error_in))))) : zero;
   const auto rv = packet_context::valid(l, rq, zero);
   const auto bv = packet_context::valid(l, bq, zero);
   rpop = l.both(rv, l.in("rrsp", "ready", 1));
@@ -284,33 +294,63 @@ void WishboneBurstOutlet::issue() {
   const auto following_address = next_address(l, address, d, bits);
   following = at(l.inc(cursor), following_address);
   const auto room = l.either(l.below(rq.count[0], l.num(2, 2)), rpop);
-  const auto idle = l.inv(l.eq(phase, 1));
-  const auto open = active(all({busy, l.inv(finished), idle, l.either(write, room)}));
+  auto idle = l.inv(l.eq(phase, 1));
+  auto space = room;
+  if (timeout) {
+    // A failed packet side does not wait for the bus, and a silent read needs no response room.
+    idle = l.either(idle, failed);
+    if (report_only)
+      space = l.either(space, failed);
+  }
+  const auto open = active(all({busy, l.inv(finished), idle, l.either(write, space)}));
   const auto local = l.both(open, l.eq(current.at("mask"), 0));
-  service = l.bind("bus.service", l.either(bus_done, local));
+  service = l.bind("bus.service", l.either(live_done, local));
   packet_done = l.bind("packet.done", l.both(service, current.at("last")));
   rpush = l.both(service, l.inv(write));
   const auto after = l.plus(l.minus(rq.count[0], l.fit(rpop, 2)), l.fit(rpush, 2));
   const auto next_room = l.below(after, l.num(2, 2));
-  const auto continues = all({bus_done, l.either(l.eq(bus_cti, 1), l.eq(bus_cti, 2))});
+  const auto continues = all({live_done, l.either(l.eq(bus_cti, 1), l.eq(bus_cti, 2))});
   const auto advance = l.both(continues, l.either(write, next_room));
   const auto launch = l.both(open, nonzero(current.at("mask")));
   const auto issue = l.bind("bus.issue", l.either(launch, advance));
   const auto selected = select(advance, current, following);
-  auto local_addr = p.mappings.empty() ? l.fit(selected.at("address"), p.address_bits)
-                                       : localized(selected.at("address"), p.address_bits);
-  local_addr =
-      word ? l.b.slice(local_addr, 2, p.address_bits - 2)
-           : l.both(local_addr, l.num(p.address_bits, (std::uint64_t{1} << p.address_bits) - 4));
+  const auto localize = [&](ValueId global) {
+    auto local =
+        p.mappings.empty() ? l.fit(global, p.address_bits) : localized(global, p.address_bits);
+    return word ? l.b.slice(local, 2, p.address_bits - 2)
+                : l.both(local, l.num(p.address_bits, (std::uint64_t{1} << p.address_bits) - 4));
+  };
+  const auto local_addr = localize(selected.at("address"));
+  // After expiry an owed End-of-Burst transfer replaces the held one at its late termination.
+  // It keeps WE, SEL and BTE and takes the next burst address and, for a write, that word's data.
+  auto closing = zero;
+  std::vector<ValueId> ends;
+  if (timeout) {
+    const auto owed = l.state("timeout.closing", 1);
+    closing = l.both(bus_done, owed);
+    l.b.update(owed, l.pick(expiry, l.either(l.eq(bus_cti, 1), l.eq(bus_cti, 2)),
+                            l.both(owed, l.inv(bus_done))));
+    const auto next_data = l.pick(write, following.at("data"), l.num(32, 0));
+    ends = {l.latch("timeout.closing_adr", localize(following.at("address")), expiry),
+            l.latch("timeout.closing_dat_w", next_data, expiry), bus_mask, l.num(3, 7), bus_bte};
+  }
+  std::size_t field = 0;
   for (const auto &[state, value] : {std::pair{bus_address, local_addr},
                                      {bus_data, l.pick(write, selected.at("data"), l.num(32, 0))},
                                      {bus_mask, selected.at("mask")},
                                      {bus_cti, selected.at("cti")},
-                                     {bus_bte, selected.at("bte")}})
-    l.b.update(state, l.pick(issue, value, state));
+                                     {bus_bte, selected.at("bte")}}) {
+    auto next = l.pick(issue, value, state);
+    if (timeout)
+      next = l.pick(closing, ends[field], next);
+    l.b.update(state, next);
+    ++field;
+  }
   auto next_phase = l.pick(l.eq(phase, 3), l.num(2, 0), phase);
   next_phase = l.pick(bus_done, l.pick(continues, l.num(2, 2), l.num(2, 3)), next_phase);
   next_phase = l.pick(issue, l.num(2, 1), next_phase);
+  if (timeout)
+    next_phase = l.pick(closing, l.num(2, 1), next_phase);
   l.b.update(phase, next_phase);
   // Only the independent sequencer drives these pins. ACK changes no output until an edge.
   const auto cyc = l.state("wb.cyc", 1), stb = l.state("wb.stb", 1);
@@ -318,7 +358,13 @@ void WishboneBurstOutlet::issue() {
   l.b.update(stb, l.eq(next_phase, 1));
   l.out("wb", "cyc", cyc);
   l.out("wb", "stb", stb);
-  l.out("wb", "we", write);
+  // A failed packet side keeps starting packets, so WE has its own register there.
+  auto we = write;
+  if (timeout) {
+    we = l.state("wb.we", 1);
+    l.b.update(we, l.pick(issue, write, we));
+  }
+  l.out("wb", "we", we);
   for (const auto &[name, state] : Fields{{"adr", bus_address},
                                           {"dat_w", bus_data},
                                           {"sel", bus_mask},
@@ -328,7 +374,7 @@ void WishboneBurstOutlet::issue() {
 }
 
 void WishboneBurstOutlet::complete() {
-  auto code = l.pick(l.both(bus_done, error_in), target_error, current.at("code"));
+  auto code = l.pick(l.both(live_done, error_in), target_error, current.at("code"));
   if (monitored)
     code = l.pick(failing, ok, code);
   completion_code = code;
@@ -353,7 +399,9 @@ void WishboneBurstOutlet::complete() {
     response["run_end"] = burst_run_end(l, d, address, 32, p.response_run_bits);
   if (monitored)
     response["exclusive_okay"] = l.both(exclusive, l.eq(code, 0));
-  packet_context::step(l, rq, rpush, zero, response, rpop, zero);
+  // With on_expiry: report a failed target stores no response. The packet still advances.
+  const auto rstore = report_only ? l.both(rpush, l.inv(failed)) : rpush;
+  packet_context::step(l, rq, rstore, zero, response, rpop, zero);
   const auto front = packet_context::front(l, rq, zero);
   response = front;
   this->response("rrsp", response, packet_context::valid(l, rq, zero), front.at("address"),
@@ -363,7 +411,9 @@ void WishboneBurstOutlet::complete() {
 
 void WishboneBurstOutlet::retire() {
   const auto start = l.bindings.at("packet.start");
-  const auto bspace = l.either(packet_context::room(l, bq, zero), bpop);
+  auto bspace = l.either(packet_context::room(l, bq, zero), bpop);
+  if (report_only)
+    bspace = l.either(bspace, failed);
   bpush = l.both(all({busy, write, l.either(finished, packet_done)}), bspace);
   // A bank frees only after its result and identity have entered the completion FIFO.
   const auto freed = bpush;
@@ -388,7 +438,8 @@ void WishboneBurstOutlet::retire() {
                    {"last", one}});
   if (monitored)
     response["exclusive_okay"] = all({exclusive, l.inv(failing), l.eq(code, 0)});
-  packet_context::step(l, bq, bpush, zero, response, bpop, zero);
+  packet_context::step(l, bq, report_only ? l.both(bpush, l.inv(failed)) : bpush, zero, response,
+                       bpop, zero);
   const auto front = packet_context::front(l, bq, zero);
   this->response("wrsp", front, packet_context::valid(l, bq, zero), front.at("address"),
                  front.at("result"), one, one, front.at("data"),
@@ -409,9 +460,6 @@ NodeHardware WishboneBurstOutlet::build() {
 } // namespace
 Result<NodeHardware> lower_wishbone_burst_target(const BurstOutletProfile &profile, bool word,
                                                  bool retry) {
-  if (profile.timeout_cycles || profile.timeout_error_on_expiry)
-    return Result<NodeHardware>::failure(error(
-        "NCL_WISHBONE_OPTION", "timeout", "Wishbone burst tags require a target without timeout"));
   if (profile.data_bits != 32 || profile.apb_data_bits != 32 || profile.flows != 1)
     return Result<NodeHardware>::failure(
         error("NCL_WISHBONE_OPTION", "wishbone", "Wishbone burst targets require one 32-bit port"));

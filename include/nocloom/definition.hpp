@@ -694,10 +694,11 @@ struct Target {
   // answers SLVERR. RETRY and SPLIT cancel the next address and fail the current
   // packet. The adapter does not retry.
   std::optional<unsigned> hresp_width = std::nullopt;
-  // AXI4, AXI4-Lite, APB4, APB3 and AHB targets. After expiry the target
-  // is failed until the common reset: no further access, and its bursts get
-  // no response with on_expiry: report, or SLVERR with on_expiry: error.
-  // TL-UH targets keep pending work after expiry and reject on_expiry: error.
+  // Full AXI (AXI5, ACE5-Lite, AXI4 and AXI3), AXI4-Lite, APB5, APB4, APB3, AHB, Wishbone
+  // (classic, tagged or pipelined) and TileLink targets. After expiry a non-TL-UH target is
+  // failed until the common reset: no further access, and its bursts get no response with
+  // on_expiry: report, or SLVERR with on_expiry: error. TileLink targets reject
+  // on_expiry: error, and TL-UH targets keep pending work after expiry.
   std::optional<TargetTimeout> timeout = std::nullopt;
   // Bursts an AXI4 target keeps in flight, reads and writes combined in one
   // pool, 1..16; for a dedicated AXI4-Lite target, packets of one direction

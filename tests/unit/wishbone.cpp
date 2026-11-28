@@ -337,10 +337,15 @@ TEST_CASE("Wishbone burst tags are opt in and reject conflicting options", "[wis
       fails(invalid, source ? "initiators[0].burst_tags" : "targets[0].burst_tags");
     }
   }
+  // A tagged target accepts a timeout and reports expiry.
   for (const auto action : {TimeoutAction::Report, TimeoutAction::Error}) {
-    auto invalid = d;
-    invalid.targets[0].timeout = TargetTimeout{32, action};
-    fails(invalid, "targets[0].timeout");
+    auto timed = d;
+    timed.targets[0].timeout = TargetTimeout{32, action};
+    const auto result = generate(timed);
+    REQUIRE(result);
+    CHECK(std::ranges::any_of(result.value(), [](const auto &file) {
+      return file.path.ends_with(".v") && file.text.find("nl_t_mem_timed_out") != std::string::npos;
+    }));
   }
   std::string text = yaml;
   text.insert(text.find("address_unit: byte"), "burst_tags: true, ");

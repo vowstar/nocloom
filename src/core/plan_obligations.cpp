@@ -166,7 +166,8 @@ unsigned wishbone_storage_bits(const NetworkPlan &plan, const TargetPlan &target
   for (const auto &[name, value] : node.bindings) {
     const auto &v = node.ir.values.at(value.index);
     const auto own = name.starts_with("w.") ? 0U : name.starts_with("r.") ? 1U : 2U;
-    if (v.op == Op::State && own == group)
+    // The timer, the failed flag and the End-of-Burst copy are bus control.
+    if (v.op == Op::State && own == group && !name.starts_with("timeout."))
       bits += v.width;
   }
   return bits;

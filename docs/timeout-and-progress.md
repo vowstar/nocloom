@@ -91,9 +91,14 @@ of TL-UH, the target adapter applies the following response rules.
 
 Responses already held by the target adapter can still leave. Completed target
 accesses are not rolled back. Late responses are discarded. Unfinished reads
-continue at the target, except on pipelined Wishbone. That target issues no
-further STB and holds an already offered request stable until acceptance.
-Unfinished writes receive no further data.
+continue at the target, except on pipelined and tagged Wishbone targets.
+Unfinished writes receive no further data, except one End-of-Burst transfer
+on a tagged Wishbone target.
+
+A pipelined Wishbone target issues no further STB and holds an already offered
+request stable until acceptance. A tagged Wishbone target only ends its
+[burst](wishbone-registered-feedback.md#target-timeout) with at most one more
+transfer.
 
 Unfinished AHB write blocks stay BUSY. Issued AHB reads finish and leave IDLE.
 Only common reset clears the failed state.

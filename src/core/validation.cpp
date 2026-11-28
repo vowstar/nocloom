@@ -1867,9 +1867,6 @@ void check_target_attributes(Checks &c, const Target &t, const std::string &fiel
 // outlet: other targets have no HBURST, so even an explicit default is rejected there.
 void check_target_options(Checks &c, const Target &t, const std::string &field) {
   check_wishbone(c, t, field, false);
-  if (t.burst_tags.value_or(false) && t.timeout)
-    c("NCL_WISHBONE_OPTION", field + ".timeout",
-      "Wishbone burst tags require a target without timeout");
   if (t.protocol == Protocol::Wishbone && t.flows != 1)
     c("NCL_WISHBONE_OPTION", field + ".flows", "Wishbone targets require one flow");
   check_ahb5(c, t.protocol, t.ahb5, field, false);

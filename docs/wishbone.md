@@ -60,9 +60,9 @@ There is always an ERR output. A master without ERR_I must combine ERR with ACK
 externally.
 Ignoring ERR can leave that master waiting indefinitely.
 
-The target accepts `fixed_bursts`, `read_side_effects` and `access`. Configured
-capacity and flow count are one. A refused direction makes no bus access.
-Targets without burst tags also accept `timeout`.
+The target accepts `fixed_bursts`, `read_side_effects`, `access` and `timeout`.
+Configured capacity and flow count are one. A refused direction makes no bus
+access.
 
 A packet holds at most 128 bytes, or 32 full 4-byte target words. The
 packetizer splits longer AXI bursts.
@@ -108,7 +108,7 @@ before the generator writes output.
 | Other byte order | Rejected | `endianness` is an unknown field. External lane conversion is required |
 | Partial address decode | Supported | See [address mapping](#addresses-and-byte-lanes) |
 | Cycle abort at an initiator | Supported | See [classic](wishbone-classic.md#initiators) and [pipelined](wishbone-pipelined.md) termination |
-| Cycle abort at a target | Not applicable | An issued transfer waits for termination, including after timeout |
+| Cycle abort at a target | Not applicable | An issued transfer waits for termination, including after timeout. A tagged burst ends with [End-of-Burst](wishbone-registered-feedback.md#target-timeout) |
 | SYSCON clock and reset outputs | Not applicable | Integration supplies both |
 
 ## DATASHEET

@@ -9,8 +9,7 @@ An omitted field or `false` leaves these ports out. Other protocols reject
 this field, including explicit `false`. With `cycles: pipelined`, only `false`
 is allowed when the field is present.
 
-A tagged target rejects its own
-`timeout`. These rejections produce
+These rejections produce
 [`NCL_WISHBONE_OPTION`](diagnostics.md#endpoints-and-transactions).
 See [wishbone_registered_feedback.yaml][burst-example] for a complete
 definition.
@@ -68,5 +67,30 @@ The slave keeps ACK high in the gap, as permitted by RULE 4.15.
 | C | 1 | 0 | 010 | 00 | 1 | No bus transfer, a read response leaves |
 | D | 1 | 1 | 111 | 00 | 1 | Third word completes |
 | E | 0 | 0 | 111 | 00 | 1 | Boundary cycle, no bus transfer |
+
+## Target timeout
+
+A tagged target accepts [`timeout`](timeout-and-progress.md#target-timeouts).
+The watchdog counts cycles with CYC and STB high and no ACK, ERR or enabled
+RTY. A resource wait with STB low does not count. Responses follow the
+[target timer rules](timeout-and-progress.md#target-timeouts).
+
+After expiry the target holds the waiting transfer stable until ACK, ERR or
+enabled RTY ends it. The target discards that late termination and its read
+data. B4 RULE 4.30, 4.35 and 4.40 require another transfer of the same burst
+after a transfer with CTI 001 or 010. In that case the target adds one
+End-of-Burst transfer. It starts no other transfer until common reset.
+
+| Transfer that waits at expiry | CTI | Bus after its termination |
+| --- | --- | --- |
+| First or middle transfer of an INCR or WRAP burst | 010 | One transfer with CTI 111 at the next burst address, then CYC and STB fall |
+| First or middle transfer of a FIXED burst | 001 | One transfer with CTI 111 at the same address, then CYC and STB fall |
+| Last transfer of a burst | 111 | CYC and STB fall |
+| Classic transfer | 000 | CYC and STB fall |
+
+The End-of-Burst transfer keeps WE, SEL and BTE. A write sends the data of the
+next packet word. The target also discards its termination. Every word without
+a termination before expiry fails. A device that never terminates keeps CYC
+and STB high until common reset.
 
 [burst-example]: ../examples/wishbone_registered_feedback.yaml
