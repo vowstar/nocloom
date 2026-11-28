@@ -1116,6 +1116,16 @@ foreach(ahb_mode IN ITEMS switch wide clocked ahb5 ahb5_clocked cache)
   nocloom_test_memory(9472 ahb_initiator_${ahb_mode})
 endforeach()
 set_property(TEST ahb_initiator_ahb5 ahb_initiator_cache APPEND PROPERTY LABELS ci)
+foreach(ahb_mode IN ITEMS switch wide)
+  add_test(NAME ahb_initiator_${ahb_mode}_net64
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_ahb_initiator.py
+      --cli $<TARGET_FILE:nocloom_cli>
+      --work ${CMAKE_CURRENT_BINARY_DIR}/ahb_initiator_${ahb_mode}_net64
+      --mode ${ahb_mode} --network-width 64)
+  set_tests_properties(ahb_initiator_${ahb_mode}_net64 PROPERTIES TIMEOUT 300
+    LABELS "rtl;axi4;ahb;focused;ci" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+  nocloom_test_memory(2048 ahb_initiator_${ahb_mode}_net64)
+endforeach()
 foreach(mode IN ITEMS single mixed clocked)
   add_test(NAME ahb5_domain_${mode}
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/ahb5_domain.py

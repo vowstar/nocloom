@@ -696,14 +696,15 @@ void plan_target(NetworkPlan &plan, const Definition &d, const TransportOptions 
   x.timeout = t.timeout;
   x.fixed_length = t.undefined_length_bursts == false;
   x.hresp_bits = t.hresp_width == 2U ? 2 : 1;
-  // A narrow APB target keeps the network word as its engine width.
+  // A narrow APB target uses a four-byte engine.
   x.data_bits = plan.burst_data_bits;
   if (x.external_protocol == Protocol::Wishbone) {
     x.data_bits = t.data_width.value_or(32);
     x.apb_bits = x.data_bits;
-  } else if (protocol_caps(x.protocol).apb && t.data_width && *t.data_width < 32)
+  } else if (protocol_caps(x.protocol).apb && t.data_width && *t.data_width < 32) {
+    x.data_bits = 32;
     x.apb_bits = *t.data_width;
-  else
+  } else
     x.data_bits = t.data_width.value_or(plan.burst_data_bits);
   if (t.read_interleaving_disabled.value_or(false))
     x.read_interleave_size = 0U;
@@ -1184,7 +1185,9 @@ static Status plan_audit_flags(NetworkPlan &plan, const InternalNetwork &interna
     }
   }
   if (std::ranges::any_of(plan.targets, [](const TargetPlan &t) { return t.upsize.has_value(); }))
-    return bad("targets", "A network with audit flags has no target wider than its transport");
+    return bad("targets", "A network with audit flags has no target that merges narrow bursts: "
+                          "none wider than its transport, none with bursts shorter than the "
+                          "packets of a narrower source");
   plan.audit_flags = flags;
   plan.burst_audit_bits = static_cast<unsigned>(plan.audit_flags.size());
   return Status::success({});

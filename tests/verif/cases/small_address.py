@@ -18,6 +18,8 @@ from endpoint_ports import endpoint_ports  # noqa: E402
 
 from nlverif import config as nlconfig  # noqa: E402
 
+NETWORK = int(globals().get("PARAMS", {}).get("network", "32"))
+
 
 def configuration(tiny=False):
     sources = [('a8', 'apb4', 8, 1), ('a16', 'apb3', 16, 1),
@@ -32,7 +34,8 @@ def configuration(tiny=False):
          'targets': [dict(name='t0', protocol='apb4', data_width=32,
                           address_width=2 if tiny else 10, clock_domain='far' if tiny else 'main',
                           mappings=[{'base': '0x0', 'size': '0x4' if tiny else '0x400'}])],
-         'transport': {'transport_word_bytes': 4},
+         'transport': {'transport_word_bytes': 4,
+                       **({'data_width': NETWORK} if NETWORK != 32 else {})},
          'connectivity': 'all', 'output': {'backend': 'verilog', 'language': 'verilog_2001'}}
     if tiny:
         # One source inherits the global two-bit width; the others override it.

@@ -32,7 +32,14 @@ W = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(W)
 W.use(MODE)
 WIDE = MODE in W.WIDE_MODES
+if PARAMS.get("network"):
+    W.NETWORK["bits"] = int(PARAMS["network"])
 CONFIG = W.configuration(MODE)
+if PARAMS.get("network"):
+    limits = CONFIG["transport"].setdefault("packet_limits", [])
+    limited = {(entry["source"], entry["target"]) for entry in limits}
+    limits.extend(dict(source=s, target=t, max_bytes=8192, boundary_bytes=8192)
+                  for s, t in W.ROUTES if (s, t) not in limited)
 CLOCKED = MODE in ('clocked', 'wide_clocked')
 
 

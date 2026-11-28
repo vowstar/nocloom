@@ -24,6 +24,7 @@ FORMS = {
     "same_alone": (32, 32, 0, 0, 0),
     "split": (64, 32, 64, 16, 0),
     "split_alone": (64, 32, 0, 16, 0),
+    "net64": (32, 64, 32, 0, 64),
 }
 # policy: t0 id_width
 POLICIES = {"pooled": 1, "automatic": 4, "fields": 4, "folded": 2}

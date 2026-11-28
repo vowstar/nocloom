@@ -13,8 +13,8 @@ namespace nocloom {
 // Apb3 and Apb2 are dialects of the APB family: Apb3 keeps PREADY and PSLVERR
 // but has no PPROT or PSTRB; Apb2 completes every access in a fixed
 // zero-wait-state cycle and has no PREADY, PSLVERR, PPROT or PSTRB. Initiators
-// may be Apb5, Apb4 or Apb3 (single transfers, 8, 16 or 32 data bits in a 32-bit
-// network); Apb2 is never a valid initiator protocol. Axi4 is the full AXI4 burst profile. AhbLite
+// may be Apb5, Apb4 or Apb3 (single transfers, 8, 16 or 32 data bits); Apb2 is never a
+// valid initiator protocol. Axi4 is the full AXI4 burst profile. AhbLite
 // is AMBA 3 AHB-Lite: a target outlet, or an initiator's subordinate port. Axi3 is an AMBA 3 AXI
 // port of an initiator or a target: AXI4 bursts of at most 16 beats with WID and a two-bit AxLOCK.
 // Axi5 is an AMBA AXI5 port (IHI 0022 Issue L) with AXI4 bursts and the properties of its
@@ -96,8 +96,8 @@ enum class ArbitrationPolicy { RoundRobin, Fifo, RotatingPriority, FixedPriority
 enum class Access { ReadWrite, ReadOnly, WriteOnly };
 // Source narrow burst handling. Merge (the default, also written by leaving
 // the field out) merges narrow beats into words whatever their AxCACHE: with
-// per-target data widths, an AXI4 target wider than a burst's beats merges
-// them into target words. MergeModifiable (AXI4 initiators only) sends
+// per-target data widths, a full AXI target wider than a burst's beats merges
+// them into target words. MergeModifiable (full AXI initiators only) sends
 // each beat of an INCR narrower than the source whose AxCACHE[1] and AxLOCK
 // are clear as its own packet (an exclusive burst is not split into single
 // beats) and merges the other bursts like Merge.
@@ -514,17 +514,18 @@ struct Initiator {
   std::string clock_domain;
   // Absent inherits the global address width.
   std::optional<unsigned> address_width = std::nullopt;
-  // Required: axi4, axi3, a single-beat axi4_lite, apb5, apb4 or apb3 ingress, an ahb_lite
-  // (AHB-Lite) or ahb5 ingress, or wishbone, tl_ul or tl_uh. An axi3 initiator follows the axi4
-  // rules with len_width 0..4. An APB initiator is 8, 16 or 32 bits wide in a 32-bit network and
+  // Required: axi5, ace5_lite, axi4, axi3, a single-beat axi4_lite, apb5, apb4 or apb3 ingress,
+  // an ahb_lite (AHB-Lite) or ahb5 ingress, or wishbone, tl_ul or tl_uh. An axi3 initiator
+  // follows the axi4
+  // rules with len_width 0..4. An APB initiator is 8, 16 or 32 bits wide and
   // sets none of id_width, len_width, access, narrow_bursts or max_outstanding above one. An AHB
   // initiator is 32 to 1024 bits wide under the AXI4 width rules and sets none of them either.
   std::optional<Protocol> protocol = std::nullopt;
-  // Required. In a 32-bit network an AXI4 source may be 64 to
-  // 1024 bits wide and attaches at its own width. Wishbone and TileLink
-  // support 32 or 64 bits on either network width.
+  // Required. Full AXI and AHB use 32, 64, 128, 256, 512 or 1024 bits.
+  // AXI4-Lite, Wishbone and TileLink use 32 or 64 bits. APB uses 8, 16 or 32.
   std::optional<unsigned> data_width = std::nullopt;
-  // AXI4 and AXI3 sources only: the AxID port width, 0..16 (absent 4), and the AxLEN
+  // Full AXI (AXI5, ACE5-Lite, AXI4 and AXI3) sources only: the AxID port width, 0..16 (absent
+  // 4), and the AxLEN
   // port width, 0..8 (AXI3 0..4; absent 4). The network widens its own ID and length
   // fields to the widest source and the longest packet.
   std::optional<unsigned> id_width = std::nullopt;
@@ -554,7 +555,8 @@ struct Initiator {
   // piece of a narrow-split burst takes one of its own. Bursts completed
   // locally take none.
   std::optional<unsigned> max_outstanding = std::nullopt;
-  // Entries of the source's ID table, shared by reads and writes. A full AXI4 or AXI3 source has
+  // Entries of the source's ID table, shared by reads and writes. A full AXI (AXI5, ACE5-Lite,
+  // AXI4 or AXI3) source has
   // {direction, AXI ID} keys and, with max_outstanding above one, accepts 1..min(max_outstanding,
   // directions * 2^ID width). An AXI4-Lite source has only direction keys and accepts
   // 1..min(max_outstanding, directions): one entry makes its reads and writes mutually exclusive;
@@ -624,7 +626,7 @@ struct Initiator {
   // TL-UL permits its data word size (4 bytes for 32-bit, 8 bytes for 64-bit). TL-UH initiators
   // permit powers of two from 4 to 4096, default 64.
   std::optional<unsigned> max_transfer_bytes = std::nullopt;
-  // AXI4, AXI3 and AXI4-Lite only. True returns SLVERR for every failure.
+  // AXI5, ACE5-Lite, AXI4, AXI3 and AXI4-Lite only. True returns SLVERR for every failure.
   // Omission and false preserve DECERR.
   std::optional<bool> slverr_only = std::nullopt;
 };
@@ -652,8 +654,9 @@ struct Target {
   std::vector<AddressMapping> mappings;
   // Local address port; every mapping's local interval must fit.
   std::optional<unsigned> address_width = std::nullopt;
-  // Required: axi4, axi3 (an AXI4 target with len_width 4, WID and a two-bit AxLOCK), or a
-  // dedicated ahb_lite, ahb5, apb5, apb4, apb3, apb2, axi4_lite, wishbone, tl_ul or tl_uh port.
+  // Required: axi5, ace5_lite, axi4, axi3 (an AXI4 target with len_width 4, WID and a two-bit
+  // AxLOCK), or a dedicated ahb_lite, ahb5, apb5, apb4, apb3, apb2, axi4_lite, wishbone, tl_ul
+  // or tl_uh port.
   std::optional<Protocol> protocol = std::nullopt;
   // A read-only target never sees a write: the outlet absorbs it and
   // answers one SLVERR after W. A read-only AXI4 target has no AW/W/B ports.
@@ -662,10 +665,8 @@ struct Target {
   std::optional<Access> access = std::nullopt;
   // Required: APB 8, 16 or 32 bits; other targets 32, 64,
   // 128, 256, 512 or 1024 bits (AxSIZE 7,
-  // 128 bytes, is the widest AXI beat). A width other than the network data
-  // width needs a full AXI, AHB, 32/64-bit AXI4-Lite, Wishbone or TileLink, or 8/16-bit APB
-  // target (with
-  // or without an explicit topology). APB targets use a 32-bit internal container and
+  // 128 bytes, is the widest AXI beat). AXI4-Lite, Wishbone and TileLink use 32
+  // or 64 bits. APB targets use a 32-bit internal container and
   // split each beat into enabled physical words, gathering its read response.
   // Bursts narrower than an AXI4 or AHB target are merged into target words
   // (see NarrowBursts). A wider source is clamped to the target width.
@@ -674,15 +675,17 @@ struct Target {
   // targets (TargetAttributes::amba() is the conventional mapping); APB3, APB2, Wishbone and
   // TileLink targets have none.
   std::optional<TargetAttributes> attributes = std::nullopt;
-  // AXI4 and AXI3 targets only: the AxID port width, 0..31 (absent 4), and the AxLEN
+  // Full AXI (AXI5, ACE5-Lite, AXI4 and AXI3) targets only: the AxID port width, 0..31 (absent
+  // 4), and the AxLEN
   // port width, 4..8 (AXI3 4; absent 4). The length width bounds the target's packets
   // to 2^len_width target words (at most 4 KiB) and its WRAP to 16 words.
   std::optional<unsigned> id_width = std::nullopt;
   std::optional<unsigned> len_width = std::nullopt;
-  // AXI4 targets only. True completes one read before another ID's data.
+  // AXI4, AXI5 and ACE5-Lite targets only. True completes one read before another ID's data.
   // False allows interleaving. Absent derives the behavior from the interface.
   std::optional<bool> read_interleaving_disabled = std::nullopt;
-  // AXI4 targets only. Target words kept together at an ID change, 1, 2, 4 or 8, up to 32 bytes.
+  // AXI4, AXI5 and ACE5-Lite targets only. Target words kept together at an ID change, 1, 2, 4 or
+  // 8, up to 32 bytes.
   // An explicit block size enables interleaving unless read_interleaving_disabled is true.
   std::optional<unsigned> read_block_words = std::nullopt;
   // Dedicated APB, AXI4-Lite, AHB, Wishbone and TileLink targets; absent
@@ -925,9 +928,9 @@ struct Connectivity {
 // Narrower packet limits of one connected source-target pair. Every AXI4
 // source cuts its bursts into packets at the limits of the target a packet
 // reaches (see docs/packets.md#bounded-packets). max_bytes and boundary_bytes are
-// powers of two from the pair's alignment word (the wider of the two data
-// widths, APB targets counting 4 bytes) to the pair's default; absent keeps
-// the default, and at least one is set.
+// powers of two at or above the pair's alignment word (the wider of the two
+// data widths, APB counting 4 bytes). Each configured limit and its default
+// both apply. At least one field is set.
 struct PacketLimit {
   std::string source, target;
   std::optional<std::uint64_t> max_bytes = std::nullopt;
@@ -943,15 +946,14 @@ struct LinkParity {
   bool enabled() const { return header || payload; }
   bool operator==(const LinkParity &) const = default;
 };
-// Network options. max_outstanding: 1..64 bursts for each AXI4, AXI3 or AXI4-Lite source, reads
+// Network options. max_outstanding: 1..64 bursts for each full AXI or AXI4-Lite source, reads
 // and writes together, without its own value (and its shared pool of transactions in flight, see
-// Initiator::max_outstanding); id_table_entries: the ID table entries of each AXI4, AXI3 or
+// Initiator::max_outstanding); id_table_entries: the ID table entries of each full AXI or
 // AXI4-Lite source with more than one outstanding transaction and without its own value (absent
 // derives the bound, see Initiator::id_table_entries). data_width: the network width, 32 or 64
 // bits. If absent, take the smallest endpoint data_width, capped at 64, counting APB engines as 32.
-// APB endpoints require a 32-bit network. Targets of another width are full AXI, AHB, 32/64-bit
-// AXI4-Lite, Wishbone or TileLink, or 8/16-bit APB. transport_word_bytes: 4, 8, 16 or 32;
-// defaults to the
+// Both network widths accept each endpoint's protocol widths. transport_word_bytes: 4, 8, 16
+// or 32; defaults to the
 // network data width / 8. packet_limits narrows the packet limits of
 // connected source-target pairs (see PacketLimit).
 struct TransportOptions {

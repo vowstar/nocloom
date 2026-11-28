@@ -22,6 +22,8 @@ from endpoint_ports import endpoint_ports  # noqa: E402
 
 from nlverif import config as nlconfig  # noqa: E402
 
+NETWORK = int(globals().get("PARAMS", {}).get("network", "32"))
+
 
 def configuration(clocked):
     clocks = [{'name': 'main', 'clock_port': 'clk_main', 'reset_port': 'reset_n', 'test_port': 'test'}]
@@ -51,7 +53,7 @@ def configuration(clocked):
         'initiators': [{'name': 's0', 'clock_domain': 'main', 'protocol': 'axi4',
                         'data_width': 32}],
         'targets': targets, 'connectivity': 'all', 'topology': topology,
-        'transport': {'max_outstanding': 1},
+        'transport': {'max_outstanding': 1, **({'data_width': NETWORK} if NETWORK != 32 else {})},
         'output': {'backend': 'verilog', 'language': 'verilog_2001'}}, id_width=3, len_width=8)
 
 

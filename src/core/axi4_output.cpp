@@ -377,6 +377,12 @@ private:
   const Json topology;
   const std::vector<CellFile> generated_cells;
 
+  // Whether targets merge narrow bursts into their words (upsize_targets).
+  bool merging() const {
+    return p.per_target ||
+           std::ranges::any_of(p.targets, [](const TargetPlan &t) { return t.upsize.has_value(); });
+  }
+
   // Each module has its own file <module>.v. A bound module cannot start with nocloom_, so only
   // the network module can take the name of a cell module. Names that differ in letter case are
   // distinct modules and files.
@@ -713,8 +719,9 @@ private:
                          "piece_SLVERR_no_target_access_window_decode_first"},
         {"clamp_read", "target_words_gathered_into_source_beats_errors_merged"},
         {"axi4_lite_source", "single_source_beat_clamped_to_target_words_one_B_or_gathered_R"}};
-    // Per-target widths: AXI4 targets merge narrow bursts (a wide source alone keeps them).
-    if (p.per_target) {
+    // Per-target widths, or a target wider than a source on a network of its width: AXI4 targets
+    // merge narrow bursts (a wide source alone keeps them).
+    if (merging()) {
       widths["narrow_to_wide"] =
           "AXI4_target_merges_bursts_into_target_words_whatever_their_AxCACHE";
       widths["narrow_bursts_default"] = "merge";
@@ -1763,7 +1770,7 @@ private:
           "packets_of_one_direction_in_flight_up_to_the_capacity_words_of_a_burst_issue_back_"
           "to_back_without_waiting_for_B_or_R_a_direction_change_waits_for_every_earlier_"
           "packet_response_one_B_after_the_last_words_B";
-    if (widened && p.per_target)
+    if (widened && merging())
       pool["merge_contexts"] =
           "K_packet_contexts_per_direction_B_restores_oldest_matching_source_ID_tag_"
           "R_FIFO_owns_shared_gather_until_final_upstream_beat_same_tag_packets_are_distinct";

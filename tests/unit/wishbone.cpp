@@ -44,6 +44,8 @@ TEST_CASE("Wishbone options are checked through the public definition", "[wishbo
         "NCL_WISHBONE_ADDRESS_UNIT");
   fails([](auto &x) { x.initiators[0].retry = WishboneRetry::Error; }, "NCL_WISHBONE_OPTION");
   fails([](auto &x) { x.initiators[0].id_width = 0; }, "NCL_WISHBONE_OPTION");
+  fails([](auto &x) { x.initiators[0].narrow_bursts = NarrowBursts::Merge; },
+        "NCL_WISHBONE_OPTION");
   fails([](auto &x) { x.initiators[0].max_outstanding = 2; }, "NCL_AXI4_CAPACITY_COMBINATION");
   fails([](auto &x) { x.targets[0].max_outstanding = 2; }, "NCL_AXI4_CAPACITY_COMBINATION");
   fails([](auto &x) { x.targets[0].attributes = TargetAttributes{}; }, "NCL_TARGET_ATTRIBUTES");

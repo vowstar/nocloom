@@ -49,7 +49,7 @@ TEST_CASE("AHB target admission preserves its bounded public contract", "[ahb-pu
   REQUIRE(generate(d));
   d = base;
   widths(d, 64, 64);
-  REQUIRE_FALSE(generate(d));
+  REQUIRE(generate(d));
   d = base;
   set_protocol(d.targets[0], Protocol::Apb3);
   widths(d, 64, 64);

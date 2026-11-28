@@ -668,12 +668,9 @@ Status verify_axi4_exchange_obligations(const NetworkPlan &plan, bool clocked) {
     return Status::failure(
         error("NCL_EXCHANGE_OBLIGATION", "exchange.resources", std::move(message)));
   };
-  if (std::ranges::any_of(plan.sources, [&](const auto &source) {
+  if (std::ranges::any_of(plan.sources, [](const auto &source) {
         const auto bits = source.engine_bits;
-        return bits != plan.burst_data_bits && source.external_protocol != Protocol::Wishbone &&
-               !tilelink_protocol(source.external_protocol) &&
-               !(plan.burst_data_bits == 32 &&
-                 (bits == 64 || bits == 128 || bits == 256 || bits == 512 || bits == 1024));
+        return bits < 32 || bits > 1024 || !std::has_single_bit(bits);
       }))
     return fail("Missing or unsupported source width binding");
   // The transport occupancy holds the widest endpoint word and no more.
@@ -719,11 +716,8 @@ Status verify_axi4_exchange_obligations(const NetworkPlan &plan, bool clocked) {
     if (s.clamp && axi4_width_clamp_state_bits(clamp_profile(plan, si)) != *s.clamp)
       return fail("Width clamp budget differs from its lowered state for " + s.name);
   }
-  if (std::ranges::any_of(plan.targets, [&](const TargetPlan &t) {
-        return (t.protocol != Protocol::Axi4 && !dedicated_protocol(t.protocol)) ||
-               (dedicated_protocol(t.protocol) && plan.burst_data_bits != 32 &&
-                t.protocol != Protocol::Axi4Lite && t.external_protocol != Protocol::Wishbone &&
-                !tilelink_protocol(t.external_protocol));
+  if (std::ranges::any_of(plan.targets, [](const TargetPlan &t) {
+        return t.protocol != Protocol::Axi4 && !dedicated_protocol(t.protocol);
       }))
     return fail("Invalid target protocol binding");
   auto ordered = order_cross_domain_graph(plan.graph);

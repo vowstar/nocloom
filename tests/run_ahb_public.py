@@ -189,8 +189,7 @@ output: {{backend: verilog, language: verilog_2001}}
             return text.replace(line, fresh)
         for label, bad, code in [
             ('protocol', text.replace('ahb_lite', 'ahb_bad'), 'NCL_UNSUPPORTED_PROTOCOL'),
-            # Every endpoint at 64 bits: a 64-bit network, which AHB targets reject.
-            ('data', text.replace('data_width: 128', 'data_width: 64').replace('data_width: 32', 'data_width: 64'), 'NCL_AHB_OUTLET_PROFILE'),
+            ('data', text.replace('data_width: 32', 'data_width: 24'), 'NCL_ENDPOINT_DATA_WIDTH'),
             ('address', text.replace('address_width: 32', 'address_width: 40'), 'NCL_AHB_OUTLET_PROFILE'),
             # HRESP is 1 or 2 bits and exists only on AHB targets.
             ('hresp_domain', t0_hresp('3'), 'NCL_TARGET_AHB_HRESP'),

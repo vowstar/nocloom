@@ -431,10 +431,11 @@ transport: {max_outstanding: 1, transport_word_bytes: 4)";
   CHECK(with_limit({"cpu0", "bank0", 4, std::nullopt}).empty());
   CHECK(with_limit({"cpu1", "bank1", std::nullopt, 4}).empty());
   CHECK(with_limit({"cpu0", "bank0", 48, std::nullopt}) == at);
-  CHECK(with_limit({"cpu0", "bank0", 2, std::nullopt}) == at);    // below the 4-byte word
-  CHECK(with_limit({"cpu0", "bank0", 2048, std::nullopt}) == at); // above 256 words
-  CHECK(with_limit({"cpu0", "bank1", 256, std::nullopt}) == at);  // above 128 bytes
-  CHECK(with_limit({"cpu0", "bank1", std::nullopt, 16}) == at);   // above the 8-byte window
+  CHECK(with_limit({"cpu0", "bank0", std::nullopt, 2}) == at);
+  CHECK(with_limit({"cpu0", "bank0", 2, std::nullopt}) == at);      // below the 4-byte word
+  CHECK(with_limit({"cpu0", "bank0", 2048, std::nullopt}).empty()); // above 256 words
+  CHECK(with_limit({"cpu0", "bank1", 256, std::nullopt}).empty());  // above 128 bytes
+  CHECK(with_limit({"cpu0", "bank1", std::nullopt, 16}).empty());   // above the 8-byte window
   CHECK(with_limit({"cpu0", "nowhere", 64, std::nullopt}) == at);
   CHECK(with_limit({"cpu0", "bank0", std::nullopt, std::nullopt}) == at);
   {
@@ -746,7 +747,7 @@ output: {backend: verilog, language: verilog_2001}
   CHECK(bad.diagnostics().front().code == "NCL_ENDPOINT_ACCESS");
 }
 
-TEST_CASE("Targets with read side effects match YAML and exclude narrow splitting",
+TEST_CASE("Targets with read side effects match YAML and accept narrow splitting",
           "[apb-burst-example]") {
   auto d = public_apb();
   const auto plain = nocloom::generate(d);
@@ -790,9 +791,7 @@ output: {backend: verilog, language: verilog_2001}
   CHECK(same.value() == plain.value());
   d.initiators[0].narrow_bursts = nocloom::NarrowBursts::MergeModifiable;
   const auto split = nocloom::make_plan(d);
-  REQUIRE_FALSE(split);
-  CHECK(split.diagnostics().front().code == "NCL_AXI4_NARROW_BURSTS");
-  CHECK(split.diagnostics().front().field == "initiators[0].narrow_bursts");
+  REQUIRE(split);
 }
 
 TEST_CASE("Endpoint transaction fields have byte-identical explicit defaults",
@@ -1594,7 +1593,7 @@ TEST_CASE("Public narrow APB targets keep legal container widths", "[apb-burst-e
       }
       REQUIRE(nocloom::generate(d));
       d.transport->data_width = 64;
-      CHECK_FALSE(nocloom::make_plan(d));
+      CHECK(nocloom::generate(d));
     }
 }
 

@@ -212,7 +212,8 @@ for maximum in (4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096):
 for field, value in (("max_transfer_bytes", 3), ("max_transfer_bytes", 6),
                      ("max_transfer_bytes", 8192), ("size_width", 1), ("size_width", 5),
                      ("source_width", 17), ("sink_width", 17), ("len_width", 4),
-                     ("id_width", 4), ("pipes", dict(packets=dict(slice="forward")))):
+                     ("id_width", 4), ("narrow_bursts", "merge"),
+                     ("pipes", dict(packets=dict(slice="forward")))):
     cfg = deepcopy(BASE)
     cfg["initiators"][0].update(protocol="tl_uh", **{field: value})
     source_limits.append(dict(name=f"uh_invalid_{field}_{value}", config=cfg,

@@ -121,11 +121,10 @@ for width in (64, 128, 256, 512, 1024):
              'conversion contract')]))
     for name, cfg, code in (
             ('other_width', EW.configuration((2048, 2048), False), 'NCL_ENDPOINT_DATA_WIDTH'),
-            # Targets wider than 32 bits: a 64-bit network (no wide-to-32
-            # conversion), or 64-bit APB4 targets, which keep 32-bit data.
+            # AXI targets may be 64 bits. APB4 limits the physical data to 32 bits.
             ('other_target', edited(pair, targets=dict(protocol='apb4', data_width=64))
              if width == 64 else edited(pair, targets=dict(data_width=64)),
-             'NCL_APB_BURST_OUTLET_PROFILE' if width == 64 else 'NCL_WIDTH_CONVERSION'),
+             'NCL_APB_BURST_OUTLET_PROFILE' if width == 64 else None),
             # Four-bit 32-bit targets take a source beat of at most 16 words.
             ('length', edited(pair, targets=dict(len_width=4), initiators=dict(len_width=4)),
              'NCL_ENDPOINT_TRANSACTION_WIDTH' if width == 1024 else None),

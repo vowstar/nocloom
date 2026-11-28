@@ -31,14 +31,14 @@ Related manuals: [AXI5](axi5.md), [ACE5-Lite](ace5-lite.md), [Wishbone](wishbone
 | `ahb_lite` | AHB-Lite initiator or target | 32, 64, 128, 256, 512, 1024 |
 | `ahb5` | AHB5 initiator or target with basic properties | 32, 64, 128, 256, 512, 1024 |
 
-APB endpoints require a 32-bit network.
+Each endpoint width in the table works on a 32-bit or 64-bit network.
 Wishbone requires an explicit `address_unit: byte` or `word`. Optional
 `burst_tags: true` adds CTI and BTE to classic endpoints. See
 [Wishbone cycles](wishbone.md) for fields, signals, rejected combinations and
 reset integration.
 
-AHB targets require a 32-bit network. APB, AHB, Wishbone, TileLink and AXI4-Lite
-targets support at most 32 local address bits. When the global address width
+APB, AHB, Wishbone, TileLink and AXI4-Lite targets support at most 32 local
+address bits. When the global address width
 exceeds 32, set each such target's `address_width` to 32 or less.
 
 ## Endpoint ports

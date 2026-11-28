@@ -937,8 +937,8 @@ static std::uint64_t source_wrap_limit(const SourcePlan &s) {
   return std::max<std::uint64_t>(std::min<std::uint64_t>(64, most), most ? s.engine_bits / 4 : 0);
 }
 // A pair's limits: the target defaults with the alignment word max(source bytes, target bytes) as
-// bytes, narrowed by a packet limit within [alignment word, default]; error names a value outside
-// that range. Without a mapping the default boundary holds at every mapping; with one, in the
+// bytes, narrowed by a packet limit at or above the alignment word. Without a mapping the default
+// boundary holds at every mapping; with one, in the
 // block whose boundary is block (zero: outside its blocks holding others).
 PacketLimits pair_limits(const NetworkPlan &plan, const PairPlan &pair,
                          std::optional<std::size_t> mapping, std::uint64_t block) {
@@ -948,11 +948,11 @@ PacketLimits pair_limits(const NetworkPlan &plan, const PairPlan &pair,
   for (auto [value, limit, name] :
        {std::tuple{pair.max_bytes, &out.max_bytes, "max_bytes"},
         std::tuple{pair.boundary_bytes, &out.boundary_bytes, "boundary_bytes"}})
-    if (value && (value < out.bytes || value > *limit))
-      out.error = std::string(name) + " " + std::to_string(value) + " is outside " +
-                  std::to_string(out.bytes) + ".." + std::to_string(*limit) + " bytes";
+    if (value && value < out.bytes)
+      out.error = std::string(name) + " " + std::to_string(value) + " is below the " +
+                  std::to_string(out.bytes) + "-byte alignment word";
     else if (value)
-      *limit = value;
+      *limit = std::min(value, *limit);
   return out;
 }
 
@@ -1286,17 +1286,33 @@ Axi4UpsizeProfile upsize_profile(const NetworkPlan &plan, unsigned index) {
 }
 
 // In per-endpoint width mode every reached AXI4 target, and every AHB target wider than a source it
-// serves, merges narrow bursts into target words, whatever their AxCACHE.
+// serves, merges narrow bursts into target words, whatever their AxCACHE. On a network as wide as
+// its targets, a target merges them from a narrower source whose longest packet holds more source
+// words than the target's longest burst (2^len beats at an AXI4 target, 16 at an AHB target).
 std::set<std::string> upsize_targets(const NetworkPlan &plan) {
   std::set<std::string> out;
-  if (!plan.per_target)
+  if (plan.per_target) {
+    for (const auto &route : plan.exchange.request.routes) {
+      const auto protocol = plan.target(route.exit).protocol;
+      if (protocol == Protocol::Axi4 ||
+          (protocol == Protocol::AhbLite &&
+           endpoint_word(plan, route.entry) < endpoint_word(plan, route.exit)))
+        out.insert(route.exit);
+    }
     return out;
-  for (const auto &route : plan.exchange.request.routes) {
-    const auto protocol = plan.target(route.exit).protocol;
-    if (plan.per_target && (protocol == Protocol::Axi4 ||
-                            (protocol == Protocol::AhbLite &&
-                             endpoint_word(plan, route.entry) < endpoint_word(plan, route.exit))))
-      out.insert(route.exit);
+  }
+  for (const auto &pair : plan.pairs) {
+    const auto &source = plan.sources[pair.source];
+    const auto &target = plan.targets[pair.target];
+    const bool axi = target.protocol == Protocol::Axi4;
+    const std::uint64_t bytes = source.engine_bits / 8;
+    if ((!axi && target.protocol != Protocol::AhbLite) || bytes >= endpoint_word(plan, target.name))
+      continue;
+    const auto words =
+        std::min(bytes << source.axi_len_bits.value_or(0), pair_limits(plan, pair).max_bytes) /
+        bytes;
+    if (words > (axi ? std::uint64_t{1} << target.axi_len_bits.value() : 16U))
+      out.insert(target.name);
   }
   return out;
 }

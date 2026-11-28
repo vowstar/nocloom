@@ -59,7 +59,7 @@ The codes of the C++ tree helper are in
 | `NCL_DATA_WIDTH_DOMAIN` | Derived initiator or target data width is below 8 bits or not a power of two |
 | `NCL_ENDPOINT_ADDRESS_WIDTH` | Endpoint address port width outside its protocol limits, or a mapping's local interval outside that width, including `error_logging.registers.local_address` |
 | `NCL_ENDPOINT_TRANSACTION_WIDTH` | Unsupported ID or length width for the endpoint protocol |
-| `NCL_UNSUPPORTED_WIDTH`, `NCL_WIDTH_CONVERSION` | `transport.data_width` is not 32 or 64, or an endpoint width conversion that the network does not support |
+| `NCL_UNSUPPORTED_WIDTH` | `transport.data_width` is not 32 or 64 |
 | `NCL_AXI4_TRANSPORT_WORD` | `transport_word_bytes` is not 4, 8, 16 or 32 |
 | `NCL_TARGET_TIMEOUT` | `timeout.cycles` is outside 16 to 1048576, or the target protocol has no timeout |
 | `NCL_TARGET_APB_ACCESS`, `NCL_TARGET_FIXED_BURSTS` | Back-to-back access on a target that is not APB, or an invalid `fixed_bursts` value |
@@ -75,14 +75,14 @@ The codes of the C++ tree helper are in
 | `NCL_ENDPOINT_ACCESS` | `access` is not `read_write`, `read_only` or `write_only` |
 | `NCL_APB_INITIATOR`, `NCL_AHB_INITIATOR` | Unsupported options on a dedicated initiator |
 | `NCL_UNSUPPORTED_PROTOCOL` | Unsupported protocol or endpoint role |
-| `NCL_AHB_OUTLET_PROFILE`, `NCL_APB_BURST_OUTLET_PROFILE` | An AHB-Lite or APB target needs a 32-bit network and at most 32 local address bits |
+| `NCL_AHB_OUTLET_PROFILE`, `NCL_APB_BURST_OUTLET_PROFILE` | Invalid AHB or APB target profile. Target addresses have at most 32 local bits. APB data widths are 8, 16 or 32 bits |
 | `NCL_AXI_LITE_OUTLET_PROFILE` | An AXI4-Lite target needs 32-bit or 64-bit data and at most 32 local address bits |
 | `NCL_AXI4_CAPACITY` | Capacity outside the initiator or target range |
 | `NCL_AXI4_CAPACITY_COMBINATION` | Unsupported capacity combination, including a multi-burst initiator with more than 256 routing windows |
 | `NCL_AXI4_ID_CAPACITY` | Invalid, unused or unsupported ID table configuration |
 | `NCL_AXI4_EXCHANGE_ID_WIDTH` | Target ID cannot hold required flow or exclusive-owner bits |
 | `NCL_TARGET_ID_POLICY` | Unsupported target ID policy or an ID port too narrow for the selected policy |
-| `NCL_AXI4_NARROW_BURSTS` | Unsupported narrow mode or conflict with target read side effects |
+| `NCL_AXI4_NARROW_BURSTS` | Expected `merge` or `merge_modifiable`. AXI4-Lite initiators reject this field |
 | `NCL_AXI4_PACKETS` | Invalid pair packet limits or an unsupported initiator for those limits |
 | `NCL_TARGET_ATTRIBUTES` | Missing, unsupported or invalid target attribute mapping |
 | `NCL_APB5_DATA_USER_WIDTH` | Invalid transport group size or data user width at an [endpoint](user-signals.md#data-user-groups) outside the AXI5 and AHB5 families |

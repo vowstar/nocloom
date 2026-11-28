@@ -107,7 +107,7 @@ before the generator writes output.
 | User TGA, TGD and TGC tags | Rejected | No user tag pins, tag fields are unknown |
 | Address unit | Supported | See [endpoint setup](#wishbone-cycles) |
 | 32-bit or 64-bit data, 8-bit granularity and little-endian data | Supported | See [byte lanes](#addresses-and-byte-lanes) |
-| 8, 16, 64 or wider data | Rejected | `NCL_ENDPOINT_DATA_WIDTH` |
+| Data widths outside 32 and 64 bits | Rejected | `NCL_ENDPOINT_DATA_WIDTH` |
 | Other granularity | Rejected | `granularity` is an unknown field |
 | Other byte order | Rejected | `endianness` is an unknown field. External lane conversion is required |
 | Partial address decode | Supported | See [address mapping](#addresses-and-byte-lanes) |

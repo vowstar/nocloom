@@ -78,9 +78,11 @@ for protocol in ("apb4", "axi4_lite"):
     CASES.append(dict(name=f"dedicated_{protocol}", expect="accept", commands=("generate",),
                       text=text(1024, 32).replace("protocol: axi4, data_width: 32",
                                                   f"protocol: {protocol}, data_width: 32")))
-for width in (0, 16, 128, 256, 1024):
+for width in (0, 16):
     CASES.append(dict(name=f"crossbar_width_{width}", text=text(width), expect="reject",
                       commands=("validate",)))
+for width in (128, 256, 1024):
+    CASES.append(dict(name=f"crossbar_width_{width}", text=text(width), expect="accept"))
 
 # output.register_reset: synchronous clears every register on its clock edge (no reset edge in
 # any event control), with the synchronizer cell under its own name; asynchronous is the default,

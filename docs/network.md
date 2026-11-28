@@ -42,11 +42,10 @@ Each of `topology.request` and `topology.response` contains:
 | `entries` | `endpoint`, `node`, optional `pipeline` | Endpoints that send packets into this graph |
 | `exits` | `endpoint`, `node`, optional `pipeline` | Endpoints that receive packets from this graph |
 
-Request entries are initiators and request exits are targets. Response entries
-are targets and response exits are initiators. Node names are local to each
-graph. Node and link word overrides are 4, 8, 16 or 32 bytes. Every endpoint has
-one attachment in each graph. Links cannot be duplicated or connect a node to
-itself.
+Requests enter at initiators and exit at targets. Responses reverse the roles.
+Node names are local to each graph. Each endpoint attaches once per graph.
+Links join distinct nodes and appear once. Word overrides use 4, 8, 16 or 32
+bytes, the sizes of the link adapters.
 
 In a clocked graph, every node names a declared clock domain. A link between
 domains receives the crossing configured for that directed domain pair. See

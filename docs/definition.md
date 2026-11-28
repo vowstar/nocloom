@@ -85,9 +85,9 @@ Endpoint `data_width` sets physical bus width. Nodes and links can override the
 | `compact_failure_responses` | Use one internal failure class | `true` or `false`, default `false`. Set `true` only if every AXI initiator sets `slverr_only: true` and no log records failure classes |
 | `link_parity` | Parity on every link, `header` and `payload` | Both `false`. See [link parity](link-parity.md) |
 
-APB endpoints require a 32-bit network. See [protocol widths](protocols.md),
-[capacity and ordering keys](transactions.md), and the target
-[`id_policy`](transactions.md#target-identifiers) field.
+Endpoints use their own [protocol widths](protocols.md) on either network
+width. See [transactions](transactions.md) for capacity and ordering keys,
+including the target [`id_policy`](transactions.md#target-identifiers) field.
 
 APB5 uses endpoint `user_width`, `user_flags`, `user` and `response_user_width`
 for [user signals](user-signals.md#apb5-user-ports). The request port is at most
@@ -181,11 +181,8 @@ These fields belong on each endpoint. `id_table_entries` limits active ordering
 keys. Only `schema_version: 10` is accepted. Values 1 through 9 produce
 `NCL_SCHEMA_REMOVED`. Other values produce `NCL_SCHEMA_VERSION`.
 
-A derived invalid width reports `NCL_NETWORK_DATA_WIDTH`. In a 64-bit network,
-Wishbone and TileLink initiators accept 32 or 64 bits. Other initiators use 64.
-
-A 32-bit endpoint defaults the network to 32 bits. Set `transport.data_width`
-to 64 to select a 64-bit network with 32-bit AXI targets.
+A derived invalid width reports `NCL_NETWORK_DATA_WIDTH`. Set
+`transport.data_width` to select a network width explicitly.
 Full AXI, AHB and Wishbone initiator addresses are 12 to 48 bits. AXI4-Lite
 initiator addresses are 2 to 48 bits.
 

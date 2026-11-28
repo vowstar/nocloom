@@ -4,10 +4,15 @@
 
 Packet limits depend on both endpoints and the target window.
 `transport.packet_limits` can narrow them for selected connected pairs. Each
-entry needs a [full AXI](protocols.md) initiator and a connected target, with
-`source`, `target`, and at least one of `max_bytes` or `boundary_bytes`. Values
-must be powers of two from the pair's alignment word through its default. A pair
-can appear only once.
+entry needs a [full AXI](protocols.md) initiator and a connected target.
+
+AHB initiators use target limits with native burst shapes. Wishbone and
+TileLink use adapter limits. APB and AXI4-Lite issue one transfer at a time.
+
+A packet limit entry has `source`, `target`, and at least one of `max_bytes` or
+`boundary_bytes`. A pair can appear only once. Values must be powers of two and
+at least the pair's alignment word (which fits a full endpoint beat). For each
+limit the smaller of the configured value and the default applies.
 
 `max_bytes` caps each packet's length. `boundary_bytes` keeps it within an
 aligned address block. AXI packets also obey burst length and 4 KiB limits.
@@ -27,8 +32,7 @@ to that target.
 The 4 KiB AXI boundary and 16-beat WRAP limit `{2, 4, 8, 16}` follow AMBA AXI
 (IHI 0022E, section A3.4.1). The 1 KiB and 16-word AHB limits follow AMBA AHB
 (IHI 0033A, section 3.5). The 128-byte baseline for APB, AXI4-Lite and Wishbone
-covers 32 32-bit words, fitting 64-byte and 128-byte cache lines while bounding
-packet counters.
+covers 32 32-bit words (64- and 128-byte cache lines) while bounding counters.
 
 On AXI5 and ACE5-Lite targets, [`max_transaction_bytes`](axi5.md#constraints)
 can further reduce the packet byte limit and the boundary.
@@ -50,24 +54,24 @@ target, later packets need not wait for earlier responses when capacity and the
 [split-packet limit](#split-packet-limit) permit. A write still returns one B,
 and a read retains its original beat count and last beat.
 
-The WRAP container of a burst is the aligned address block that the burst wraps
-in. Its size is the beat count times the beat size.
+The WRAP container is the aligned address block a burst wraps in (beat count
+times beat size). WRAP packets follow the initiator and target WRAP limits. A
+WRAP needing decomposition becomes INCR runs in wrap address order.
 
-WRAP packets follow the initiator WRAP limit and the target WRAP limit. A WRAP
-that needs decomposition becomes INCR runs in wrap address order. A narrow WRAP
-read folds only when its container fits one physical target word and one
-initiator word. A narrow WRAP write folds when its container fits one initiator
-word. Paths to [TL-UH targets](tilelink-uh-targets.md#tl-uh-targets) keep
-separate tail and head runs.
+Narrow WRAP reads fold only when their container fits one physical target word
+and one initiator word. Narrow WRAP writes fold when their container fits one
+initiator word. Paths to [TL-UH targets](tilelink-uh-targets.md#tl-uh-targets)
+keep separate tail and head runs.
 
-An exclusive burst stays in one packet. A shape beyond its packet
-or window boundary returns an error without target access.
+An exclusive burst stays in one packet. A shape beyond its packet or window
+boundary returns an error without target access.
 
 Narrow INCR transfers normally pack into the narrower endpoint word.
-`narrow_bursts: merge_modifiable` sends each narrow non-modifiable INCR beat as
-a separate packet when AxLOCK is clear. Modifiable bursts can still pack into
-words. This option changes non-modifiable transaction shapes beyond AXI A4.3
-permissions. Use it only with targets that accept those transformations.
+`narrow_bursts: merge_modifiable` sends each narrow non-modifiable INCR beat
+separately when AxLOCK is clear. With `read_side_effects`, the aligned blocks
+stay within that beat. Modifiable bursts can still pack into words. This option
+changes non-modifiable transaction shapes beyond AXI A4.3 permissions. Use it
+only with targets that accept those transformations.
 
 ## Packet length width
 
@@ -86,15 +90,14 @@ one.
 | --- | --- |
 | Full AXI | `2^len_width` words |
 | AHB, Wishbone, TL-UL | 16 words |
-| TL-UH | `max_transfer_bytes / 4` words, at least 16 and at most 256 |
+| TL-UH | `max_transfer_bytes` divided by the initiator word in bytes, at least 16 and at most 256 words |
 | APB, AXI4-Lite | 1 word |
 
-A pair's longest packet is the initiator's longest burst in bytes, limited by
-the pair's packet byte limit, including a `transport.packet_limits` entry. For
-an initiator other than APB and AXI4-Lite, a target that sets `exclusive` to
-`network` or `target` can raise the pair packet. The pair packet is then at
-least the smallest of 128 bytes, 16 initiator words and the initiator's longest
-burst.
+A pair's longest packet is the initiator's longest burst in bytes, capped by
+the pair's packet byte limit (including `transport.packet_limits`). Except for
+APB and AXI4-Lite initiators, a target with `exclusive` `network` or `target`
+can raise the pair packet to at least `min(128 bytes, 16 initiator words,
+initiator's longest burst)`.
 
 ## Miss packet limit
 
@@ -172,8 +175,7 @@ A packet ends at its alignment-word start plus the byte limit, or at the next
 target-window boundary, whichever comes first. The boundary cannot exceed the
 largest power of two dividing both window base and size. Packet overrides
 require a connected full AXI initiator, valid values and at least one specified
-limit. Each limit can equal or be less than the pair's default. No option
-disables packet splitting.
+limit. No option disables packet splitting.
 
 | Limit | Value |
 | --- | --- |
@@ -229,13 +231,10 @@ unaligned first beat can need blocks smaller than its beat size. Writes repeat
 that first beat with block-specific strobes. Reads merge its block results
 into one initiator beat.
 
-Decode misses do not use exact blocks. An AHB target can read a block narrower
-than its word with that HSIZE. AXI shapers reject any connected target with read
-side effects.
+Decode misses do not use exact blocks. An AHB target can read a narrower block
+with that HSIZE. AXI shapers reject any connected target with read side effects.
 
 For TL-UH targets, eligible WRAP tail and head runs also use exact blocks.
-FIXED, modifiable and exclusive bursts keep their packet rules. WRAP uses
-the selected target's packet policy. APB and AXI4-Lite initiators remain
-single aligned transfers. A physical target that only supports whole-word
-reads still reads that whole word. This option cannot combine with
-`merge_modifiable` on a reaching initiator.
+FIXED, modifiable and exclusive bursts keep their packet rules, WRAP uses the
+target's packet policy, and APB/AXI4-Lite initiators remain single aligned
+transfers. Targets with whole-word read granularity still read the whole word.

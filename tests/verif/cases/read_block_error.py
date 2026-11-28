@@ -16,6 +16,7 @@ block beside a good one."""
 from nlverif import config as nlconfig
 
 BASE = 0x240
+SPLIT = globals().get("PARAMS", {}).get("split") == "1"
 
 
 def companion(label, bits, protocol, low, high, reach, outstanding=1):
@@ -23,6 +24,8 @@ def companion(label, bits, protocol, low, high, reach, outstanding=1):
                   len_width=8)
     if outstanding > 1:
         source["max_outstanding"] = outstanding
+    if SPLIT:
+        source["narrow_bursts"] = "merge_modifiable"
     target = dict(name="t0", clock_domain="main", protocol=protocol, data_width=32,
                   attributes="amba", read_side_effects=True,
                   mappings=[dict(base="0x0", size="0x1000")])
@@ -33,6 +36,8 @@ def companion(label, bits, protocol, low, high, reach, outstanding=1):
                clock_domains=[dict(name="main", clock_port="clk_main", reset_port="reset_n")],
                initiators=[source], targets=[target], connectivity="all",
                output=dict(backend="verilog", language="verilog_2001"))
+    if SPLIT:
+        cfg["transport"] = dict(data_width=64)
     axi = protocol == "axi4"
     return dict(label=label, dut=dict(source="cli", config=cfg),
                 bfms=[dict(name="s0", kind="axi_master", endpoint="initiator:s0"),
@@ -83,6 +88,12 @@ def scenario(t, seed, bits, low, high, axi):
     t.ready("s0", "r", "modulo", 3, 0)
     t.reset(8)
     t.delay(8)
+    if SPLIT and axi:
+        pieces = [[0x381, 0, 0, 1]] + [[addr, 0, 1, 1] for addr in range(0x382, 0x38a, 2)]
+        t.write("s0", 0x381, size=1, beats=5, id=1, cache=0, pieces=pieces)
+        t.drain(limit=2000, label="WRITE_BEAT_BLOCKS")
+        t.read("s0", 0x381, size=1, beats=5, id=2, cache=0, pieces=pieces)
+        t.drain(limit=2000, label="READ_BEAT_BLOCKS")
     count = 0
     for size in sorted({top, max(top - 1, 0)}):
         for cache in (0, 2):

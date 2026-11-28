@@ -716,6 +716,7 @@ def main():
     parser.add_argument('--work', required=True)
     parser.add_argument('--mode', choices=sorted(MODES) + ['ahb5', 'ahb5_clocked', 'cache'], required=True)
     parser.add_argument('--jobs', type=int, default=1)
+    parser.add_argument('--network-width', type=int, choices=(32, 64))
     args = parser.parse_args()
     if args.mode == 'cache':
         from ahb_cache_properties import run
@@ -730,7 +731,10 @@ def main():
     work = Path(tempfile.mkdtemp(prefix='run-', dir=base))
     (base / 'latest.txt').write_text(str(work) + '\n')
     yaml = work / 'input.yaml'
-    yaml.write_text(json.dumps(configuration(args.mode), indent=1) + '\n')
+    config = configuration(args.mode)
+    if args.network_width is not None:
+        config.setdefault('transport', {})['data_width'] = args.network_width
+    yaml.write_text(json.dumps(config, indent=1) + '\n')
     outputs = []
     for label in ('first', 'repeat'):
         dest = work / label

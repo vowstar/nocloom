@@ -93,7 +93,6 @@ TEST_CASE("AXI4 direct API cannot bypass the admitted input envelope", "[axi4-co
       {[](D &d) { d.transport->max_outstanding = 65; }, "NCL_AXI4_CAPACITY"},
       {[](D &d) { d.transport->transport_word_bytes = 3; }, "NCL_AXI4_TRANSPORT_WORD"},
       {[](D &d) { d.transport->data_width = 128; }, "NCL_UNSUPPORTED_WIDTH"},
-      {[](D &d) { widths(d, 128, 128); }, "NCL_WIDTH_CONVERSION"},
       // 32-bit sources make the network 32 bits; a 64-bit APB4 target does not fit.
       {[](D &d) {
          widths(d, 32, 64);
@@ -413,7 +412,7 @@ output: {backend: verilog, language: verilog_2001}
   }
 }
 
-TEST_CASE("Wide AXI ingress is converted only to the bounded AXI32 target profile",
+TEST_CASE("Wide AXI ingress converts to target words within the target length bound",
           "[axi4-config]") {
   for (unsigned width : {64U, 128U, 256U, 512U, 1024U}) {
     auto d = profile(width, 32);
@@ -457,13 +456,9 @@ TEST_CASE("Wide AXI ingress is converted only to the bounded AXI32 target profil
     }
     for (auto &t : d.targets)
       t.len_width = 8;
-    // Other target widths: a 64-bit network takes no wider source, and a
-    // 128-bit AXI4 target beside the 64-bit network attaches at its own width.
+    // The source and target attach at their own widths to the 64-bit network.
     widths(d, width, width == 64 ? 128 : 64);
-    if (width == 64)
-      CHECK(nocloom::generate(d));
-    else
-      rejected(nocloom::generate(d), "NCL_WIDTH_CONVERSION");
+    CHECK(nocloom::generate(d));
   }
 }
 
@@ -599,13 +594,6 @@ output: {backend: verilog, language: verilog_2001}
       {[](D &d) { d.initiators[1].data_width = 64; }, "NCL_ENDPOINT_DATA_WIDTH",
        "initiators[1].data_width"},
       {[](D &d) { widths(d, 64, 64); }, "NCL_ENDPOINT_DATA_WIDTH", "initiators[1].data_width"},
-      {[](D &d) {
-         d.transport->data_width = 64;
-         for (auto &t : d.targets)
-           t.data_width = 64;
-         d.initiators[0].data_width = 64;
-       },
-       "NCL_ENDPOINT_DATA_WIDTH", "initiators[1].data_width"},
       {[](D &d) { d.initiators[1].id_width = 1; }, "NCL_APB_INITIATOR", "initiators[1].id_width"},
       {[](D &d) { d.initiators[1].len_width = 4; }, "NCL_APB_INITIATOR", "initiators[1].len_width"},
       {[](D &d) { d.initiators[1].access = nocloom::Access::ReadOnly; }, "NCL_APB_INITIATOR",
@@ -676,11 +664,12 @@ output: {backend: verilog, language: verilog_2001}
                      std::string::npos;
             }) == 1);
   }
-  // A network width cannot repair an APB2 or invalid-width APB initiator: no
+  // A network width cannot repair an APB2, an invalid-width APB or a wide AXI4-Lite initiator: no
   // transport.data_width hint.
   for (const auto &[protocol, width] :
        {std::pair{Protocol::Apb2, 32U}, std::pair{Protocol::Apb4, 24U},
-        std::pair{Protocol::Apb3, 128U}, std::pair{Protocol::Apb4, 64U}}) {
+        std::pair{Protocol::Apb3, 128U}, std::pair{Protocol::Apb4, 64U},
+        std::pair{Protocol::Axi4Lite, 128U}, std::pair{Protocol::Axi4Lite, 1024U}}) {
     auto d = base;
     d.transport->data_width.reset();
     d.initiators[1].protocol = protocol;
@@ -1138,7 +1127,7 @@ TEST_CASE("Full AXI diagnostic texts reflect supported protocol family", "[axi4-
     d.initiators[0].protocol = Protocol::Axi4Lite;
     d.initiators[0].data_width = 128;
     check(d, "NCL_UNSUPPORTED_PROTOCOL", "initiators[0].protocol",
-          "Wide ingress requires full AXI or 64-bit AXI4-Lite");
+          "AXI4-Lite initiators support 32 or 64 data bits");
   }
   {
     const auto expected =
@@ -1181,9 +1170,10 @@ TEST_CASE("Full AXI diagnostic texts reflect supported protocol family", "[axi4-
     d.transport.emplace().data_width = 64;
     d.targets[0].protocol = Protocol::Apb4;
     d.targets[0].data_width = 32;
+    REQUIRE(validate(d));
+    d.targets[0].data_width = 64;
     check(d, "NCL_ENDPOINT_DATA_WIDTH", "targets[0].data_width",
-          "A target data width different from the network data width needs a full AXI, AHB, "
-          "32/64-bit AXI4-Lite or 8/16-bit APB target");
+          "APB targets support 8, 16 or 32 data bits");
   }
   {
     auto d = profile();

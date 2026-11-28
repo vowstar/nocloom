@@ -49,6 +49,10 @@ nocloom_verif_case(NAME verif_read_block_error LAYER negative TIER focused TIMEO
   COMMAND ${NLV_RUN} --case ${NLV_CASES}/read_block_error.py
     --cli $<TARGET_FILE:nocloom_cli> --negative)
 set_property(TEST verif_read_block_error APPEND PROPERTY LABELS ci)
+nocloom_verif_case(NAME verif_read_block_error_split LAYER negative TIER focused TIMEOUT 300
+  FEATURES axi4 ahb width ci MEMORY_MB 1024 CONTRACTS AXI.ERR.READ_ZERO
+  COMMAND ${NLV_RUN} --case ${NLV_CASES}/read_block_error.py --param split=1
+    --cli $<TARGET_FILE:nocloom_cli> --negative)
 
 nocloom_verif_case(NAME verif_axi4_timeout_wrap_read LAYER negative TIER focused TIMEOUT 300
   FEATURES axi4 timeout MEMORY_MB 1024 CONTRACTS AXI.TIMEOUT.EXACT
@@ -301,6 +305,18 @@ foreach(mode IN ITEMS pw32 pw64 up128 cut128 cut1024 down64 down128 bounded32 bo
     COMMAND ${NLV_RUN} --case ${NLV_CASES}/width_stress.py --param mode=${mode}
       --cli $<TARGET_FILE:nocloom_cli>)
 endforeach()
+# Narrow bursts of a 32-bit source at a 64-bit target of a short AxLEN, on a 64-bit network (the
+# target merges them into its words) and on a 32-bit one.
+foreach(entry IN ITEMS axi4:4:64 axi4:5:64 axi4:6:64 axi4:8:64 axi3:4:64 axi4:4:32)
+  string(REPLACE ":" ";" fields "${entry}")
+  list(GET fields 0 target)
+  list(GET fields 1 len)
+  list(GET fields 2 network)
+  nocloom_verif_case(NAME verif_narrow_length_${target}_${len}_${network} LAYER rtl TIER focused
+    TIMEOUT 300 FEATURES axi4 width ci MEMORY_MB 1024 CONTRACTS AXI.WIDTH.ENDPOINT
+    COMMAND ${NLV_RUN} --case ${NLV_CASES}/narrow_length.py --param target=${target}
+      --param len=${len} --param network=${network} --cli $<TARGET_FILE:nocloom_cli>)
+endforeach()
 # Pooled target IDs under the same random traffic, target errors included.
 foreach(mode IN ITEMS pw32 up128 cut128 down128 bsplit_cut mo_bsplit_cut)
   set(stress_contracts AXI.WIDTH.DOWNSIZE.PIECES AXI.WIDTH.FIXED_REFUSE AXI.MERGE.SEVERITY
@@ -465,6 +481,17 @@ foreach(mode IN ITEMS graph clocked net64 packets attributes outstanding wide wi
     COMMAND ${NLV_RUN} --case ${NLV_CASES}/mixed_widths.py --param mode=${mode}
       --cli $<TARGET_FILE:nocloom_cli> --negative)
 endforeach()
+# The two transport widths keep the same target packet limits.
+foreach(mode IN ITEMS packets wide_packets)
+  nocloom_verif_case(NAME verif_mixed_widths_net64_${mode} LAYER negative TIER release TIMEOUT 900
+    TIMEOUT_REASON "The width matrix compiles a network and several controls"
+    FEATURES axi4 width MEMORY_MB 4096 CONTRACTS AXI.WIDTH.ENDPOINT
+    COMMAND ${NLV_RUN} --case ${NLV_CASES}/mixed_widths.py --param mode=${mode} --param network=64
+      --cli $<TARGET_FILE:nocloom_cli> --negative)
+endforeach()
+nocloom_verif_case(NAME verif_packet_caps_net64 LAYER rtl TIER focused TIMEOUT 300
+  FEATURES axi4 width ci MEMORY_MB 1024 CONTRACTS AXI.WIDTH.ENDPOINT
+  COMMAND ${NLV_RUN} --case ${NLV_CASES}/packet_caps.py --cli $<TARGET_FILE:nocloom_cli>)
 # An AXI4 default target answers a write miss as the miss enters.
 nocloom_verif_case(NAME verif_axi4_write_miss_answer LAYER rtl TIER focused TIMEOUT 300
   FEATURES axi4 errors MEMORY_MB 1024
@@ -760,6 +787,12 @@ nocloom_verif_case(NAME verif_small_address LAYER rtl TIER focused TIMEOUT 600
   CONTRACTS AXI.ROUTE.LOCAL_OFFSET AXI.ERR.READ_ZERO AXI.RESET.CANCEL AXI.W.UNSTROBED_ZERO
     APB.INITIATOR.TRANSFER
   COMMAND ${NLV_RUN} --case ${NLV_CASES}/small_address.py --cli $<TARGET_FILE:nocloom_cli>)
+nocloom_verif_case(NAME verif_small_address_net64 LAYER rtl TIER focused TIMEOUT 300
+  FEATURES apb axi4_lite width ci MEMORY_MB 1024
+  CONTRACTS AXI.ROUTE.LOCAL_OFFSET AXI.ERR.READ_ZERO AXI.RESET.CANCEL AXI.W.UNSTROBED_ZERO
+    APB.INITIATOR.TRANSFER
+  COMMAND ${NLV_RUN} --case ${NLV_CASES}/small_address.py --param network=64
+    --cli $<TARGET_FILE:nocloom_cli>)
 nocloom_verif_case(NAME verif_lite_unaligned LAYER rtl TIER focused TIMEOUT 600
   FEATURES axi4_lite apb ahb MEMORY_MB 1024
   CONTRACTS AXI.LITE.WORD_ACCESS AXI.ERR.UNMAPPED_DECERR AXI.ROUTE.LOCAL_OFFSET
@@ -777,6 +810,11 @@ nocloom_verif_case(NAME verif_apb_target_widths LAYER rtl TIER focused TIMEOUT 6
   FEATURES apb MEMORY_MB 1024
   CONTRACTS APB.TARGET.ACCESS AXI.ERR.READ_ZERO AXI.RESET.CANCEL AXI.TIMEOUT.EXACT
   COMMAND ${NLV_RUN} --case ${NLV_CASES}/apb_target_widths.py --cli $<TARGET_FILE:nocloom_cli>)
+nocloom_verif_case(NAME verif_apb_target_widths_net64 LAYER rtl TIER focused TIMEOUT 300
+  FEATURES apb width ci MEMORY_MB 1024
+  CONTRACTS APB.TARGET.ACCESS AXI.ERR.READ_ZERO AXI.RESET.CANCEL AXI.TIMEOUT.EXACT
+  COMMAND ${NLV_RUN} --case ${NLV_CASES}/apb_target_widths.py --param network=64
+    --cli $<TARGET_FILE:nocloom_cli>)
 # Sub-page windows under a 40-bit address: one registration per group of
 # modes (the first carries the designated faults, the rest are companion
 # configurations of the same scenario).
@@ -876,6 +914,10 @@ nocloom_verif_case(NAME verif_ahb_wide_graph_negative LAYER negative TIER focuse
   FEATURES ahb width MEMORY_MB 4096 CONTRACTS APB.TARGET.ACCESS AXI.WIDTH.ENDPOINT
   COMMAND ${NLV_RUN} --case ${NLV_CASES}/ahb_wide_graph.py --cli $<TARGET_FILE:nocloom_cli>
     --negative)
+nocloom_verif_case(NAME verif_ahb_wide_graph_net64 LAYER negative TIER release TIMEOUT 600
+  FEATURES ahb width MEMORY_MB 4096 CONTRACTS APB.TARGET.ACCESS AXI.WIDTH.ENDPOINT
+  COMMAND ${NLV_RUN} --case ${NLV_CASES}/ahb_wide_graph.py --param network=64
+    --cli $<TARGET_FILE:nocloom_cli> --negative)
 # Packets overlapping at the several-packets AHB outlet behind an AXI4 front
 # (fixture recipe ahb_outlet overlap=1), 32 and 1024 bits, plain, 2-bit
 # HRESP, shaped and with a timeout; the faults run on 32 bits plain.
@@ -1249,7 +1291,7 @@ foreach(pair IN ITEMS tl_ul:tl_ul tl_ul:axi4 axi4:tl_ul tl_ul:apb4 apb4:tl_ul tl
 endforeach()
 # A 64-bit TileLink endpoint against every protocol, the other endpoint 32 or 64 bits wide.
 foreach(entry IN ITEMS tl_ul:tl_ul:64 tl_ul:axi4:32 tl_ul:axi4:64 axi4:tl_ul:32 axi4:tl_ul:64
-    tl_ul:apb4:32 apb4:tl_ul:32 tl_ul:ahb_lite:32 ahb_lite:tl_ul:32
+    tl_ul:apb4:32 apb4:tl_ul:32 tl_ul:ahb_lite:32 tl_ul:ahb_lite:64 ahb_lite:tl_ul:32
     ahb_lite:tl_ul:64)
   string(REPLACE ":" ";" ends "${entry}")
   list(GET ends 0 source)
@@ -1637,7 +1679,7 @@ nocloom_test_memory(3584 verif_target_id_pool)
 # Target error responses through each outlet form: every form with one burst in flight at the
 # source, three with four, and the other ID policies on the cut form.
 foreach(entry IN ITEMS cut:pooled:1 cut_alone:pooled:1 up:pooled:1 up_alone:pooled:1
-    same:pooled:1 same_alone:pooled:1 split:pooled:1 split_alone:pooled:1
+    same:pooled:1 same_alone:pooled:1 split:pooled:1 split_alone:pooled:1 net64:pooled:1
     cut:pooled:4 split:pooled:4 up:pooled:4 cut:automatic:4 cut:fields:4 cut:folded:4)
   string(REPLACE ":" ";" fields "${entry}")
   list(GET fields 0 form)

@@ -225,10 +225,9 @@ std::pair<unsigned, std::string> capacity_at(const Definition &d, const Initiato
     return {*s.max_outstanding, field + ".max_outstanding"};
   return {d.transport.value_or(TransportOptions{}).max_outstanding, "transport.max_outstanding"};
 }
-// network_bits is the network data width.
 template <typename Reject>
-void check_apb_initiator(const Definition &d, unsigned network_bits, const Initiator &initiator,
-                         const std::string &field, Reject &reject) {
+void check_apb_initiator(const Definition &d, const Initiator &initiator, const std::string &field,
+                         Reject &reject) {
   const auto unsupported = [&](bool set, const char *name, const char *why) {
     if (set)
       reject("NCL_APB_INITIATOR", field + "." + name, std::string("APB initiators ") + why);
@@ -237,9 +236,6 @@ void check_apb_initiator(const Definition &d, unsigned network_bits, const Initi
   if (width != 8 && width != 16 && width != 32)
     reject("NCL_ENDPOINT_DATA_WIDTH", field + ".data_width",
            "APB initiators support 8, 16 or 32 data bits");
-  else if (network_bits != 32)
-    reject("NCL_ENDPOINT_DATA_WIDTH", field + ".data_width",
-           "APB initiators need a 32-bit network; set transport.data_width to 32");
   if (initiator.address_width.value_or(d.address_width) > 32)
     reject("NCL_ENDPOINT_ADDRESS_WIDTH", field + ".address_width",
            "APB initiators have at most 32 address bits; set address_width");
@@ -656,19 +652,6 @@ std::optional<Diagnostic> check_widths(const Checks &c) {
                            "Data width must be a power of two of at least 8 bits");
   if (c.d.address_width == 0)
     return detail::error("NCL_ADDRESS_WIDTH", "address_width", "Address width must be positive");
-  const auto source_bits = c.source_bits;
-  const bool downsize = (source_bits == 64 || source_bits == 128 || source_bits == 256 ||
-                         source_bits == 512 || source_bits == 1024) &&
-                        c.network_bits == 32;
-  const bool dedicated = std::ranges::all_of(c.d.initiators, [](const Initiator &i) {
-    return i.protocol == Protocol::Wishbone || detail::tilelink_protocol(i.protocol);
-  });
-  if (source_bits != c.network_bits && !downsize && !dedicated)
-    return detail::error("NCL_WIDTH_CONVERSION", "targets",
-                         "Endpoint widths must match except AXI64/128/256/512/1024 to AXI32");
-  if (!downsize && source_bits != 32 && source_bits != 64)
-    return detail::error("NCL_UNSUPPORTED_WIDTH", "initiators",
-                         "Use equal 32-bit or 64-bit widths, or AXI64/128/256/512/1024 to AXI32");
   return std::nullopt;
 }
 // Error logs name the window's target and data targets of this definition; the window serves at
@@ -1512,29 +1495,15 @@ void check_initiator_face(Checks &c, const Initiator &initiator, const std::stri
         "its first access cycle, which a network does not provide; use apb3 or apb4");
     else if (*initiator.protocol == Protocol::Apb5 || *initiator.protocol == Protocol::Apb4 ||
              *initiator.protocol == Protocol::Apb3)
-      check_apb_initiator(d, c.network_bits, initiator, field, c);
+      check_apb_initiator(d, initiator, field, c);
     else if (detail::ahb_protocol(initiator.protocol))
       check_ahb_initiator(d, initiator, field, c);
-    else if (initiator.data_width.value_or(c.source_bits) != c.network_bits &&
-             !full_axi(initiator.protocol) && initiator.protocol != Protocol::Wishbone &&
-             !detail::tilelink_protocol(initiator.protocol) &&
-             !(*initiator.protocol == Protocol::Axi4Lite &&
-               initiator.data_width.value_or(c.source_bits) == 64))
+    else if (initiator.protocol == Protocol::Axi4Lite && initiator.data_width > 64)
       c("NCL_UNSUPPORTED_PROTOCOL", field + ".protocol",
-        "Wide ingress requires full AXI or 64-bit AXI4-Lite");
+        "AXI4-Lite initiators support 32 or 64 data bits");
     else if (!detail::protocol_caps(*initiator.protocol).ingress)
       c("NCL_UNSUPPORTED_PROTOCOL", field + ".protocol",
         "Initiators support " + detail::supported_protocols(true));
-  }
-  // check_apb_initiator owns the width rules of an APB initiator.
-  if (initiator.data_width && !apb_initiator(initiator) &&
-      initiator.protocol != Protocol::Wishbone && !detail::tilelink_protocol(initiator.protocol)) {
-    const auto bits = *initiator.data_width;
-    if (bits != c.network_bits &&
-        !(c.network_bits == 32 &&
-          (bits == 64 || bits == 128 || bits == 256 || bits == 512 || bits == 1024)))
-      c("NCL_ENDPOINT_DATA_WIDTH", field + ".data_width",
-        "Source width must match its target or use the admitted wide-to32 profile");
   }
   const unsigned source_address_min =
       apb_initiator(initiator) ? 1U
@@ -1588,13 +1557,6 @@ bool check_initiator_bursts(Checks &c, const Initiator &initiator, const std::st
         *initiator.narrow_bursts == NarrowBursts::Merge
             ? "AXI4-Lite initiators issue single beats and have no narrow bursts to merge"
             : "AXI4-Lite initiators issue single beats and have no narrow bursts to split");
-    else if (*initiator.narrow_bursts == NarrowBursts::MergeModifiable &&
-             std::ranges::any_of(c.d.targets, [&](const Target &t) {
-               return t.read_side_effects.value_or(false) && connects(c.d, initiator.name, t.name);
-             }))
-      c("NCL_AXI4_NARROW_BURSTS", field + ".narrow_bursts",
-        "A target with read_side_effects already cuts Non-modifiable INCR bursts into aligned "
-        "blocks; merge_modifiable cannot reach it");
   }
   if (initiator.max_outstanding &&
       (*initiator.max_outstanding == 0 || *initiator.max_outstanding > 64))
@@ -1762,14 +1724,13 @@ void check_target_face(Checks &c, const Target &t, const std::string &field) {
   if (!caps.egress)
     c("NCL_UNSUPPORTED_PROTOCOL", field + ".protocol",
       "Targets support " + detail::supported_protocols(false));
-  else if (detail::ahb_protocol(t.protocol) && (network_bits != 32 || !narrow_address))
+  else if (detail::ahb_protocol(t.protocol) && !narrow_address)
     c("NCL_AHB_OUTLET_PROFILE", field + ".protocol",
-      "Dedicated AHB targets require a 32-bit network data width (a wider AHB target sets its own "
-      "data_width) and at most 32 local address bits; set address_width when the global width "
+      "AHB targets support at most 32 local address bits; set address_width when the global width "
       "exceeds 32");
-  else if (caps.apb && (network_bits != 32 || !narrow_address))
+  else if (caps.apb && (!narrow_address || (network_bits == 64 && t.data_width > 32)))
     c("NCL_APB_BURST_OUTLET_PROFILE", field + ".protocol",
-      "Burst APB targets require a 32-bit network and at most 32 local address bits; set "
+      "APB targets support 8, 16 or 32 data bits and at most 32 local address bits; set "
       "address_width when the global width exceeds 32");
   else if (t.protocol == Protocol::Axi4Lite && ((t.data_width.value_or(network_bits) != 32 &&
                                                  t.data_width.value_or(network_bits) != 64) ||
@@ -1783,13 +1744,9 @@ void check_target_face(Checks &c, const Target &t, const std::string &field) {
     if (!detail::width_in(caps.egress_widths, width))
       c("NCL_ENDPOINT_DATA_WIDTH", field + ".data_width",
         "Target data width must be 32, 64, 128, 256, 512 or 1024");
-    else if (width != network_bits && width >= 32 && !full_axi(protocol) &&
-             !detail::ahb_protocol(protocol) && protocol != Protocol::Wishbone &&
-             !detail::tilelink_protocol(protocol) &&
-             !(protocol == Protocol::Axi4Lite && width <= 64))
+    else if (caps.apb && width > 32)
       c("NCL_ENDPOINT_DATA_WIDTH", field + ".data_width",
-        "A target data width different from the network data width needs a full AXI, AHB, "
-        "32/64-bit AXI4-Lite or 8/16-bit APB target");
+        "APB targets support 8, 16 or 32 data bits");
   }
   // Ports of an AXI4 target; its AxLEN carries one beat of every source.
   const auto wide = std::ranges::find_if(d.initiators, [&](const Initiator &i) {
@@ -2687,14 +2644,13 @@ Result<Plan> make_plan(const Definition &input, const SourceMap *sources,
   // A derived network width can cause a width error.
   // Name the field for errors that a different network width can resolve. Include a dedicated
   // target profile error only when the derived width is not the 32 bits it needs.
-  static const std::set<std::string> width_codes = {"NCL_WIDTH_CONVERSION", "NCL_UNSUPPORTED_WIDTH",
-                                                    "NCL_ENDPOINT_DATA_WIDTH",
-                                                    "NCL_UNSUPPORTED_PROTOCOL"};
+  static const std::set<std::string> width_codes = {
+      "NCL_UNSUPPORTED_WIDTH", "NCL_ENDPOINT_DATA_WIDTH", "NCL_UNSUPPORTED_PROTOCOL"};
   static const std::set<std::string> profile_codes = {
       "NCL_AHB_OUTLET_PROFILE", "NCL_APB_BURST_OUTLET_PROFILE", "NCL_AXI_LITE_OUTLET_PROFILE"};
   const auto derived = network_data_width(input);
-  // An APB2 initiator and an APB initiator outside 8/16/32 bits stay invalid at every network
-  // width.
+  // An APB2 initiator, an APB initiator outside 8/16/32 bits and an AXI4-Lite initiator wider than
+  // 64 bits stay invalid at every network width.
   std::set<std::string> fixed;
   for (std::size_t i = 0; i < input.initiators.size(); ++i) {
     const auto &initiator = input.initiators[i];
@@ -2704,6 +2660,8 @@ Result<Plan> make_plan(const Definition &input, const SourceMap *sources,
     if (apb_initiator(initiator) && initiator.data_width.value_or(32) != 8 &&
         initiator.data_width.value_or(32) != 16 && initiator.data_width.value_or(32) != 32)
       fixed.insert(at + "data_width");
+    if (initiator.protocol == Protocol::Axi4Lite && initiator.data_width.value_or(0) > 64)
+      fixed.insert(at + "protocol");
   }
   if (input.schema_version == 10 && !(input.transport && input.transport->data_width) &&
       (derived == 32 || derived == 64) &&

@@ -16,6 +16,7 @@ import ahb_shape as shape  # noqa: E402
 from nlverif import config as nlconfig  # noqa: E402
 
 WIDTHS = (64, 256)
+NETWORK = int(globals().get("PARAMS", {}).get("network", "32"))
 UNMAPPED = (0x9120, 0x9800)
 
 
@@ -43,7 +44,7 @@ def configuration(width, cut=False):
                          data_width=32),
                     dict(name="s2", clock_domain="main", protocol="axi4", len_width=8,
                          data_width=2 * width)],
-        targets=targets, transport=dict(max_outstanding=1), connectivity="all",
+        targets=targets, transport=dict(max_outstanding=1, data_width=NETWORK), connectivity="all",
         topology=dict(
             request=dict(nodes=[dict(name="q0", transport_word_bytes=8), dict(name="q1")],
                          links=[{"from": "q0", "to": "q1"}],

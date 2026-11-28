@@ -350,8 +350,9 @@ struct PacketizerLowering {
       end = l.lesser(end, block_top);
       first_last = l.either(first_last, reaches(block_top));
     }
+    auto one_beat = zero;
     if (p.split_narrow) {
-      const auto one_beat = split_one(burst_kind, size, cache, *lock_hint);
+      one_beat = split_one(burst_kind, size, cache, *lock_hint);
       end = l.pick(one_beat, next_floor, end);
       first_last = l.either(one_beat, first_last);
     }
@@ -361,7 +362,10 @@ struct PacketizerLowering {
     ValueId block = zero, sub = zero, sub_size = zero, partial = zero;
     if (exact_any) {
       sub_size = l.num(3, 0);
-      auto left = l.minus(burst_stop, o);
+      const auto stop = p.split_narrow
+                            ? l.pick(one_beat, l.lesser(next_floor, burst_stop), burst_stop)
+                            : burst_stop;
+      auto left = l.minus(stop, o);
       for (const unsigned n : {1U, 2U, 4U, 8U})
         left = l.either(left, shift_down(left, n));
       auto cap = per_window(
