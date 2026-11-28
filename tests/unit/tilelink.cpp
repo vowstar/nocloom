@@ -1,6 +1,7 @@
 #include "core/cone_walk.hpp"
 #include "core/exchange_composition.hpp"
 #include "core/network_plan.hpp"
+#include "core/network_plan_profiles.hpp"
 #include "core/tilelink_uh_outlet.hpp"
 #include <bit>
 #include <catch2/catch_test_macros.hpp>
@@ -56,11 +57,63 @@ TEST_CASE("TileLink outputs have no combinational protocol input paths", "[tilel
 TEST_CASE("TileLink direct definitions reject unsupported target capacity", "[tilelink]") {
   auto d = tilelink_definition();
   d.targets[0].max_outstanding = 2;
+  d.targets[0].source_width = 0;
   const auto result = generate(d);
   REQUIRE_FALSE(result);
   REQUIRE_FALSE(result.diagnostics().empty());
   CHECK(result.diagnostics().front().code == "NCL_TILELINK_PROFILE");
-  CHECK(result.diagnostics().front().field == "targets[0].max_outstanding");
+  CHECK(result.diagnostics().front().field == "targets[0].source_width");
+}
+
+TEST_CASE("TL-UL packet limits depend on target context count", "[tilelink]") {
+  auto d = tilelink_definition();
+  d.initiators[0].protocol = Protocol::Axi4;
+  d.initiators[0].id_width = 4;
+  d.initiators[0].len_width = 8;
+
+  for (const auto capacity : {1U, 2U}) {
+    CAPTURE(capacity);
+    d.targets[0].max_outstanding = capacity;
+    const auto plan = build_network_plan(d);
+    REQUIRE(plan);
+    const auto &p = plan.value();
+    REQUIRE(p.pairs.size() == 1);
+    const auto limits = pair_limits(p, p.pairs.front());
+    CHECK(limits.bytes == 4);
+    CHECK(limits.max_bytes == (capacity == 1 ? 64 : 4));
+    CHECK(limits.boundary_bytes == (capacity == 1 ? 1024 : 4096));
+  }
+}
+
+TEST_CASE("TileLink targets in their own clock domain own their outlet resources", "[tilelink]") {
+  for (const auto &[protocol, contexts] :
+       {std::pair{Protocol::TlUl, 1U}, std::pair{Protocol::TlUl, 2U}, std::pair{Protocol::TlUl, 4U},
+        std::pair{Protocol::TlUh, 1U}, std::pair{Protocol::TlUh, 3U}}) {
+    CAPTURE(protocol == Protocol::TlUh, contexts);
+    auto d = tilelink_definition();
+    d.clock_domains.push_back({"far", "clk_far", "reset_n", "test"});
+    d.targets[0].clock_domain = "far";
+    d.targets[0].protocol = protocol;
+    d.targets[0].max_outstanding = contexts;
+    ExchangeTopology topology;
+    topology.request.nodes = {{"q", std::nullopt, "main"}};
+    topology.request.entries = {{"s", "q"}};
+    topology.request.exits = {{"t", "q"}};
+    topology.response.nodes = {{"r", std::nullopt, "far"}};
+    topology.response.entries = {{"t", "r"}};
+    topology.response.exits = {{"s", "r"}};
+    d.topology = topology;
+    REQUIRE(validate(d));
+    const auto plan = build_network_plan(d);
+    REQUIRE(plan);
+    const auto hardware = lower_axi4_exchange_composition(plan.value());
+    REQUIRE(hardware);
+    // A TileLink packet outlet has no shared bus; the single-context TL-UL engine has one.
+    const auto &owned = hardware.value().plan.resource_domains;
+    CHECK(owned.at("burst_service/t/tilelink") == "far");
+    CHECK(owned.contains("burst_service/t/bus") == (protocol == Protocol::TlUl && contexts == 1));
+    CHECK(generate(d));
+  }
 }
 
 TEST_CASE("TileLink diagnostics identify each unsupported user field", "[tilelink]") {

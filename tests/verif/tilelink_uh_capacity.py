@@ -16,6 +16,8 @@ def run(args, capacity):
     cfg = runpy.run_path(str(args.case))["configuration"](64)
     cfg["targets"] = cfg["targets"][:1]
     cfg["targets"][0]["max_outstanding"] = capacity
+    if args.ul:
+        cfg["targets"][0].update(protocol="tl_ul", max_transfer_bytes=4)
     cfg["initiators"][0].update(max_outstanding=capacity+1, id_width=5)
     (work / "input.yaml").write_text(json.dumps(cfg))
     generated = work / "generated"
@@ -43,6 +45,7 @@ def main():
     parser.add_argument("--case", type=Path, required=True)
     parser.add_argument("--bench", type=Path, required=True)
     parser.add_argument("--work", type=Path, required=True)
+    parser.add_argument("--ul", action="store_true")
     sim_engine.add_arguments(parser)
     args = parser.parse_args()
     args.work.mkdir(parents=True, exist_ok=True)

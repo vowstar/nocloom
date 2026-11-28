@@ -50,7 +50,7 @@ size 7 (128 bytes). Use 4 bits for larger messages up to the 4096-byte limit.
 | --- | --- |
 | Both roles | `id_width`, `len_width`, user ports and nonzero scheduling levels. TileLink uses `source_width` and has no length port |
 | Initiators | `access`, `narrow_bursts`, changes to port pipes, shapers and markers |
-| Targets | `attributes` and `timeout.on_expiry: error` |
+| Targets | `attributes`, `timeout.on_expiry: error` and `exclusive: target`. Only a TL-UL target with one packet context accepts `exclusive: network` |
 
 Invalid TileLink fields produce
 [`NCL_TILELINK_PROFILE`](diagnostics.md#tilelink). Other limits produce the
@@ -66,9 +66,11 @@ access error log registers.
 ## Errors and progress
 
 A TileLink target watchdog with `on_expiry: report` reports expiry through
-`nl_t_<name>_timed_out` for system recovery. The watchdog reports status only.
-See the [TL-UH watchdog](tilelink-uh-targets.md#watchdog) for packet context
-timing and normal responses after expiry.
+`nl_t_<name>_timed_out`. A single-context TL-UL target discards late D responses
+and returns no response for unanswered or later work until common reset. TL-UH
+and multi-context TL-UL targets can continue to accept requests and complete
+packets after expiry. See the
+[TL-UH watchdog](tilelink-uh-targets.md#watchdog) for packet context timing.
 
 Section 4.3 requires timeouts when bridging to buses that do not guarantee
 progress. NocLoom accepts non-TileLink targets without such a timeout. Forward

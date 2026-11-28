@@ -100,7 +100,7 @@ std::vector<DependencyPremise> unmet_premises(const NetworkPlan &plan) {
         !s.qos.shaper->bytes_per_32768_cycles.value_or(0))
       out.push_back({"arb_fair", "source/" + s.name, "shaper_without_rate_holds_later_transfers"});
   for (const auto &t : plan.targets)
-    if (t.timeout && t.timeout->on_expiry != TimeoutAction::Error && t.protocol != Protocol::TlUh)
+    if (t.timeout && t.timeout->on_expiry != TimeoutAction::Error && !t.tilelink_packet_outlet())
       for (const char *clause : {"answer", "pool_fair"})
         out.push_back({clause, "target/" + t.name, "timeout_on_expiry_report_never_answers"});
   std::ranges::sort(

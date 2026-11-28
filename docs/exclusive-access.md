@@ -12,7 +12,8 @@ A target selects `exclusive: none`, `network` or `target`.
 
 Exclusive targets require read and write access and a reaching read/write AXI
 initiator or AHB5 initiator with HEXCL. Network monitors support the
-[configured target capacities](transactions.md#target-capacity).
+[configured target capacities](transactions.md#target-capacity), except on
+TL-UH targets and on TL-UL targets with more than one packet context.
 
 By default, a network monitor uses the initiator and AxID as the reservation
 owner. Each initiator has its own AxID space. An AHB5 initiator uses its

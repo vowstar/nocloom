@@ -47,7 +47,7 @@ task respond(input integer index);
     @(negedge clk); t_d_valid=0;
   end
 endtask
-nlv_tl_checker #(.NAME("target"),.SOURCE_W(SOURCE_WIDTH),.SIZE_W(SIZE_WIDTH),.UH(1),.SOURCE_LIMIT(CAPACITY)) checker_t (
+nlv_tl_checker #(.NAME("target"),.SOURCE_W(SOURCE_WIDTH),.SIZE_W(SIZE_WIDTH),.UH(UH),.SOURCE_LIMIT(CAPACITY)) checker_t (
   .clk(clk),.rst_n(reset_n),.allow_reject(1'b0),
   .a_opcode(t_a_opcode),.a_param(t_a_param),.a_size(t_a_size),.a_source(t_a_source),
   .a_address(t_a_address),.a_mask(t_a_mask),.a_data(t_a_data),.a_corrupt(t_a_corrupt),

@@ -1,5 +1,6 @@
 #include "tilelink_uh_outlet.hpp"
 #include "burst_faces.hpp"
+#include "capability.hpp"
 #include "diagnostic.hpp"
 #include "mapping_decode.hpp"
 #include <bit>
@@ -34,6 +35,7 @@ struct TileLinkUhOutlet {
   ValueId a_take, d_take, w_take, r_take, accept, release, response_take;
   ValueId requested_mask, partial_mask, consumed, read_step, read_complete, write_step;
   ValueId next_cursor, word_end, step_bytes, message_complete;
+  ValueId empty_block;
   explicit TileLinkUhOutlet(const TileLinkUhOutletProfile &profile);
   ValueId mask(ValueId address, ValueId bytes);
   ValueId clean(ValueId data, ValueId enables);
@@ -196,6 +198,13 @@ void TileLinkUhOutlet::a_schedule() {
   requested_mask = mask(cursor, l.fit(step_bytes, 3));
   partial_mask = l.both(requested_mask, word.at("be"));
   auto valid = l.both(message, l.both(l.inv(a_done), l.eq(local_code, 0)));
+  if (p.skip_empty_blocks) {
+    // A TL-UL write block without enables sends no message and completes at once (before its A
+    // beat: after it the cursor already names the next block).
+    empty_block = l.both(l.both(message, l.both(write, l.both(wfull, l.inv(a_done)))),
+                         l.both(l.eq(local_code, 0), l.eq(partial_mask, 0)));
+    valid = l.both(valid, l.inv(empty_block));
+  }
   valid = l.active(l.both(valid, l.either(l.inv(write), wfull)));
   a_take = l.bind("tl.a_take", l.both(valid, l.in("tl", "a_ready", 1)));
   const auto full = l.both(l.eq(a_left, 1), l.same(partial_mask, requested_mask));
@@ -319,6 +328,8 @@ void TileLinkUhOutlet::retire() {
       l.both(busy, l.both(write, l.both(wfull, l.both(l.inv(message), l.eq(word.at("be"), 0))))));
   const auto local_write = l.both(message, l.both(write, l.both(local, wfull)));
   write_step = l.either(l.both(a_take, write), l.either(skipping, local_write));
+  if (p.skip_empty_blocks)
+    write_step = l.either(write_step, empty_block);
   const auto read_advance = l.both(d_take, l.inv(write));
   advance = l.either(write_step, read_advance);
   const auto incremented = l.plus(cursor, step_bytes);
@@ -341,7 +352,10 @@ void TileLinkUhOutlet::retire() {
   l.b.update(first,
              l.pick(accept, l.bit(1), l.both(first, l.inv(l.either(finish_word, response_take)))));
   l.b.update(wfull, l.either(w_take, l.both(wfull, l.inv(finish_word))));
-  message_complete = l.bind("tl.message_complete", l.both(message, l.both(a_done, d_done)));
+  auto complete = l.both(message, l.both(a_done, d_done));
+  if (p.skip_empty_blocks)
+    complete = l.either(complete, empty_block);
+  message_complete = l.bind("tl.message_complete", complete);
   l.b.update(message, l.either(message_start, l.both(message, l.inv(message_complete))));
   const auto beats = l.per_size(chosen_size, 12,
                                 [&](unsigned n) { return l.num(11, n <= 2 ? 1 : 1U << (n - 2)); });
@@ -351,8 +365,10 @@ void TileLinkUhOutlet::retire() {
                             l.pick(d_take, l.dec(d_left), d_left)));
   // Local errors use the packet response path without an external message.
   const auto selected_local = l.inv(l.eq(code(packet, cursor), 0));
-  l.b.update(a_done, l.pick(message_start, selected_local,
-                            l.either(a_done, l.both(a_take, l.eq(a_left, 1)))));
+  auto a_finished = l.either(a_done, l.both(a_take, l.eq(a_left, 1)));
+  if (p.skip_empty_blocks)
+    a_finished = l.either(a_finished, empty_block);
+  l.b.update(a_done, l.pick(message_start, selected_local, a_finished));
   l.b.update(d_done, l.pick(message_start, selected_local,
                             l.either(d_done, l.both(d_take, l.eq(d_left, 1)))));
   const auto incoming = l.both(d_take, l.inv(write));
@@ -387,7 +403,7 @@ Result<NodeHardware> lower_tilelink_uh_outlet(const TileLinkUhOutletProfile &p) 
     return Result<NodeHardware>::failure(
         error("NCL_TILELINK_PROFILE", "timeout_cycles", "Timeout cycles must be 16 to 1048576"));
   const auto capacity = p.packet.max_outstanding;
-  if (capacity < 1 || capacity > 16 || p.source_bits > 16 ||
+  if (capacity < 1 || capacity > max_tilelink_target_contexts || p.source_bits > 16 ||
       p.source_bits < static_cast<unsigned>(std::bit_width(capacity - 1)) || p.size_bits < 2 ||
       p.size_bits > 4 ||
       static_cast<unsigned>(std::bit_width(p.max_transfer_bytes)) > (1U << p.size_bits) ||

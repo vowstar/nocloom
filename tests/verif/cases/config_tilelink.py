@@ -50,7 +50,16 @@ for kind in ("initiators", "targets"):
             fields.append(dict(name=f"uh_{kind}", config=cfg, expect="accept"))
             continue
         fields.append(dict(name=f"{kind}_{field}_{value}", config=cfg, expect="reject", code=code))
-for field, value in (("max_outstanding", 2), ("flows", 2),
+for capacity, width, accept in ((2, None, True), (3, 1, False), (3, 2, True),
+                                (16, None, True), (17, None, False)):
+    cfg = deepcopy(BASE)
+    cfg["targets"][0]["max_outstanding"] = capacity
+    if width is not None:
+        cfg["targets"][0]["source_width"] = width
+    fields.append(dict(name=f"target_capacity_{capacity}_{width}", config=cfg,
+                       expect="accept" if accept else "reject",
+                       **({} if accept else {"code": "NCL_TILELINK_PROFILE"})))
+for field, value in (("flows", 2),
                      ("timeout", dict(cycles=16, on_expiry="error")),
                      ("attributes", "amba")):
     cfg = deepcopy(BASE)
@@ -281,6 +290,16 @@ for capacity in (1, 3):
                     entries=[dict(endpoint="t", node="r")], exits=[dict(endpoint="s", node="r")]))
             clocked_targets.append(dict(name=f"uh_target_clocked_{capacity}_{width}_{gating}",
                               config=cfg, expect="accept"))
+# TL-UL targets with one context (a shared bus) and with a pool of contexts (none).
+for capacity in (1, 4):
+    for gating in (False, True):
+        cfg = deepcopy(clocked_targets[0]["config"])
+        cfg["clock_gating"] = gating
+        cfg["initiators"][0].update(data_width=32)
+        cfg["targets"][0] = dict(name="t", protocol="tl_ul", data_width=32, clock_domain="far",
+                                 max_outstanding=capacity, mappings=[dict(base="0x0", size="0x1000")])
+        clocked_targets.append(dict(name=f"ul_target_clocked_{capacity}_{gating}", config=cfg,
+                                    expect="accept"))
 
 # Keep entries that compare against an earlier artifact in the same group.
 CASE_GROUPS = dict(fields=fields, options=options, source_limits=source_limits,

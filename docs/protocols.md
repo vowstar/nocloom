@@ -196,9 +196,10 @@ See [AHB-Lite initiators](ahb.md#ahb-lite-initiators).
 ## TileLink TL-UL
 
 TL-UL supports single-beat Get and Put on A, with AccessAck and
-AccessAckData on D. Initiators support multiple sources in flight. Targets
-support one message in flight. See [TL-UL](tilelink-ul.md) for message and
-error behavior and [TileLink](tilelink.md) for shared fields and progress.
+AccessAckData on D. Initiators support multiple sources in flight. A target
+supports one flow and 1 to 16 packet contexts, with a default of one context.
+See [TL-UL](tilelink-ul.md) for message and error behavior and
+[TileLink](tilelink.md) for shared fields and progress.
 
 ## TileLink TL-UH initiators
 

@@ -596,6 +596,11 @@ private:
           {"read_error", "local_rejection_denied_and_corrupt_network_error_corrupt_only_zero_data"},
           {"write_error", "denied_no_rollback_of_completed_target_accesses"},
           {"progress", "target_completes_and_master_accepts_D_in_finite_time"}};
+    if (any(p.targets, [](const auto &t) {
+          return t.external_protocol == Protocol::TlUl && t.tilelink_packet_outlet();
+        }))
+      contract()["tilelink"]["source"] =
+          "initiator_source_is_network_transaction_id_target_source_is_packet_context";
     if (any(p.sources, [](const auto &s) { return s.external_protocol == Protocol::TlUh; }))
       contract()["tilelink_uh"] = {
           {"operations", "multibeat_Get_PutFullData_PutPartialData_local_HintAck"},
@@ -1697,8 +1702,7 @@ private:
   void target_outstanding() {
     bool widened = false;
     for (const auto &t : p.targets)
-      if (t.outstanding > 1 && t.protocol != Protocol::Axi4Lite &&
-          t.external_protocol != Protocol::TlUh) {
+      if (t.outstanding > 1 && t.protocol == Protocol::Axi4) {
         definition["target_id_bits"][t.name] = t.id_bits.value();
         widened = true;
       }

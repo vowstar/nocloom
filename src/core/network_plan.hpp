@@ -197,6 +197,10 @@ struct TargetPlan {
   std::vector<EndpointPipe> pipes;
   // A log bank target (InternalNetwork): the banks it serves in place of APB ports.
   std::optional<LogBankPlan> log_bank;
+  bool tilelink_packet_outlet() const {
+    return external_protocol == Protocol::TlUh ||
+           (external_protocol == Protocol::TlUl && outstanding > 1);
+  }
   // The routing windows of its mappings, mapping by mapping in base order; of one flow's mappings
   // only with a flow.
   std::vector<AddressWindow> routes(std::optional<unsigned> flow = std::nullopt) const {

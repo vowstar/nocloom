@@ -913,7 +913,7 @@ static PacketLimits target_packet_defaults(const NetworkPlan &plan, std::size_t 
   out.max_bytes = axi   ? std::min<std::uint64_t>(out.bytes << t.axi_len_bits.value(), 4096)
                   : ahb ? std::min<std::uint64_t>(16 * out.bytes, 1024)
                         : 128;
-  if (t.external_protocol == Protocol::TlUh)
+  if (t.tilelink_packet_outlet())
     out.max_bytes = t.tl_max_transfer_bytes;
   // An AXI5 target's Max_Transaction_Bytes bounds each packet and the block it stays in.
   if (axi && t.axi5 && t.axi5->max_transaction_bytes < 4096) {
@@ -1094,7 +1094,7 @@ static Axi4PacketWindow packet_window_policy(Axi4PacketizerProfile &profile, Axi
   w.read_granule = interleave_words(target) > 1 ? *target.read_interleave_size : 0U;
   w.read_pack_bytes = read_packing_bytes(target, pack);
   w.read_pack_aligned = target.protocol == Protocol::AhbLite;
-  w.ordered_wrap = target.external_protocol == Protocol::TlUh;
+  w.ordered_wrap = target.tilelink_packet_outlet();
   profile.decompose_wrap_bursts =
       profile.decompose_wrap_bursts || interleave_words(target) > 1 || w.ordered_wrap;
   return w;
@@ -1575,7 +1575,7 @@ BurstProfile endpoint_burst(const NetworkPlan &plan) {
   return burst;
 }
 bool interleaved_target(const NetworkPlan &, const TargetPlan &target) {
-  if (target.external_protocol == Protocol::TlUh)
+  if (target.tilelink_packet_outlet())
     return target.outstanding > 1;
   if (target.read_interleave_size)
     return *target.read_interleave_size != 0;
@@ -1677,8 +1677,7 @@ BurstOutletProfile outlet_profile(const NetworkPlan &plan, unsigned index) {
   profile.hnonsec = tp.hnonsec;
   profile.ahb5_metadata_bits = plan.ahb5 ? 8 + plan.hmaster_bits : 0;
   profile.axi5_attribute_bits = plan.axi5_attributes.bits();
-  if ((tp.protocol == Protocol::Axi4Lite || tp.external_protocol == Protocol::TlUh) &&
-      tp.outstanding > 1)
+  if ((tp.protocol == Protocol::Axi4Lite || tp.tilelink_packet_outlet()) && tp.outstanding > 1)
     profile.max_outstanding = tp.outstanding;
   profile.flows = tp.flows;
   return profile;

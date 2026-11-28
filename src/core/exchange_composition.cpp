@@ -2612,10 +2612,9 @@ Status plan_composition(NetworkPlan &plan) {
   });
   // A run ends at a segment's end, so an interleaving target needs the marker on them too.
   plan.response_segments =
-      std::ranges::any_of(plan.targets,
-                          [](const TargetPlan &t) {
-                            return t.external_protocol == Protocol::TlUh && t.outstanding > 1;
-                          }) ||
+      std::ranges::any_of(
+          plan.targets,
+          [](const TargetPlan &t) { return t.tilelink_packet_outlet() && t.outstanding > 1; }) ||
       (std::ranges::any_of(plan.targets,
                            [&](const TargetPlan &t) { return interleaved_target(plan, t); }) &&
        (plan.response_runs ||
@@ -4948,7 +4947,7 @@ private:
     const auto &target = tp.name;
     std::array<ValueId, 2> open{c.or_(c.eq(t.count, 0), c.not_(t.turn)),
                                 c.or_(c.eq(t.count, 0), t.turn)};
-    if (tp.external_protocol == Protocol::TlUh && tp.outstanding > 1) {
+    if (tp.tilelink_packet_outlet() && tp.outstanding > 1) {
       const auto room =
           b.binary(Op::UnsignedLess, t.count, b.constant(t.count_bits, tp.outstanding));
       const auto pass =
@@ -4981,7 +4980,7 @@ private:
     // A register window relies on the same: its outlet keeps the source, the kind and the result
     // of one word only (log_bank_outlet.cpp, at the answer register).
     if (ahb_target(plan, target) || tp.log_bank ||
-        (tp.external_protocol == Protocol::TlUh && tp.outstanding == 1)) {
+        (tp.tilelink_packet_outlet() && tp.outstanding == 1)) {
       const auto one =
           c.or_(c.not_(taken.data[c.burst_field_index(false, t.word, "first")]), c.eq(t.count, 0));
       open = {c.and_(open[0], one), c.and_(open[1], one)};
@@ -5131,11 +5130,11 @@ private:
     // A shared-bus target serves in arrival order: a packet waits while packets of the other
     // direction (turn) are between acquisition and release (count, at most four).
     t.shared_bus = ahb_target(plan, target) || apb_target(plan, target) ||
-                   lite_target(plan, target) || tp.external_protocol == Protocol::TlUh;
+                   lite_target(plan, target) || tp.tilelink_packet_outlet();
     // The arrival count holds the packets of one direction between
     // acquisition and release: a pipelined AXI4-Lite outlet holds up to its
     // packet capacity.
-    if (lite_target(plan, target) || tp.external_protocol == Protocol::TlUh)
+    if (lite_target(plan, target) || tp.tilelink_packet_outlet())
       t.count_bits = std::max(3U, static_cast<unsigned>(std::bit_width(tp.outstanding)));
     t.count = t.shared_bus ? b.state(t.count_bits, c.clock, c.reset) : c.bit(0);
     t.turn = t.shared_bus ? b.state(1, c.clock, c.reset) : c.bit(0);
@@ -5161,7 +5160,7 @@ private:
     const auto span = transport_span(plan, tp).base;
     c.deframe_burst_into(false, faces[0], t.wreq, t.word, span);
     c.deframe_burst_into(false, faces[1], t.rreq, t.word, span);
-    const bool joined = (tp.external_protocol == Protocol::TlUh && tp.outstanding > 1) ||
+    const bool joined = (tp.tilelink_packet_outlet() && tp.outstanding > 1) ||
                         (!t.shared_bus && joined_target(plan, tp));
     if (!t.shared_bus && tp.protocol == Protocol::Axi4 && tp.outstanding > 1 && !tp.write_only &&
         !joined)
@@ -5236,7 +5235,7 @@ private:
     t.bits_ep = plan.per_endpoint ? t.word * 8 : 0;
     t.upsize = tp.upsize.has_value();
     t.shared_bus = joins_paths(plan, tp);
-    if (tp.log_bank || tp.external_protocol == Protocol::TlUh ||
+    if (tp.log_bank || tp.tilelink_packet_outlet() ||
         std::ranges::any_of(tp.pipes,
                             [](const EndpointPipe &e) { return !socket_channel(pipe_place(e)); }))
       throw std::logic_error("Separate read and write paths reach an unsupported target " + target);
@@ -5311,8 +5310,8 @@ private:
     }
     if (plan.targets[o].log_bank)
       attach_target_log_bank(o, t);
-    else if (plan.targets[o].external_protocol == Protocol::TlUh)
-      attach_target_tilelink_uh(o, t);
+    else if (plan.targets[o].tilelink_packet_outlet())
+      attach_target_tilelink_packets(o, t);
     else if (t.shared_bus)
       attach_target_bus(o, t);
     else
@@ -5362,9 +5361,10 @@ private:
         zone->idle.push_back(at_rest(b, ep.states,
                                      "bus.busy w.filling w.bank0.used w.bank1.used r.pending "
                                      "r.response.t0.count w.response.t0.count"));
-      if (plan.targets[o].external_protocol == Protocol::TlUl)
+      if (plan.targets[o].external_protocol == Protocol::TlUl &&
+          !plan.targets[o].tilelink_packet_outlet())
         zone->idle.push_back(at_rest(b, ep.states, "tl.phase"));
-      if (plan.targets[o].external_protocol == Protocol::TlUh)
+      if (plan.targets[o].tilelink_packet_outlet())
         zone->idle.push_back(at_rest(
             b, ep.states,
             "tl.busy tl.wfull tl.rfull tl.dfull "
@@ -6388,11 +6388,12 @@ private:
                          {error_record_word_bits(observer.logger), 1}, word, {});
   }
 
-  void attach_target_tilelink_uh(unsigned o, TargetSide &t) {
+  void attach_target_tilelink_packets(unsigned o, TargetSide &t) {
     const auto &tp = plan.targets[o];
-    const auto profile =
+    auto profile =
         TileLinkUhOutletProfile{outlet_profile(plan, o), tp.tl_source_bits, tp.tl_size_bits,
                                 tp.tl_sink_bits, tp.tl_max_transfer_bytes};
+    profile.skip_empty_blocks = tp.external_protocol == Protocol::TlUl;
     const auto ep = import_outlet(o, t, admitted(lower_tilelink_uh_outlet(profile)), {});
     std::vector<ValueId> payload, control;
     for (const auto &[name, value] : ep.states)

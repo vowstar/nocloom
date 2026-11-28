@@ -350,4 +350,15 @@ module nlv_rule_stub (
     .d_opcode(3'd1), .d_param(2'd0), .d_size(2'd2), .d_source(mode==55),
     .d_data(32'd0), .d_denied(1'b0), .d_corrupt(1'b0)
   );
+  // Mode 57 withdraws an offered A beat, mode 58 holds it until it is accepted.
+  nlv_tl_checker #(.NAME("tl_hold"), .SOURCE_W(1), .HOLD_A(1)) tl_hold (
+    .clk(clk), .rst_n(rst_n), .allow_reject(1'b0),
+    .a_valid((mode==57 && tl_cycle==2) || (mode==58 && (tl_cycle==2 || tl_cycle==3))),
+    .a_ready(mode==58 && tl_cycle==3),
+    .a_opcode(3'd4), .a_param(3'd0), .a_size(2'd2), .a_source(1'b0),
+    .a_address(32'd0), .a_mask(4'd15), .a_data(32'd0), .a_corrupt(1'b0),
+    .d_valid(mode==58 && tl_cycle==5), .d_ready(1'b1),
+    .d_opcode(3'd1), .d_param(2'd0), .d_size(2'd2), .d_source(1'b0),
+    .d_data(32'd0), .d_denied(1'b0), .d_corrupt(1'b0)
+  );
 endmodule

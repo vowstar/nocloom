@@ -612,7 +612,7 @@ struct Initiator {
   // Optional CTI/BTE on classic Wishbone. Omission and false omit the ports.
   std::optional<bool> burst_tags = std::nullopt;
   bool operator==(const Initiator &) const = default;
-  // TileLink source defaults to 4 bits on an initiator and 0 on a TL-UL target.
+  // TileLink source defaults to 4 bits on an initiator.
   // A zero width omits the port. Size defaults to 2 bits for TL-UL and 3 for TL-UH.
   // Sink defaults to 0 bits.
   std::optional<unsigned> source_width = std::nullopt;
@@ -626,13 +626,14 @@ struct Initiator {
 };
 // Action taken when a target watchdog expires.
 enum class TimeoutAction {
-  Report, // raise timed_out only (TL-UH targets still accept normal responses)
+  Report, // raise timed_out only (TL-UH and multi-context TL-UL targets keep accepting work)
   Error,  // raise timed_out and answer unanswered and later bursts with SLVERR
 };
 // Targets: the outlet fails a target that leaves an issued handshake
 // waiting for `cycles` consecutive target clock cycles. With `on_expiry: report`,
 // the failure is only reported: unanswered and later bursts to the target never
-// receive a response (TL-UH targets keep accepting normal responses). With
+// receive a response (TL-UH and multi-context TL-UL targets keep accepting normal
+// responses). With
 // `on_expiry: error`, unanswered and later bursts answer SLVERR.
 struct TargetTimeout {
   unsigned cycles = 0; // Target clock cycles, 16..1048576.
@@ -695,16 +696,17 @@ struct Target {
   // packet. The adapter does not retry.
   std::optional<unsigned> hresp_width = std::nullopt;
   // Full AXI (AXI5, ACE5-Lite, AXI4 and AXI3), AXI4-Lite, APB5, APB4, APB3, AHB, Wishbone
-  // (classic, tagged or pipelined) and TileLink targets. After expiry a non-TL-UH target is
-  // failed until the common reset: no further access, and its bursts get no response with
+  // (classic, tagged or pipelined) and TileLink targets. After expiry other targets are failed
+  // until the common reset: no further access, and their bursts get no response with
   // on_expiry: report, or SLVERR with on_expiry: error. TileLink targets reject
-  // on_expiry: error, and TL-UH targets keep pending work after expiry.
+  // on_expiry: error; TL-UH and multi-context TL-UL targets keep pending work after expiry.
   std::optional<TargetTimeout> timeout = std::nullopt;
   // Bursts an AXI4 target keeps in flight, reads and writes combined in one
   // pool, 1..16; for a dedicated AXI4-Lite target, packets of one direction
   // in flight at once, 1..256 (a direction change waits for every earlier
   // packet's response; the words of a burst always issue back to back).
-  // Absent means 1, and every other dedicated target keeps 1. An AXI4 burst
+  // TileLink targets keep 1..16 packet contexts. Absent means 1, and every other dedicated
+  // target keeps 1. An AXI4 burst
   // holds a pool entry from its head until its last response word leaves the
   // outlet; a head of either direction enters only while an entry is free.
   // Reads overlap whatever their target IDs (docs/transactions.md#target-identifiers), behind a
@@ -782,7 +784,7 @@ struct Target {
   // Optional CTI/BTE on classic Wishbone. Omission and false omit the ports.
   std::optional<bool> burst_tags = std::nullopt;
   bool operator==(const Target &) const = default;
-  // TL-UL targets default source to zero. TL-UH derives it from 1..16 packet contexts.
+  // TileLink targets derive source width from 1..16 packet contexts.
   // Explicit source width can widen that encoding to 16 bits. Sink defaults to zero.
   // A zero width omits the port. Size defaults to 2 bits for TL-UL and 3 for TL-UH.
   std::optional<unsigned> source_width = std::nullopt;

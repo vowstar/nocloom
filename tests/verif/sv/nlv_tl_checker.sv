@@ -1,8 +1,11 @@
 `timescale 1ns/1ps
 // TileLink 1.8.1 checks at accepted A and D beats. Section 4.1 permits
 // retraction before acceptance, so a stalled sender need not hold valid.
+// HOLD_A=1 adds a stronger rule for the A sender of a generated target: an
+// offered A beat stays valid until it is accepted (TL.A.HOLD).
 module nlv_tl_checker #(
-    parameter NAME="tl", ADDR_W=32, SOURCE_W=4, SIZE_W=2, UH=0, SOURCE_LIMIT=0
+    parameter NAME="tl", ADDR_W=32, SOURCE_W=4, SIZE_W=2, UH=0, SOURCE_LIMIT=0,
+    HOLD_A=0
 )(
     input wire clk, rst_n,
     input wire allow_reject,
@@ -32,17 +35,20 @@ module nlv_tl_checker #(
   reg [ADDR_W-1:0] a_owner_address;
   reg d_owner=0, d_owner_denied;
   integer d_left=0;
+  reg a_offered=0;
 
   always @(posedge clk) begin
     if (!rst_n) begin
       if (!reset_seen)
         for (i=0; i<(1<<SOURCE_W); i=i+1) busy[i]=0;
       reset_seen=1; inflight=0; peak=0;
-      a_left=0; d_owner=0; d_left=0;
+      a_left=0; d_owner=0; d_left=0; a_offered=0;
       // Section 3.2.2: valid is low during reset.
       if (a_valid || d_valid) tb.nlv_fail_report("TL.3.2.2.RESET", NAME, 0);
     end else begin
       reset_seen=0;
+      if (HOLD_A && a_offered && !a_valid) tb.nlv_fail_report("TL.A.HOLD", NAME, 0);
+      a_offered=a_valid && !a_ready;
       if(SOURCE_LIMIT!=0 && a_valid && a_source>=SOURCE_LIMIT)
         tb.nlv_fail_report("TL.6.4.RANGE", NAME, a_source);
       if(SOURCE_LIMIT!=0 && d_valid && d_source>=SOURCE_LIMIT)

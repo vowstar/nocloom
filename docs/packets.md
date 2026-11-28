@@ -18,8 +18,10 @@ to that target.
 | Target | Baseline packet bytes | Boundary |
 | --- | --- | --- |
 | Full AXI | `min(2^len_width * data_width / 8, 4096)` | At most 4 KiB and local address space |
-| AHB, TL-UL | Smaller of 16 target words and 1 KiB | At most 1 KiB and local address space |
+| AHB | Smaller of 16 target words and 1 KiB | At most 1 KiB and local address space |
 | APB, AXI4-Lite, Wishbone | 128 | Local address space |
+| TL-UL, one context | 16 target words | At most 1 KiB and local address space |
+| TL-UL, multiple contexts | One target data word | Local address space |
 | TL-UH | `max_transfer_bytes` | Local address space |
 
 The 4 KiB AXI boundary and 16-beat WRAP limit `{2, 4, 8, 16}` follow AMBA AXI
@@ -35,7 +37,8 @@ larger endpoint word, with APB targets counting as 4 bytes. An initiator cannot
 reach a window smaller than that alignment word.
 
 For each pair, the effective default packet byte limit is the larger of the
-target's baseline limit and the alignment word. A TL-UH target's
+target's baseline limit and the alignment word. Each TL-UL A message is one
+beat and can transfer up to one target data word. A TL-UH target's
 `max_transfer_bytes` still limits each TileLink message. For example, a 128-bit
 AXI4 initiator with a 4-byte TL-UH target maximum has a 16-byte packet limit.
 The target can split that packet into four 4-byte messages.

@@ -9,6 +9,9 @@ struct TileLinkUhOutletProfile {
   unsigned source_bits = 0, size_bits = 3, sink_bits = 0;
   unsigned max_transfer_bytes = 64;
   bool scheduled = false, segmented = false;
+  // A TL-UL target: a write block whose bytes all have clear enables sends no message, as a word
+  // without enables never does.
+  bool skip_empty_blocks = false;
 };
 bool tilelink_uh_payload(std::string_view name);
 ValueId tilelink_block_size(logic::Logic &l, ValueId address, ValueId available, unsigned size_bits,

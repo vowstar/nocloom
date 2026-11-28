@@ -34,12 +34,14 @@ def bench(mapping, body, address_base, wrap_regression=False):
     source_width = mapping["definition"]["tilelink"]["targets"]["t"]["source_width"]
     size_width = mapping["definition"]["tilelink"]["targets"]["t"]["size_width"]
     capacity = mapping["definition"]["tilelink"]["targets"]["t"]["max_outstanding"]
+    uh = mapping["definition"]["endpoint_protocols"]["targets"]["t"] == "tl_uh"
     if source_width == 0:
         declarations.extend(["wire t_a_source=0;", "reg t_d_source=0;"])
     return ("`timescale 1ns/1ps\nmodule tb;\n" + "\n".join(declarations)
             + "\nnocloom_uh_target dut(" + ",".join(connections) + ");\n"
             + f"localparam WRAP_REGRESSION={int(wrap_regression)};\n"
-            + f"localparam MAX_BYTES={maximum}, CAPACITY={capacity}, SOURCE_WIDTH={max(1, source_width)}, SIZE_WIDTH={size_width}, ADDRESS_BASE=32'h{address_base:x};\n" + body + "\n"
+            + f"localparam MAX_BYTES={maximum}, CAPACITY={capacity}, SOURCE_WIDTH={max(1, source_width)}, SIZE_WIDTH={size_width}, ADDRESS_BASE=32'h{address_base:x};\n"
+            + f"localparam UH={int(uh)};\n" + body + "\n"
             + "\n".join(assignments) + "\nendmodule\n")
 
 

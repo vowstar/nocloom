@@ -1556,6 +1556,24 @@ nocloom_verif_case(NAME verif_tilelink_uh_target_capacity LAYER rtl TIER focused
     --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/uh_target_capacity)
 nocloom_test_memory(3584 verif_tilelink_uh_target_capacity)
 
+nocloom_verif_case(NAME verif_tilelink_ul_target_capacity LAYER rtl TIER focused TIMEOUT 300
+  FEATURES tilelink ci MEMORY_MB 2048 CONTRACTS TL.ACCESS
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tilelink_uh_capacity.py --ul
+    --case ${NLV_CASES}/tilelink_uh_target.py
+    --bench ${CMAKE_CURRENT_SOURCE_DIR}/sv/nlv_tl_uh_capacity_tb.svh
+    --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/ul_target_capacity)
+nocloom_test_memory(3584 verif_tilelink_ul_target_capacity)
+
+nocloom_verif_case(NAME verif_tilelink_ul_timeout LAYER rtl TIER focused TIMEOUT 90
+  FEATURES tilelink timeout ci MEMORY_MB 1024 CONTRACTS TL.ACCESS
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tilelink_ul_timeout.py
+    --case ${NLV_CASES}/tilelink_ul_timeout.py --cli $<TARGET_FILE:nocloom_cli>)
+# Write blocks without strobes make no message at one to four contexts.
+nocloom_verif_case(NAME verif_tilelink_ul_zero_strobes LAYER rtl TIER focused TIMEOUT 300
+  FEATURES tilelink ci MEMORY_MB 1024 CONTRACTS AXI.W.UNSTROBED_ZERO TL.ACCESS
+  COMMAND ${NLV_RUN} --case ${NLV_CASES}/tilelink_ul_zero_strobes.py
+    --cli $<TARGET_FILE:nocloom_cli>)
+
 nocloom_verif_case(NAME verif_tilelink_uh_target_large LAYER rtl TIER focused TIMEOUT 600
   FEATURES tilelink ci MEMORY_MB 2048 CONTRACTS TL.ACCESS
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tilelink_uh_large.py

@@ -126,7 +126,7 @@ module nlv_tl_slave #(parameter NAME="tl", ADDR_W=32, DATA_W=32, ID_W=4, SIZE_W=
         ($realtime*1000.0), peer.cyc, NAME, a_address, a_opcode!=4, a_opcode==4 ? 32'd0 : a_data, a_mask);
     end
   end
-  nlv_tl_checker #(.NAME(NAME), .ADDR_W(ADDR_W), .SOURCE_W(ID_W), .SIZE_W(SIZE_W)) check (
+  nlv_tl_checker #(.NAME(NAME), .ADDR_W(ADDR_W), .SOURCE_W(ID_W), .SIZE_W(SIZE_W), .HOLD_A(1)) check (
     .clk(clk), .rst_n(rst_n), .allow_reject(1'b0),
     .a_opcode(a_opcode),
     .a_param(a_param),

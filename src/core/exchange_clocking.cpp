@@ -227,8 +227,8 @@ template <class Owner> void endpoint_resource_domains(NetworkPlan &p, const Owne
       p.resource_domains.emplace(id + "/tilelink", owner("target/" + target));
     for (const auto *suffix : {"/write", "/read", "/target"})
       p.resource_domains.emplace(id + suffix, owner("target/" + target));
-    if (dedicated_protocol(p.target(target).protocol) &&
-        p.target(target).external_protocol != Protocol::TlUh)
+    // A shared-bus engine's bus, as the obligations declare it (no TileLink packet outlet has one).
+    if (ahb_target(p, target) || apb_target(p, target) || lite_target(p, target))
       p.resource_domains.emplace(id + "/bus", owner("target/" + target));
     if (joins_paths(p, p.target(target)))
       p.resource_domains.emplace(id + "/join", owner("target/" + target));

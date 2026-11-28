@@ -1,3 +1,4 @@
+#include "capability.hpp"
 #include "diagnostic.hpp"
 #include "tilelink.hpp"
 #include <bit>
@@ -92,9 +93,11 @@ std::vector<Diagnostic> check_tilelink(const Definition &d) {
     if (t.protocol != Protocol::TlUl && t.protocol != Protocol::TlUh)
       continue;
     const bool uh = t.protocol == Protocol::TlUh;
-    if (uh) {
+    const auto capacity = t.max_outstanding.value_or(1);
+    if (uh || capacity > 1)
       reject(t.exclusive.value_or(ExclusiveAccess::None) != ExclusiveAccess::None,
-             path + ".exclusive", "A TL-UH target supports no exclusive monitor");
+             path + ".exclusive", "A TileLink packet context pool supports no exclusive monitor");
+    if (uh) {
       const auto maximum = t.max_transfer_bytes.value_or(64);
       if (maximum >= 4 && std::has_single_bit(maximum))
         for (const auto &mapping : t.mappings)
@@ -106,11 +109,9 @@ std::vector<Diagnostic> check_tilelink(const Definition &d) {
     for (const auto &mapping : t.mappings)
       reject(mapping.size < 4, path + ".mappings",
              "A TileLink target mapping must hold one data word");
-    const auto capacity = t.max_outstanding.value_or(1);
-    reject(uh ? capacity < 1 || capacity > 16 : capacity != 1, path + ".max_outstanding",
-           uh ? "A TL-UH target supports 1 to 16 packet contexts"
-              : "A TL-UL target supports only one transaction in flight");
-    if (uh && capacity >= 1 && capacity <= 16)
+    reject(capacity < 1 || capacity > max_tilelink_target_contexts, path + ".max_outstanding",
+           "A TileLink target supports 1 to 16 packet contexts");
+    if (capacity >= 1 && capacity <= max_tilelink_target_contexts)
       reject(t.source_width.value_or(static_cast<unsigned>(std::bit_width(capacity - 1))) <
                  static_cast<unsigned>(std::bit_width(capacity - 1)),
              path + ".source_width", "TileLink source_width cannot encode the packet capacity");

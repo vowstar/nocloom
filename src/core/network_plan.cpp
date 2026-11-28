@@ -584,8 +584,9 @@ void target_engine(TargetPlan &x, const Target &t) {
   x.tl_source_bits = t.source_width.value_or(0);
   x.tl_size_bits = t.size_width.value_or(2);
   x.tl_sink_bits = t.sink_width.value_or(0);
+  if (x.tilelink_packet_outlet())
+    x.tl_source_bits = t.source_width.value_or(std::bit_width(x.outstanding - 1));
   if (t.protocol == Protocol::TlUh) {
-    x.tl_source_bits = t.source_width.value_or(std::bit_width(t.max_outstanding.value_or(1) - 1));
     x.tl_size_bits = t.size_width.value_or(3);
     x.tl_max_transfer_bytes = t.max_transfer_bytes.value_or(64);
   }
@@ -597,7 +598,7 @@ void target_engine(TargetPlan &x, const Target &t) {
   x.hmaster_bits = t.ahb5.value_or(Ahb5Properties{}).hmaster_width;
   x.hprot_bits = t.ahb5.value_or(Ahb5Properties{}).hprot_width;
   x.hnonsec = t.ahb5.value_or(Ahb5Properties{}).hnonsec;
-  if (x.ahb5 || t.protocol == Protocol::TlUl)
+  if (x.ahb5 || (t.protocol == Protocol::TlUl && !x.tilelink_packet_outlet()))
     x.protocol = Protocol::AhbLite;
   // Absent id_width: the default ID width for several bursts or a target monitor.
   if (x.protocol == Protocol::Axi4) {
@@ -658,6 +659,7 @@ void plan_target(NetworkPlan &plan, const Definition &d, const TransportOptions 
   if (plan.placement)
     plan.placement->objects["target/" + t.name] = t.clock_domain;
   x.local_bits = t.address_width.value_or(d.address_width);
+  x.outstanding = std::max(t.max_outstanding.value_or(1), 1U);
   target_engine(x, t);
   x.attributes = t.attributes;
   x.response_user_bits = t.response_user_width.value_or(0);
@@ -701,7 +703,6 @@ void plan_target(NetworkPlan &plan, const Definition &d, const TransportOptions 
     x.read_interleave_size = t.read_block_words.value_or(1) * (x.data_bits / 8);
   plan.per_target = plan.per_target || x.data_bits != plan.burst_data_bits;
   plan.per_endpoint = plan.per_endpoint || plan.per_target;
-  x.outstanding = std::max(t.max_outstanding.value_or(1), 1U);
   // With several bursts in flight a write-only outlet's BREADY looks for the slot of BID; a
   // backward pipe keeps it registered (the others park a B instead, Axi4OutletProfile).
   if (x.protocol == Protocol::Axi4 && x.outstanding > 1 && x.write_only)

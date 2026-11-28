@@ -10,7 +10,7 @@ Set `protocol: tl_ul` on an initiator or target and use the shared
 | --- | --- |
 | `max_transfer_bytes` | 4 bytes, the default |
 | `size_width` | Default 2. Any allowed width still limits legal size values to 0, 1 and 2 for 1, 2 and 4 bytes |
-| Target `max_outstanding` | One message in flight, the default |
+| Target `max_outstanding` | 1 to 16 packet contexts, default 1 |
 | Target `source_width` | Defaults to zero because capacity is one. Each bit of a wider source port is zero |
 
 ```yaml
@@ -64,9 +64,13 @@ zero on every response.
 
 ## Targets
 
-The target sends A requests and accepts D responses. It reuses source zero
-after the response handshake. The external slave must support Get,
-PutFullData and PutPartialData for sizes 0 through 2 at every mapped address.
+The target sends A requests and accepts D responses. With one context, it
+uses source zero. With several contexts, each context has its own source
+value. The default `source_width` is the smallest width that holds all context
+indices. An explicit width must be at least that large.
+
+The external slave supports Get, PutFullData and PutPartialData at every mapped
+address. Sizes range from 0 to 2 on 32-bit ports.
 
 A network packet becomes naturally aligned single-beat messages. A read
 interval becomes aligned blocks.
@@ -86,6 +90,11 @@ non-modifiable reads within their original byte range.
 are zero. Protection, cache, QoS and user information have no TileLink ports.
 The target can accept a D response on the A handshake cycle. D ready depends
 on local response storage.
+
+Different contexts can have one message each in flight. Their D responses can
+arrive in any order. The target holds a context until its packet's last
+network response leaves. A target with more than one context rejects an
+exclusive monitor with `NCL_TILELINK_PROFILE`.
 
 ## Error responses
 
