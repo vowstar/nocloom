@@ -127,7 +127,7 @@ Protocol-specific endpoint fields are rejected on other protocols.
 | TileLink (`tl_ul`, `tl_uh`) | `source_width`, `size_width`, `sink_width`, `max_transfer_bytes` | `Protocol::TlUl`, `Protocol::TlUh`. 32-bit data. See [TL-UL](tilelink-ul.md), [TL-UH initiators](tilelink-uh-initiators.md#tl-uh-initiators) and [TL-UH targets](tilelink-uh-targets.md#tl-uh-targets) |
 | AXI5 and ACE5-Lite (`axi5`, `ace5_lite`) | `axi4` fields plus optional `axi5` object | `Protocol::Axi5`, `Protocol::Ace5Lite`, optional `Axi5Properties axi5`. See [AXI5 properties](axi5.md) and [ACE5-Lite](ace5-lite.md) |
 | AHB5 (`ahb5`) | Optional `ahb5` object: `hprot_width` (4 or 7), `hnonsec`, `hmaster_width` (0 to 32), initiator `exclusive` (`NCL_AHB5_PROPERTIES`), `user_width` and `user` for HAUSER. Targets require `attributes: amba` and 1-bit `hresp_width` | `Protocol::Ahb5`, optional `Ahb5Properties ahb5`. See [AHB5](ahb5.md) |
-| Wishbone (`wishbone`) | Required `address_unit` (`byte` or `word`), optional `cycles` (`classic` or `pipelined`), `burst_tags` (classic only), target `retry: error`, pipelined initiator `max_outstanding` (1 to 64). No `granularity` or `endianness` (`NCL_WISHBONE_OPTION`) | `Protocol::Wishbone`, `AddressUnit::Byte` or `Word`, `WishboneCycles::Classic` or `Pipelined`, optional `WishboneRetry::Error`, optional `bool burst_tags`. 32-bit data and network. See [Wishbone](wishbone.md) |
+| Wishbone (`wishbone`) | Required `address_unit` (`byte` or `word`), optional `cycles` (`classic` or `pipelined`), `burst_tags` (classic only), target `retry: error`, pipelined initiator `max_outstanding` (1 to 64). No `granularity` or `endianness` (`NCL_WISHBONE_OPTION`) | `Protocol::Wishbone`, `AddressUnit::Byte` or `Word`, `WishboneCycles::Classic` or `Pipelined`, optional `WishboneRetry::Error`, optional `bool burst_tags`. 32-bit or 64-bit data and network. See [Wishbone](wishbone.md) |
 
 ## Endpoint templates
 
@@ -181,15 +181,16 @@ These fields belong on each endpoint. `id_table_entries` limits active ordering
 keys. Only `schema_version: 10` is accepted. Values 1 through 9 produce
 `NCL_SCHEMA_REMOVED`. Other values produce `NCL_SCHEMA_VERSION`.
 
-A derived invalid network width also reports `NCL_NETWORK_DATA_WIDTH` at
-`transport.data_width`. With a 64-bit network, every initiator must be 64 bits.
-A 32-bit endpoint makes the derived network width 32. Set
-`transport.data_width: 64` to use a 64-bit network with 32-bit AXI targets.
+A derived invalid width reports `NCL_NETWORK_DATA_WIDTH`. In a 64-bit network,
+Wishbone initiators can be 32 or 64 bits. Other initiators must be 64 bits.
+
+A 32-bit endpoint defaults the network to 32 bits. Set `transport.data_width`
+to 64 to select a 64-bit network with 32-bit AXI targets.
 Full AXI, AHB and Wishbone initiator addresses are 12 to 48 bits. AXI4-Lite
 initiator addresses are 2 to 48 bits.
 
-APB initiator addresses are 1 to 32 bits. Initiator widths cannot exceed the
-global width. Omitted endpoint address widths inherit the global width.
+APB initiator addresses are 1 to 32 bits. Omitted endpoint address widths
+inherit the global width, which also bounds explicit widths.
 
 Every YAML map, sequence, key and value counts toward the node limit. Size,
 depth and node limit violations produce `NCL_RESOURCE_LIMIT`. Empty templates

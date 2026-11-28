@@ -47,7 +47,13 @@ TEST_CASE("Wishbone options are checked through the public definition", "[wishbo
   fails([](auto &x) { x.initiators[0].max_outstanding = 2; }, "NCL_AXI4_CAPACITY_COMBINATION");
   fails([](auto &x) { x.targets[0].max_outstanding = 2; }, "NCL_AXI4_CAPACITY_COMBINATION");
   fails([](auto &x) { x.targets[0].attributes = TargetAttributes{}; }, "NCL_TARGET_ATTRIBUTES");
-  for (const auto bits : {8U, 16U, 64U, 128U}) {
+  fails(
+      [](auto &x) {
+        x.targets[0].data_width = 64;
+        x.targets[0].mappings[0].size = 4;
+      },
+      "NCL_ADDRESS_RANGE");
+  for (const auto bits : {8U, 16U, 128U, 256U, 512U, 1024U}) {
     fails([&](auto &x) { x.initiators[0].data_width = bits; }, "NCL_ENDPOINT_DATA_WIDTH");
     fails([&](auto &x) { x.targets[0].data_width = bits; }, "NCL_ENDPOINT_DATA_WIDTH");
   }
@@ -159,15 +165,15 @@ TEST_CASE("Wishbone diagnostics state its width address and capacity limits", "[
     REQUIRE(at != result.diagnostics().end());
     return at->message;
   };
-  for (const auto bits : {8U, 16U, 64U, 128U}) {
+  for (const auto bits : {8U, 16U, 128U, 256U, 512U, 1024U}) {
     auto d = definition();
     d.initiators[0].data_width = bits;
     CHECK(message(d, "NCL_ENDPOINT_DATA_WIDTH", "initiators[0].data_width") ==
-          "Wishbone requires 32-bit data and network widths");
+          "Wishbone supports 32-bit or 64-bit data");
     d = definition();
     d.targets[0].data_width = bits;
     CHECK(message(d, "NCL_ENDPOINT_DATA_WIDTH", "targets[0].data_width") ==
-          "Wishbone requires 32-bit data and network widths");
+          "Wishbone supports 32-bit or 64-bit data");
   }
   auto d = definition();
   d.initiators[0].address_width = 11;
@@ -252,19 +258,6 @@ TEST_CASE("Pipelined Wishbone retains external protocol limits", "[wishbone]") {
   auto d = definition();
   d.initiators[0].cycles = WishboneCycles::Pipelined;
   d.targets[0].cycles = WishboneCycles::Pipelined;
-  for (const bool source : {false, true}) {
-    auto invalid = d;
-    if (source)
-      invalid.initiators[0].data_width = 64;
-    else
-      invalid.targets[0].data_width = 64;
-    const auto result = generate(invalid);
-    REQUIRE_FALSE(result);
-    CHECK(std::ranges::any_of(result.diagnostics(), [](const auto &x) {
-      return x.code == "NCL_ENDPOINT_DATA_WIDTH" &&
-             x.message == "Wishbone requires 32-bit data and network widths";
-    }));
-  }
   d.initiators[0].protocol = Protocol::Apb4;
   d.initiators[0].cycles.reset();
   d.initiators[0].address_unit.reset();

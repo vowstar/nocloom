@@ -233,22 +233,25 @@ unsigned dedicated_engine_bits(const NetworkPlan &plan, const std::string &targe
         (t.response_user_bits ? plan.burst_response_user_bits * (form.single ? 2U : 3U) : 0U);
     const bool one_lane =
         (t.protocol == Protocol::Apb3 || t.protocol == Protocol::Apb2) && t.apb_bits >= 32;
+    const unsigned extra_data = t.data_bits - 32;
+    const unsigned extra_mask = form.at_once ? 0 : extra_data / 8;
     if (direction == 0) {
       // A word issued as it is taken: its data and running result, the response entry's fields.
       if (form.write_in_entry)
-        return user + bits + 37 + ids + srcs;
+        return user + bits + 37 + ids + srcs + extra_data;
       const unsigned entry = bits + 5 + ids + srcs + (monitored ? len + 2 : 0U);
       if (form.at_once)
-        return user + bits + len + 46 + ids + srcs + entry;
+        return user + bits + len + 46 + ids + srcs + entry + extra_data;
       return user + 4 * bits + len + 60 + 3 * ids + 3 * srcs + (monitored ? 2 * (len + 2) : 0U) -
-             (form.single ? entry : 0U) - (one_lane ? 3U : 0U);
+             (form.single ? entry : 0U) - (one_lane ? 3U : 0U) + extra_data + extra_mask;
     }
     if (!form.single)
-      return user + 4 * bits + len + 94 + 3 * ids + 3 * srcs + (t.apb_bits < 32 ? 32U : 0U);
+      return user + 4 * bits + len + 94 + 3 * ids + 3 * srcs + (t.apb_bits < 32 ? 32U : 0U) +
+             2 * extra_data + extra_mask;
     // Its address, data, code and length, the response entry's fields; narrow words keep their
     // mask and gather, a sub-page window also the attributes and the word's code.
     return user + 2 * bits + len + 41 + ids + srcs + (form.at_once ? 0U : 4U) +
-           (form.packet_coded ? 0U : 9U) + (t.apb_bits < 32 ? 32U : 0U);
+           (form.packet_coded ? 0U : 9U) + (t.apb_bits < 32 ? 32U : 0U) + extra_data + extra_mask;
   }
   return 0U; // unreachable: AHB, APB and AXI4-Lite return above
 }
@@ -276,7 +279,7 @@ unsigned dedicated_bus_bits(const NetworkPlan &plan, const std::string &target) 
                            ? apb_bus_address_bits(outlet_profile(
                                  plan, static_cast<unsigned>(&t - plan.targets.data())))
                            : t.local_bits;
-  return fixed + address + dedicated_wide_bits(plan, target) - (single ? 32U : 0U) +
+  return fixed + address + dedicated_wide_bits(plan, target) - (single ? t.data_bits : 0U) +
          static_cast<unsigned>(t.user.size()) + t.flow_bits() +
          (t.data_user_bits ? 4 * plan.byte_groups.user : 0U);
 }
@@ -644,7 +647,7 @@ Status verify_axi4_exchange_obligations(const NetworkPlan &plan, bool clocked) {
   };
   if (std::ranges::any_of(plan.sources, [&](const auto &source) {
         const auto bits = source.engine_bits;
-        return bits != plan.burst_data_bits &&
+        return bits != plan.burst_data_bits && source.external_protocol != Protocol::Wishbone &&
                !(plan.burst_data_bits == 32 &&
                  (bits == 64 || bits == 128 || bits == 256 || bits == 512 || bits == 1024));
       }))
@@ -695,7 +698,7 @@ Status verify_axi4_exchange_obligations(const NetworkPlan &plan, bool clocked) {
   if (std::ranges::any_of(plan.targets, [&](const TargetPlan &t) {
         return (t.protocol != Protocol::Axi4 && !dedicated_protocol(t.protocol)) ||
                (dedicated_protocol(t.protocol) && plan.burst_data_bits != 32 &&
-                t.protocol != Protocol::Axi4Lite);
+                t.protocol != Protocol::Axi4Lite && t.external_protocol != Protocol::Wishbone);
       }))
     return fail("Invalid target protocol binding");
   auto ordered = order_cross_domain_graph(plan.graph);

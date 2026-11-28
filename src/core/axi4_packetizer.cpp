@@ -276,7 +276,10 @@ struct PacketizerLowering {
           // Packed words must not straddle a replay boundary.
           return l.both(end, l.num(13, 8191 & ~(w.pack_bytes - 1)));
         },
-        limited);
+        // The end depends on the packing word too (a 32-bit and a 64-bit tagged target differ).
+        [](const Axi4PacketWindow &w) {
+          return std::pair{w.physical_words, w.physical_words ? w.pack_bytes : 0};
+        });
   }
   // End (exclusive) of the packet starting at `start` and its source beats,
   // min(remaining, beats from floor(start, size) to the end); a split WRAP runs

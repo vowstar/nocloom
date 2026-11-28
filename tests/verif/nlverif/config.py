@@ -129,7 +129,7 @@ def targets(cfg, **extra):
                      read_only=t.get("access") == "read_only",
                      write_only=t.get("access") == "write_only")
         if kind != "axi":
-            entry.update(engine_bytes=4 if kind == "apb" else t["data_width"] // 8,
+            entry.update(engine_bytes=4 if protocol.startswith("apb") else t["data_width"] // 8,
                          fixed=t.get("fixed_bursts", "reject"), prot=False)
             if protocol in ("apb3", "apb2"):
                 entry.update(dialect=int(protocol[-1]))

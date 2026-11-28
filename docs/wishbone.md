@@ -3,8 +3,8 @@
 This page covers Wishbone endpoint setup, signals and integration.
 
 Set `protocol: wishbone` on an initiator or target. Each endpoint requires
-`address_unit: byte` or `word`. There is no default address unit. Use 32-bit
-data and a 32-bit network.
+`address_unit: byte` or `word`. There is no default address unit. The endpoint
+data width and the network data width can each be 32 or 64 bits.
 `cycles` selects `classic` or `pipelined` and defaults to `classic`.
 
 ```yaml
@@ -25,27 +25,29 @@ targets:
 ## Addresses and byte lanes
 
 `address_width` counts byte-address bits. Initiators accept 12 to 48 bits, up
-to the global width. Targets accept 2 to 32 bits with byte addressing or 3 to
-32 bits with word addressing. [Mappings](address-map.md) select and translate
-the local target address.
+to the global width. Targets accept at most 32 bits. Byte addressing needs at
+least 2 bits for a 32-bit port or 3 for a 64-bit port. Word addressing needs at
+least 3 bits for a 32-bit port or 4 for a 64-bit port. A
+[mapping](address-map.md) must hold at least one target word.
 
-With byte addressing, an initiator ignores ADR bits 1:0. A target drives
-those bits to zero. With word addressing, the port uses two fewer ADR wires.
-An initiator appends two zero bits to get the byte address. A target divides
-the local byte address by four.
+With byte addressing, an initiator ignores the low 2 ADR bits on a 32-bit port
+or the low 3 on a 64-bit port. A target drives those bits to zero.
+With word addressing, the port omits those bits. An initiator appends zeros
+to get the byte address. A target divides the local byte address by the
+number of bytes in its data word.
 
-Each 32-bit port has four little-endian byte lanes. Each SEL bit selects
-one byte. SEL bit zero selects data bits 7:0.
+A 32-bit port has four little-endian byte lanes, and a 64-bit port has eight.
+Each SEL bit selects one byte. SEL bit zero selects data bits 7:0.
 
 Writes use SEL as byte strobes. A zero-SEL write enters the network with
 zero strobes. AXI targets can receive a zero-strobe access, while APB and
 Wishbone targets skip it.
 
-Reads cover the smallest naturally aligned block containing all selected bytes.
-SEL `0010` reads one byte. SEL `0110` or zero reads the whole word.
+Reads use a narrow transfer when SEL selects one naturally aligned block.
+Other patterns read a whole word. SEL `0010` reads one byte. SEL `0110` or zero
+reads the whole word.
 A read with disjoint selected bytes, or no selected bytes, can read additional
-bytes with side effects. Returned bytes keep their positions in the 32-bit data
-word.
+bytes with side effects. Returned bytes keep their positions in the port word.
 
 Target write SEL carries byte strobes, including disjoint byte lanes.
 Target read SEL marks the requested bytes and stays nonzero during a transfer.
@@ -64,8 +66,8 @@ The target accepts `fixed_bursts`, `read_side_effects`, `access` and `timeout`.
 Configured capacity and flow count are one. A refused direction makes no bus
 access.
 
-A packet holds at most 128 bytes, or 32 full 4-byte target words. The
-packetizer splits longer AXI bursts.
+A packet holds at most 128 bytes, or 32 full 32-bit words or 16 full 64-bit
+words. The packetizer splits longer AXI bursts.
 
 `fixed_bursts: reject` is the default. With `single`, each FIXED
 beat uses a separate transfer at the same address. A FIXED beat wider than
@@ -102,7 +104,7 @@ before the generator writes output.
 | Atomic RMW | Not applicable | A read and write in one CYC remain two independent operations |
 | User TGA, TGD and TGC tags | Rejected | No user tag pins, tag fields are unknown |
 | Address unit | Supported | See [endpoint setup](#wishbone-cycles) |
-| 32-bit data, 8-bit granularity and little-endian data | Supported | See [byte lanes](#addresses-and-byte-lanes) |
+| 32-bit or 64-bit data, 8-bit granularity and little-endian data | Supported | See [byte lanes](#addresses-and-byte-lanes) |
 | 8, 16, 64 or wider data | Rejected | `NCL_ENDPOINT_DATA_WIDTH` |
 | Other granularity | Rejected | `granularity` is an unknown field |
 | Other byte order | Rejected | `endianness` is an unknown field. External lane conversion is required |
@@ -126,7 +128,7 @@ This table supplies the interface information of RULE 2.00 and RULE 2.15.
 | TAG signals | See [CTI and BTE](wishbone-registered-feedback.md) | See [CTI and BTE](wishbone-registered-feedback.md) |
 | Port size | See [byte lanes](#addresses-and-byte-lanes) | See [byte lanes](#addresses-and-byte-lanes) |
 | Port granularity | See [byte lanes](#addresses-and-byte-lanes) | See [byte lanes](#addresses-and-byte-lanes) |
-| Maximum operand size | 32 bits | 32 bits per transfer |
+| Maximum operand size | One port word | One port word per transfer |
 | Data ordering | See [byte lanes](#addresses-and-byte-lanes) | See [byte lanes](#addresses-and-byte-lanes) |
 | Transfer sequence | External address order | Packet address order, including WRAP order |
 | CLK_I constraints | [Clocks and reset integration](#clocks-and-reset-integration) | [Clocks and reset integration](#clocks-and-reset-integration) |

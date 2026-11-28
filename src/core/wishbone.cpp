@@ -2,6 +2,7 @@
 #include "diagnostic.hpp"
 #include "ir_component.hpp"
 #include "logic.hpp"
+#include <bit>
 #include <stdexcept>
 
 namespace nocloom::detail {
@@ -56,13 +57,26 @@ void registered_face(Logic &l, const Fields &outputs) {
   next.finish();
 }
 Fields read_shape(Logic &l, ValueId sel, ValueId base) {
-  auto offset = l.num(2, 0), size = l.num(3, 2);
-  for (unsigned lane = 0; lane < 4; ++lane) {
-    offset = l.pick(l.eq(sel, 1U << lane), l.num(2, lane), offset);
+  const unsigned lanes = l.width(sel), word_size = std::countr_zero(lanes);
+  auto offset = l.num(word_size, 0), size = l.num(3, word_size);
+  for (unsigned lane = 0; lane < lanes; ++lane) {
+    offset = l.pick(l.eq(sel, 1U << lane), l.num(word_size, lane), offset);
     size = l.pick(l.eq(sel, 1U << lane), l.num(3, 0), size);
   }
-  size = l.pick(l.either(l.eq(sel, 3), l.eq(sel, 12)), l.num(3, 1), size);
-  offset = l.pick(l.eq(sel, 12), l.num(2, 2), offset);
+  if (lanes == 4) {
+    size = l.pick(l.either(l.eq(sel, 3), l.eq(sel, 12)), l.num(3, 1), size);
+    offset = l.pick(l.eq(sel, 12), l.num(2, 2), offset);
+  } else {
+    // Select an exact naturally aligned subword when SEL describes one.
+    for (unsigned bytes = 2; bytes < lanes; bytes *= 2) {
+      std::vector<ValueId> matches;
+      for (unsigned lane = 0; lane < lanes; lane += bytes)
+        matches.push_back(l.eq(sel, ((1U << bytes) - 1) << lane));
+      size = l.pick(l.any(matches), l.num(3, std::countr_zero(bytes)), size);
+      for (unsigned lane = bytes; lane < lanes; lane += bytes)
+        offset = l.pick(matches[lane / bytes], l.num(word_size, lane), offset);
+    }
+  }
   return {{"address", l.either(base, l.fit(offset, l.width(base)))}, {"size", size}};
 }
 } // namespace
@@ -74,12 +88,13 @@ static Result<NodeHardware> pipelined_initiator(const Axi4InitiatorProfile &prof
     return kernel;
   Logic l;
   const auto cyc = l.in("wb", "cyc", 1), stb = l.in("wb", "stb", 1);
-  const auto we = l.in("wb", "we", 1), sel = l.in("wb", "sel", 4);
-  const auto adr = l.in("wb", "adr", profile.address_bits - (word ? 2 : 0));
-  const auto base = word ? l.b.concat(adr, l.num(2, 0))
+  const unsigned lanes = profile.data_bits / 8, word_size = std::countr_zero(lanes);
+  const auto we = l.in("wb", "we", 1), sel = l.in("wb", "sel", lanes);
+  const auto adr = l.in("wb", "adr", profile.address_bits - (word ? word_size : 0));
+  const auto base = word ? l.b.concat(adr, l.num(word_size, 0))
                          : l.both(adr, l.num(profile.address_bits,
-                                             (std::uint64_t{1} << profile.address_bits) - 4));
-  const auto data = l.in("wb", "dat_w", 32);
+                                             (std::uint64_t{1} << profile.address_bits) - lanes));
+  const auto data = l.in("wb", "dat_w", profile.data_bits);
   const auto busy = l.state("wb.busy", 1), abandoned = l.state("wb.abandoned", 1);
   const auto ack = l.state("wb.ack", 1), err = l.state("wb.err", 1);
   const auto response = l.either(ack, err);
@@ -119,7 +134,7 @@ static Result<NodeHardware> pipelined_initiator(const Axi4InitiatorProfile &prof
       inputs[p.signal] = l.num(p.width, 0);
   inputs["awaddr"] = addr;
   inputs["araddr"] = shape.at("address");
-  inputs["awsize"] = l.num(3, 2);
+  inputs["awsize"] = l.num(3, word_size);
   inputs["arsize"] = shape.at("size");
   inputs["awburst"] = inputs["arburst"] = l.num(2, 1);
   inputs["awprot"] = inputs["arprot"] = l.num(3, 2);
@@ -161,10 +176,10 @@ static Result<NodeHardware> pipelined_initiator(const Axi4InitiatorProfile &prof
     l.b.update(abandoned, l.pick(take, l.bit(0), l.either(abandoned, l.both(busy, l.inv(live)))));
   l.b.update(ack, l.both(answer, l.inv(failed)));
   l.b.update(err, l.both(answer, failed));
-  const auto rdata = l.state("wb.dat_r", 32);
+  const auto rdata = l.state("wb.dat_r", profile.data_bits);
   l.b.update(rdata,
              l.pick(l.both(answer, l.inv(l.either(pipelined ? out.at("bvalid") : write, failed))),
-                    out.at("rdata"), l.num(32, 0)));
+                    out.at("rdata"), l.num(profile.data_bits, 0)));
   l.out("wb", "ack", l.both(ack, cyc));
   l.out("wb", "err", l.both(err, cyc));
   l.out("wb", "dat_r", rdata);
@@ -183,12 +198,13 @@ Result<NodeHardware> lower_wishbone_initiator(const Axi4InitiatorProfile &profil
     return kernel;
   Logic l;
   const auto cyc = l.in("wb", "cyc", 1), stb = l.in("wb", "stb", 1);
-  const auto we = l.in("wb", "we", 1), sel = l.in("wb", "sel", 4);
-  const auto adr = l.in("wb", "adr", profile.address_bits - (word ? 2 : 0));
-  const auto base = word ? l.b.concat(adr, l.num(2, 0))
+  const unsigned lanes = profile.data_bits / 8, word_size = std::countr_zero(lanes);
+  const auto we = l.in("wb", "we", 1), sel = l.in("wb", "sel", lanes);
+  const auto adr = l.in("wb", "adr", profile.address_bits - (word ? word_size : 0));
+  const auto base = word ? l.b.concat(adr, l.num(word_size, 0))
                          : l.both(adr, l.num(profile.address_bits,
-                                             (std::uint64_t{1} << profile.address_bits) - 4));
-  const auto data = l.in("wb", "dat_w", 32);
+                                             (std::uint64_t{1} << profile.address_bits) - lanes));
+  const auto data = l.in("wb", "dat_w", profile.data_bits);
   const auto busy = l.state("wb.busy", 1), abandoned = l.state("wb.abandoned", 1);
   const auto ack = l.state("wb.ack", 1), err = l.state("wb.err", 1);
   const auto response = l.either(ack, err);
@@ -211,7 +227,7 @@ Result<NodeHardware> lower_wishbone_initiator(const Axi4InitiatorProfile &profil
       inputs[p.signal] = l.num(p.width, 0);
   inputs["awaddr"] = addr;
   inputs["araddr"] = shape.at("address");
-  inputs["awsize"] = l.num(3, 2);
+  inputs["awsize"] = l.num(3, word_size);
   inputs["arsize"] = shape.at("size");
   inputs["awburst"] = inputs["arburst"] = l.num(2, 1);
   inputs["awprot"] = inputs["arprot"] = l.num(3, 2);
@@ -236,9 +252,9 @@ Result<NodeHardware> lower_wishbone_initiator(const Axi4InitiatorProfile &profil
   l.b.update(abandoned, l.pick(take, l.bit(0), l.either(abandoned, l.both(busy, l.inv(live)))));
   l.b.update(ack, l.both(answer, l.inv(failed)));
   l.b.update(err, l.both(answer, failed));
-  const auto rdata = l.state("wb.dat_r", 32);
-  l.b.update(rdata,
-             l.pick(l.both(answer, l.inv(l.either(write, failed))), out.at("rdata"), l.num(32, 0)));
+  const auto rdata = l.state("wb.dat_r", profile.data_bits);
+  l.b.update(rdata, l.pick(l.both(answer, l.inv(l.either(write, failed))), out.at("rdata"),
+                           l.num(profile.data_bits, 0)));
   l.out("wb", "ack", l.both(ack, live));
   l.out("wb", "err", l.both(err, live));
   l.out("wb", "dat_r", rdata);
@@ -269,7 +285,7 @@ Result<NodeHardware> lower_wishbone_target(const BurstOutletProfile &profile, bo
     const auto done = l.both(eligible, l.either(ack, l.either(err, rty)));
     Fields inputs{{"ack", l.both(eligible, ack)},
                   {"err", l.both(eligible, err)},
-                  {"dat_r", l.in("wb", "dat_r", 32)}};
+                  {"dat_r", l.in("wb", "dat_r", profile.data_bits)}};
     if (retry)
       inputs["rty"] = l.both(eligible, rty);
     if (profile.timeout_cycles)
@@ -303,14 +319,15 @@ Result<NodeHardware> lower_wishbone_target(const BurstOutletProfile &profile, bo
   const auto bus_error = l.either(err, rty);
   Fields inputs{{"pready", l.either(ack, bus_error)},
                 {"pslverr", bus_error},
-                {"prdata", l.in("wb", "dat_r", 32)}};
+                {"prdata", l.in("wb", "dat_r", profile.data_bits)}};
   if (profile.external_timeout_wait)
     inputs["target_wait"] = l.in("wb", "target_wait", 1);
   const auto out = import_kernel(l, kernel.value(), "apb", inputs);
   auto address = out.at("paddr");
-  address = word ? l.b.slice(address, 2, profile.address_bits - 2)
+  const unsigned lanes = profile.data_bits / 8, word_size = std::countr_zero(lanes);
+  address = word ? l.b.slice(address, word_size, profile.address_bits - word_size)
                  : l.both(address, l.num(profile.address_bits,
-                                         (std::uint64_t{1} << profile.address_bits) - 4));
+                                         (std::uint64_t{1} << profile.address_bits) - lanes));
   registered_face(l, {{"cyc", out.at("wb_cycle")},
                       {"stb", l.both(out.at("psel"), out.at("penable"))},
                       {"we", out.at("pwrite")},

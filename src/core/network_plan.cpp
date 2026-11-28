@@ -693,7 +693,10 @@ void plan_target(NetworkPlan &plan, const Definition &d, const TransportOptions 
   x.hresp_bits = t.hresp_width == 2U ? 2 : 1;
   // A narrow APB target keeps the network word as its engine width.
   x.data_bits = plan.burst_data_bits;
-  if (protocol_caps(x.protocol).apb && t.data_width && *t.data_width < 32)
+  if (x.external_protocol == Protocol::Wishbone) {
+    x.data_bits = t.data_width.value_or(32);
+    x.apb_bits = x.data_bits;
+  } else if (protocol_caps(x.protocol).apb && t.data_width && *t.data_width < 32)
     x.apb_bits = *t.data_width;
   else
     x.data_bits = t.data_width.value_or(plan.burst_data_bits);

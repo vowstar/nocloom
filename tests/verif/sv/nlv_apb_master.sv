@@ -32,7 +32,7 @@ module nlv_apb_master #(
 );
   `include "nlv_common.svh"
   localparam NB = DATA_W / 8;
-  localparam [2:0] SIZE = NB == 4 ? 3'd2 : NB == 2 ? 3'd1 : 3'd0;
+  localparam [2:0] SIZE = 3'($clog2(NB));
   reg [63:0] q_addr[0:DEPTH-1];
   reg q_write[0:DEPTH-1];
   reg [2:0] q_size[0:DEPTH-1];

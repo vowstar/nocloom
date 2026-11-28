@@ -519,8 +519,8 @@ struct Initiator {
   // initiator is 32 to 1024 bits wide under the AXI4 width rules and sets none of them either.
   std::optional<Protocol> protocol = std::nullopt;
   // Required. In a 32-bit network an AXI4 source may be 64 to
-  // 1024 bits wide: converted to 32 bits, or, once any target differs from the
-  // network width, attached at its own width.
+  // 1024 bits wide and attaches at its own width. Wishbone supports 32 or 64
+  // bits on either network width.
   std::optional<unsigned> data_width = std::nullopt;
   // AXI4 and AXI3 sources only: the AxID port width, 0..16 (absent 4), and the AxLEN
   // port width, 0..8 (AXI3 0..4; absent 4). The network widens its own ID and length
@@ -659,14 +659,15 @@ struct Target {
   // Required: APB 8, 16 or 32 bits; other targets 32, 64,
   // 128, 256, 512 or 1024 bits (AxSIZE 7,
   // 128 bytes, is the widest AXI beat). A width other than the network data
-  // width needs an AXI4, AHB, 32/64-bit AXI4-Lite or 8/16-bit APB target (with
+  // width needs an AXI4, AHB, 32/64-bit AXI4-Lite or Wishbone, or 8/16-bit APB target (with
   // or without an explicit topology). APB targets use a 32-bit internal container and
   // split each beat into enabled physical words, gathering its read response.
   // Bursts narrower than an AXI4 or AHB target are merged into target words
   // (see NarrowBursts). A wider source is clamped to the target width.
   std::optional<unsigned> data_width = std::nullopt;
-  // Required on AXI4, AXI4-Lite, APB4 and AHB targets (TargetAttributes::amba()
-  // is the conventional mapping); APB3 and APB2 targets have none.
+  // Required on full AXI (AXI5, ACE5-Lite, AXI4 and AXI3), AXI4-Lite, APB5, APB4 and AHB
+  // targets (TargetAttributes::amba() is the conventional mapping); APB3, APB2, Wishbone and
+  // TileLink targets have none.
   std::optional<TargetAttributes> attributes = std::nullopt;
   // AXI4 and AXI3 targets only: the AxID port width, 0..31 (absent 4), and the AxLEN
   // port width, 4..8 (AXI3 4; absent 4). The length width bounds the target's packets
@@ -764,10 +765,11 @@ struct Target {
   unsigned data_user_width = 0;
   TargetPipes pipes{};
   // Target flows, 1..32, each reached by its own mappings (AddressMapping::flow, every flow at
-  // least one) and taking its own explicit routes (ExchangeRoute::target_path). An apb4,
-  // apb3, apb2, ahb_lite or axi4_lite target has one complete port set per flow; an axi4 or axi3
-  // target carries the flow number in the lowest bits of its port AxID. Capacity and ordering stay
-  // the target's.
+  // least one) and taking its own explicit routes (ExchangeRoute::target_path). An apb5, apb4,
+  // apb3, apb2, ahb_lite, ahb5 or axi4_lite target has one complete port set per flow; a full
+  // AXI (axi5, ace5_lite, axi4 or axi3) target carries the flow number in the lowest bits of its
+  // port AxID. Wishbone and TileLink targets use one flow. Capacity and ordering stay the
+  // target's.
   unsigned flows = 1;
   // The window of error logging's registers (docs/error-logging.md): this target has no ports of
   // its own. A configuration writes it as error_logging.registers; protocol stays apb4 here.
@@ -938,7 +940,7 @@ struct LinkParity {
 // derives the bound, see Initiator::id_table_entries). data_width: the network width, 32 or 64
 // bits. If absent, take the smallest endpoint data_width, capped at 64, counting APB engines as 32.
 // APB endpoints require a 32-bit network. Targets of another width are AXI4, AHB, 32/64-bit
-// AXI4-Lite or 8/16-bit APB targets. transport_word_bytes: 4, 8, 16 or 32; absent defaults to the
+// AXI4-Lite or Wishbone, or 8/16-bit APB. transport_word_bytes: 4, 8, 16 or 32; defaults to the
 // network data width / 8. packet_limits narrows the packet limits of
 // connected source-target pairs (see PacketLimit).
 struct TransportOptions {

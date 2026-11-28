@@ -908,7 +908,10 @@ static PacketLimits target_packet_defaults(const NetworkPlan &plan, std::size_t 
     }
   const bool axi = t.protocol == Protocol::Axi4, ahb = t.protocol == Protocol::AhbLite;
   PacketLimits out;
-  out.bytes = axi || ahb || t.protocol == Protocol::Axi4Lite ? endpoint_word(plan, t.name) : 4;
+  out.bytes =
+      axi || ahb || t.protocol == Protocol::Axi4Lite || t.external_protocol == Protocol::Wishbone
+          ? endpoint_word(plan, t.name)
+          : 4;
   out.boundary_bytes = std::min(protocol_boundary(t), std::uint64_t{1} << std::countr_zero(bounds));
   out.max_bytes = axi   ? std::min<std::uint64_t>(out.bytes << t.axi_len_bits.value(), 4096)
                   : ahb ? std::min<std::uint64_t>(16 * out.bytes, 1024)
@@ -1657,6 +1660,8 @@ BurstOutletProfile outlet_profile(const NetworkPlan &plan, unsigned index) {
                                        tp.local_bits, plan.burst_address_bits},
                     plan, tp);
   profile.wishbone = tp.external_protocol == Protocol::Wishbone;
+  if (profile.wishbone)
+    profile.data_bits = tp.data_bits;
   profile.response_run_bits = plan.response_run_bits();
   if (protocol_caps(tp.protocol).apb) {
     profile.dialect = tp.protocol;

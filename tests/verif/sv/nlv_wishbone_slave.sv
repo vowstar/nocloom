@@ -12,14 +12,16 @@ module nlv_wishbone_slave #(
     input wire rst_n,
     input wire cyc, stb, we,
     input wire [ADDR_W-1:0] adr,
-    input wire [31:0] dat_w,
-    input wire [3:0] sel,
+    input wire [DATA_W-1:0] dat_w,
+    input wire [DATA_W/8-1:0] sel,
     input wire [2:0] cti,
     input wire [1:0] bte,
-    output wire [31:0] dat_r,
+    output wire [DATA_W-1:0] dat_r,
     output wire ack, err, rty, stall,
     input wire sideband
 );
+  localparam NB = DATA_W / 8;
+  localparam WORD_SHIFT = $clog2(NB);
   reg [31:0] ctl[0:63];
   reg last_cyc = 0;
   reg [63:0] cycle_count;
@@ -27,27 +29,27 @@ module nlv_wishbone_slave #(
   reg pending = 0;
   reg held_we = 0;
   reg [ADDR_W-1:0] held_adr = 0;
-  reg [31:0] held_data = 0;
-  reg [3:0] held_sel = 0;
+  reg [DATA_W-1:0] held_data = 0;
+  reg [DATA_W/8-1:0] held_sel = 0;
   assign stall = PIPELINED && (ctl[62] == 2 ? 1'b0 :
       ctl[62] == 3 ? cyc && !pready : pending || cycle_count % 5 == 2 || !rst_n);
   wire psel = PIPELINED && ctl[62] != 3 ? pending : cyc && stb;
   wire penable = PIPELINED && ctl[62] != 3 ? pending : stb;
   wire pwrite = PIPELINED && ctl[62] != 3 ? held_we : we;
   wire [ADDR_W-1:0] address = PIPELINED && ctl[62] != 3 ? held_adr : adr;
-  wire [31:0] actual_address = WORD ? {address, 2'b00} : address;
+  wire [31:0] actual_address = WORD ? {address, {WORD_SHIFT{1'b0}}} : address;
   reg predicted_valid = 0;
   reg [31:0] predicted_address = 0;
   reg [2:0] predicted_cti = 0;
   reg predicted_we = 0;
-  reg [3:0] predicted_sel = 0;
+  reg [DATA_W/8-1:0] predicted_sel = 0;
   wire predictive = REGISTERED_FEEDBACK && (ctl[62] == 4 || ctl[62] == 5);
   wire [31:0] paddr = predictive && predicted_valid ? predicted_address : actual_address;
   function [31:0] successor(input [31:0] a, input [2:0] c, input [1:0] b);
     reg [31:0] mask, step;
     begin
-      mask = b == 1 ? 15 : b == 2 ? 31 : b == 3 ? 63 : 32'hffffffff;
-      step = a + 4;
+      mask = b == 0 ? 32'hffffffff : (NB << (b + 1)) - 1;
+      step = a + NB;
       successor = c == 1 ? a : (a & ~mask) | (step & mask);
     end
   endfunction
@@ -65,8 +67,8 @@ module nlv_wishbone_slave #(
       predicted_sel <= sel;
     end
   end
-  wire [31:0] pwdata = PIPELINED && ctl[62] != 3 ? held_data : dat_w;
-  wire [3:0] pstrb = PIPELINED && ctl[62] != 3 ? held_sel : sel;
+  wire [DATA_W-1:0] pwdata = PIPELINED && ctl[62] != 3 ? held_data : dat_w;
+  wire [DATA_W/8-1:0] pstrb = PIPELINED && ctl[62] != 3 ? held_sel : sel;
   always @(posedge clk) begin
     if (!rst_n) pending <= 0;
     else if (PIPELINED) begin
@@ -81,19 +83,18 @@ module nlv_wishbone_slave #(
     end
   end
   wire [2:0] pprot = 0;
-  reg [31:0] prdata;
+  reg [DATA_W-1:0] prdata;
   assign dat_r = prdata;
   assign ack = ctl[62] == 1 ? 1'b1 :
       predictive ? cyc && pready && !pslverr : psel && pready && !pslverr;
   assign err = psel && pslverr && !RETRY;
   assign rty = psel && pslverr && RETRY;
-  nlv_wishbone_check #(.NAME(NAME), .ADDR_W(ADDR_W), .PIPELINED(PIPELINED),
+  nlv_wishbone_check #(.NAME(NAME), .ADDR_W(ADDR_W), .DATA_W(DATA_W), .PIPELINED(PIPELINED),
       .REGISTERED_FEEDBACK(REGISTERED_FEEDBACK), .WORD(WORD),
       .MASTER(1)) wb_check (
       .cti(cti), .bte(bte), .stall(stall), .clk(clk), .rst_n(rst_n), .cyc(cyc), .stb(stb), .we(we), .adr(adr),
       .dat_w(dat_w), .dat_r(dat_r), .sel(sel), .ack(ack), .err(err), .rty(rty), .constant_ack(ctl[62] == 1));
   `include "nlv_common.svh"
-  localparam NB = DATA_W / 8;
   reg [7:0] mem[0:MEM_BYTES-1];
   localparam WAIT_N = 0, READY_MODE = 1, READY_A1 = 2, READY_A2 = 3, ERR_DEFAULT = 15,
       OVR_I = 17, OVR_C = 21, QUIET = 35, BASE = 41, REG0_LO = 43, REG0_HI = 44,

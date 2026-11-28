@@ -1031,6 +1031,16 @@ private:
            {{"initiators", "registered_terminations_gated_by_bus"}, {"targets", "registered"}}},
           {"retry", "error_without_retry"},
           {"read_sel_zero", "whole_word"}};
+      const bool wide =
+          any(p.sources,
+              [](const SourcePlan &s) {
+                return s.external_protocol == Protocol::Wishbone && s.engine_bits == 64;
+              }) ||
+          any(p.targets, [](const TargetPlan &t) {
+            return t.external_protocol == Protocol::Wishbone && t.data_bits == 64;
+          });
+      if (wide)
+        contract()["wishbone"]["data_bits"] = "per_endpoint";
       if (std::ranges::any_of(p.sources, [](const auto &e) { return e.wishbone_burst_tags; }) ||
           std::ranges::any_of(p.targets, [](const auto &e) { return e.wishbone_burst_tags; }))
         contract()["wishbone"]["registered_feedback"] = {{"termination", "level_with_stb"},

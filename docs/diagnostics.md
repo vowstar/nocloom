@@ -55,7 +55,7 @@ The codes of the C++ tree helper are in
 
 | Code | Condition |
 | --- | --- |
-| `NCL_ENDPOINT_DATA_WIDTH`, `NCL_NETWORK_DATA_WIDTH` | Unsupported endpoint or resolved network width. Wishbone requires 32-bit data and network widths |
+| `NCL_ENDPOINT_DATA_WIDTH`, `NCL_NETWORK_DATA_WIDTH` | Unsupported endpoint or resolved network width. Wishbone supports 32-bit and 64-bit data |
 | `NCL_DATA_WIDTH_DOMAIN` | Derived initiator or target data width is below 8 bits or not a power of two |
 | `NCL_ENDPOINT_ADDRESS_WIDTH` | Endpoint address port width outside its protocol limits, or a mapping's local interval outside that width, including `error_logging.registers.local_address` |
 | `NCL_ENDPOINT_TRANSACTION_WIDTH` | Unsupported ID or length width for the endpoint protocol |

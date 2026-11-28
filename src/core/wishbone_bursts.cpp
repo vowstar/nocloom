@@ -70,7 +70,7 @@ struct WishboneBurstOutlet : outlet::OutletBase {
     if (p.mappings.empty())
       return one;
     const auto a = desc.at("address");
-    const auto span = l.shl(l.inc(l.fit(desc.at("length"), bits)), desc.at("size"), 2);
+    const auto span = l.shl(l.inc(l.fit(desc.at("length"), bits)), desc.at("size"), max_size);
     const auto start = l.pick(l.eq(desc.at("burst"), 2), l.floor(a, span), a);
     const auto last = l.pick(l.eq(desc.at("burst"), 0), a, l.dec(l.plus(start, span)));
     std::vector<ValueId> hits;
@@ -111,9 +111,9 @@ void WishboneBurstOutlet::storage() {
   wrap = l.state("bus.wrap", 2);
   exclusive = monitored ? l.state("bus.exclusive", 1) : zero;
   failing = monitored ? l.state("bus.exclusive_fail", 1) : zero;
-  bus_address = l.state("wb.adr", p.address_bits - (word ? 2 : 0));
-  bus_data = l.state("wb.dat_w", 32);
-  bus_mask = l.state("wb.sel", 4);
+  bus_address = l.state("wb.adr", p.address_bits - (word ? max_size : 0));
+  bus_data = l.state("wb.dat_w", word_bits);
+  bus_mask = l.state("wb.sel", lanes);
   bus_cti = l.state("wb.cti", 3);
   bus_bte = l.state("wb.bte", 2);
   for (unsigned k = 0; k < 2; ++k) {
@@ -125,12 +125,12 @@ void WishboneBurstOutlet::storage() {
     bank.count = l.state(stem + ".count", 6);
     bank.prefix = l.state(stem + ".prefix", 6);
     bank.uniform = l.state(stem + ".uniform", 1);
-    bank.first_mask = l.state(stem + ".first_mask", 4);
+    bank.first_mask = l.state(stem + ".first_mask", lanes);
     bank.fail = monitored ? l.state(stem + ".fail", 1) : zero;
     bank.exclusive = monitored ? l.state(stem + ".exclusive", 1) : zero;
     for (unsigned j = 0; j < 32; ++j) {
-      bank.data.push_back(l.state(stem + ".data" + std::to_string(j), 32));
-      bank.mask.push_back(l.state(stem + ".mask" + std::to_string(j), 4));
+      bank.data.push_back(l.state(stem + ".data" + std::to_string(j), word_bits));
+      bank.mask.push_back(l.state(stem + ".mask" + std::to_string(j), lanes));
     }
     banks.push_back(std::move(bank));
   }
@@ -139,7 +139,7 @@ void WishboneBurstOutlet::storage() {
   auto shape = metadata(d);
   shape.insert({{"address", address},
                 {"result", ok},
-                {"data", l.num(32, 0)},
+                {"data", l.num(word_bits, 0)},
                 {"first", one},
                 {"last", one}});
   if (monitored)
@@ -159,7 +159,8 @@ void WishboneBurstOutlet::collect() {
   l.b.update(fill, l.pick(l.both(wt, w.at("last")), l.inv(fill), fill));
   const auto fail = monitored ? watch(w) : zero;
   const auto code = local_result(w);
-  const auto full = all({l.eq(w.at("be"), 15), l.eq(w.at("size"), 2), l.eq(code, 0), l.inv(fail)});
+  const auto full = all({l.eq(w.at("be"), (1U << lanes) - 1), l.eq(w.at("size"), max_size),
+                         l.eq(code, 0), l.inv(fail)});
   for (unsigned k = 0; k < 2; ++k) {
     const auto &bank = banks[k];
     const auto take = l.both(wt, l.eq(fill, k));
@@ -205,14 +206,14 @@ void WishboneBurstOutlet::classify() {
   l.b.update(pending, l.pick(rt, one, l.both(pending, l.inv(start_r))));
   const auto count = l.inc(l.fit(desc.at("length"), 6));
   const auto valid_read =
-      all({l.eq(local_result(desc), 0), contained(desc), l.eq(desc.at("size"), 2)});
+      all({l.eq(local_result(desc), 0), contained(desc), l.eq(desc.at("size"), max_size)});
   const auto full_prefix =
       l.pick(start_w, chosen(&Bank::prefix), l.pick(valid_read, count, l.num(6, 0)));
   const auto full = l.same(full_prefix, count);
   const auto bte = wrap_type(desc);
-  const auto wrapping = all({full, nonzero(bte), l.eq(desc.at("size"), 2)});
+  const auto wrapping = all({full, nonzero(bte), l.eq(desc.at("size"), max_size)});
   const auto fixed =
-      all({l.eq(desc.at("burst"), 0), l.eq(desc.at("size"), 2),
+      all({l.eq(desc.at("burst"), 0), l.eq(desc.at("size"), max_size),
            l.pick(start_w, l.both(chosen(&Bank::uniform), nonzero(chosen(&Bank::first_mask))),
                   valid_read)});
   auto next_mode = l.pick(all({l.eq(desc.at("burst"), 1), l.below(l.num(6, 1), full_prefix)}),
@@ -255,7 +256,7 @@ Fields WishboneBurstOutlet::at(ValueId index, ValueId addr) {
   auto mask = select(head, l.by_index(l.fit(index, 5), banks[0].mask),
                      l.by_index(l.fit(index, 5), banks[1].mask));
   mask = l.pick(write, mask, read_mask(addr, d.at("size")));
-  mask = l.pick(l.either(nonzero(checked), failing), l.num(4, 0), mask);
+  mask = l.pick(l.either(nonzero(checked), failing), l.num(lanes, 0), mask);
   const auto data = select(head, l.by_index(l.fit(index, 5), banks[0].data),
                            l.by_index(l.fit(index, 5), banks[1].data));
   const auto last = l.same(l.fit(index, p.packet_len_bits), d.at("length"));
@@ -279,7 +280,7 @@ void WishboneBurstOutlet::issue() {
   error_in = l.in("wb", "err", 1);
   if (retry)
     error_in = l.either(error_in, l.in("wb", "rty", 1));
-  read_data = l.in("wb", "dat_r", 32);
+  read_data = l.in("wb", "dat_r", word_bits);
   bus_done = l.bind("bus.complete", active(l.both(l.eq(phase, 1), l.either(ack, error_in))));
   // A termination after expiry is late: it ends the held transfer and is discarded.
   live_done = timeout ? l.both(bus_done, l.inv(failed)) : bus_done;
@@ -291,7 +292,7 @@ void WishboneBurstOutlet::issue() {
   rpop = l.both(rv, l.in("rrsp", "ready", 1));
   bpop = l.both(bv, l.in("wrsp", "ready", 1));
   current = at(cursor, address);
-  const auto following_address = next_address(l, address, d, bits);
+  const auto following_address = next_address(l, address, d, bits, max_size);
   following = at(l.inc(cursor), following_address);
   const auto room = l.either(l.below(rq.count[0], l.num(2, 2)), rpop);
   auto idle = l.inv(l.eq(phase, 1));
@@ -317,8 +318,9 @@ void WishboneBurstOutlet::issue() {
   const auto localize = [&](ValueId global) {
     auto local =
         p.mappings.empty() ? l.fit(global, p.address_bits) : localized(global, p.address_bits);
-    return word ? l.b.slice(local, 2, p.address_bits - 2)
-                : l.both(local, l.num(p.address_bits, (std::uint64_t{1} << p.address_bits) - 4));
+    return word
+               ? l.b.slice(local, max_size, p.address_bits - max_size)
+               : l.both(local, l.num(p.address_bits, (std::uint64_t{1} << p.address_bits) - lanes));
   };
   const auto local_addr = localize(selected.at("address"));
   // After expiry an owed End-of-Burst transfer replaces the held one at its late termination.
@@ -330,16 +332,17 @@ void WishboneBurstOutlet::issue() {
     closing = l.both(bus_done, owed);
     l.b.update(owed, l.pick(expiry, l.either(l.eq(bus_cti, 1), l.eq(bus_cti, 2)),
                             l.both(owed, l.inv(bus_done))));
-    const auto next_data = l.pick(write, following.at("data"), l.num(32, 0));
+    const auto next_data = l.pick(write, following.at("data"), l.num(word_bits, 0));
     ends = {l.latch("timeout.closing_adr", localize(following.at("address")), expiry),
             l.latch("timeout.closing_dat_w", next_data, expiry), bus_mask, l.num(3, 7), bus_bte};
   }
   std::size_t field = 0;
-  for (const auto &[state, value] : {std::pair{bus_address, local_addr},
-                                     {bus_data, l.pick(write, selected.at("data"), l.num(32, 0))},
-                                     {bus_mask, selected.at("mask")},
-                                     {bus_cti, selected.at("cti")},
-                                     {bus_bte, selected.at("bte")}}) {
+  for (const auto &[state, value] :
+       {std::pair{bus_address, local_addr},
+        {bus_data, l.pick(write, selected.at("data"), l.num(word_bits, 0))},
+        {bus_mask, selected.at("mask")},
+        {bus_cti, selected.at("cti")},
+        {bus_bte, selected.at("bte")}}) {
     auto next = l.pick(issue, value, state);
     if (timeout)
       next = l.pick(closing, ends[field], next);
@@ -382,21 +385,21 @@ void WishboneBurstOutlet::complete() {
   l.b.update(result,
              l.pick(start, ok, l.pick(service, outlet::merge_error(l, result, code), result)));
   l.b.update(cursor, l.pick(start, l.num(6, 0), l.pick(service, l.inc(cursor), cursor)));
-  const auto next = next_address(l, address, d, bits);
+  const auto next = next_address(l, address, d, bits, max_size);
   l.b.update(address, l.pick(start, starting.at("address"), l.pick(service, next, address)));
   l.b.update(first, l.pick(start, one, l.pick(service, zero, first)));
   auto response = metadata(d);
   response.insert(
       {{"address", address}, {"result", code}, {"first", first}, {"last", current.at("last")}});
-  auto data = l.num(32, 0);
-  for (unsigned lane = 0; lane < 4; ++lane) {
+  auto data = l.num(word_bits, 0);
+  for (unsigned lane = 0; lane < lanes; ++lane) {
     const auto byte = l.pick(all({l.eq(code, 0), l.b.slice(current.at("mask"), lane, 1)}),
                              l.b.slice(read_data, lane * 8, 8), l.num(8, 0));
-    data = lane ? l.b.concat(byte, l.b.slice(data, 0, lane * 8)) : l.fit(byte, 32);
+    data = lane ? l.b.concat(byte, l.b.slice(data, 0, lane * 8)) : l.fit(byte, word_bits);
   }
   response["data"] = data;
   if (p.response_run_bits)
-    response["run_end"] = burst_run_end(l, d, address, 32, p.response_run_bits);
+    response["run_end"] = burst_run_end(l, d, address, word_bits, p.response_run_bits);
   if (monitored)
     response["exclusive_okay"] = l.both(exclusive, l.eq(code, 0));
   // With on_expiry: report a failed target stores no response. The packet still advances.
@@ -433,7 +436,7 @@ void WishboneBurstOutlet::retire() {
   auto response = metadata(d);
   response.insert({{"address", d.at("address")},
                    {"result", code},
-                   {"data", l.num(32, 0)},
+                   {"data", l.num(word_bits, 0)},
                    {"first", one},
                    {"last", one}});
   if (monitored)
@@ -460,9 +463,11 @@ NodeHardware WishboneBurstOutlet::build() {
 } // namespace
 Result<NodeHardware> lower_wishbone_burst_target(const BurstOutletProfile &profile, bool word,
                                                  bool retry) {
-  if (profile.data_bits != 32 || profile.apb_data_bits != 32 || profile.flows != 1)
+  if ((profile.data_bits != 32 && profile.data_bits != 64) ||
+      profile.apb_data_bits != profile.data_bits || profile.flows != 1)
     return Result<NodeHardware>::failure(
-        error("NCL_WISHBONE_OPTION", "wishbone", "Wishbone burst targets require one 32-bit port"));
+        error("NCL_WISHBONE_OPTION", "wishbone",
+              "Wishbone burst targets require one 32-bit or 64-bit port"));
   if (auto bad = burst_outlet_error(profile))
     return Result<NodeHardware>::failure(*bad);
   return Result<NodeHardware>::success(WishboneBurstOutlet(profile, word, retry).build());

@@ -1,7 +1,7 @@
 // WISHBONE B4 RULE 3.20, 3.25, 3.30, 3.35, 3.45, 3.50, 3.60.
 // Read data is sampled by the scoreboard under RULE 3.65.
 module nlv_wishbone_check #(
-    parameter NAME = "wb", parameter ADDR_W = 32, parameter ALLOW_ABORT = 0,
+    parameter NAME = "wb", parameter ADDR_W = 32, parameter DATA_W = 32, parameter ALLOW_ABORT = 0,
     parameter CONSTANT_ACK = 0, parameter PIPELINED = 0,
     parameter REGISTERED_FEEDBACK = 0, parameter MASTER = 0, parameter WORD = 0
 ) (
@@ -9,28 +9,28 @@ module nlv_wishbone_check #(
     input wire constant_ack,
     input wire stall,
     input wire [ADDR_W-1:0] adr,
-    input wire [31:0] dat_w, dat_r,
+    input wire [DATA_W-1:0] dat_w, dat_r,
     input wire [2:0] cti,
     input wire [1:0] bte,
-    input wire [3:0] sel
+    input wire [DATA_W/8-1:0] sel
 );
+  localparam STEP = WORD ? 1 : DATA_W / 8;
   integer outstanding = 0;
   reg was_reset = 0;
   reg waiting = 0;
-  reg [ADDR_W+36:0] held;
+  reg [ADDR_W+DATA_W+DATA_W/8:0] held;
   reg [4:0] held_tags;
   reg owed = 0;
   reg [2:0] previous_cti;
   reg [1:0] previous_bte;
   reg [ADDR_W-1:0] expected_adr;
   reg expected_we;
-  reg [3:0] expected_sel;
+  reg [DATA_W/8-1:0] expected_sel;
   function [ADDR_W-1:0] next_address(input [ADDR_W-1:0] a, input [1:0] b);
     reg [ADDR_W-1:0] mask, step;
     begin
-      mask = b == 1 ? (WORD ? 3 : 15) : b == 2 ? (WORD ? 7 : 31) :
-             b == 3 ? (WORD ? 15 : 63) : {ADDR_W{1'b1}};
-      step = a + (WORD ? 1 : 4);
+      mask = b == 0 ? {ADDR_W{1'b1}} : (STEP << (b + 1)) - 1;
+      step = a + STEP;
       next_address = (a & ~mask) | (step & mask);
     end
   endfunction

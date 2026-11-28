@@ -100,8 +100,10 @@ std::optional<Diagnostic> profile_face_error(const BurstOutletProfile &p, Protoc
     return error(outlet_profile_code(kind), "hresp_width",
                  "Expected a 1-bit HRESP, or 2 bits on an AHB target");
   // Target word: APB carries 32 bits, AXI4-Lite 32 or 64, and AHB 32 to 1024 (AHB-Lite 6.2).
-  if ((apb && p.apb_data_bits != 8 && p.apb_data_bits != 16 && p.apb_data_bits != 32) ||
-      (!apb && p.apb_data_bits != 32))
+  const bool wide_wishbone = p.wishbone && p.data_bits == 64 && p.apb_data_bits == 64;
+  if (!wide_wishbone &&
+      ((apb && p.apb_data_bits != 8 && p.apb_data_bits != 16 && p.apb_data_bits != 32) ||
+       (!apb && p.apb_data_bits != 32)))
     return error(outlet_profile_code(kind), "apb_data_bits",
                  "Expected an 8-, 16- or 32-bit APB face");
   if (p.apb_back_to_back && !apb)
@@ -113,7 +115,7 @@ std::optional<Diagnostic> profile_face_error(const BurstOutletProfile &p, Protoc
     return error(outlet_profile_code(kind), "data_user_port_bits",
                  "AHB data user ports need AHB5 and one group per byte");
   const unsigned word_bits = p.data_bits;
-  if (word_bits != 32 && !(lite && word_bits == 64) &&
+  if (word_bits != 32 && !wide_wishbone && !(lite && word_bits == 64) &&
       (kind != Protocol::AhbLite || word_bits < 32 || word_bits > 1024 ||
        !std::has_single_bit(word_bits)))
     return error(outlet_profile_code(kind), "data_bits",
@@ -472,7 +474,7 @@ void ApbOutlet::read_accept() {
   // its response while the previous one still waits for the network.
   if (!single) {
     tail_full = l.state("r.tail_full", 1);
-    tail_data = l.state("r.tail_data", 32);
+    tail_data = l.state("r.tail_data", o.word_bits);
     tail_address = l.address_state("r.tail_address", bits);
     tail_result = l.state("r.tail_result", 2);
     tail_first = l.state("r.tail_first", 1);
@@ -858,7 +860,7 @@ void ApbOutlet::bus_drive() {
   } else {
     out("apb", "pwdata", bus_data);
     if (!strobeless)
-      out("apb", "pstrb", l.b.select(owner, bus_mask, l.b.constant(4, 0)));
+      out("apb", "pstrb", l.b.select(owner, bus_mask, l.b.constant(lanes, 0)));
   }
   if (timeout) {
     const auto target_wait = p.external_timeout_wait ? l.in("apb", "target_wait", 1)
@@ -925,7 +927,7 @@ void ApbOutlet::write_update() {
   const auto w_issue = l.both(issue, choose_w);
   const auto after_issue = narrow_apb
                                ? l.b.binary(Op::BitAnd, wm_now, l.b.unary(Op::BitNot, submask, 4))
-                               : l.b.constant(4, 0);
+                               : l.b.constant(lanes, 0);
   auto next_wm = at_once ? zero
                          : l.b.select(wt, l.b.select(w_issue, after_issue, wmask),
                                       l.b.select(w_issue, after_issue, wm));
@@ -937,7 +939,7 @@ void ApbOutlet::write_update() {
     taken = l.b.select(reject_subword, merge_error(l, taken, target_error), taken);
   }
   if (timeout) {
-    next_wm = l.b.select(failed, l.b.constant(4, 0), next_wm);
+    next_wm = l.b.select(failed, l.b.constant(lanes, 0), next_wm);
     // The transfer the target left waiting and a word not yet issued fail.
     const auto dropped = l.both(failed, l.either(l.inv(l.eq(wm_now, 0)), wfl));
     taken = l.b.select(dropped, merge_error(l, taken, target_error), taken);
@@ -1016,7 +1018,7 @@ void ApbOutlet::read_update() {
   auto word_complete = rcomplete;
   if (narrow_apb)
     word_complete = l.both(
-        rcomplete, l.eq(l.b.binary(Op::BitAnd, rm_now, l.b.unary(Op::BitNot, bus_mask, 4)), 0));
+        rcomplete, l.eq(l.b.binary(Op::BitAnd, rm_now, l.b.unary(Op::BitNot, bus_mask, lanes)), 0));
   rpush = l.either(word_complete, skip);
   rnext = l.both(rpush, l.inv(last));
   rtake = rpush;
@@ -1058,11 +1060,15 @@ void ApbOutlet::read_update() {
   }
   // The transfer returns the whole word: only the requested lanes are kept.
   std::vector<ValueId> bytes;
-  for (unsigned i = 0; i < 4; ++i)
+  for (unsigned i = 0; i < lanes; ++i)
     bytes.push_back(l.b.select(l.b.slice(bus_mask, i, 1),
                                l.b.slice(hrdata, (narrow_apb ? i % physical_lanes : i) * 8, 8),
                                l.b.constant(8, 0)));
   auto word = l.b.concat(l.b.concat(bytes[3], bytes[2]), l.b.concat(bytes[1], bytes[0]));
+  if (lanes == 8) {
+    const auto upper = l.b.concat(l.b.concat(bytes[7], bytes[6]), l.b.concat(bytes[5], bytes[4]));
+    word = l.b.concat(upper, word);
+  }
   if (narrow_apb) {
     word = l.b.binary(Op::BitOr, gathered, word);
     // Each group is visited once. The previous offered response is independent.
@@ -1081,7 +1087,7 @@ void ApbOutlet::read_update() {
     l.b.update(front, l.b.select(shift, tail, loaded));
     l.b.update(tail, l.b.select(to_tail, value, tail));
   };
-  queue(rdata, tail_data, l.b.select(rcomplete, word, l.b.constant(32, 0)));
+  queue(rdata, tail_data, l.b.select(rcomplete, word, l.b.constant(o.word_bits, 0)));
   data_user_read(to_front, to_tail, shift);
   queue(oa, tail_address, ra_now);
   queue(oc, tail_result, l.b.select(rcomplete, merge_error(l, rc_now, bus_result), rc_now));
@@ -1106,7 +1112,7 @@ void ApbOutlet::read_update() {
     queue(om.at("run_end"), otm.at("run_end"),
           burst_run_end(l, rd_now, ra_now, o.word_bits, p.response_run_bits));
   o.response("rrsp", om, rf, oa, oc, ofirst, olast,
-             l.b.select(l.eq(oc, 0), rdata, l.b.constant(32, 0)),
+             l.b.select(l.eq(oc, 0), rdata, l.b.constant(o.word_bits, 0)),
              monitored ? l.both(om.at("exclusive"), l.eq(oc, 0)) : zero);
 }
 
@@ -3321,7 +3327,7 @@ unsigned apb_bus_address_bits(const BurstOutletProfile &p) {
 
 ApbOutletForm apb_outlet_form(const BurstOutletProfile &p) {
   const bool single = !p.apb_back_to_back && !p.timeout_cycles;
-  const bool at_once = single && p.apb_data_bits == 32;
+  const bool at_once = single && p.apb_data_bits >= 32;
   const bool subpage =
       std::ranges::any_of(p.mappings, [](const AddressMapping &m) { return m.size % 4096 != 0; });
   return {single, at_once, at_once && p.exclusive_target.mode != ExclusiveAccess::Network,

@@ -344,7 +344,7 @@ template <typename Reject> void check_v10_shape(const Definition &d, Reject &rej
                                  *list[i].data_width))
         reject("NCL_ENDPOINT_DATA_WIDTH", field + ".data_width",
                list[i].protocol == Protocol::Wishbone
-                   ? "Wishbone requires 32-bit data and network widths"
+                   ? "Wishbone supports 32-bit or 64-bit data"
                    : "Endpoint data width must be 32, 64, 128, 256, 512 or 1024");
     }
   };
@@ -660,7 +660,9 @@ std::optional<Diagnostic> check_widths(const Checks &c) {
   const bool downsize = (source_bits == 64 || source_bits == 128 || source_bits == 256 ||
                          source_bits == 512 || source_bits == 1024) &&
                         c.network_bits == 32;
-  if (source_bits != c.network_bits && !downsize)
+  const bool wishbone = std::ranges::all_of(
+      c.d.initiators, [](const Initiator &i) { return i.protocol == Protocol::Wishbone; });
+  if (source_bits != c.network_bits && !downsize && !wishbone)
     return detail::error("NCL_WIDTH_CONVERSION", "targets",
                          "Endpoint widths must match except AXI64/128/256/512/1024 to AXI32");
   if (!downsize && source_bits != 32 && source_bits != 64)
@@ -1467,13 +1469,13 @@ void check_wishbone(Checks &c, const Endpoint &e, const std::string &field, bool
       (*e.address_unit != AddressUnit::Byte && *e.address_unit != AddressUnit::Word))
     c("NCL_WISHBONE_ADDRESS_UNIT", field + ".address_unit",
       "Wishbone requires address_unit: byte or word");
-  if (e.data_width.value_or(32) != 32 || c.network_bits != 32)
-    c("NCL_ENDPOINT_DATA_WIDTH", field + ".data_width",
-      "Wishbone requires 32-bit data and network widths");
+  const auto width = e.data_width.value_or(32);
+  const unsigned address_min = width == 64 ? 4U : 3U;
   const auto bits = e.address_width.value_or(c.d.address_width);
-  if ((!source && bits > 32) || (e.address_unit == AddressUnit::Word && bits < 3))
+  if ((!source && bits > 32) || (e.address_unit == AddressUnit::Word && bits < address_min))
     c("NCL_ENDPOINT_ADDRESS_WIDTH", field + ".address_width",
-      "Wishbone targets use at most 32 byte-address bits and word addressing needs at least 3");
+      "Wishbone targets use at most 32 byte-address bits and word addressing needs at least " +
+          std::to_string(address_min));
 }
 void check_wishbone_source(Checks &c, const Initiator &e, const std::string &field) {
   if (e.protocol != Protocol::Wishbone)
@@ -1513,7 +1515,7 @@ void check_initiator_face(Checks &c, const Initiator &initiator, const std::stri
     else if (detail::ahb_protocol(initiator.protocol))
       check_ahb_initiator(d, initiator, field, c);
     else if (initiator.data_width.value_or(c.source_bits) != c.network_bits &&
-             !full_axi(initiator.protocol) &&
+             !full_axi(initiator.protocol) && initiator.protocol != Protocol::Wishbone &&
              !(*initiator.protocol == Protocol::Axi4Lite &&
                initiator.data_width.value_or(c.source_bits) == 64))
       c("NCL_UNSUPPORTED_PROTOCOL", field + ".protocol",
@@ -1523,7 +1525,8 @@ void check_initiator_face(Checks &c, const Initiator &initiator, const std::stri
         "Initiators support " + detail::supported_protocols(true));
   }
   // check_apb_initiator owns the width rules of an APB initiator.
-  if (initiator.data_width && !apb_initiator(initiator)) {
+  if (initiator.data_width && !apb_initiator(initiator) &&
+      initiator.protocol != Protocol::Wishbone) {
     const auto bits = *initiator.data_width;
     if (bits != c.network_bits &&
         !(c.network_bits == 32 &&
@@ -1779,7 +1782,8 @@ void check_target_face(Checks &c, const Target &t, const std::string &field) {
       c("NCL_ENDPOINT_DATA_WIDTH", field + ".data_width",
         "Target data width must be 32, 64, 128, 256, 512 or 1024");
     else if (width != network_bits && width >= 32 && !full_axi(protocol) &&
-             !detail::ahb_protocol(protocol) && !(protocol == Protocol::Axi4Lite && width <= 64))
+             !detail::ahb_protocol(protocol) && protocol != Protocol::Wishbone &&
+             !(protocol == Protocol::Axi4Lite && width <= 64))
       c("NCL_ENDPOINT_DATA_WIDTH", field + ".data_width",
         "A target data width different from the network data width needs a full AXI, AHB, "
         "32/64-bit AXI4-Lite or 8/16-bit APB target");
@@ -2030,6 +2034,8 @@ void check_mapping(Checks &c, const Target &t, const AddressMapping &m, const st
     c("NCL_ADDRESS_RANGE", field,
       "An AHB, AXI4-Lite, AXI4, AXI5 or ACE5-Lite target mapping must hold at least one target "
       "data word");
+  else if (t.protocol == Protocol::Wishbone && m.size < t.data_width.value_or(32) / 8)
+    c("NCL_ADDRESS_RANGE", field, "A Wishbone target mapping must hold at least one data word");
 }
 // The local address width, name, domain and mappings of a target.
 void check_target_place(Checks &c, const Target &t, const std::string &field,
