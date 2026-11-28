@@ -1266,7 +1266,10 @@ Axi4PacketizerProfile packet_profile(const NetworkPlan &plan, unsigned index) {
 
 Axi4UpsizeProfile upsize_profile(const NetworkPlan &plan, unsigned index) {
   auto profile = burst_fields<Axi4UpsizeProfile>(plan, "t" + std::to_string(index));
-  profile.data_bits = endpoint_word(plan, plan.targets[index].name) * 8;
+  const auto &target = plan.targets[index];
+  profile.data_bits = endpoint_word(plan, target.name) * 8;
+  if (plan.levels() && !target.axqos_levels.empty())
+    profile.level_bits = plan.burst_level_bits;
   profile.response_run_bits = plan.response_run_bits();
   profile.decode_packets = plan.failure_classes;
   profile.decode_flag = decode_flag(plan);

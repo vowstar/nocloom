@@ -4812,6 +4812,15 @@ private:
   struct TargetInheritedLevel {
     ValueId level, inherited_level;
   };
+  unsigned target_level_capacity(const TargetSide &t, const TargetPlan &tp) const {
+    if (!t.upsize)
+      return std::max(tp.outstanding, 1U);
+    // A write can start in the merge before it has an outlet slot. A nonjoined read can
+    // wait in the merge or finish there after the outlet releases its slot.
+    const auto dispatch = std::ranges::any_of(
+        tp.pipes, [](const EndpointPipe &e) { return pipe_place(e) == "dispatch"; });
+    return tp.outstanding + 1U + unsigned(!joined_target(plan, tp)) + unsigned(dispatch);
+  }
   TargetInheritedLevel lower_target_inherited_level(const TargetSide &t, const TargetPlan &tp,
                                                     const Channel &offered, const Channel &arrived,
                                                     const Channel &response, ValueId stall) {
@@ -4844,7 +4853,8 @@ private:
       std::optional<ValueId> tag;
     };
     std::vector<Context> contexts;
-    for (unsigned i = 0; i < std::max(tp.outstanding, 1U); ++i) {
+    const auto capacity = target_level_capacity(t, tp);
+    for (unsigned i = 0; i < capacity; ++i) {
       const auto at = id + "context" + decimal(i) + ".";
       contexts.push_back(
           {c.inherited_level_owned(at + "used", 1), c.inherited_level_owned(at + "flow", flow_bits),

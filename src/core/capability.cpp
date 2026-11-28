@@ -349,28 +349,24 @@ constexpr CapabilityRule rules[] = {
        return when(i != list.end(), "initiators[" + std::to_string(i - list.begin()) + "].pipes",
                    "An APB source with a marker takes no packets or issue pipe");
      }},
-    // Sources of any width and transport words of any width carry levels: link adapters pass
-    // the inherited level on (docs/scheduling.md#inherited-level-rules). A target wider than the
-    // network merges narrow bursts and is not in the profile.
-    // The first source (definition order) chooses the AXI or the APB profile. The field is the
-    // first key of an endpoint that leaves that profile.
+    // Link adapters pass inherited level on. A target merge keeps the packet's level through
+    // widening. The first source (definition order) chooses the AXI or the APB profile. The field
+    // is the first key of an endpoint that leaves that profile.
     {"qos.endpoints", "NCL_QOS_PROFILE", Scope::Network, Stage::Plan,
      [](const RuleView &v) {
        const auto &p = v.plan;
        const unsigned bits = p.burst_data_bits;
        const auto axi_source = [](const SourcePlan &s) -> const char * {
-         if (!(full_axi(s.external_protocol) || ahb_protocol(s.external_protocol)) ||
-             s.protocol != P::Axi4)
-           return "protocol";
-         return s.read_only || s.write_only ? "access" : nullptr;
+         return (full_axi(s.external_protocol) || ahb_protocol(s.external_protocol)) &&
+                        s.protocol == P::Axi4
+                    ? nullptr
+                    : "protocol";
        };
        const auto axi_target = [&](const TargetPlan &t) -> const char * {
          if (!full_axi(t.external_protocol) || t.protocol != P::Axi4)
            return "protocol";
-         if (t.data_bits != bits)
+         if (t.data_bits < bits)
            return "data_width";
-         if (t.read_only || t.write_only)
-           return "access";
          if (t.timeout)
            return "timeout";
          return t.exclusive.mode == ExclusiveAccess::None ? nullptr : "exclusive";
@@ -403,9 +399,9 @@ constexpr CapabilityRule rules[] = {
                      : "topology";
        return when(p.levels() && !field.empty(), field,
                    "Scheduling levels require AXI5, ACE5-Lite, AXI4, AXI3, AHB-Lite or AHB5 "
-                   "sources to AXI5, ACE5-Lite, AXI4 or AXI3 targets, or 32-bit APB endpoints, "
-                   "without targets wider than the transport, exclusive access or timeout. AXI "
-                   "graphs also exclude one-direction endpoints");
+                   "sources to AXI5, ACE5-Lite, AXI4 or AXI3 targets at least as wide as the "
+                   "network, or 32-bit APB endpoints. Targets cannot configure exclusive access "
+                   "or a timeout");
      }},
     {"arbitration.single_candidate", "NCL_ARBITRATION_OUTPUT", Scope::Output, Stage::Plan,
      [](const RuleView &v) {

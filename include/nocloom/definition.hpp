@@ -383,7 +383,8 @@ struct InitiatorQos {
   std::optional<QosShaper> shaper = std::nullopt;
   // Needs a shaper and excludes fixed levels.
   std::optional<QosMarker> marker = std::nullopt;
-  // An axi4 or axi3 initiator's AxQOS map: entry q is the scheduling level (0..7) of a burst
+  // A full AXI (axi5, ace5_lite, axi4 or axi3) initiator's AxQOS map: entry q is the scheduling
+  // level (0..7) of a burst
   // whose AWQOS or ARQOS is q. Its length (2, 4, 8 or 16) sets the AWQOS and ARQOS port width
   // (1..4 bits) and its entries never decrease. Empty: no AxQOS ports. It excludes the fixed
   // levels, the shaper and the marker.
@@ -561,12 +562,13 @@ struct Initiator {
   // entry is busy, holding the other direction behind it. An entry frees as its last response
   // reaches the source.
   std::optional<unsigned> id_table_entries = std::nullopt;
-  // AXI4, AXI3 or AHB sources to full AXI4/AXI3 targets no wider than the transport, or all 32-bit
-  // APB, on one clock or placed on several. Burst capacities and packets keep their ordinary
-  // limits; switch outputs arbitrate by the inherited level carried for each packet
-  // (docs/scheduling.md#inherited-level-rules). Each level is 0..7. All zero is the
-  // default scheduling. A shaper or a marker needs a 32-bit apb5, apb4 or apb3, axi4 or axi3
-  // initiator; an APB initiator with a marker has no packets or issue pipes.
+  // Full AXI (AXI5, ACE5-Lite, AXI4 or AXI3) or AHB (AHB-Lite or AHB5) sources to full AXI
+  // targets at least as wide as the network, or all 32-bit APB, on one clock or placed on
+  // several. Burst capacities and packets keep their ordinary limits; switch outputs arbitrate
+  // by the inherited level carried for each packet (docs/scheduling.md#inherited-level-rules).
+  // Each level is 0..7. All zero is the default scheduling. A shaper or a marker needs a 32-bit
+  // APB (apb5, apb4 or apb3) or full AXI initiator; an APB initiator with a marker has no
+  // packets or issue pipes.
   InitiatorQos qos{};
   InitiatorPipes pipes{};
   // The target that answers this source's decode misses, one it reaches. Absent: the target of
@@ -733,10 +735,12 @@ struct Target {
   // stays one per direction. Absent or false preserves the default idle
   // cycle between accesses.
   std::optional<bool> apb_back_to_back = std::nullopt;
-  // AXI4 and AXI5 targets: AWREGION and ARREGION ports that carry the AddressMapping::region of
+  // AXI4, AXI5 and ACE5-Lite targets: AWREGION and ARREGION ports that carry the
+  // AddressMapping::region of
   // the mapping each request hits.
   bool region_port = false;
-  // AXI4 and AXI5 targets: AWQOS and ARQOS ports. Entry L is the AxQOS value, 0..15, of a request
+  // AXI4, AXI5 and ACE5-Lite targets: AWQOS and ARQOS ports. Entry L is the AxQOS value, 0..15,
+  // of a request
   // at scheduling level L; eight entries that never decrease. A request without a level takes
   // entry 0. Empty has no port.
   std::vector<unsigned> axqos_levels = {};

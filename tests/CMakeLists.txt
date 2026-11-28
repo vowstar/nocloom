@@ -1502,6 +1502,12 @@ add_test(NAME fixed_qos_axi
     --network-fixture $<TARGET_FILE:nocloom_verif_fixture> --only axi
     --work ${CMAKE_CURRENT_BINARY_DIR}/fixed_qos_axi)
 set_tests_properties(fixed_qos_axi PROPERTIES TIMEOUT 300 PROCESSORS 2 LABELS "rtl;arbiter;focused;ci")
+add_test(NAME qos_endpoint_combinations
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/qos_endpoint_combinations.py
+    --cli $<TARGET_FILE:nocloom_cli> --fixture $<TARGET_FILE:nocloom_verif_fixture>
+    --work ${CMAKE_CURRENT_BINARY_DIR}/qos_endpoint_combinations)
+set_tests_properties(qos_endpoint_combinations PROPERTIES
+  TIMEOUT 240 PROCESSORS 2 LABELS "rtl;arbiter;focused;ci")
 add_test(NAME shaper_byte_rate
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_shaper_byte_rate.py
     --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/shaper_byte_rate)

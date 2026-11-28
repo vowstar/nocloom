@@ -47,7 +47,8 @@ struct Axi4UpsizeProfile : ComponentProfileBase {
   bool exclusive = false;
   // Weft response steering tag width (message.hpp point 12); zero omits it.
   unsigned tag_bits = 0;
-  unsigned user_bits = 0; // network user flags (message.hpp point 13)
+  unsigned user_bits = 0;  // network user flags (message.hpp point 13)
+  unsigned level_bits = 0; // request level carried to the target AxQOS ports
   unsigned data_user_bits_per_byte = 0;
   // Move each byte group of the data_user field (message.hpp point 20) with its data byte through
   // packing, gathering and replay; otherwise a converted beat carries zero groups.

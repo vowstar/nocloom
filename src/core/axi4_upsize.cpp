@@ -29,6 +29,7 @@ struct UpsizeLowering {
     burst.exclusive = p.exclusive;
     burst.tag_bits = p.tag_bits;
     burst.user_bits = p.user_bits;
+    burst.level_bits = p.level_bits;
     burst.response_user_bits = p.response_user_bits;
     burst.data_user_bits_per_byte = p.data_user_bits_per_byte;
     l.block = p.arrival;
@@ -390,6 +391,10 @@ void UpsizeLowering::write_words() {
   wo["address"] = l.pick(pass, wi.at("address"),
                          l.pick(l.eq(beat_size, t), beat_word, floor_size(beat_start, beat_size)));
   wo["first"] = l.pick(pass, wi.at("first"), l.inv(l.pick(wi.at("first"), zero, sent)));
+  if (p.level_bits) {
+    const auto level = l.latch("w.level", wi.at("level"), head);
+    wo["level"] = l.pick(wi.at("first"), wi.at("level"), level);
+  }
   wo["error"] = l.either(l.pick(wi.at("first"), zero, acc_error), wi.at("error"));
   wo["length"] = l.pick(pass, wi.at("length"), beat_length);
   wo["size"] = l.pick(pass, wi.at("size"), beat_size);

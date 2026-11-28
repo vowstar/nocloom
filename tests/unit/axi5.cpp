@@ -260,39 +260,47 @@ TEST_CASE("User width and scheduling diagnostics name AXI5 and ACE5-Lite at the 
                                  "AxUSER ports"));
     REQUIRE(d->location);
     CHECK(d->location->line == 15);
-    // Levels with a target wider than the transport: the target's data_width, not the exchange.
+    // Levels with a target narrower than the transport: the target's data_width, not the exchange.
     const std::string levels = R"(schema_version: 10
 name: levels
 address_width: 32
 reset_ports: [{name: reset_n}]
 test_ports: [{name: test}]
 clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n, test_port: test}]
-transport: {data_width: 32}
+transport: {data_width: 64}
 initiators:
-  - {name: s0, clock_domain: main, protocol: PORT, data_width: 32, qos: {levels: {read: 1}}}
+  - {name: s0, clock_domain: main, protocol: PORT, data_width: 64, qos: {levels: {read: 1}}}
 targets:
-  - {name: t0, clock_domain: main, protocol: PORT, data_width: 64, attributes: amba,
+  - {name: t0, clock_domain: main, protocol: PORT, data_width: 32, attributes: amba,
      mappings: [{base: '0x0', size: '0x10000'}]}
 connectivity: all
 output: {backend: verilog, language: verilog_2001}
 )";
-    const auto wide = std::regex_replace(levels, std::regex("PORT"), protocol);
-    d = located(wide, "NCL_QOS_PROFILE");
+    const auto narrow = std::regex_replace(levels, std::regex("PORT"), protocol);
+    d = located(narrow, "NCL_QOS_PROFILE");
     REQUIRE(d);
     CHECK(d->field == "targets[0].data_width");
     CHECK(d->message.starts_with("Scheduling levels require AXI5, ACE5-Lite, AXI4, AXI3, AHB-Lite "
                                  "or AHB5 sources to AXI5, ACE5-Lite, AXI4 or AXI3 targets"));
     REQUIRE(d->location);
     CHECK(d->location->line == 11);
-    const auto key = wide.find("64, attributes");
-    CHECK(d->location->column == key - wide.rfind('\n', key));
-    // A one-direction source and an exclusive target name their own keys.
-    const auto one_way = swapped(wide, "data_width: 64", "data_width: 32");
-    auto plain = parsed(one_way);
+    const auto key = narrow.find("32, attributes");
+    CHECK(d->location->column == key - narrow.rfind('\n', key));
+    // A target wider than the transport and one-direction endpoints carry levels. An exclusive
+    // target names its own key.
+    CHECK(generate(
+        parsed(swapped(narrow, "data_width: 32, attributes", "data_width: 128, attributes"))));
+    const auto same = swapped(narrow, "data_width: 32, attributes", "data_width: 64, attributes");
+    auto plain = parsed(same);
     CHECK(generate(plain));
-    plain.initiators[0].access = Access::ReadOnly;
-    CHECK(has(refused(plain), "NCL_QOS_PROFILE", "initiators[0].access", "AXI5, ACE5-Lite"));
-    plain = parsed(one_way);
+    for (const auto access : {Access::ReadOnly, Access::WriteOnly}) {
+      plain = parsed(same);
+      plain.initiators[0].access = access;
+      CHECK(generate(plain));
+      plain.targets[0].access = access;
+      CHECK(generate(plain));
+    }
+    plain = parsed(same);
     plain.targets[0].exclusive = ExclusiveAccess::Network;
     CHECK(has(refused(plain), "NCL_QOS_PROFILE", "targets[0].exclusive", "AXI5, ACE5-Lite"));
   }

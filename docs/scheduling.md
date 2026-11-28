@@ -36,9 +36,17 @@ other scheduling options use the ordinary protocol capability checks.
 | AHB-Lite and AHB5, also alongside full AXI | Full AXI | Fixed read and write levels from 0 to 7 |
 | 32-bit APB | 32-bit APB | Fixed levels, shapers and markers |
 
-Nonzero levels exclude AHB targets, other mixed protocol networks, targets
-wider than the network, exclusives and target timeouts. AXI graphs also exclude
-one-direction endpoints.
+Full AXI initiators and targets can be read-only or write-only. Requests in the
+supported direction follow the same scheduling rules. A target refuses the
+other direction as described in [Endpoint ports](protocols.md#endpoint-ports).
+
+| Rejected combination | Diagnostic |
+| --- | --- |
+| Nonzero levels with AHB targets or in another mixed protocol network | `NCL_QOS_PROFILE` |
+| Nonzero levels with `exclusive: network` or `target` on a target | `NCL_QOS_PROFILE` |
+| Nonzero levels with a target timeout, with any `on_expiry` | `NCL_QOS_PROFILE` |
+| Nonzero levels, a shaper or a marker with [separate read and write paths](read-write-paths.md) | `NCL_READ_WRITE_PATHS` |
+
 AHB sources have no AWQOS or ARQOS ports and cannot set `qos.axqos_map`.
 They cannot set `qos.shaper` or `qos.marker`. AHB5 HMASTER identifies a
 manager and does not select a scheduling level.
@@ -134,9 +142,14 @@ Fixed levels do not arbitrate the initiator's own read/write merge. That merge
 chooses by burst before network scheduling. Capacity and ordering waits can
 delay higher levels. Split-burst packet boundaries permit preemption.
 
-AXI initiators of any supported width can carry levels. AXI target data width
-must equal the network width. An all-APB scheduling graph requires 32-bit
-endpoints and no width adapters or target timeout.
+AXI initiators of any supported width can carry levels. An AXI target must be at
+least as wide as the network. A wider target keeps the request head's level when
+it merges write beats or widens a read. If the target has `axqos_levels`, each
+AW or AR uses that packet's level. Waiting work can increase inherited level
+without changing the level on an offered AW or AR.
+
+An all-APB scheduling graph requires 32-bit endpoints and no width adapters
+or target timeout.
 
 | AXI shaper or marker | Requirement |
 | --- | --- |

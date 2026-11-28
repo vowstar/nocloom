@@ -376,15 +376,35 @@ TEST_CASE("Fixed network levels preserve the default and bound their profile", "
   for (auto &target : bad.targets)
     target.max_outstanding = 4;
   REQUIRE(generate(bad));
-  // A wide source's link serializer passes the inherited level on; a target wider than the
-  // transport merges narrow bursts and stays out of the profile.
+  // The same scheduling contract applies across width conversion.
   bad = d;
   bad.initiators[0].data_width = 64;
   bad.transport.emplace();
   REQUIRE(generate(bad));
   bad = d;
   bad.targets[0].data_width = 64;
+  REQUIRE(generate(bad));
+  bad = d;
+  bad.transport.emplace();
+  bad.transport->data_width = 64;
+  for (auto &source : bad.initiators)
+    source.data_width = 64;
   reject_profile(bad);
+  for (const auto access : {Access::ReadOnly, Access::WriteOnly}) {
+    bad = d;
+    bad.initiators[0].access = access;
+    bad.targets[0].access = access;
+    REQUIRE(generate(bad));
+  }
+  bad = d;
+  bad.targets[0].exclusive = ExclusiveAccess::Network;
+  reject_profile(bad);
+  bad = d;
+  bad.targets[0].timeout = TargetTimeout{1024};
+  reject_profile(bad);
+  bad = d;
+  bad.read_write = ReadWritePaths::Separate;
+  reject_profile(bad, "NCL_READ_WRITE_PATHS");
   // Levels cross clock placement: the inherited level passes the crossings (message.hpp point 15).
   bad = d;
   for (auto *graph : {&bad.topology->request, &bad.topology->response})
