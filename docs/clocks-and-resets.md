@@ -22,6 +22,9 @@ The 32-bit counter holds 0 to `ratio - 1`. The ratio product must fit in 64 bits
 
 A root has `name`, `clock_port` and optional `period_ps` (100 to 1000000000).
 If omitted, declarations on fixed chains supply the root period and must agree.
+A value below 100, such as a period given in nanoseconds, is rejected. The
+upper bound is also the largest time in [path reports](path-report.md) and
+[timing results](timing-results.md).
 
 | Where | Period rule |
 | --- | --- |
