@@ -1045,9 +1045,9 @@ target_include_directories(nocloom_timeout_outlet_fixture PRIVATE ${PROJECT_SOUR
 add_test(NAME target_timeout_cycles
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/target_timeout_cycles.py
     --fixture $<TARGET_FILE:nocloom_timeout_outlet_fixture>
-    --work ${CMAKE_CURRENT_BINARY_DIR}/target_timeout_cycles)
+    --work ${CMAKE_CURRENT_BINARY_DIR}/target_timeout_cycles --jobs 2)
 set_tests_properties(target_timeout_cycles PROPERTIES TIMEOUT 60 LABELS "rtl;focused;ci"
-  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+  PROCESSORS 2 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 add_test(NAME target_timeout_formal_benches
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/timeout_formal_bench_test.py
     --fixture $<TARGET_FILE:nocloom_timeout_outlet_fixture>
