@@ -89,7 +89,8 @@ non-modifiable reads within their original byte range.
 `a_param` and `a_corrupt` are zero. Get data and unselected write data bytes
 are zero. Protection, cache, QoS and user information have no TileLink ports.
 The target can accept a D response on the A handshake cycle. D ready depends
-on local response storage.
+on local response storage. With several contexts, D ready also requires that
+`d_source` names a context waiting for its D message.
 
 Different contexts can have one message each in flight. Their D responses can
 arrive in any order. The target holds a context until its packet's last
