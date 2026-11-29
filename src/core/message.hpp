@@ -83,7 +83,7 @@ Result<MessageLayout> describe_messages(MessageParameters parameters);
 //    WRAP advances inside the wrap region. The single read request fragment
 //    carries the aligned burst base. Fragments are self-describing: routing
 //    and lane derivation need no beat counting. The raw unaligned start
-//    offset survives in the first write beat's byte enables. Real master
+//    offset survives in the first write beat's byte enables. AXI target
 //    outlets also receive the optional raw start_address descriptor field.
 // 4. count. count == 2^size on every write request fragment and on every read
 //    response fragment: this beat's container size in bytes. A read request
@@ -140,12 +140,6 @@ Result<MessageLayout> describe_messages(MessageParameters parameters);
 //    Every request packet produces exactly one response packet
 //    (one B fragment, or Length + 1 read fragments), including local
 //    completions (network miss, target timeout, sub-page remainder).
-// 12. Response steering tag. With BurstProfile::tag_bits > 0 (some source
-//    keeps more than one burst per direction) both control bundles carry
-//    `tag` of that width before id: a source with capacity N numbers its
-//    in-flight bursts per direction 0..N-1 and zero-extends the number; a
-//    source with capacity one sends zero. A target engine copies the request
-//    tag to its response; a definition without tags has no tag field.
 // 10. Reset: the common active-low reset cancels in-flight packets together
 //    with the network and the targets.
 // 11. Exclusive access (AXI A7.2). With BurstProfile::exclusive the request
@@ -164,6 +158,12 @@ Result<MessageLayout> describe_messages(MessageParameters parameters);
 //    Bounded packets never cut a lock burst, so its single B passes
 //    unmerged. The ingress maps result 0 with
 //    exclusive_okay 1 to EXOKAY; a transport error or a nonzero result wins.
+// 12. Response steering tag. With BurstProfile::tag_bits > 0 (some source
+//    keeps more than one burst per direction) both control bundles carry
+//    `tag` of that width before id: a source with capacity N numbers its
+//    in-flight bursts per direction 0..N-1 and zero-extends the number; a
+//    source with capacity one sends zero. A target engine copies the request
+//    tag to its response; a definition without tags has no tag field.
 // 13. User flags. With BurstProfile::user_bits > 0 the request control
 //    bundle carries `user` (after lock): the network user flags its source
 //    drove, the same on every packet and fragment of a burst. Every hop
@@ -262,7 +262,7 @@ Result<MessageLayout> describe_messages(MessageParameters parameters);
 struct BurstProfile {
   unsigned id_bits = 0;
   unsigned packet_len_bits = 8;
-  // Separate raw AxADDR from aligned packet occupancy; only true master outlets use it.
+  // Separate raw AxADDR from aligned packet occupancy; only AXI target outlets use it.
   bool start_address = false;
   unsigned address_bits = 32; // endpoint layout: the global width, 32..48
   // Transport fragment occupancy width (fragment_fields), one size for every

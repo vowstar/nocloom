@@ -174,7 +174,7 @@ struct TargetPlan {
   // data_bits is the endpoint engine width (a narrow APB target keeps the network width) and
   // apb_bits a narrow APB target's physical width.
   unsigned local_bits = 32, data_bits = 32, apb_bits = 32, hresp_bits = 1, outstanding = 1;
-  // Target::flows: APB slave interfaces, or the flow numbers in an AXI4 target's AxID.
+  // Target::flows: APB target interfaces, or the flow numbers in an AXI4 target's AxID.
   unsigned flows = 1;
   // AxID and AxLEN port widths of an AXI4 target; planning sets the default ID width when absent.
   std::optional<unsigned> id_bits, axi_len_bits;

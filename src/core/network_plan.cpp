@@ -511,6 +511,11 @@ void source_outstanding(SourcePlan &s, const Initiator &initiator,
     s.engine_slots = s.outstanding;
     s.id_bits = static_cast<unsigned>(std::max<int>(1, std::bit_width(s.tl_message_slots - 1)));
   }
+  // A source with a marker holds requests in its packets and issue pipes before they get a
+  // context. A packets pipe slot adds an engine slot only within the values that a counter of
+  // bit_width(outstanding) bits holds above outstanding (headroom), so the request counter
+  // stays that wide. With at least that many slots, request_limit stops the requests past the
+  // merger at outstanding + headroom.
   if (s.qos.picks() && s.pooled &&
       (initiator.pipes.packets.slice != PipeSlice::None || initiator.pipes.issue)) {
     const unsigned buffers = initiator.pipes.packets.slot_count();

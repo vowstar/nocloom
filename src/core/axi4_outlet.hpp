@@ -9,8 +9,8 @@
 
 namespace nocloom::detail {
 
-// Internal burst-preserving AXI4 master. Inputs are admitted, well-formed burst packets with an
-// originally beat-aligned start address, or the explicit start_address extension for unaligned
+// Internal burst-preserving AXI4 target outlet. Inputs are admitted, well-formed burst packets with
+// an originally beat-aligned start address, or the explicit start_address extension for unaligned
 // AxADDR. No split, coalescing or CDC is provided. One burst (read or write) is outstanding unless
 // max_outstanding allows more (see below); the pool is shared by both directions. W beats pass
 // through one forward entry (a register that takes the next beat while it is empty or its beat

@@ -228,7 +228,7 @@ private:
   void edge(std::uint32_t from, std::uint32_t to, DependencyRule rule) {
     edges.push_back({from, to, rule});
   }
-  // Keys of a target's words: an AXI4 target has one response channel, a target of several slave
+  // Keys of a target's words: an AXI4 target has one response channel, a target with several
   // interfaces one per flow.
   static std::string head_key(const SwitchRoute &route, bool per_flow) {
     return route.entry + (per_flow ? "/flow" + std::to_string(route.target_path.value_or(0)) : "") +
@@ -495,7 +495,7 @@ private:
     std::uint32_t slot = 0, held = 0;
     bool response = false;
     std::string path;
-    std::string flow; // Of a per-flow target: which of its slave interfaces.
+    std::string flow; // Of a per-flow target: which of its interfaces.
     std::string way;  // With separate read and write paths: /write or /read.
   };
   std::string next_key(const Pass &pass) const {

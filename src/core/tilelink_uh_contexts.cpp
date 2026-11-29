@@ -279,7 +279,7 @@ void ContextPool::d_receive() {
   connect(output.at("tl.d_ready"), l.active(l.any(ready)));
   if (!p.packet.timeout_cycles)
     return;
-  // A context waits for the slave only while the pool can take its D beat: no other context
+  // A context waits for the target only while the pool can take its D beat: no other context
   // owns the D channel, a read has receive space and a write is not behind a refused read beat.
   const auto refused = l.both(input.at("tl.d_valid"), l.inv(l.any(ready)));
   for (unsigned k = 0; k < capacity; ++k) {

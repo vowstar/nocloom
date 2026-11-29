@@ -6,9 +6,9 @@
 #include "nocloom/definition.hpp"
 
 namespace nocloom::detail {
-// Full AXI4 initiator (ingress) endpoint: accepts AXI4 bursts on an AW/W/B/AR/R slave face and
+// Full AXI4 initiator (ingress) endpoint: accepts AXI4 bursts on an AW/W/B/AR/R initiator port and
 // packetizes them into Weft burst packets per the contract in message.hpp. The backend
-// composes this internal endpoint with packet routes and real AXI4 master outlets.
+// composes this internal endpoint with packet routes and AXI4 target outlets.
 //
 // Internal slots are per direction. The composition shares source capacity across reads and writes.
 // With max_outstanding N > 1 (full AXI4 only) each direction keeps:
@@ -34,7 +34,8 @@ namespace nocloom::detail {
 //   it is empty, and BREADY empties it.
 // R beats pass in arrival order, so bursts of different IDs may interleave beat by beat; a local
 // completion takes the face when no network response waits. W beats follow their AW without
-// interleaving: a W beat waits for its AW, so a master leading with W sees backpressure (legal).
+// interleaving: a W beat waits for its AW, so an initiator leading with W sees backpressure
+// (legal).
 //
 // Admission checks run when the descriptor is captured; a violating burst completes locally with
 // SLVERR and never emits a request fragment (an AXI4-Lite ingress instead clears its address low

@@ -614,7 +614,6 @@ struct Initiator {
   std::optional<WishboneCycles> cycles = std::nullopt;
   // Optional CTI/BTE on classic Wishbone. Omission and false omit the ports.
   std::optional<bool> burst_tags = std::nullopt;
-  bool operator==(const Initiator &) const = default;
   // TileLink source defaults to 4 bits on an initiator.
   // A zero width omits the port. Size defaults to 2 bits for TL-UL and 3 for TL-UH.
   // Sink defaults to 0 bits.
@@ -627,6 +626,7 @@ struct Initiator {
   // AXI5, ACE5-Lite, AXI4, AXI3 and AXI4-Lite only. True returns SLVERR for every failure.
   // Omission and false preserve DECERR.
   std::optional<bool> slverr_only = std::nullopt;
+  bool operator==(const Initiator &) const = default;
 };
 // Action taken when a target watchdog expires.
 enum class TimeoutAction {
@@ -793,7 +793,6 @@ struct Target {
   std::optional<WishboneCycles> cycles = std::nullopt;
   // Optional CTI/BTE on classic Wishbone. Omission and false omit the ports.
   std::optional<bool> burst_tags = std::nullopt;
-  bool operator==(const Target &) const = default;
   // TileLink targets derive source width from 1..16 packet contexts.
   // Explicit source width can widen that encoding to 16 bits. Sink defaults to zero.
   // A zero width omits the port. Size defaults to 2 bits for TL-UL and 3 for TL-UH.
@@ -805,6 +804,7 @@ struct Target {
   std::optional<unsigned> max_transfer_bytes = std::nullopt;
   // Full AXI target ID assignment. Automatic selects fields or folding from the ID width.
   TargetIdPolicy id_policy = TargetIdPolicy::Automatic;
+  bool operator==(const Target &) const = default;
 };
 struct TreeNode {
   std::string name;

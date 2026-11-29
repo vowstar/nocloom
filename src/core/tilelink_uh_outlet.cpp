@@ -393,7 +393,7 @@ void TileLinkUhOutlet::retire() {
   l.b.update(busy, l.either(accept, l.both(busy, l.inv(release))));
   if (b.timeout_cycles) {
     const auto timed_out = l.state("tl.timed_out", 1);
-    // The slave delays an offered A beat, or the D beat that it owes after the last A beat and
+    // The target delays an offered A beat, or the D beat that it owes after the last A beat and
     // that this context can take. A pool adds the state of the shared D channel.
     const auto a_wait = l.both(l.inv(a_done), l.either(l.inv(write), wfull));
     auto d_wait = l.both(a_done, l.both(l.inv(d_done), l.either(write, l.inv(dfull))));

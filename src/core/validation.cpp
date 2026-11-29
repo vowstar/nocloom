@@ -275,7 +275,7 @@ void check_ahb_initiator(const Definition &d, const Initiator &initiator, const 
 // priority only per output with a duplicate-free order, and one entry per output. Candidate sets
 // (existence, count, the priority permutation and the FIFO size) are checked when the graph is
 // planned.
-template <typename Reject> void check_v10_arbitration(const Definition &d, Reject &reject) {
+template <typename Reject> void check_arbitration_settings(const Definition &d, Reject &reject) {
   using P = ArbitrationPolicy;
   const auto selectable = [](P p) {
     return p == P::RoundRobin || p == P::Fifo || p == P::RotatingPriority ||
@@ -322,8 +322,8 @@ template <typename Reject> void check_v10_arbitration(const Definition &d, Rejec
     }
 }
 // Every endpoint states its protocol and data width; there is no global one.
-template <typename Reject> void check_v10_shape(const Definition &d, Reject &reject) {
-  check_v10_arbitration(d, reject);
+template <typename Reject> void check_endpoint_shape(const Definition &d, Reject &reject) {
+  check_arbitration_settings(d, reject);
   const auto endpoint = [&](const auto &list, const char *kind) {
     for (std::size_t i = 0; i < list.size(); ++i) {
       const auto field = std::string(kind) + "[" + std::to_string(i) + "]";
@@ -2023,9 +2023,6 @@ void check_target_place(Checks &c, const Target &t, const std::string &field,
     for (std::size_t m = 0; m < t.mappings.size(); ++m)
       check_mapping(c, t, t.mappings[m], field + ".mappings[" + std::to_string(m) + "]");
 }
-// The flows of a target: 1..32, several only at an APB, AHB or AXI4-Lite target (one slave
-// interface each) or an AXI4 or AXI3 target with an ID port (the flow number in AxID), every
-// mapping naming a flow and every flow reached by a mapping.
 // The shapes a read interleave size was verified on (Target read interleaving options).
 bool interleave_size_target(const Target &t) {
   return t.len_width == 8U && t.access != Access::WriteOnly && t.flows == 1 && !t.exclusive &&
@@ -2111,6 +2108,9 @@ void check_target_id_policy(Checks &c, const Target &t, const std::string &field
   if (!t.id_width.value_or(0) || t.max_outstanding.value_or(1) < 2)
     reject("Pooled IDs need an explicit nonzero id_width and max_outstanding of at least two");
 }
+// The flows of a target: 1..32, several only at an APB, AHB or AXI4-Lite target (one target
+// interface each) or a full AXI target with an ID port (the flow number in AxID), every
+// mapping naming a flow and every flow reached by a mapping.
 void check_target_paths(Checks &c, const Target &t, const std::string &field) {
   if (t.flows < 1 || t.flows > 32) {
     c("NCL_TARGET_PATH", field + ".flows", "A target has 1 to 32 flows");
@@ -2590,7 +2590,7 @@ Result<PlanData> plan_definition(const Definition &d, const ValidationOptions &l
   std::ranges::move(detail::check_tilelink(d), std::back_inserter(c.errors));
   if (!c.errors.empty())
     return Result<PlanData>::failure(std::move(c.errors));
-  check_v10_shape(d, c);
+  check_endpoint_shape(d, c);
   check_connectivity(d, c);
   if (!c.errors.empty())
     return Result<PlanData>::failure(std::move(c.errors));
