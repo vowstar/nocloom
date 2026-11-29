@@ -704,18 +704,6 @@ if(TARGET nocloom_api_example)
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endif()
 
-add_executable(nocloom_message_contract_fixture message_contract.cpp)
-target_link_libraries(nocloom_message_contract_fixture PRIVATE nocloom_core)
-target_include_directories(nocloom_message_contract_fixture PRIVATE ${PROJECT_SOURCE_DIR}/src)
-add_test(NAME message_contract_mutations
-  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_message_contract.py
-    --source ${PROJECT_SOURCE_DIR} --compiler ${CMAKE_CXX_COMPILER}
-    --fixture $<TARGET_FILE:nocloom_message_contract_fixture>
-    "--include-dir=$<JOIN:$<TARGET_PROPERTY:nocloom_message_contract_fixture,INCLUDE_DIRECTORIES>,;--include-dir=>"
-    --include-dir=${PROJECT_SOURCE_DIR}/src/core
-    --work ${CMAKE_CURRENT_BINARY_DIR}/message_contract_mutations
-  COMMAND_EXPAND_LISTS)
-set_tests_properties(message_contract_mutations PROPERTIES TIMEOUT 180 LABELS "message;mutation;unit")
 
 
 

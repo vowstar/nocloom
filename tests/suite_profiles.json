@@ -17,7 +17,6 @@
     {
       "purpose": "Simulation adapter and comparison negative controls",
       "tests": [
-        "message_contract_mutations",
         "library_boundary_facilities"
       ]
     },

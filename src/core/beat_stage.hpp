@@ -37,14 +37,6 @@ inline ValueId offered(logic::Logic &l, const Stage &s, ValueId full, const std:
                        const std::string &spare_name, ValueId value) {
   return l.b.select(full, staged(l, s, name, spare_name, value), value);
 }
-// offered() over the caller's spare entry register, which other_load fills only while it is empty.
-inline ValueId offered_over(logic::Logic &l, const Stage &s, ValueId full, const std::string &name,
-                            ValueId spare, ValueId value, ValueId other_load, ValueId other) {
-  const auto main = l.state(name, l.width(value));
-  l.b.update(spare, l.pick(s.to_spare, value, l.pick(other_load, other, spare)));
-  l.b.update(main, l.pick(l.either(s.to_main, s.shift), l.pick(s.shift, spare, value), main));
-  return l.pick(full, main, value);
-}
 enum ResponsePhase : unsigned {
   Available = 0,
   ReadBoundary = 1,

@@ -227,18 +227,6 @@ TEST_CASE("Burst packet contract field families", "[axi4-initiator]") {
   }
 }
 
-TEST_CASE("Weft word messages have their own layout beside the burst profile", "[axi4-initiator]") {
-  // The burst packet contract is a sibling field family; describe_messages does
-  // not depend on it.
-  const auto result = describe_messages({32, 32, 16});
-  REQUIRE(result);
-  const std::vector<MessageField> request{
-      {MessageFieldKind::Address, 32},   {MessageFieldKind::Write, 1},
-      {MessageFieldKind::WriteData, 32}, {MessageFieldKind::ByteEnable, 4},
-      {MessageFieldKind::Protection, 3}, {MessageFieldKind::Source, 4}};
-  REQUIRE(result.value().request == request);
-}
-
 TEST_CASE("AXI4 ingress extends narrow ports into the declared transport", "[axi4-initiator]") {
   auto p = profile();
   p.address_bits = 17;

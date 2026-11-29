@@ -14,42 +14,6 @@ inline constexpr bool valid_timeout_cycles(unsigned cycles) {
 // source with several bursts in flight records one of at most 256 routing windows per burst.
 inline constexpr unsigned max_endpoints = 256, max_source_bits = 9, max_destinations = 256;
 
-struct MessageParameters {
-  unsigned address_bits;
-  unsigned data_bits;
-  unsigned source_count;
-};
-
-enum class MessageFieldKind {
-  Address,
-  Write,
-  WriteData,
-  ByteEnable,
-  Protection,
-  Source,
-  ReadData,
-  Result
-};
-
-struct MessageField {
-  MessageFieldKind kind;
-  unsigned width;
-  bool operator==(const MessageField &) const = default;
-};
-
-struct MessageLayout {
-  std::vector<MessageField> request;
-  std::vector<MessageField> response;
-  std::uint64_t request_bits() const;
-  std::uint64_t response_bits() const;
-};
-
-// Describes payload widths for the Weft message format, a NocLoom private format.
-// It is not a public bus standard or a user configuration ABI.
-// Endpoint support requires separate validation.
-// Handshake signals are not payload fields. A single source has no encoded field.
-Result<MessageLayout> describe_messages(MessageParameters parameters);
-
 // ---------------------------------------------------------------------------
 // Weft burst packet contract v1 (full AXI4 profile)
 //

@@ -1,59 +1,8 @@
 #include "message.hpp"
 
 #include <bit>
-#include <numeric>
 
 namespace nocloom::detail {
-namespace {
-std::uint64_t payload_bits(const std::vector<MessageField> &fields) {
-  return std::accumulate(
-      fields.begin(), fields.end(), std::uint64_t{0},
-      [](std::uint64_t total, const MessageField &field) { return total + field.width; });
-}
-} // namespace
-
-std::uint64_t MessageLayout::request_bits() const { return payload_bits(request); }
-std::uint64_t MessageLayout::response_bits() const { return payload_bits(response); }
-
-// The Weft message format derives payload widths independently of endpoint capabilities.
-Result<MessageLayout> describe_messages(MessageParameters parameters) {
-  std::vector<Diagnostic> errors;
-  if (parameters.address_bits == 0)
-    errors.push_back({"NCL_MESSAGE_ADDRESS_WIDTH",
-                      "message.address_bits",
-                      "Message address width must be positive",
-                      {},
-                      {}});
-  if (parameters.data_bits < 8 || !std::has_single_bit(parameters.data_bits))
-    errors.push_back({"NCL_MESSAGE_DATA_WIDTH",
-                      "message.data_bits",
-                      "Message data width must be a power of two and at least 8",
-                      {},
-                      {}});
-  if (parameters.source_count == 0)
-    errors.push_back({"NCL_MESSAGE_SOURCE_COUNT",
-                      "message.source_count",
-                      "Message source count must be positive",
-                      {},
-                      {}});
-  if (!errors.empty())
-    return Result<MessageLayout>::failure(std::move(errors));
-
-  using Kind = MessageFieldKind;
-  MessageLayout layout{{{Kind::Address, parameters.address_bits},
-                        {Kind::Write, 1},
-                        {Kind::WriteData, parameters.data_bits},
-                        {Kind::ByteEnable, parameters.data_bits / 8},
-                        {Kind::Protection, 3}},
-                       {{Kind::ReadData, parameters.data_bits}, {Kind::Result, 2}}};
-  const auto source_bits = static_cast<unsigned>(std::bit_width(parameters.source_count - 1));
-  if (source_bits != 0) {
-    layout.request.push_back({Kind::Source, source_bits});
-    layout.response.push_back({Kind::Source, source_bits});
-  }
-  return Result<MessageLayout>::success(std::move(layout));
-}
-
 unsigned burst_count_bits(unsigned data_bits) {
   const auto bits = static_cast<unsigned>(std::bit_width(data_bits / 8));
   return bits > 6 ? bits : 6;
