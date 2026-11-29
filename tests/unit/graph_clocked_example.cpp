@@ -506,6 +506,25 @@ TEST_CASE("CDC constraints are an explicit, deterministic addition", "[graph-clo
          integrated_set.diagnostics().front().message);
   const auto integrated = text(integrated_set.value(), ".cdc.sdc");
   REQUIRE(count(integrated, "_sync/u_cell}") == handshakes * 2 * 2);
+  // An integrated cell of five stages serves a network whose chains all have five stages:
+  // no domain keeps the two-stage reset release.
+  d.cells.synchronizer = SynchronizerBinding{"lib_sync5", 5, "CK", "D", "RN", true, "Q"};
+  for (auto &domain : d.clock_domains)
+    domain.reset_synchronizer = false;
+  d.synchronizer_stages = 5;
+  for (auto &crossing : d.clock_crossings) {
+    auto &options = std::get<nocloom::AsyncClockCrossing>(crossing.options);
+    options.synchronizer_stages = 5;
+    options.depth.reset();
+  }
+  const auto five_set = generate(d, on_options);
+  if (!five_set)
+    FAIL(five_set.diagnostics().front().code + " " + five_set.diagnostics().front().message);
+  const auto five_cell = text(five_set.value(), "nocloom_synchronizer.v");
+  REQUIRE(count(five_cell, "lib_sync5 u_cell (") == 1);
+  const auto five_rtl = text(five_set.value(), "nocloom_graph.v");
+  REQUIRE(count(five_rtl, ".STAGES(5)) ") > 0);
+  REQUIRE(count(five_rtl, ".STAGES(2)) ") == 0);
 
   // Without a crossing there is nothing to constrain: rejected, not an empty file. That holds
   // for a single-domain network and for a clocked graph placed in one domain.

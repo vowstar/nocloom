@@ -87,5 +87,5 @@ and apply the map's obligations for fast returned counts.
 
 A single flip-flop binding (`cells.synchronizer.stages: 1`) chains to any
 crossing stage count from 2 to 10. An integrated synchronizer cell binding
-supports 2 to 4 stages only and must match every chain in the network. See
+has 2 to 10 stages and must match every chain in the network. See
 [technology cells](technology-cells.md#technology-bindings).

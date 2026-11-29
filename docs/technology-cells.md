@@ -18,16 +18,19 @@
 | Field | Meaning |
 | --- | --- |
 | `module` | Library module name |
-| `stages` | 1 for a flip-flop chained to 2 to 10 stages, or 2 to 4 for an integrated chain |
+| `stages` | 1 for a flip-flop chained to 2 to 10 stages, or 2 to 10 for an integrated chain |
 | `clock`, `data`, `reset`, `output` | Pin names |
 | `reset_active` | Required reset polarity: `low` or `high` |
 | `tie` | Map of extra input pins to Boolean constants |
 
+An integrated chain takes the same 2 to 10 stages as a crossing.
 Every chain, including two-stage reset release, must match an integrated cell
-stage count (`NCL_CDC_STAGES_UNSUPPORTED`). Crossings with 5 to 10 stages use a
-single flip-flop binding (`stages: 1`) or the behavioral wrapper. The reset pin
-must clear the cell to zero. With synchronous register reset, the bound cell
-must clear synchronously.
+stage count (`NCL_CDC_STAGES_UNSUPPORTED`). A cell of 3 or more stages
+therefore needs `reset_synchronizer: false` in every domain. A network with
+chains of different lengths uses a single flip-flop binding (`stages: 1`) or
+the behavioral wrapper.
+The reset pin must clear the cell to zero. With synchronous register reset, the
+bound cell must clear synchronously.
 
 NocLoom does not inspect the technology library to check these properties.
 Unbound wrappers contain behavioral models.

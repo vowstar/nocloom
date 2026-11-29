@@ -1019,7 +1019,7 @@ void check_modes(Checks &c) {
           " bits of the mapping conditions exceed 48");
 }
 // Bound library cells: identifier module and pin names, each pin in one role or tie, and the
-// synchronizer stages a flip-flop (1) or an integrated synchronizer (2..4) gives.
+// synchronizer stages a flip-flop (1) or an integrated synchronizer (2..10) gives.
 void check_cells(Checks &c) {
   const auto &cells = c.d.cells;
   auto check = [&](const std::string &path, const std::string &module,
@@ -1050,9 +1050,9 @@ void check_cells(Checks &c) {
     check("cells.synchronizer", s->module,
           {{"clock", s->clock}, {"data", s->data}, {"reset", s->reset}, {"output", s->output}},
           s->tie, detail::synchronizer_model_net);
-    if (s->stages < 1 || s->stages > 4)
+    if (s->stages < 1 || s->stages > detail::async_fifo_max_stages)
       c("NCL_CDC_STAGES_UNSUPPORTED", "cells.synchronizer.stages",
-        "A synchronizer cell has 1 (a flip-flop) to 4 stages");
+        "A synchronizer cell has 1 (a flip-flop) to 10 stages");
     if (cells.clock_gate && cells.clock_gate->module == s->module)
       c("NCL_NAME_COLLISION", "cells.synchronizer.module", "One module binds both cells");
   }

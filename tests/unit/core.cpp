@@ -1116,7 +1116,7 @@ TEST_CASE("Technology cells bind library cells behind the cell wrappers", "[conf
   }
   SECTION("stages") {
     auto bad = d;
-    SECTION("beyond four") { bad.cells.synchronizer->stages = 5; }
+    SECTION("beyond ten") { bad.cells.synchronizer->stages = 11; }
     SECTION("an integrated synchronizer of another length") { bad.cells.synchronizer->stages = 3; }
     fails(nocloom::generate(bad), "NCL_CDC_STAGES_UNSUPPORTED");
   }

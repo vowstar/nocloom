@@ -251,7 +251,7 @@ struct UngatePort {
 // pin of the cell is tied to a constant (tie: pin -> value); unlisted pins stay unconnected.
 // clock_gate: a positive-edge integrated clock gating cell with an active-high enable and an
 // optional test pin (without one, enable receives enable | test). synchronizer: a flip-flop
-// (stages 1) the wrapper chains, or an integrated synchronizer of stages 2..4 used as is for
+// (stages 1) the wrapper chains, or an integrated synchronizer of stages 2..10 used as is for
 // chains of that length; its reset pin (active low unless reset_active_low is false) clears it.
 struct ClockGateCell {
   std::string module, clock, enable;
