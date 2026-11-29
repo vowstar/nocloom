@@ -612,8 +612,8 @@ if(NOCLOOM_TOOL_yosys)
   add_test(NAME cdc_path_coverage
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/cdc_path_coverage.py
       --cli $<TARGET_FILE:nocloom_cli> --yosys ${NOCLOOM_TOOL_yosys}
-      --work ${CMAKE_CURRENT_BINARY_DIR}/cdc_path_coverage)
-  set_tests_properties(cdc_path_coverage PROPERTIES TIMEOUT 60 LABELS "structure;ci")
+      --work ${CMAKE_CURRENT_BINARY_DIR}/cdc_path_coverage --jobs 2)
+  set_tests_properties(cdc_path_coverage PROPERTIES TIMEOUT 60 LABELS "structure;ci" PROCESSORS 2)
   # The area table of docs/read-write-paths.md, synthesized again (read_write_area.py).
   add_test(NAME read_write_area
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/read_write_area.py

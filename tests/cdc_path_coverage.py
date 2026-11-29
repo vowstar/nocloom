@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter, defaultdict
+import concurrent.futures
 import json
 from pathlib import Path
 import re
@@ -103,19 +104,39 @@ def register_paths(net, names, clocks):
                 if cell["port_directions"][port] == "output":
                     comb.update((bit, inputs) for bit in bits)
 
+    cache = {}
+    visiting = set()
+
+    def reachable(bit):
+        hit = cache.get(bit)
+        if hit is not None:
+            return hit
+        if bit in launches:
+            result = (launches[bit],)
+            cache[bit] = result
+            return result
+        if bit in visiting:
+            return ()
+        fanin = comb.get(bit)
+        if not fanin:
+            cache[bit] = ()
+            return ()
+        visiting.add(bit)
+        found = set()
+        for prev in fanin:
+            found.update(reachable(prev))
+        visiting.remove(bit)
+        result = tuple(found)
+        cache[bit] = result
+        return result
+
     for inputs, capture, pin in captures:
-        todo, seen = list(inputs), set()
-        while todo:
-            bit = todo.pop()
-            if bit in seen:
-                continue
-            seen.add(bit)
-            if bit in launches:
-                source = launches[bit]
-                if source[1] != capture[1]:
-                    yield source, capture, "async" if pin == "ARST" else "data"
-            else:
-                todo.extend(comb.get(bit, ()))
+        kind = "async" if pin == "ARST" else "data"
+        capture_domain = capture[1]
+        for bit in inputs:
+            for source in reachable(bit):
+                if source[1] != capture_domain:
+                    yield source, capture, kind
 
 
 DELAY = re.compile(r"^set_(min|max)_delay (.+?) -ignore_clock_latency "
@@ -197,7 +218,7 @@ def run(cli, yosys, directory, label, design):
     subprocess.run([yosys, "-Q", "-q", "-p", f"read_verilog {sources}; hierarchy -top {TOP}; "
                     "proc; flatten; write_json net.json"], cwd=work, check=True, timeout=20)
     net = json.loads((work / "net.json").read_text())["modules"][TOP]
-    print(label, dict(check_paths(mapping, net, sdc)), flush=True)
+    return label, dict(check_paths(mapping, net, sdc))
 
 
 def main():
@@ -205,11 +226,21 @@ def main():
     parser.add_argument("--cli", type=Path, required=True)
     parser.add_argument("--yosys", type=Path, required=True)
     parser.add_argument("--work", type=Path, required=True)
+    parser.add_argument("--jobs", type=int, default=1)
     args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
     args.work.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix="run-", dir=args.work))
-    for label, design in designs():
-        run(args.cli, args.yosys, directory, label, design)
+    items = list(designs())
+    if args.jobs == 1:
+        results = [run(args.cli, args.yosys, directory, label, design) for label, design in items]
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            results = list(pool.map(
+                lambda item: run(args.cli, args.yosys, directory, item[0], item[1]), items))
+    for label, checked in results:
+        print(label, checked, flush=True)
 
 
 if __name__ == "__main__":
