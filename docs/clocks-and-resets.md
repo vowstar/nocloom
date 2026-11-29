@@ -141,7 +141,10 @@ the same time. TL-UH and multi-context TL-UL targets are exceptions. Their
 status stays high, but their gates can close when no work is pending. See
 [TileLink progress](tilelink.md#errors-and-progress).
 
-A high test or ungate input opens its gates.
+A high test or ungate input opens its gates. The test input goes to the test
+pin of each gate cell, or to its enable when a bound cell has no test pin. The
+ungate input joins the enable of each gate, so it can hold the clocks on in
+functional mode while the test input stays low.
 
 ## Crossings and timing constraints
 

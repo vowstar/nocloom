@@ -17,7 +17,10 @@ crossing in that direction between those two domains.
 | `reset_handshake` | Reset coordination. Defaults on when the network has several reset ports |
 
 The 2 to 10 stage range matches the `DEST_SYNC_FF` range of AMD Xilinx
-`XPM_CDC` synchronizers (UG953, UG974).
+`XPM_CDC` synchronizers (UG953, UG974). The default is the two flip-flop
+synchronizer, the most common one (Cummings, SNUG San Jose 2001). A fast clock
+or a low supply voltage can need more stages (Ginosar, IEEE Design and Test,
+2011).
 
 When either period is unknown, the fallback depth is 6 for `n` from 2 to 4 and
 `2n + 2` for `n` from 5 to 10. For `n` equal to 3 or 4, full throughput at
@@ -38,7 +41,7 @@ endpoints cannot have an enable port.
 | `kind` | Options and behavior |
 | --- | --- |
 | `related` | Buffered credit crossing. `depth` is 2 to 4 |
-| `related` with `fast: true` | Requires depth 2. Removes both local return registers |
+| `related` with `fast: true` | Removes both local return registers. Requires an explicit `depth: 2`, which then gives full rate |
 | `edge_aligned` | Common-edge transfer. `slow_pipeline` defaults to `true` |
 
 If either period is unknown, the `related` depth defaults to 3. The map records
@@ -46,6 +49,10 @@ If either period is unknown, the `related` depth defaults to 3. The map records
 at equal clocks requires declared periods or depth 4. An `edge_aligned`
 crossing holds a transfer from the slow edge until the receiving edge accepts
 it.
+
+The default slow-side pipe has two slots. It registers the valid, data and
+ready signals on the slow side. `slow_pipeline: false` removes the two slots
+and adds one state bit at a slow receiver.
 
 ## Depth formulas
 
@@ -82,8 +89,8 @@ sufficient. Each kind takes its own options. A single-reset network rejects
 
 For `edge_aligned`, one domain must be an edge ancestor of the other.
 Intermediate domains can select edges with an enable port. A ratio of one still
-uses the adapter. The default slow-side pipe has two slots. Time related paths
-and apply the map's obligations for fast returned counts.
+uses the adapter. Time related paths and apply the map's obligations for fast
+returned counts.
 
 A single flip-flop binding (`cells.synchronizer.stages: 1`) chains to any
 crossing stage count from 2 to 10. An integrated synchronizer cell binding

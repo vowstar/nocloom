@@ -156,6 +156,9 @@ An empty name gives `NCL_NAME_INVALID`. Set the input before reset
 release and keep it fixed. When high, it bypasses the forward or half-rate
 slot. Any backward slot stays active.
 
+One design then serves both cases. Tie the input high where the path meets
+timing without the slot, and low where it needs the slot.
+
 With bypass inactive and no backpressure, `forward`, `backward` and `full`
 can pass a fragment each cycle. `forward` and `full` add one cycle.
 `half` transfers once every two valid domain edges. Reset clears slot occupancy.
