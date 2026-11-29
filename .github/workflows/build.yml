@@ -56,9 +56,11 @@ jobs:
 
   # The full regression needs a many-core server. This job runs the sample
   # labelled ci in tests/CMakeLists.txt: the unit and quick tests, and RTL
-  # simulation, structure and install cases of every protocol family.
+  # simulation, structure and install cases of every protocol family. Stride
+  # sharding splits the sample across two jobs per compiler without omitting
+  # any test or hardcoding test names.
   test:
-    name: test (${{ matrix.compiler }})
+    name: test (${{ matrix.compiler }}, ${{ matrix.shard }}/2)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -67,8 +69,16 @@ jobs:
         include:
         - compiler: gcc
           cxx: g++
+          shard: 1
+        - compiler: gcc
+          cxx: g++
+          shard: 2
         - compiler: clang
           cxx: clang++
+          shard: 1
+        - compiler: clang
+          cxx: clang++
+          shard: 2
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
@@ -100,7 +110,7 @@ jobs:
         cd "$RUNNER_TEMP/iverilog-$release"
         sh autoconf.sh
         ./configure --prefix="$RUNNER_TEMP/iverilog"
-        make -j4
+        make -j"$(nproc)"
         make install
     - &use-iverilog
       name: Use Icarus Verilog
@@ -127,7 +137,8 @@ jobs:
     - name: Test
       run: |
         set -o pipefail
-        ctest --test-dir build -L '^ci$' -j 4 --no-tests=error \
+        ctest --test-dir build -L '^ci$' -I "${{ matrix.shard }},,2" \
+          -j "$(nproc)" --no-tests=error \
           --output-on-failure 2>&1 | tee "$RUNNER_TEMP/ctest.log"
         if grep -E '\*\*\*(Skipped|Not Run)' "$RUNNER_TEMP/ctest.log"; then
           echo "::error::a test of the sample did not run"
