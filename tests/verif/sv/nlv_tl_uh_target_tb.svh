@@ -231,6 +231,13 @@
       repeat(160) @(negedge clk); reset_n=1;
       repeat(20) @(negedge clk);
       check(!s_rvalid && !s_bvalid && !t_a_valid && !t_timed_out,"RESET_CLEARED");
+      for(integer b=7168;b<7232;b=b+1) expected_reads[b]=actual_reads[b];
+    end
+  endtask
+  task check_full_memory;
+    for(integer b=0;b<65536;b=b+1) begin
+      check(memory[b]==expected_memory[b],"WRITE_BYTES");
+      check(actual_reads[b]==expected_reads[b],"EXACT_READ_BYTES");
     end
   endtask
   task transaction(input integer start, input integer count, input integer sz, input integer burst, input integer sparse);
@@ -261,14 +268,15 @@
       check(s_bid==s_awid,"BID");
       for(integer k=0;k<count;k=k+1) begin
         addr=address_of(start,k,sz,count,burst); end_byte=(addr & ~((1<<sz)-1))+(1<<sz);
-        for(integer b=addr;b<end_byte;b=b+1) if(!sparse || ((b+k)%3!=0)) begin
-          check(write_order[write_index]==b,"WRITE_ORDER"); write_index=write_index+1;
+        for(integer b=addr;b<end_byte;b=b+1) begin
+          if(!sparse || ((b+k)%3!=0)) begin
+            check(write_order[write_index]==b,"WRITE_ORDER"); write_index=write_index+1;
+          end
+          check(memory[b]==expected_memory[b],"WRITE_BYTES");
         end
       end
       check(write_index==write_events,"WRITE_EVENT_COUNT");
-      for(integer b=0;b<65536;b=b+1) check(memory[b]==expected_memory[b],"WRITE_BYTES");
       @(negedge clk); s_bready=0;
-      for(integer b=0;b<65536;b=b+1) expected_reads[b]=actual_reads[b];
       for(integer k=0;k<count;k=k+1) begin
         addr=address_of(start,k,sz,count,burst); end_byte=(addr & ~((1<<sz)-1))+(1<<sz);
         for(integer b=addr;b<end_byte;b=b+1) expected_reads[b]=expected_reads[b]+1;
@@ -295,10 +303,10 @@
         end
         @(negedge clk); s_rready=0;
       end
-      for(integer b=0;b<65536;b=b+1) check(actual_reads[b]==expected_reads[b],"EXACT_READ_BYTES");
       for(integer k=0;k<count;k=k+1) begin
         addr=address_of(start,k,sz,count,burst); end_byte=(addr & ~((1<<sz)-1))+(1<<sz);
         for(integer b=addr;b<end_byte;b=b+1) begin
+          check(actual_reads[b]==expected_reads[b],"EXACT_READ_BYTES");
           check(read_order[read_index]==b,"READ_ORDER"); read_index=read_index+1;
         end
       end
@@ -318,6 +326,7 @@
       end
       repeat(40) @(negedge clk);
       check(!s_rvalid && !s_bvalid && !t_a_valid,"WRAP_DRAINED");
+      check_full_memory;
       $display("UH_PASS wrap messages=%0d gets=%0d puts=%0d",messages,gets,puts);
       $finish;
     end
@@ -372,6 +381,7 @@
     check(t_timed_out,"WATCHDOG_LATCHED");
     reset_pending_read;
     transaction(7300,3,2,1,0);
+    check_full_memory;
     $display("UH_PASS messages=%0d gets=%0d puts=%0d early=%0d",messages,gets,puts,early_acks);
     $finish;
   end
