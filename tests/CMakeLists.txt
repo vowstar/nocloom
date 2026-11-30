@@ -424,6 +424,14 @@ add_test(NAME formal_claims
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/formal_claims_test.py
     --source ${PROJECT_SOURCE_DIR} --build ${PROJECT_BINARY_DIR})
 set_tests_properties(formal_claims PROPERTIES TIMEOUT 60 LABELS "quick;focused;ci")
+# Helper tools that no other test runs: the synthetic scale graphs of the Lean checks and the
+# report of formal wall times against their limits.
+foreach(tool IN ITEMS scale margins)
+  add_test(NAME formal_tool_${tool}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_formal_tools.py
+      --case ${tool} --work ${CMAKE_CURRENT_BINARY_DIR}/formal_tool_${tool})
+  set_tests_properties(formal_tool_${tool} PROPERTIES TIMEOUT 60 LABELS "quick;focused;ci")
+endforeach()
 # The RTL hang fault of the liveness test is a cycle of the dependency graph.
 add_test(NAME hang_controls
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/hang_controls_test.py

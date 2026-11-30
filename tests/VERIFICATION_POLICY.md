@@ -182,3 +182,10 @@ main compiler's family.
 The test builds with the archiver, linker and build tool that the check
 found. `PATH` when the test runs does not change them. A second build that
 fails makes the test fail and prints the end of its log.
+
+## Helper tools
+
+| Tool | Use | Self-check |
+| --- | --- | --- |
+| `tests/check_formal_margins.py` | Prints the wall time of each formal test and SBY task against its limit, from a JUnit file of a CTest run | `formal_tool_margins` |
+| `formal/lean/tools/gen_scale.py`, `gen_scale_aux.py` | Write synthetic dependency graphs of a chosen size to time the Lean checks | `formal_tool_scale` |
