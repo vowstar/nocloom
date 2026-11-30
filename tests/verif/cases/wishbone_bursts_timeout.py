@@ -268,21 +268,15 @@ def oracle(checker, events, sources, targets):
     return out
 
 
-def stuck_closing(rtl, mapping):
-    """The owed End-of-Burst transfer keeps the CTI of the held transfer."""
-    import re
-    return [(r"^(assign nl_t_t0_cti = )([^;]+);$", r"\1((\2 == 3'd7) ? 3'd2 : \2);", 1)]
-
-
 CASE = dict(name="wishbone_bursts_timeout",
             contracts=["AXI.TIMEOUT.EXACT", "AXI.ERR.READ_ZERO", "WB.BURST.SEQUENCE"],
-            configs=[variant("complete_byte_a0"),
-                     variant("complete_word_a4", unit="word", ack=4),
-                     variant("complete_retry_a5", ack=5, retry=True),
-                     variant("complete_clocked", unit="word", clocked=True, cycles=40),
+            configs=[variant("error_byte_a0"),
+                     variant("error_word_a4", unit="word", ack=4),
+                     variant("error_retry_a5", ack=5, retry=True),
+                     variant("error_clocked", unit="word", clocked=True, cycles=40),
                      variant("report_byte_a0", error_on_expiry=False),
                      variant("report_word_a4", error_on_expiry=False, unit="word", ack=4),
-                     variant("complete_exclusive", exclusive=True)],
+                     variant("error_exclusive", exclusive=True)],
             oracle=oracle,
             max_cycles=2000000,
             faults=[])
