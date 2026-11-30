@@ -148,7 +148,13 @@ transport:
 initiators:
   - {name: s, clock_domain: main, protocol: apb5, data_width: 32, data_user_width: 8}
 targets:
-  - {name: t, clock_domain: main, protocol: apb5, data_width: 16, data_user_width: 4}
+  - name: t
+    clock_domain: main
+    protocol: apb5
+    data_width: 16
+    data_user_width: 4
+    attributes: amba
+    mappings: [{base: "0x0", size: "0x1000"}]
 ```
 
 Byte `b` carries user bits `k*b` through `k*b+k-1`.

@@ -44,7 +44,8 @@ bit-to-bit skew must stay below both clock periods. Payload must settle within
 write-count synchronization latency. Reset-release chains have no exception.
 Check recovery and removal at their final stage.
 
-The SDC records required reset hold durations in comments.
+For a crossing with `reset_handshake`, the SDC records the required reset hold
+durations in comments.
 
 For known periods, the generator writes each upper bound as a decimal
 number of nanoseconds rounded down to femtosecond precision.

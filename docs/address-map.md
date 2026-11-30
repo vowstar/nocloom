@@ -14,7 +14,7 @@ target's address width.
 | Window kind | Rules |
 | --- | --- |
 | Whole pages | Base and local address are 4 KiB aligned. Size is a multiple of 4 KiB |
-| Sub-page | Size is a power of two from 4 through 2048 bytes. Base and local address align to size. AXI5, ACE5-Lite, AXI4, AXI4-Lite and AHB mappings must contain at least one target data word |
+| Sub-page | Size is a power of two from 4 through 2048 bytes. Base and local address align to size. AXI5, ACE5-Lite, AXI4, AXI3, AXI4-Lite, AHB, Wishbone and TileLink mappings must contain at least one target data word. A TL-UH mapping also aligns base, size and local address to [`max_transfer_bytes`](tilelink-uh-targets.md#tl-uh-targets) |
 | Conditional | Whole pages only |
 | Alias | Another mapping can reach overlapping local target addresses |
 
@@ -89,13 +89,12 @@ completion when `qos.marker` is set.
 Use `default_target` whenever an initiator needs a specific target to return
 miss responses. If a miss needs a target and `default_target` is omitted,
 NocLoom selects the target of the smallest reached
-[aligned block](#overlap-and-packet-boundaries). This fallback keeps selection
-deterministic without adding a separate miss-target key, and favors a small
-peripheral window over a wide memory space. A block counts only when it starts
-inside the initiator's address space and belongs to a mapping of a target flow
-that the initiator reaches. Equal block sizes select the lowest global base,
-then the target name in lexical order. Target access attributes and burst
-boundaries do not affect this choice.
+[aligned block](#overlap-and-packet-boundaries). The miss then goes to a small
+peripheral window rather than a wide memory space. A block counts only when
+it starts inside the initiator's address space and belongs to a mapping of a
+target flow that the initiator reaches. Equal block sizes select the lowest
+global base, then the target name in lexical order. Target access attributes
+and burst boundaries do not affect this choice.
 
 Local misses use no network links and complete independently of target state.
 A target that timed out with `on_expiry: report` does not answer later misses.

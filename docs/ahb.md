@@ -30,8 +30,8 @@ narrow non-SINGLE bursts return ERROR without target access. AHB5 signals,
 multi-manager arbitration, RETRY and SPLIT responses are not available on this
 input.
 
-Its address width is at least 12 bits. It rejects ID, length, access,
-narrow-burst and port-pipe configuration.
+Its address width is at least 12 bits. It rejects ID, length, access and
+narrow-burst configuration, and changes to its port pipes.
 
 ## AHB-Lite initiator ordering
 

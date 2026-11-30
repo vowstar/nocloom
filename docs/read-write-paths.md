@@ -31,8 +31,6 @@ An initiator's `max_outstanding` still counts reads and writes together, as in
 one packet of an initiator takes an entry. A packet keeps its turn from its
 offer until it moves on. While a read cannot move on, for example at a target
 that holds AR, the next write of its initiator waits in the initiator.
-With four entries at each end, 16-beat writes beside 16-beat reads reach about
-0.87 W beats per cycle, as reads take most entries.
 
 A full AXI target can receive a write and a read in the same cycle. It can
 also receive a read while a write packet is still arriving. When the

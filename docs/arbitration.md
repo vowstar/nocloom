@@ -119,10 +119,7 @@ capacity before selection and holds the grant until the receiver accepts the
 transfer's final packet. The directions can compete again after each
 single-beat transfer. A write competes with its data ready, so serving it first
 in a reset tie lets the buffered write data leave sooner.
-Each release flips the preference bit directly, keeping the selected
-direction out of the preference update. When writes arrive first, writes
-then average 7.66 cycles, against 7.75 cycles when the winner sets the
-preference.
+Each release flips the preferred direction.
 
 A full AXI read or write that stays eligible waits for at most one competing
 burst. With AXI4-Lite, either direction waits for at most two competing

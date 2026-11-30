@@ -1,9 +1,9 @@
 # Scheduling
 
-A scheduling level is a request priority from 0 to 7. A larger level has higher
-priority. Outputs select the highest [inherited level](#inherited-level-rules),
-then apply their [arbitration policy](arbitration.md). Reads and writes compete
-at switch outputs.
+A scheduling level is a number from 0 to 7 that each request carries. Outputs
+select the highest [inherited level](#inherited-level-rules), then apply their
+[arbitration policy](arbitration.md). Reads and writes compete at switch
+outputs.
 
 A higher level cannot interrupt a [held grant](arbitration.md#arbitration).
 
@@ -202,6 +202,7 @@ after high-level work leaves. An input that stays at a high inherited level has
 no finite decay bound.
 
 Map storage records list the clocks of shaper, marker and crossing resources,
-including inherited level storage. The map and dependency graph use
-`source/<name>/shaper` for admission control and `source/<name>/marker` for
-budget based level selection.
+including inherited level storage. The map uses `source/<name>/shaper` for
+admission control and `source/<name>/marker` for budget based level selection.
+The dependency graph has only the marker, as the nodes
+`source/<name>/marker.control_valid` and `source/<name>/marker.data_held`.

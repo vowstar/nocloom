@@ -104,8 +104,8 @@ can give these pairs. The register mapping is `base: "0x100000"`,
 `0x100800` through `0x100fff`.
 
 The first log is `fault`. Bank `csr` is its first logger and starts at local
-`0x1000`. Bank `fault_1` is its second logger and starts at `0x2040`. The table
-uses `P = NOCLOOM_SOC` to keep macro names short.
+`0x1000`. Bank `fault_1` is its second logger. It sets `offset: "0x2040"` and
+starts there. The table uses `P = NOCLOOM_SOC` to keep macro names short.
 `P_ERROR_LOG_RECORD_HELD_OFFSET` is `0x4`.
 
 | Base macro suffix after `P` | Value | Bank macro suffix after `P` | Value | Address of `RECORD_HELD` |

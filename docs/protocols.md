@@ -8,7 +8,7 @@ gives its properties.
 Related manuals: [AXI5](axi5.md), [ACE5-Lite](ace5-lite.md), [Wishbone](wishbone.md),
 [TileLink](tilelink.md),
 [AHB-Lite](ahb.md), [AHB5](ahb5.md),
-[APB and AXI4-Lite targets](dedicated-targets.md),
+[Dedicated targets for APB, AXI4-Lite, AHB and Wishbone](dedicated-targets.md),
 [Widths and AXI target interfaces](width-conversion.md),
 [Attributes and user signals](user-signals.md).
 
@@ -190,9 +190,7 @@ See [Target attributes](user-signals.md#target-attributes).
 
 See [Width conversion](width-conversion.md#width-conversion).
 
-See
-[APB and AXI4-Lite
-targets](dedicated-targets.md#dedicated-apb-and-axi4-lite-targets).
+See [Dedicated targets](dedicated-targets.md#dedicated-target-protocols).
 
 See [Beat rates](width-conversion.md#beat-rates).
 

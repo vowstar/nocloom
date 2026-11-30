@@ -39,7 +39,7 @@ CONTRACTS = {
         source="docs/width-conversion.md#width-conversion: merged B, DECERR before SLVERR"),
     "AXI.LITE.WORD_ACCESS": dict(
         text="An AXI4-Lite target sees one single-word access per touched target word",
-        source="docs/dedicated-targets.md#dedicated-apb-and-axi4-lite-targets; AMBA AXI4-Lite B1.1"),
+        source="docs/dedicated-targets.md#dedicated-target-protocols; AMBA AXI4-Lite B1.1"),
     "AXI.LITE.SOURCE_WRITE": dict(
         text="An AXI4-Lite source takes AW and W in either order; its pending write holds "
              "the source write storage from the first of the two handshakes until its B is taken",
@@ -157,7 +157,7 @@ CONTRACTS = {
     "APB.TARGET.ACCESS": dict(
         text="An APB, AHB or AXI4-Lite target sees the beats of a burst as single transfers "
              "of its own word: strobes, lanes, attributes, errors as SLVERR",
-        source="docs/dedicated-targets.md#dedicated-apb-and-axi4-lite-targets"),
+        source="docs/dedicated-targets.md#dedicated-target-protocols"),
     "WB.BURST.SEQUENCE": dict(
         text="Registered feedback tags preserve physical word order and terminate with a data word",
         source="docs/wishbone-registered-feedback.md#registered-feedback-bursts"),

@@ -1,6 +1,6 @@
-# APB and AXI4-Lite targets
+# Dedicated targets
 
-## Dedicated APB and AXI4-Lite targets
+## Dedicated target protocols
 
 Dedicated targets are APB5, APB4, APB3, APB2, AXI4-Lite, AHB-Lite, AHB5 and
 Wishbone. See [Wishbone signal names](wishbone.md#signal-names) for its bus signals.
