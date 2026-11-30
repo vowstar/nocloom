@@ -15,7 +15,8 @@ at least the pair's alignment word (which fits a full endpoint beat). For each
 limit the smaller of the configured value and the default applies.
 
 `max_bytes` caps each packet's length. `boundary_bytes` keeps it within an
-aligned address block. AXI packets also obey burst length and 4 KiB limits.
+aligned address block. These are the two limits of an AXI burst, its length and
+its 4 KiB boundary, which AXI packets also obey.
 
 The table gives each target's baseline limits. Field names in the table refer
 to that target.
@@ -32,7 +33,8 @@ to that target.
 The 4 KiB AXI boundary and 16-beat WRAP limit `{2, 4, 8, 16}` follow AMBA AXI
 (IHI 0022E, section A3.4.1). The 1 KiB and 16-word AHB limits follow AMBA AHB
 (IHI 0033A, section 3.5). The 128-byte baseline for APB, AXI4-Lite and Wishbone
-covers 32 32-bit words (64- and 128-byte cache lines) while bounding counters.
+holds the largest AXI exclusive access, 128 bytes (IHI 0022E, section A7.2.4),
+in one packet. It also covers 64- and 128-byte cache lines.
 
 On AXI5 and ACE5-Lite targets, [`max_transaction_bytes`](axi5.md#constraints)
 can further reduce the packet byte limit and the boundary.
@@ -196,6 +198,8 @@ decomposition.
 If any reached target requires WRAP decomposition, the initiator enables that
 handling for all targets. A WRAP starting at its container base becomes INCR. An
 oversized unaligned container becomes two INCR runs, then ordinary packets.
+The target WRAP limit depends on every initiator that reaches the target. A new
+or changed initiator can change how WRAP bursts of the others are decomposed.
 
 A folded narrow WRAP writes by byte strobe. A folded read repeats its single
 target word's data and result for the initiator beats it contains. Other reads

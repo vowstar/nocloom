@@ -72,6 +72,11 @@ HAUSER, HWUSER, HRUSER and HBUSER.
 | `narrow_bursts` | `merge` or `merge_modifiable`, default `merge` |
 | `user_width`, `response_user_width` | Optional widths from 1 to 256 |
 
+The default `id_width` follows the AMBA AXI recommendation of up to four ID
+bits for a manager (IHI 0022, Width of transaction ID fields). The default
+`len_width` gives 16 beats, the longest AXI3 burst and the longest AXI4 FIXED
+or WRAP burst (Address structure).
+
 Unstrobed write bytes are zero at every target. Protocol and width conversion
 preserve the [initiator ordering rules](transactions.md#initiator-capacity).
 

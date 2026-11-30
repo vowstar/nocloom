@@ -27,7 +27,9 @@ and PRUSER rules are in [APB5 user ports](user-signals.md#apb5-user-ports).
 | `true` | Two target cycles, ACCESS directly to SETUP |
 
 Only APB targets accept this option. Gaps, packet boundaries and response
-backpressure can add idle cycles.
+backpressure can add idle cycles. `true` needs a second read response slot.
+The default keeps one slot. APB permits both timings (IHI 0024, Operating
+states).
 
 An 8-bit or 16-bit APB target visits enabled physical words of its 32-bit
 internal container in ascending byte order. Addresses align to each physical

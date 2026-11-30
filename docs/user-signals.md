@@ -17,7 +17,9 @@ inverted. Attribute names are `bufferable`, `modifiable`, `allocate`, `lookup`,
 
 ## User signals
 
-Each interface defines the meaning and position of its user bits. Declare the
+AMBA AXI does not define the functions of user signals (IHI 0022,
+User-defined signaling). Each interface defines the meaning and position of
+its user bits, so the network gives each shared bit a name. Declare the
 shared names in `transport.user_flags`, drive them in each initiator's
 `user_flags` and place them on each target with `user`.
 
@@ -41,7 +43,9 @@ mappings. Constants are 0 and 1. Prefix a driver with `~` to invert it.
 
 Bufferable is CACHE bit 0, modifiable bit 1, allocate read bit 2 or write bit 3,
 and lookup is CACHE bit 2 OR bit 3. Privileged, nonsecure and instruction are
-PROT bits 0, 1 and 2.
+PROT bits 0, 1 and 2. The CACHE positions follow the AXI4 AxCACHE encodings
+(IHI 0022E, section A4.3). There a cache must look up a transaction when
+AxCACHE[3:2] is not zero, which gives the lookup rule.
 
 The named attributes describe AXI AxCACHE and AxPROT and AHB HPROT.
 Use the per-bit table when the target changes signal positions or polarity.

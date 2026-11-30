@@ -45,7 +45,11 @@ fails. The cleared range always covers the written bytes. So an exclusive
 write never succeeds when a write to its bytes reached the target after its
 exclusive read.
 
-Monitor capacity can evict reservations.
+Monitor capacity can evict reservations. An exclusive read records into the
+entry that its owner already has, otherwise into the lowest free entry. When
+every entry is in use, it replaces the entry that a 5-bit LFSR selects
+(polynomial `x^5 + x^3 + 1`, value modulo the entry count). The LFSR runs on
+every clock edge, so the choice does not follow the order of the reads.
 
 Timeout behavior still applies to exclusive traffic. With a network monitor,
 reservation rules continue even after target failure. With a target monitor, no

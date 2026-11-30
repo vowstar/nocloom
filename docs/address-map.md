@@ -60,7 +60,8 @@ IP-XACT output writes each supported mapping condition as a remap state.
 
 With more than 16 selectors in the network, the map reports whether each
 initiator can have an unmapped address under some selector assignment.
-If the search reaches its planning budget, it records a possible hole.
+If the search reaches its planning budget, it records a possible hole. The
+budget is at most 65536 search states, as many as 16 selectors have assignments.
 See [map fields](map-fields.md) for how to read the result.
 
 Keep address inputs stable during affected traffic. See
@@ -71,7 +72,9 @@ Keep address inputs stable during affected traffic. See
 
 A decode miss makes no target bus access. Set `default_target` to send misses
 to a connected target's response path. See the
-[miss packet limit](packets.md#miss-packet-limit).
+[miss packet limit](packets.md#miss-packet-limit). That target takes the role
+of the default subordinate that AMBA AXI recommends for an access that does not
+decode (IHI 0022, Read and write response structure).
 
 Local completion requires one outstanding transaction per direction and no
 `default_target`. All reachable routing windows must start and end on 4 KiB
@@ -182,7 +185,8 @@ An automatic default uses the smallest reached aligned block below the
 initiator's address limit. A named default derives miss cuts from the whole
 address space. Its boundary is the smaller of the protocol boundary and the
 natural alignment of unconditional reached mapping bases. Zero bases and bases
-at another mapping's end do not narrow it. Conditional mappings do not narrow it.
+at another mapping's end do not narrow it, because no unmapped address lies
+directly below them. Conditional mappings do not narrow it.
 
 The protocol boundary is 4 KiB for AXI, 1 KiB for AHB, or the local address
 space if smaller. APB and AXI4-Lite use the local address space.
