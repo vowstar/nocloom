@@ -89,7 +89,8 @@ Result<Definition> plan_link_stages(const Plan &plan, const SourceMap *sources) 
         detail::error("NCL_INTERNAL_PLAN", "plan", "Plan has been moved from"));
   auto planned = detail::link_stage_plan(*plan.data_, *plan.definition_);
   if (!planned)
-    return Result<Definition>::failure(detail::locate(planned.diagnostics(), sources));
+    return Result<Definition>::failure(
+        detail::locate(planned.diagnostics(), sources, plan.definition_.get()));
   return planned;
 }
 
@@ -99,11 +100,13 @@ Result<Definition> plan_link_stages(const Plan &plan, const GenerationOptions &o
     return Result<Definition>::failure(
         detail::error("NCL_INTERNAL_PLAN", "plan", "Plan has been moved from"));
   if (auto checked = detail::check_results(*plan.data_, options); !checked)
-    return Result<Definition>::failure(detail::locate(checked.diagnostics(), sources));
+    return Result<Definition>::failure(
+        detail::locate(checked.diagnostics(), sources, plan.definition_.get()));
   auto planned = detail::link_stage_plan(
       *plan.data_, *plan.definition_, options.timing_results ? &*options.timing_results : nullptr);
   if (!planned)
-    return Result<Definition>::failure(detail::locate(planned.diagnostics(), sources));
+    return Result<Definition>::failure(
+        detail::locate(planned.diagnostics(), sources, plan.definition_.get()));
   return planned;
 }
 
@@ -152,7 +155,8 @@ Result<ArtifactSet> generate(const Definition &definition, const GenerationOptio
     return Result<ArtifactSet>::failure(plan.diagnostics());
   auto emitted = emit(plan.value(), options);
   if (!emitted)
-    return Result<ArtifactSet>::failure(detail::locate(emitted.diagnostics(), sources));
+    return Result<ArtifactSet>::failure(
+        detail::locate(emitted.diagnostics(), sources, &definition));
   return emitted;
 }
 } // namespace nocloom

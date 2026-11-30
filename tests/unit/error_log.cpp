@@ -2746,3 +2746,34 @@ TEST_CASE("Software reconstructs addresses and detects misses across D1, D2 and 
     CHECK(header_decode_table(files, "fault").at("miss_values") == log_json.at("miss_values"));
   }
 }
+
+TEST_CASE("A YAML register window names its own field in a diagnostic", "[error-log]") {
+  const std::string yaml =
+      "schema_version: 10\nname: window\naddress_width: 32\n"
+      "reset_ports: [{name: reset_n}]\ntest_ports: [{name: test}]\n"
+      "clock_domains: [{name: main, clock_port: clk, reset_port: reset_n, test_port: test}]\n"
+      "initiators:\n"
+      "  - {name: cfg, clock_domain: main, protocol: apb4, data_width: 32}\n"
+      "targets:\n"
+      "  - {name: ram, clock_domain: main, protocol: apb4, data_width: 32, attributes: amba, "
+      "mappings: [{base: '0x0', size: '0x1000'}]}\n"
+      "error_logging:\n"
+      "  registers: {name: csr, base: '0x100040', size: '0x1000', clock_domain: main}\n"
+      "  logs: [{name: fault, watch: [ram]}]\n"
+      "connectivity: all\n"
+      "output: {backend: verilog, language: verilog_2001}\n";
+  const auto parsed = config::parse(yaml, "window.yaml");
+  REQUIRE(parsed);
+  // The base is not on a 4 KiB boundary. The window is the second target of the definition.
+  const auto located = validate(parsed.value().definition, {}, &parsed.value().sources);
+  REQUIRE_FALSE(located);
+  const auto &d = located.diagnostics().front();
+  CHECK(d.code == "NCL_ADDRESS_RANGE");
+  CHECK(d.field == "error_logging.registers");
+  REQUIRE(d.location);
+  CHECK(d.location->line == 12);
+  // Without the source map the definition is a C++ one, whose window is that target.
+  const auto direct = validate(parsed.value().definition);
+  REQUIRE_FALSE(direct);
+  CHECK(direct.diagnostics().front().field == "targets[1].mappings[0]");
+}

@@ -88,7 +88,7 @@ The codes of the C++ tree helper are in
 | `NCL_APB5_DATA_USER_WIDTH` | Invalid transport group size or data user width at an [endpoint](user-signals.md#data-user-groups) outside the AXI5 and AHB5 families |
 | `NCL_DATA_USER_WIDTH` | Invalid data user width at an AXI5, ACE5-Lite or AHB5 endpoint |
 | `NCL_APB5_USER_WIDTH` | APB5 request user exceeds 128 bits or response user exceeds 16 bits |
-| `NCL_USER_FLAGS` | Invalid user flags. An AxUSER, BUSER or RUSER width outside 1 to 256 bits, or on an endpoint other than AXI5, ACE5-Lite, AXI4, AXI3 or AXI4-Lite |
+| `NCL_USER_FLAGS` | Invalid user flags. An AXI user port width outside 1 to 256 bits, or a user port on a protocol without one |
 | `NCL_TARGET_EXCLUSIVE` | Invalid exclusive mode, owner flags, monitors or reaching initiators, or an AHB5 target HMASTER too narrow for its owner flags |
 | `NCL_TARGET_READ_INTERLEAVE` | Read interleaving options or their network profile are unsupported |
 | `NCL_UNSUPPORTED_TOPOLOGY` | Initiator or target count outside 1 to 256. Clock domain count outside 1 to 64 in a clocked graph, or other than 1 without one. An unsupported error-log shape or revision value |

@@ -22,7 +22,24 @@ namespace nocloom::detail {
 Diagnostic error(std::string code, std::string field, std::string message) {
   return {std::move(code), std::move(field), std::move(message), {}, {}};
 }
-std::vector<Diagnostic> locate(std::vector<Diagnostic> diagnostics, const SourceMap *sources) {
+std::vector<Diagnostic> locate(std::vector<Diagnostic> diagnostics, const SourceMap *sources,
+                               const Definition *definition) {
+  static const std::string window = "error_logging.registers";
+  if (sources && definition && sources->contains(window))
+    if (const auto target = std::ranges::find_if(definition->targets, &Target::log_registers);
+        target != definition->targets.end()) {
+      const auto prefix = "targets[" + std::to_string(target - definition->targets.begin()) + "]";
+      for (auto &d : diagnostics) {
+        if (!d.field.starts_with(prefix + ".") && d.field != prefix)
+          continue;
+        auto rest = d.field.substr(prefix.size());
+        if (rest.starts_with(".mappings[0]"))
+          rest.erase(0, 12);
+        const bool key = rest == ".name" || rest == ".clock_domain" || rest == ".base" ||
+                         rest == ".size" || rest == ".local_address";
+        d.field = window + (key ? rest : "");
+      }
+    }
   for (auto &d : diagnostics)
     for (auto key = d.field; sources && !d.location && !key.empty();) {
       if (auto it = sources->find(key); it != sources->end())
@@ -1366,7 +1383,7 @@ void check_axi5_pairs(Checks &c) {
         c("NCL_AXI5_PROPERTIES", at,
           "Target " + t.name +
               " can return DECERR on part of a cache line. Declare consistent_decerr on an axi5 "
-              "target, or set slverr_only: true");
+              "or ace5_lite target, or set slverr_only: true");
   }
   // A target port holds the request attributes of each initiator that reaches it.
   for (std::size_t k = 0; k < d.targets.size(); ++k) {
@@ -2439,10 +2456,12 @@ void check_source_user_widths(Checks &c, const Initiator &s, const std::string &
       if (*width > (key == std::string(".user_width") ? 128U : 16U))
         c("NCL_AHB5_USER_WIDTH", field + key,
           "AHB5 HAUSER width is 0 to 128 and HBUSER width is 0 to 16");
-    } else if (width && (!axi_user_protocol(s.protocol) || *width == 0 || *width > 256))
+    } else if (width && !axi_user_protocol(s.protocol))
       c("NCL_USER_FLAGS", field + key,
-        "AXI5, ACE5-Lite, AXI4, AXI3 and AXI4-Lite initiator user widths are 1 to 256 bits. "
-        "APB5 request widths are 0 to 128 and response widths are 0 to 16");
+        "Only AXI5, ACE5-Lite, AXI4, AXI3, AXI4-Lite, APB5 and AHB5 initiators have user ports");
+    else if (width && (*width == 0 || *width > 256))
+      c("NCL_USER_FLAGS", field + key,
+        "AXI5, ACE5-Lite, AXI4, AXI3 and AXI4-Lite initiator user widths are 1 to 256 bits");
 }
 // The user port and response user port of a target and the flags its user bits name.
 void check_target_user(Checks &c, const Target &t, const std::string &at,
@@ -2456,14 +2475,17 @@ void check_target_user(Checks &c, const Target &t, const std::string &at,
   else if (apb5 && (t.user.size() > 128 || t.response_user_width.value_or(0) > 16))
     c("NCL_APB5_USER_WIDTH", at,
       "APB5 request user width is 0 to 128 and response user width is 0 to 16");
-  if (!apb5 && !t.user.empty() && (!ports || t.user.size() > 256))
-    c("NCL_USER_FLAGS", field,
-      "Only AXI5, ACE5-Lite, AXI4, AXI3 and AXI4-Lite targets have AxUSER ports, 1 to 256 bits");
-  if (const auto width = t.response_user_width;
-      !apb5 && width && (!ports || *width == 0 || *width > 256))
+  const std::string no_port =
+      "Only AXI5, ACE5-Lite, AXI4, AXI3, AXI4-Lite, APB5 and AHB5 targets have user ports";
+  if (!apb5 && !ports && !t.user.empty())
+    c("NCL_USER_FLAGS", field, no_port);
+  else if (ports && t.user.size() > 256)
+    c("NCL_USER_FLAGS", field, "An AXI target AxUSER port has 1 to 256 bits");
+  if (const auto width = t.response_user_width; !apb5 && !ports && width)
+    c("NCL_USER_FLAGS", at + ".response_user_width", no_port);
+  else if (ports && width && (*width == 0 || *width > 256))
     c("NCL_USER_FLAGS", at + ".response_user_width",
-      "Only AXI5, ACE5-Lite, AXI4, AXI3 and AXI4-Lite targets have BUSER and RUSER ports, 1 to "
-      "256 bits");
+      "AXI target BUSER and RUSER ports have 1 to 256 bits");
   for (std::size_t b = 0; b < t.user.size(); ++b)
     if (const auto &bit = t.user[b];
         !bit.flag.empty() && (bit.value || std::ranges::find(flags, bit.flag) == flags.end()))
@@ -2675,7 +2697,7 @@ Result<Plan> make_plan(const Definition &input, const SourceMap *sources,
                                             " bits (the narrowest endpoint container, at most 64; "
                                             "APB uses 32); set transport.data_width "
                                             "to 32 or 64 if another network width is intended"));
-  return Result<Plan>::failure(detail::locate(std::move(diagnostics), sources));
+  return Result<Plan>::failure(detail::locate(std::move(diagnostics), sources, &input));
 }
 
 Status validate(const Definition &definition, const GenerationOptions &options,
@@ -2687,15 +2709,15 @@ Status validate(const Definition &definition, const GenerationOptions &options,
     return Status::failure(plan.diagnostics());
   auto checked = detail::check_axi4_network(*plan.value().data_, definition, options);
   if (!checked)
-    return Status::failure(detail::locate(checked.diagnostics(), sources));
+    return Status::failure(detail::locate(checked.diagnostics(), sources, &definition));
   if (auto results = detail::check_results(*plan.value().data_, options); !results)
-    return Status::failure(detail::locate(results.diagnostics(), sources));
+    return Status::failure(detail::locate(results.diagnostics(), sources, &definition));
   if (options.path_report)
     if (auto report =
             detail::path_report(*plan.value().data_, definition,
                                 options.timing_results ? &*options.timing_results : nullptr);
         !report)
-      return Status::failure(detail::locate(report.diagnostics(), sources));
+      return Status::failure(detail::locate(report.diagnostics(), sources, &definition));
   return checked;
 }
 } // namespace nocloom

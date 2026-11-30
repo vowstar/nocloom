@@ -247,8 +247,7 @@ TEST_CASE("User width and scheduling diagnostics name AXI5 and ACE5-Lite at the 
                 "NCL_USER_FLAGS");
     REQUIRE(d);
     CHECK(d->field == "targets[0].response_user_width");
-    CHECK(d->message.starts_with("Only AXI5, ACE5-Lite, AXI4, AXI3 and AXI4-Lite targets have "
-                                 "BUSER and RUSER ports"));
+    CHECK(d->message == "AXI target BUSER and RUSER ports have 1 to 256 bits");
     REQUIRE(d->location);
     CHECK(d->location->line == 13);
     d = located(swapped(with(protocol), "protocol: apb4, data_width: 32, attributes: amba,",
@@ -256,8 +255,8 @@ TEST_CASE("User width and scheduling diagnostics name AXI5 and ACE5-Lite at the 
                 "NCL_USER_FLAGS");
     REQUIRE(d);
     CHECK(d->field == "targets[1].user");
-    CHECK(d->message.starts_with("Only AXI5, ACE5-Lite, AXI4, AXI3 and AXI4-Lite targets have "
-                                 "AxUSER ports"));
+    CHECK(d->message == "Only AXI5, ACE5-Lite, AXI4, AXI3, AXI4-Lite, APB5 and AHB5 targets have "
+                        "user ports");
     REQUIRE(d->location);
     CHECK(d->location->line == 15);
     // Levels with a target narrower than the transport: the target's data_width, not the exchange.

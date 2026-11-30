@@ -668,7 +668,7 @@ def rejected_configurations(cli, work):
     for protocol, width, driver, message in [
             ('apb5', 128, 'user[128]', "this initiator's PAUSER port"),
             ('axi4', 128, 'user[128]', "this initiator's AxUSER port"),
-            ('apb4', 1, 0, 'APB5 request widths are 0 to 128 and response widths are 0 to 16')]:
+            ('apb4', 1, 0, 'APB5 and AHB5 initiators have user ports')]:
         cfg = copy.deepcopy(valid)
         cfg['initiators'][0].update(protocol=protocol, user_width=width)
         cfg['initiators'][0]['user_flags']['u0'] = driver
