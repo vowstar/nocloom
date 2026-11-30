@@ -23,6 +23,9 @@ Each watched target holds one waiting record. The table shows new overflows.
 | A logger rejects a record that does not wait | The record passes to the next logger if one follows | No overflow from the logger |
 | A full logger accepts a record with `wait_when_full` clear | The logger drops the record. `pass_on: all` still passes it to the next logger | Set at that logger |
 
+Waiting in place of dropping has a precedent in the Arm ETMv4 stall control
+(TRCSTALLCTLR). Here only the record waits.
+
 A record moves through a chain when no logger on its path makes it wait. A full
 logger or a waiting record does not block data traffic or register accesses.
 

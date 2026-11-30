@@ -233,8 +233,9 @@ takes 37 cycles to read and 41 to write.
 A request starts with one 9-bit header. Bits 8:4 select the logger in the
 chain. Bits 3:0 select the register word in that bank. A read ends at its header.
 
-A write follows with four byte words, most significant first. Bit 8 of
-each data word is its byte strobe. A separate tail signal marks the last word.
+A write follows with four byte words, most significant first (network byte
+order). Bit 8 of each data word is its byte strobe. A separate tail signal
+marks the last word.
 
 In the register window's domain, banks return a header when the access
 completes, and the window stores the sampled read word. Across domains, the

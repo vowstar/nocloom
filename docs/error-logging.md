@@ -192,6 +192,13 @@ stops accepted records. The bank controls are similar to Arm RAS
 `ERR_CFG.ie`, `ERR_USER0..7`) and RISC-V RERI (64-byte error banks,
 `status_i.v/mo`, `control_i`).
 
+The two `pass_on` choices work like log rules in software. `all` is like the
+iptables `LOG` target, after which later rules still see the event. `rejected`
+is like the syslog-ng `final` flag, where a match ends processing.
+`accept.classes` masks by class, as the PCI Express AER mask registers mask by
+error type. Each logger has an alarm, as each OpenTitan alert class has an
+interrupt.
+
 See [capture and serial delivery](error-log-capture.md) for probe holding,
 overflow cases, record encoding, miss detection, `target_address_bits`
 truncation, serial delivery and `env.logger_wait`.
