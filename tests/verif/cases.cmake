@@ -396,7 +396,7 @@ nocloom_verif_case(NAME verif_install_examples LAYER install TIER focused TIMEOU
 foreach(protocol IN ITEMS apb axi)
   nocloom_verif_case(NAME verif_install_scale_${protocol} LAYER install TIER release
     TIMEOUT 7200 TIMEOUT_REASON "six scale networks up to 256 sources and 256 targets or 64 clock domains, each compiled and simulated"
-    PROCESSORS 4 FEATURES install examples large-network MEMORY_MB 8192
+    PROCESSORS 4 FEATURES install examples large_network MEMORY_MB 8192
     COMMAND ${NLV_INSTALL} --case ${NLV_CASES}/install_scale.py --param protocol=${protocol}
       --jobs 4)
   nocloom_test_memory(8192 verif_install_scale_${protocol})

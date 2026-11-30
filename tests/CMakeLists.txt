@@ -529,7 +529,7 @@ set_tests_properties(lite_outstanding_structure PROPERTIES
 target_sources(nocloom_unit PRIVATE unit/axi4_initiator.cpp)
 add_test(NAME axi4_initiator_structure COMMAND nocloom_unit "[axi4-initiator]")
 set_tests_properties(axi4_initiator_structure PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/unit
-  TIMEOUT 60 LABELS "unit;axi4-initiator")
+  TIMEOUT 60 LABELS "unit;axi4_initiator")
 
 add_executable(nocloom_axi4_initiator_fixture generate_axi4_initiator.cpp)
 target_link_libraries(nocloom_axi4_initiator_fixture PRIVATE nocloom_core)
@@ -544,7 +544,7 @@ foreach(config IN ITEMS "32;8;4" "64;4;0" "128;8;4")
       --work ${CMAKE_CURRENT_BINARY_DIR}/axi4_initiator_${ai_data}b_len${ai_len}_id${ai_id}
       --data ${ai_data} --len-bits ${ai_len} --id-bits ${ai_id})
   set_tests_properties(axi4_initiator_${ai_data}b_len${ai_len}_id${ai_id} PROPERTIES
-    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 900 LABELS "rtl;axi4-initiator")
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 900 LABELS "rtl;axi4_initiator")
 endforeach()
 target_link_libraries(nocloom_unit PRIVATE nocloom_io Catch2::Catch2WithMain Threads::Threads nlohmann_json::nlohmann_json)
 target_include_directories(nocloom_unit PRIVATE ${PROJECT_SOURCE_DIR}/src)
@@ -578,14 +578,14 @@ endif()
 nocloom_unit_shards(unit 4 ${NOCLOOM_UNIT_TIMEOUT} "unit;quick")
 add_test(NAME switch_graph COMMAND nocloom_unit "[switch-graph]")
 set_tests_properties(switch_graph PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/unit
-  TIMEOUT 30 LABELS "unit;switch-graph")
+  TIMEOUT 30 LABELS "unit;switch_graph")
 target_sources(nocloom_unit PRIVATE unit/route_cycles.cpp unit/external_components.cpp)
 add_test(NAME route_cycle_report COMMAND nocloom_unit "[route-cycles]")
 set_tests_properties(route_cycle_report PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/unit
   TIMEOUT 120 LABELS "unit;quick;edit" PROCESSORS 1)
 add_test(NAME width_adapter COMMAND nocloom_unit "[width-adapter]")
 set_tests_properties(width_adapter PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/unit
-  TIMEOUT 30 LABELS "unit;width-adapter")
+  TIMEOUT 30 LABELS "unit;width_adapter")
 add_executable(nocloom_width_adapter_fixture generate_width_adapter.cpp)
 target_link_libraries(nocloom_width_adapter_fixture PRIVATE nocloom_core)
 target_include_directories(nocloom_width_adapter_fixture PRIVATE ${PROJECT_SOURCE_DIR}/src)
@@ -597,7 +597,7 @@ foreach(hop IN ITEMS "32;16" "16;8" "8;4")
     --fixture $<TARGET_FILE:nocloom_width_adapter_fixture> --wide ${wa_wide} --narrow ${wa_narrow}
     --work ${CMAKE_CURRENT_BINARY_DIR}/width_adapter_roundtrip_${wa_wide}x${wa_narrow})
   set_tests_properties(width_adapter_roundtrip_${wa_wide}x${wa_narrow} PROPERTIES
-    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 300 LABELS "rtl;width-adapter")
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 300 LABELS "rtl;width_adapter")
 endforeach()
 add_test(NAME message_layout COMMAND nocloom_unit "[message]")
 set_tests_properties(message_layout PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/unit
@@ -726,7 +726,7 @@ function(nocloom_fifo_simulation name case timeout tier)
       --fixture $<TARGET_FILE:nocloom_async_fifo_fixture>
       --work ${CMAKE_CURRENT_BINARY_DIR}/async_fifo_${name} ${ARGN})
   set_tests_properties(async_fifo_${name} PROPERTIES TIMEOUT ${timeout}
-    LABELS "rtl;cdc;async-fifo;${tier}"
+    LABELS "rtl;cdc;async_fifo;${tier}"
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endfunction()
 nocloom_fifo_simulation(ratios ratios 1800 release)
@@ -745,7 +745,7 @@ add_test(NAME endpoint_clock_gating_transactions
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/clock_gate_bench.py
     --cli $<TARGET_FILE:nocloom_cli>
     --work ${CMAKE_CURRENT_BINARY_DIR}/endpoint_clock_gating_transactions --jobs 4)
-set_tests_properties(endpoint_clock_gating_transactions PROPERTIES TIMEOUT 600 PROCESSORS 4 LABELS "rtl;cdc;clock-gating;ci"
+set_tests_properties(endpoint_clock_gating_transactions PROPERTIES TIMEOUT 600 PROCESSORS 4 LABELS "rtl;cdc;clock_gating;ci"
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 nocloom_test_memory(4352 endpoint_clock_gating_transactions)
 add_test(NAME address_selector_span
@@ -757,7 +757,7 @@ set_tests_properties(address_selector_span PROPERTIES TIMEOUT 30 LABELS "rtl;edi
 function(nocloom_async_fifo_proof suffix shapes)
   set(name async_fifo_formal${suffix})
   set(timeout 2400)
-  set(labels "formal;cdc;async-fifo")
+  set(labels "formal;cdc;async_fifo")
   if(suffix MATCHES "^_product_(64|128)_k1_distinct(_axi3)?$")
     set(timeout 900)
     list(APPEND labels focused)
@@ -846,7 +846,7 @@ set_tests_properties(suite_runner_contract suite_adaptive_contract PROPERTIES PR
 target_sources(nocloom_unit PRIVATE unit/axi4_exchange.cpp)
 add_test(NAME axi4_exchange_structure COMMAND nocloom_unit "[axi4-exchange]")
 set_tests_properties(axi4_exchange_structure PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/unit
-  TIMEOUT 60 LABELS "unit;axi4-exchange")
+  TIMEOUT 60 LABELS "unit;axi4_exchange")
 
 
 # Local hold-discipline proofs of the width adapter pair.
@@ -856,11 +856,11 @@ target_include_directories(nocloom_formal2_fixture PRIVATE ${PROJECT_SOURCE_DIR}
 add_test(NAME formal2_prepare COMMAND ${Python3_EXECUTABLE}
   ${CMAKE_CURRENT_SOURCE_DIR}/run_formal2.py --fixture $<TARGET_FILE:nocloom_formal2_fixture>
   --work ${CMAKE_CURRENT_BINARY_DIR}/formal2_prepared --case prepare)
-set_tests_properties(formal2_prepare PROPERTIES TIMEOUT 120 LABELS "formal;formal-inputs")
+set_tests_properties(formal2_prepare PROPERTIES TIMEOUT 120 LABELS "formal;formal_inputs")
 add_test(NAME formal2_adapter_axioms COMMAND ${Python3_EXECUTABLE}
   ${CMAKE_CURRENT_SOURCE_DIR}/run_formal2.py --fixture $<TARGET_FILE:nocloom_formal2_fixture>
   --work ${CMAKE_CURRENT_BINARY_DIR}/formal2_adapter_axioms --case adapter_axioms)
-set_tests_properties(formal2_adapter_axioms PROPERTIES TIMEOUT 900 LABELS "formal;local-safety")
+set_tests_properties(formal2_adapter_axioms PROPERTIES TIMEOUT 900 LABELS "formal;local_safety")
 
 # Internal aligned-burst master outlet checks.
 target_sources(nocloom_unit PRIVATE unit/axi4_outlet.cpp)
@@ -1717,6 +1717,11 @@ function(nocloom_label_test_tiers)
       if("precommit" IN_LIST labels OR test IN_LIST NOCLOOM_CI_CASES)
         list(APPEND labels ci)
       endif()
+    endif()
+    # A test in no selection runs only with the full inventory: that is the release tier.
+    if(NOT "ci" IN_LIST labels AND NOT "focused" IN_LIST labels AND NOT "full" IN_LIST labels
+        AND NOT "release" IN_LIST labels)
+      list(APPEND labels release)
     endif()
     list(REMOVE_DUPLICATES labels)
     set_property(TEST ${test} PROPERTY LABELS "${labels}")
