@@ -114,7 +114,7 @@ MODES = {
         'links': [('n0', 'n1'), ('n0', 'n2'), ('n1', 'n3')],
         'entry': 'n0', 'exit': {'tp': 'n0', 't1': 'n1', 't2': 'n2', 't3': 'n3'},
         'default_exit': 'n0'},
-    # Audit: the generated switch with a 1024-cycle timeout (on_expiry: error) on tp and an AHB target that
+    # The generated switch with a 1024-cycle timeout (on_expiry: error) on tp and an AHB target that
     # fails reads.
     'timeout': {
         'sources': {'a0': ('apb4', None, 'main'), 'a1': ('apb3', None, 'main')},
