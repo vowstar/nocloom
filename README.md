@@ -19,6 +19,8 @@ See [soc_mixed.yaml](examples/soc_mixed.yaml) for this network.
 
 ![A 4x4 mesh network from a declared graph and explicit routes.][mesh]
 
+See [mesh_axi.yaml](examples/mesh_axi.yaml) for a 3x3 mesh of this kind.
+
 [soc]: docs/image/topology-soc.svg
 [mesh]: docs/image/topology-mesh.svg
 
@@ -129,7 +131,9 @@ domains), `axi4_graph.yaml` (declared topology),
 | Link parity | Optional odd [parity](docs/link-parity.md) on the header and payload of each transfer on a link. An error output for each clock domain that holds an endpoint or a switch, and optional error log records |
 | Timing results | The [path report](docs/path-report.md) and the stage plan can take [timing results](docs/timing-results.md) of static timing analysis in place of delay estimates |
 | Transactions | Several AXI transactions in flight, exclusive access, target timeouts and an error response on a decode miss |
-| Scheduling | Fixed levels from 0 to 7 on [full AXI](docs/protocols.md), AHB-Lite and AHB5 sources to full AXI targets, or on 32-bit APB networks. Full AXI sources support AxQOS maps. AXI5, ACE5-Lite and AXI4 targets can drive AxQOS from the level. Full AXI and 32-bit APB sources support bandwidth limits. Full AXI targets can be as wide as the network or wider. Full AXI endpoints can be read-only or write-only |
+| Scheduling levels | Fixed levels from 0 to 7 on [full AXI](docs/protocols.md), AHB-Lite and AHB5 initiators to full AXI targets, or on 32-bit APB networks. Full AXI initiators support AxQOS maps. AXI5, ACE5-Lite and AXI4 targets can drive AxQOS from the level |
+| Bandwidth limits | A full AXI or 32-bit APB initiator can have a byte budget. A shaper holds requests while the initiator is over the budget. A marker selects the level from the budget instead. See [Scheduling](docs/scheduling.md) |
+| Endpoints with levels | In a network with scheduling levels, a full AXI target must be at least as wide as the network. Full AXI initiators and targets can be read-only or write-only |
 | Routing | NocLoom fixes each route at generation. It rejects routes that form a cycle of waits and [reports](docs/network.md#route-cycle-report) the routes of each wait. Declared waits of [external components](docs/external-components.md) enter the dependency graph. Unlike a route cycle, a cycle through a declared wait is reported in the dependency file and does not stop generation |
 | Output files | Always: Verilog-2001 RTL and three JSON files, which are the map, the bundle and the dependency graph. Optional: IP-XACT (`--ipxact`), address table (`--address-table`), CDC constraints (`--cdc-constraints`), C headers (`--c-header`), netlist (`--netlist`), path report (`--path-report`) and read refinement map (`--refinement`) |
 | C++ library | In-memory generation, tree and mesh topology helpers, and a CMake package. The core library does no file I/O and prints nothing |
@@ -146,7 +150,7 @@ domains), `axi4_graph.yaml` (declared topology),
 | AHB arbitration and responses | No multi-manager arbitration or HSPLIT. RETRY and SPLIT on two-bit `ahb_lite` targets fail the packet |
 | Other RTL languages | The output is Verilog-2001 only |
 | Adaptive routing | A route does not change with the load |
-| Route class admission | Within one 4 KiB page, each route class of an initiator that reaches any sub-page routing window must reach all such windows of the initiator. That class need not reach windows of the initiator's default target. This rule applies to full AXI initiators with `max_outstanding` above 1. See [Address map](docs/address-map.md#target-mappings) |
+| Partial reach of sub-page windows | Within one 4 KiB page, each route class of an initiator that reaches any sub-page routing window must reach all such windows of the initiator. That class need not reach windows of the initiator's default target. This rule applies to full AXI initiators with `max_outstanding` above 1. See [Address map](docs/address-map.md#target-mappings) |
 | Scheduling | Nonzero levels exclude AHB targets, other mixed protocol networks, exclusive access and target timeouts. AHB sources have no AxQOS map, shaper or marker |
 | Separate read and write paths | Scheduling levels, AxQOS maps, shapers and markers. TileLink and Wishbone endpoints and error logs. An initiator issue pipe and target arrival, dispatch and response pipes. These produce `NCL_READ_WRITE_PATHS`. See [read and write paths](docs/read-write-paths.md#unsupported-options) |
 | APB5 optional signals | PWAKEUP, parity check signals and RME PNSE are unsupported |
