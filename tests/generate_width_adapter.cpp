@@ -2,7 +2,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <string>
+#include <vector>
 
 namespace {
 // Single-fault injection on named observation bindings for the designated
@@ -40,12 +42,22 @@ bool inject(nocloom::detail::NodeHardware &serializer, nocloom::detail::NodeHard
 }
 } // namespace
 
+// Usage: <out> <wide bytes> <narrow bytes> [runs] [fault]. With runs the adapters carry request
+// runs of a burst profile, as every adapter of a generated network does.
 int main(int argc, char **argv) {
-  if (argc != 4 && argc != 5)
+  if (argc < 4)
+    return 2;
+  std::vector<std::string> options(argv + 4, argv + argc);
+  const bool runs = !options.empty() && options.front() == "runs";
+  if (runs)
+    options.erase(options.begin());
+  if (options.size() > 1)
     return 2;
   const unsigned wide = std::stoul(argv[2]);
   const unsigned narrow = std::stoul(argv[3]);
-  const nocloom::detail::WidthAdapterParameters parameters{wide, narrow, false, 0, std::nullopt};
+  const nocloom::detail::WidthAdapterParameters parameters{
+      wide, narrow, false, 0,
+      runs ? std::optional{nocloom::detail::BurstProfile{4, 8}} : std::nullopt};
   auto serializer = nocloom::detail::lower_width_serializer(parameters);
   auto deserializer = nocloom::detail::lower_width_deserializer(parameters);
   if (!serializer || !deserializer) {
@@ -55,7 +67,7 @@ int main(int argc, char **argv) {
       std::cerr << d.code << ": " << d.message << '\n';
     return 1;
   }
-  if (argc == 5 && !inject(serializer.value(), deserializer.value(), argv[4]))
+  if (!options.empty() && !inject(serializer.value(), deserializer.value(), options.front()))
     return 2;
   const std::filesystem::path out = argv[1];
   std::filesystem::create_directories(out);

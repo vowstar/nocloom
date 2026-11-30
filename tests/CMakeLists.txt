@@ -606,6 +606,14 @@ foreach(hop IN ITEMS "32;16" "16;8" "8;4")
     --work ${CMAKE_CURRENT_BINARY_DIR}/width_adapter_roundtrip_${wa_wide}x${wa_narrow})
   set_tests_properties(width_adapter_roundtrip_${wa_wide}x${wa_narrow} PROPERTIES
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 300 LABELS "rtl;width_adapter")
+  # The same hop with request runs, the fragments of every adapter in a generated network.
+  add_test(NAME width_adapter_runs_${wa_wide}x${wa_narrow}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_width_adapter_runs.py
+    --fixture $<TARGET_FILE:nocloom_width_adapter_fixture> --wide ${wa_wide} --narrow ${wa_narrow}
+    --work ${CMAKE_CURRENT_BINARY_DIR}/width_adapter_runs_${wa_wide}x${wa_narrow})
+  set_tests_properties(width_adapter_runs_${wa_wide}x${wa_narrow} PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 300
+    LABELS "rtl;width_adapter;focused;ci")
 endforeach()
 add_test(NAME message_layout COMMAND nocloom_unit "[message]")
 set_tests_properties(message_layout PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/unit
