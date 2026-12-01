@@ -641,3 +641,67 @@ TEST_CASE("WriteNoSnoopFull and deallocating reads configuration and validation"
           "len_width", "AWLEN");
   }
 }
+
+TEST_CASE("WriteDeferrable configuration, 3-bit BRESP, ID policy and pair cut", "[ace5-lite]") {
+  using namespace nocloom;
+  for (const auto &[protocol, object] :
+       {std::pair{"ace5_lite", "{write_snoop_width: 5, write_deferrable: true, unique_id: true}"},
+        {"axi5", "{write_snoop_width: 5, write_deferrable: true, unique_id: true}"}}) {
+    auto d = parsed(with(protocol, object));
+    d.targets[0].id_width = 5;
+    d.transport->max_outstanding = 4;
+    d.targets[0].max_outstanding = 4;
+    const auto gen = generate(d);
+    REQUIRE(gen);
+    const auto &rtl = artifact(gen.value(), ".v");
+    for (const auto *decl :
+         {"input wire [4:0] nl_i_cpu_awsnoop,", "output wire [4:0] nl_t_ram_awsnoop,",
+          "output wire [2:0] nl_i_cpu_bresp,", "input wire [2:0] nl_t_ram_bresp,",
+          "output wire nl_t_ram_awidunq,"})
+      CHECK(port(rtl, decl));
+    // Pair packet cut below 64B stays valid (answers UNSUPPORTED locally).
+    auto cut = d;
+    cut.transport->packet_limits.push_back(PacketLimit{"cpu", "ram", 32, std::nullopt});
+    CHECK(generate(cut));
+  }
+  auto base = parsed(with("axi5", "{write_snoop_width: 5, write_deferrable: true}"));
+  base.targets[0].id_width = 5;
+  for (const bool source : {true, false}) {
+    const std::string path = source ? "initiators[0]." : "targets[0].";
+    const auto check = [&](const auto &edit, const std::string &field, const char *fragment) {
+      auto d = base;
+      auto &p = *(source ? d.initiators[0].axi5 : d.targets[0].axi5);
+      edit(d, p);
+      CHECK(has(refused(d), "NCL_ACE5_LITE_OPCODES", path + field, fragment));
+    };
+    check([](auto &, auto &p) { p.write_snoop_width = 4; }, "axi5.write_snoop_width",
+          "write_snoop_width: 5");
+    check(
+        [source](auto &d, auto &) {
+          (source ? d.initiators[0].access : d.targets[0].access) = Access::ReadOnly;
+        },
+        "axi5.write_deferrable", "write channel");
+    check([source](auto &d,
+                   auto &) { (source ? d.initiators[0].len_width : d.targets[0].len_width) = 2; },
+          "len_width", "AWLEN");
+  }
+  // Folded IDs are rejected on targets with write_deferrable.
+  {
+    auto d = parsed(with("ace5_lite", "{write_snoop_width: 5, write_deferrable: true}"));
+    d.targets[0].id_width = 2;
+    d.targets[0].id_policy = TargetIdPolicy::Folded;
+    CHECK(has(refused(d), "NCL_TARGET_ID_POLICY", "targets[0].id_policy", "folded"));
+    d.targets[0].id_policy = TargetIdPolicy::Automatic;
+    CHECK(has(refused(d), "NCL_TARGET_ID_POLICY", "targets[0].id_policy", "folded"));
+  }
+  // Atomic transactions combined with write_deferrable give NCL_AXI5_ATOMIC_RESPONSES.
+  {
+    auto d = parsed(with("ace5_lite", "{write_snoop_width: 5, write_deferrable: true}"));
+    d.targets[0].id_width = 5;
+    d.initiators[0].axi5->atomic = true;
+    d.targets[0].atomic = AtomicAccess::Target;
+    const auto diags = refused(d);
+    CHECK(has(diags, "NCL_AXI5_ATOMIC_RESPONSES", "initiators[0].axi5.atomic", "cpu"));
+    CHECK(has(diags, "NCL_AXI5_ATOMIC_RESPONSES", "targets[0].atomic", "ram"));
+  }
+}

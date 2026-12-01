@@ -1225,8 +1225,6 @@ constexpr Axi5Refusal axi5_refusals[] = {
     {"gdi", "GDI_Support", [](const Axi5Properties &p) { return p.gdi; }},
     {"mec", "MEC_Support and MECID_WIDTH", [](const Axi5Properties &p) { return p.mec; }},
     {"storage_cmo", "Storage_CMO", [](const Axi5Properties &p) { return p.storage_cmo; }},
-    {"write_deferrable", "WriteDeferrable_Transaction",
-     [](const Axi5Properties &p) { return p.write_deferrable; }},
     {"shareable_cache", "Shareable_Cache_Support",
      [](const Axi5Properties &p) { return p.shareable_cache; }},
     {"dvm", "DVM_Message_Support, DVM_v8, DVM_v8.1, DVM_v8.4 and DVM_v9.2",
@@ -1336,6 +1334,9 @@ void check_ace5_opcodes(Checks &c, const auto &endpoint, const std::string &fiel
   if (p.invalidate_hint)
     check_write_line_op(c, endpoint, field, at, "invalidate_hint", wsnoop, line_len_short, true,
                         "Normal Cacheable memory");
+  if (p.write_deferrable)
+    check_write_line_op(c, endpoint, field, at, "write_deferrable", wsnoop, line_len_short, true,
+                        nullptr);
   if (p.deallocation) {
     const unsigned rsnoop = p.read_snoop_width.value_or(ace || p.cmo_on_read ? 4U : 0U);
     if (!p.shareable.value_or(ace))
@@ -2239,7 +2240,7 @@ void check_atomic_combinations(Checks &c) {
       tagged = endpoint.name;
     if (!untranslated && endpoint.axi5->untranslated >= Axi5Untranslated::V2)
       untranslated = endpoint.name;
-    if (!extended_resp && endpoint.axi5->prefetch)
+    if (!extended_resp && (endpoint.axi5->prefetch || endpoint.axi5->write_deferrable))
       extended_resp = endpoint.name;
   };
   for (const auto &s : d.initiators)

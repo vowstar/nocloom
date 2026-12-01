@@ -475,7 +475,7 @@ TEST_CASE("Each rejected property of the manual has a diagnostic", "[axi5]") {
                   std::string::npos);
     }));
   }
-  CHECK(rows == 30);
+  CHECK(rows == 29);
   // The property table lists each of the 97 properties of the specification once.
   const auto &table = properties;
   const std::regex any_row(R"(\n\| ([A-Z][A-Za-z_0-9.]+) \| )");
@@ -4692,6 +4692,284 @@ TEST_CASE("WriteNoSnoopFull and deallocating reads across initiator and outlet",
           CHECK(s.out("nl_rrsp_last") == (k == 1 ? 1ULL : 0ULL));
           s.tick();
         }
+      }
+    }
+  }
+}
+
+TEST_CASE("WriteDeferrable legality, local UNSUPPORTED, DEFER and timeout", "[axi5][ace5-lite]") {
+  using namespace nocloom;
+  using namespace nocloom::detail;
+
+  SECTION("Initiator forwards WriteDeferrable with DEFER/UNSUPPORTED or answers locally") {
+    for (const unsigned max_out : {1U, 4U}) {
+      Axi4InitiatorProfile init{"s_def", 64, 32, 4, 8, true, true, 0};
+      init.max_outstanding = max_out;
+      init.result_bits = 3;
+      init.bresp_bits = 3;
+      init.admitted_windows = std::vector<AddressWindow>{{0x0, 0x10000}, {0x10000, 0x10000}};
+      if (max_out > 1) {
+        init.tag_bits = 2;
+        init.destinations = {{0x0, 0x10000}, {0x10000, 0x10000}};
+      }
+      init.axi5_ports.domain = true;
+      init.axi5_ports.write_snoop = true;
+      init.axi5_ports.write_snoop_5 = true;
+      init.axi5_ports.write_deferrable = true;
+      init.axi5_attributes.domain = 2;
+      init.axi5_attributes.snoop = 4;
+      init.user_bits = init.axi5_attributes.bits();
+      init.write_op_windows = {
+          {{0x0, 0x10000}, 0, write_cap_deferrable | write_cap_shareable | write_cap_line_ok},
+          {{0x10000, 0x10000}, 0, write_cap_shareable | write_cap_line_ok}};
+      const auto hw = lower_axi4_initiator(init);
+      REQUIRE(hw);
+      Axi5Stepper s(hw.value().ir);
+      s.set("nl_axi_bready", 1);
+      s.set("nl_wreq_ready", 1);
+
+      // 1. Legal 8x8B (all lanes 0xff) and 16x4B (alternating active lanes 0x0f/0xf0)
+      // WriteDeferrable in SYS (Device 0x0 and Normal NC 0x2) return DEFER (4) and UNSUPPORTED (7).
+      for (const auto &[len, size, cache, net_res, exp_bresp] :
+           {std::tuple{7U, 3U, 0x0U, result_defer, 4U},
+            std::tuple{15U, 2U, 0x2U, result_unsupported, 7U}}) {
+        s.set("nl_axi_awvalid", 1);
+        s.set("nl_axi_awid", 1);
+        s.set("nl_axi_awaddr", 0x1000);
+        s.set("nl_axi_awlen", len);
+        s.set("nl_axi_awsize", size);
+        s.set("nl_axi_awburst", 1);
+        s.set("nl_axi_awcache", cache);
+        s.set("nl_axi_awdomain", 3);
+        s.set("nl_axi_awsnoop", 16);
+        s.set("nl_axi_wvalid", 1);
+        s.set("nl_axi_wdata", 0x42);
+        s.set("nl_axi_wstrb", size == 2 ? 0x0f : 0xff);
+        s.set("nl_axi_wlast", 0);
+        CHECK(s.out("nl_wreq_valid") == 1);
+        CHECK(((s.out("nl_wreq_user") >> init.axi5_attributes.snoop_offset()) & 0xfU) ==
+              write_op_deferrable);
+        const auto tag = max_out > 1 ? s.out("nl_wreq_tag") : 0ULL;
+        for (unsigned k = 0; k <= len; ++k) {
+          s.set("nl_axi_wstrb", size == 2 ? ((k & 1U) ? 0xf0 : 0x0f) : 0xff);
+          s.set("nl_axi_wlast", k == len ? 1 : 0);
+          s.tick();
+          s.set("nl_axi_awvalid", 0);
+        }
+        s.set("nl_axi_wvalid", 0);
+        s.set("nl_wrsp_valid", 1);
+        s.set("nl_wrsp_first", 1);
+        s.set("nl_wrsp_last", 1);
+        s.set("nl_wrsp_result", net_res);
+        s.set("nl_wrsp_id", 1);
+        if (max_out > 1)
+          s.set("nl_wrsp_tag", tag);
+        s.tick();
+        s.set("nl_wrsp_valid", 0);
+        CHECK(s.out("nl_axi_bvalid") == 1);
+        CHECK(s.out("nl_axi_bresp") == exp_bresp);
+        s.tick();
+      }
+
+      // 2. Legal WriteDeferrable to non-supporting target (0x11000) -> local UNSUPPORTED (7), no
+      // target request.
+      s.set("nl_axi_awvalid", 1);
+      s.set("nl_axi_awid", 2);
+      s.set("nl_axi_awaddr", 0x11000);
+      s.set("nl_axi_awlen", 7);
+      s.set("nl_axi_awsize", 3);
+      s.set("nl_axi_awburst", 1);
+      s.set("nl_axi_awcache", 0x0);
+      s.set("nl_axi_awdomain", 3);
+      s.set("nl_axi_awsnoop", 16);
+      s.set("nl_axi_wvalid", 1);
+      s.set("nl_axi_wstrb", 0xff);
+      for (unsigned k = 0; k < 8; ++k) {
+        s.set("nl_axi_wlast", k == 7 ? 1 : 0);
+        CHECK(s.out("nl_wreq_valid") == 0);
+        s.tick();
+        s.set("nl_axi_awvalid", 0);
+      }
+      s.set("nl_axi_wvalid", 0);
+      if (max_out > 1)
+        s.tick();
+      CHECK(s.out("nl_axi_bvalid") == 1);
+      CHECK(s.out("nl_axi_bresp") == 7);
+      s.tick();
+
+      // 3. Partial active WSTRB on WriteDeferrable -> SLVERR (2) both at supporting target (even
+      // when target answers DEFER) and at non-supporting target (overrides UNSUPPORTED), for both
+      // 8x8B and 16x4B transfers.
+      for (const auto &[addr, len, size, bad_beat, bad_strb, routed] :
+           {std::tuple{0x1000ULL, 7U, 3U, 3U, 0xfeU, true},
+            std::tuple{0x1000ULL, 15U, 2U, 1U, 0x0fU, true},
+            std::tuple{0x11000ULL, 7U, 3U, 7U, 0x7fU, false},
+            std::tuple{0x11000ULL, 15U, 2U, 5U, 0xe0U, false}}) {
+        s.set("nl_axi_awvalid", 1);
+        s.set("nl_axi_awid", 4);
+        s.set("nl_axi_awaddr", addr);
+        s.set("nl_axi_awlen", len);
+        s.set("nl_axi_awsize", size);
+        s.set("nl_axi_awburst", 1);
+        s.set("nl_axi_awcache", 0x0);
+        s.set("nl_axi_awdomain", 3);
+        s.set("nl_axi_awsnoop", 16);
+        s.set("nl_axi_wvalid", 1);
+        s.set("nl_axi_wstrb", size == 2 ? 0x0f : 0xff);
+        const auto tag = (routed && max_out > 1) ? s.out("nl_wreq_tag") : 0ULL;
+        for (unsigned k = 0; k <= len; ++k) {
+          const unsigned good = size == 2 ? ((k & 1U) ? 0xf0 : 0x0f) : 0xff;
+          s.set("nl_axi_wstrb", k == bad_beat ? bad_strb : good);
+          s.set("nl_axi_wlast", k == len ? 1 : 0);
+          s.tick();
+          s.set("nl_axi_awvalid", 0);
+        }
+        s.set("nl_axi_wvalid", 0);
+        if (routed) {
+          s.set("nl_wrsp_valid", 1);
+          s.set("nl_wrsp_first", 1);
+          s.set("nl_wrsp_last", 1);
+          s.set("nl_wrsp_result", result_defer);
+          s.set("nl_wrsp_id", 4);
+          if (max_out > 1)
+            s.set("nl_wrsp_tag", tag);
+          s.tick();
+          s.set("nl_wrsp_valid", 0);
+        } else if (max_out > 1) {
+          s.tick();
+        }
+        CHECK(s.out("nl_axi_bvalid") == 1);
+        CHECK(s.out("nl_axi_bresp") == 2);
+        s.tick();
+      }
+
+      // 4. Malformed WriteDeferrable (non-SYS, Cacheable, unaligned, WRAP, wrong size) -> SLVERR
+      // (2), NOT UNSUPPORTED.
+      for (const auto &[addr, len, size, burst, cache, dom] :
+           {std::tuple{0x1000ULL, 7U, 3U, 1U, 0x0U, 0U},     // NSH
+            std::tuple{0x1000ULL, 7U, 3U, 1U, 0xfU, 3U},     // Cacheable
+            std::tuple{0x1008ULL, 7U, 3U, 1U, 0x0U, 3U},     // Unaligned
+            std::tuple{0x1000ULL, 7U, 3U, 2U, 0x0U, 3U},     // WRAP
+            std::tuple{0x1000ULL, 3U, 3U, 1U, 0x0U, 3U},     // 32B != 64B
+            std::tuple{0x1000ULL, 31U, 1U, 1U, 0x0U, 3U}}) { // 2B beats
+        s.set("nl_axi_awvalid", 1);
+        s.set("nl_axi_awid", 3);
+        s.set("nl_axi_awaddr", addr);
+        s.set("nl_axi_awlen", len);
+        s.set("nl_axi_awsize", size);
+        s.set("nl_axi_awburst", burst);
+        s.set("nl_axi_awcache", cache);
+        s.set("nl_axi_awdomain", dom);
+        s.set("nl_axi_awsnoop", 16);
+        s.set("nl_axi_wvalid", 1);
+        s.set("nl_axi_wstrb", 0xff);
+        for (unsigned k = 0; k <= len; ++k) {
+          s.set("nl_axi_wlast", k == len ? 1 : 0);
+          CHECK(s.out("nl_wreq_valid") == 0);
+          s.tick();
+          s.set("nl_axi_awvalid", 0);
+        }
+        s.set("nl_axi_wvalid", 0);
+        if (max_out > 1)
+          s.tick();
+        CHECK(s.out("nl_axi_bvalid") == 1);
+        CHECK(s.out("nl_axi_bresp") == 2);
+        s.tick();
+      }
+    }
+  }
+
+  SECTION(
+      "Outlet emits AWSNOOP=16 with AWIDUNQ=1, maps DEFER/UNSUPPORTED, and timeout gives SLVERR") {
+    for (const unsigned timeout_cycles : {0U, 16U}) {
+      Axi4OutletProfile out{
+          "t_def", 64, 4, 8, 2, true, std::vector<AddressMapping>{{0x0, 0x10000, 0, {}, 0, 0}}};
+      out.id_sources = {0};
+      out.source_bits = 2;
+      out.result_bits = 3;
+      out.bresp_bits = 3;
+      out.echo.unique = true;
+      out.timeout_cycles = timeout_cycles;
+      out.timeout_error_on_expiry = timeout_cycles != 0;
+      out.axi5_ports.domain = true;
+      out.axi5_ports.write_snoop = true;
+      out.axi5_ports.write_snoop_5 = true;
+      out.axi5_ports.write_deferrable = true;
+      out.axi5_attributes.domain = 2;
+      out.axi5_attributes.snoop = 4;
+      out.user_bits = out.axi5_attributes.bits();
+      const auto hw = lower_axi4_outlet(out);
+      REQUIRE(hw);
+
+      const auto drive = [&](unsigned bresp_in, unsigned expect_result, bool let_timeout) {
+        Axi5Stepper s(hw.value().ir);
+        const std::uint64_t u =
+            (3ULL << out.axi5_attributes.domain_offset()) |
+            (std::uint64_t{write_op_deferrable} << out.axi5_attributes.snoop_offset());
+        s.set("nl_wreq_valid", 1);
+        s.set("nl_wreq_write", 1);
+        s.set("nl_wreq_first", 1);
+        s.set("nl_wreq_last", 0);
+        s.set("nl_wreq_address", 0x1000);
+        s.set("nl_wreq_start_address", 0x1000);
+        s.set("nl_wreq_length", 7);
+        s.set("nl_wreq_size", 3);
+        s.set("nl_wreq_burst", 1);
+        s.set("nl_wreq_cache", 0x0);
+        s.set("nl_wreq_be", 0xff);
+        s.set("nl_wreq_user", u);
+        s.set("nl_axi_awready", 0);
+        s.set("nl_axi_wready", 1);
+        s.set("nl_wrsp_ready", 1);
+        s.tick();
+        REQUIRE(s.out("nl_axi_awvalid") == 1);
+        CHECK(s.out("nl_axi_awsnoop") == 16);
+        CHECK(s.out("nl_axi_awidunq") == 1);
+        const auto awid = s.out("nl_axi_awid");
+        s.set("nl_axi_awready", 1);
+        for (unsigned k = 1; k < 8; ++k) {
+          s.set("nl_wreq_first", 0);
+          s.set("nl_wreq_last", k == 7 ? 1 : 0);
+          s.set("nl_wreq_address", 0x1000 + k * 8);
+          s.tick();
+        }
+        s.set("nl_wreq_valid", 0);
+        bool done = false;
+        if (let_timeout) {
+          for (int cyc = 0; cyc < 32; ++cyc) {
+            if (s.out("nl_wrsp_valid") == 1) {
+              CHECK(s.out("nl_wrsp_result") == 2); // SLVERR, NOT DEFER!
+              done = true;
+              break;
+            }
+            s.tick();
+          }
+        } else {
+          s.set("nl_axi_bvalid", 1);
+          s.set("nl_axi_bid", awid);
+          s.set("nl_axi_bresp", bresp_in);
+          for (int cyc = 0; cyc < 8; ++cyc) {
+            if (s.out("nl_wrsp_valid") == 1) {
+              CHECK(s.out("nl_wrsp_result") == expect_result);
+              done = true;
+              break;
+            }
+            if (s.out("nl_axi_bready") == 1) {
+              s.tick();
+              s.set("nl_axi_bvalid", 0);
+            } else {
+              s.tick();
+            }
+          }
+        }
+        CHECK(done);
+      };
+
+      if (timeout_cycles == 0) {
+        drive(4, result_defer, false);
+        drive(7, result_unsupported, false);
+      } else {
+        drive(0, 2, true);
       }
     }
   }

@@ -46,7 +46,7 @@ packet splitting and clock domain crossings.
 | WSTRB_Present | WSTRB is always present. The network uses the strobes to select bytes |
 | WLAST_Present | WLAST is always present. An initiator checks it against the burst length |
 | RLAST_Present | RLAST is always present. The network uses it to find the end of a read |
-| BRESP_WIDTH | 2 bits by default, 3 bits when `untranslated` is `v2` through `v4` to carry TRANSFAULT |
+| BRESP_WIDTH | 2 bits by default, 3 bits when `untranslated` is `v2` through `v4` or `write_deferrable` is enabled |
 | RRESP_WIDTH | 2 bits by default, 3 bits when `untranslated` is `v2` through `v4` or `prefetch` is enabled |
 | Check_Type | [Interface checks](axi5-interface-checks.md) generate and check odd parity at each enabled port |
 | PROT_Present | `prot` selects the AxPROT ports. The three protection bits go with each packet |
@@ -90,6 +90,7 @@ packet splitting and clock domain crossings.
 | InvalidateHint_Transaction | `invalidate_hint` enables 5-bit AWSNOOP InvalidateHint, with local OKAY at non-supporting targets |
 | WriteNoSnoopFull_Transaction | `write_no_snoop_full` carries WriteNoSnoopFull in NSH and SYS and downgrades to WriteNoSnoop at non-supporting targets or after a cut |
 | DeAllocation_Transactions | `deallocation` carries ReadOnceCleanInvalid and ReadOnceMakeInvalid in SH and downgrades to ReadOnce at non-supporting targets |
+| WriteDeferrable_Transaction | `write_deferrable` carries 5-bit AWSNOOP WriteDeferrable with 3-bit BRESP DEFER and UNSUPPORTED, answering UNSUPPORTED locally when unsupported or cut |
 
 ## Rejected properties
 
@@ -107,7 +108,6 @@ packet splitting and clock domain crossings.
 | MEC_Support | The network has no field for AxMECID |
 | MECID_WIDTH | The property follows MEC_Support |
 | Storage_CMO | The property adds a cache maintenance operation to the point of physical storage |
-| WriteDeferrable_Transaction | The transaction needs the DEFER response code and the 5-bit AWSNOOP |
 | Shareable_Cache_Support | The network does not carry the coherent 3-bit read response codes |
 | DVM_Message_Support | The messages use the AC and CR channels. The network has no such channels |
 | DVM_v8 | The property follows DVM_Message_Support |

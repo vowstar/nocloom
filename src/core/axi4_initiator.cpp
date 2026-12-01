@@ -239,6 +239,10 @@ WriteOpRoute write_op_route(logic::Logic &l, const Axi4InitiatorProfile &p, cons
     route_ok = l.both(route_ok, l.either(l.inv(is_wz), has_cap(write_cap_line_ok)));
     expand_zero = l.both(is_wz, l.inv(domain_cap(write_cap_write_zero | write_cap_line_ok)));
   }
+  if (ports.write_deferrable) {
+    const auto is_def = shareable::eq_op(l, snoop, write_op_deferrable);
+    local_unsup = l.both(is_def, l.inv(has_cap(write_cap_deferrable | write_cap_line_ok)));
+  }
   return {route_ok, local_ok, local_unsup, expand_zero};
 }
 ValueId locked_packet_ok(logic::Logic &l, const Axi4InitiatorProfile &p, const Descriptor &d,
@@ -1974,6 +1978,26 @@ struct InitiatorLowering {
         if (a.snoop > 1)
           write_snoop_op = l.pick(wnsf, l.num(a.snoop, write_op_no_snoop_full), write_snoop_op);
       }
+      if (ports.write_deferrable) {
+        const auto wdef = l.eq(opcode, write_op_to_awsnoop(write_op_deferrable));
+        is_cmo = is_cmo ? l.either(*is_cmo, wdef) : wdef;
+        ValueId defer_shape = zero;
+        const unsigned max_sz =
+            std::min(6U, static_cast<unsigned>(std::countr_zero(p.data_bits / 8)));
+        for (unsigned s = 2; s <= max_sz; ++s) {
+          const unsigned beats = shareable::line_bytes >> s;
+          if (static_cast<unsigned>(std::bit_width(beats - 1)) <= l.width(f.len))
+            defer_shape = l.either(defer_shape, l.both(l.eq(f.size, s), l.eq(f.len, beats - 1)));
+        }
+        const unsigned low = std::min(l.width(f.addr), 6U);
+        const auto aligned64 = l.eq(l.b.slice(f.addr, 0, low), 0);
+        const auto defer_legal =
+            l.every(std::array{l.eq(domain, 3), l.inv(f.lock), l.eq(f.burst, 1),
+                               l.eq(l.b.slice(f.cache, 2, 2), 0), aligned64, defer_shape});
+        f.coherent = l.pick(wdef, defer_legal, *f.coherent);
+        if (a.snoop > 1)
+          write_snoop_op = l.pick(wdef, l.num(a.snoop, write_op_deferrable), write_snoop_op);
+      }
       if (awcmo_nz)
         f.coherent = l.both(*f.coherent, l.inv(*awcmo_nz));
       // IHI 0022 Issue L A8.7.4: stash target enable signals stay low on every non-stash opcode;
@@ -2678,6 +2702,36 @@ void InitiatorLowering::write_issue_finish() {
   // burst in service.
   if (p.axi3 && p.id_bits)
     mismatch = l.either(mismatch, l.inv(l.b.binary(Op::Equal, w_wid, d.id)));
+  // IHI 0022 Issue L A11.3: every active byte lane of a WriteDeferrable transfer must assert
+  // WSTRB; partial strobes poison the burst so BRESP returns SLVERR locally.
+  if (p.axi5_ports.write_deferrable && p.axi5_attributes.snoop > 1) {
+    const auto snoop_at = p.user_bits - p.axi5_attributes.snoop;
+    const auto is_wdef = shareable::eq_op(l, l.b.slice(d.user, snoop_at, p.axi5_attributes.snoop),
+                                          write_op_deferrable);
+    const auto beat_idx = l.b.binary(Op::Subtract, d.len, w_left);
+    const unsigned max_sz = std::min(6U, static_cast<unsigned>(std::countr_zero(be_bits)));
+    ValueId defer_strb_ok = one;
+    for (unsigned s = 2; s <= max_sz; ++s) {
+      const unsigned width_bytes = 1U << s;
+      const unsigned chunks = be_bits / width_bytes;
+      const auto all_ones = l.b.unary(Op::BitNot, l.num(width_bytes, 0), width_bytes);
+      std::vector<ValueId> chunk_ok;
+      chunk_ok.reserve(chunks);
+      for (unsigned c = 0; c < chunks; ++c)
+        chunk_ok.push_back(l.same(l.b.slice(w_wstrb, c * width_bytes, width_bytes), all_ones));
+      ValueId size_ok = chunk_ok[0];
+      if (chunks > 1) {
+        const unsigned c_bits = static_cast<unsigned>(std::countr_zero(chunks));
+        const auto addr_chunk = s + c_bits <= l.width(d.addr)
+                                    ? l.b.slice(d.addr, s, c_bits)
+                                    : l.fit(l.b.slice(d.addr, s, l.width(d.addr) - s), c_bits);
+        const auto chunk_idx = l.plus(addr_chunk, l.fit(beat_idx, c_bits));
+        size_ok = l.by_index(chunk_idx, chunk_ok);
+      }
+      defer_strb_ok = l.pick(l.eq(d.size, s), size_ok, defer_strb_ok);
+    }
+    mismatch = l.either(mismatch, l.both(is_wdef, l.inv(defer_strb_ok)));
+  }
   w_wlast_mismatch = l.bind("wr.wlast_mismatch", mismatch);
   w_last_transfer = l.both(w_transfer, w_frag_last);
   if (sends_atomic()) {

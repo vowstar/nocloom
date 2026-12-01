@@ -38,6 +38,7 @@ protocols. Only the defaults differ.
 | `prefetch`, `write_zero` | `false` | `false` | See [Prefetch, WriteZero and InvalidateHint](ace5-lite-opcodes.md#prefetch-writezero-and-invalidatehint) |
 | `invalidate_hint` | `false` | `false` | Requires `write_snoop_width: 5` |
 | `write_no_snoop_full`, `deallocation` | `false` | `false` | See [WriteNoSnoopFull and deallocating reads](ace5-lite-opcodes.md#writenosnoopfull-and-deallocating-reads) |
+| `write_deferrable` | `false` | `false` | Requires `write_snoop_width: 5`. See [WriteDeferrable](ace5-lite-opcodes.md#writedeferrable) |
 
 A value that breaks an `ace5_lite` rule gives `NCL_AXI5_PROPERTIES`. On both
 protocols, `write_snoop_width` is 0, 4 or 5 and `read_snoop_width` is 0 or 4.
@@ -58,6 +59,7 @@ of the `axi5` object have the same values and rules as on `axi5`. See
 | `stash_nid: true` | AWSTASHNID (11), AWSTASHNIDEN inputs | AWSTASHNID (11), AWSTASHNIDEN outputs |
 | `stash_lpid: true` | AWSTASHLPID (5), AWSTASHLPIDEN inputs | AWSTASHLPID (5), AWSTASHLPIDEN outputs |
 | `prefetch: true` | RRESP widened to 3 bits | RRESP widened to 3 bits |
+| `write_deferrable: true` | BRESP widened to 3 bits | BRESP widened to 3 bits |
 
 No interface has AxBAR ports. Issue L has no barrier transactions.
 
@@ -194,7 +196,7 @@ every nonzero ARSNOOP as a data read, including the values in the table.
 | --- | --- |
 | `dvm`, `coherency_connection` | `NCL_AXI5_UNSUPPORTED` |
 | `storage_cmo` | `NCL_AXI5_UNSUPPORTED` |
-| `write_deferrable`, `shareable_cache` | `NCL_AXI5_UNSUPPORTED` |
+| `shareable_cache` | `NCL_AXI5_UNSUPPORTED` |
 | `protocol: ace5_lite_dvm`, `ace5_lite_acp`, `ace5`, `ace` or `ace_lite` | `NCL_UNSUPPORTED_PROTOCOL` |
 
 Configuration errors for an endpoint with `cmo_on_read` give

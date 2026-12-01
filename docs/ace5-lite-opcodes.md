@@ -137,3 +137,26 @@ enough `AWLEN` bits for a 64-byte line. Non-shareable targets with
 `ARSNOOP` port, `ARCACHE` and a read channel.
 
 When `WriteNoSnoopFull` becomes `WriteNoSnoop`, Update keeps dirty tags.
+
+## WriteDeferrable
+
+Set `write_deferrable: true` with `write_snoop_width: 5` to admit
+`WriteDeferrable` (`AWSNOOP` `10000`) and widen `BRESP` to 3 bits. Both
+initiators and targets need a write channel and enough `AWLEN` bits for 64
+bytes. Targets with `write_deferrable` reject `id_policy: folded` (or
+`automatic` resolving to folded) with `NCL_TARGET_ID_POLICY`, and drive
+`AWIDUNQ` high on `WriteDeferrable` when `unique_id: true` is set.
+
+A legal `WriteDeferrable` uses the SYS domain (`11`), `AWBURST` INCR,
+`AWLOCK` low and Device or Normal Non-cacheable `AWCACHE` (`AWCACHE[3:2]`
+zero). The address is 64-byte aligned, and the burst carries 64 bytes in `1x64`
+through `16x4` transfers. Every active byte lane must have `WSTRB` high.
+The initiator rejects malformed address or burst fields with SLVERR before a
+target access. The initiator also returns SLVERR if any active strobe is low.
+The target can accept AW and W before the initiator reports the strobe error.
+
+Legal requests to a target without `write_deferrable`, or through a pair limit
+that cuts 64 bytes, drain their W beats. They then return `UNSUPPORTED` (`111`)
+locally with no target access. At a supporting target, `DEFER` (`100`) and
+`UNSUPPORTED` (`111`) pass back on `BRESP`. A target timeout with
+`on_expiry: error` answers SLVERR, not DEFER.
