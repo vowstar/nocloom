@@ -775,3 +775,74 @@ output: {backend: verilog, language: verilog_2001}
     CHECK(has(refused(d), "NCL_TARGET_ID_POLICY", "targets[0].id_policy", "folded"));
   }
 }
+
+TEST_CASE("All ACE5-Lite opcode properties parse from YAML and validate together",
+          "[ace5-lite][validation]") {
+  using namespace nocloom;
+  const std::string all_yaml = R"(schema_version: 10
+name: ace5_all_opcodes
+address_width: 32
+clock_gating: false
+reset_ports: [{name: reset_n}]
+clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n}]
+initiators:
+  - {name: cpu, clock_domain: main, protocol: ace5_lite, data_width: 64, address_width: 32,
+     id_width: 3, len_width: 8, translation_target: mmu,
+     axi5: {write_snoop_width: 5, read_snoop_width: 4, cmo_on_read: true, cmo_on_write: true,
+            write_plus_cmo: true, persist_cmo: true, cache_stash: full, stash_nid: true,
+            stash_lpid: true, prefetch: true, write_zero: true, write_no_snoop_full: true,
+            invalidate_hint: true, deallocation: true, write_deferrable: true,
+            unstash_translation: true, untranslated: v3, sid_width: 8, unique_id: true,
+            interface_check: all}}
+targets:
+  - {name: mmu, clock_domain: main, protocol: ace5_lite, data_width: 64, address_width: 32,
+     id_width: 5, len_width: 8, attributes: amba,
+     axi5: {write_snoop_width: 5, read_snoop_width: 4, cmo_on_read: true, cmo_on_write: true,
+            write_plus_cmo: true, persist_cmo: true, cache_stash: full, stash_nid: true,
+            stash_lpid: true, prefetch: true, write_zero: true, write_no_snoop_full: true,
+            invalidate_hint: true, deallocation: true, write_deferrable: true,
+            unstash_translation: true, untranslated: v3, sid_width: 8, unique_id: true,
+            interface_check: all},
+     mappings: [{base: '0x0', size: '0x10000'}]}
+  - {name: ram, clock_domain: main, protocol: ace5_lite, data_width: 64, address_width: 32,
+     id_width: 5, len_width: 8, attributes: amba, mappings: [{base: '0x10000', size: '0x10000'}]}
+transport: {data_width: 64, max_outstanding: 4}
+connectivity: all
+output: {backend: verilog, language: verilog_2001}
+)";
+  const auto base = parsed(all_yaml);
+  GenerationOptions opts;
+  opts.ipxact = true;
+  const auto gen = generate(base, opts);
+  REQUIRE(gen);
+  const auto &rtl = artifact(gen.value(), ".v");
+  for (const auto *decl :
+       {"input wire [4:0] nl_i_cpu_awsnoop,", "input wire [1:0] nl_i_cpu_awcmo,",
+        "input wire [10:0] nl_i_cpu_awstashnid,", "input wire [4:0] nl_i_cpu_awstashlpid,",
+        "output wire [2:0] nl_i_cpu_bresp,", "output wire [2:0] nl_i_cpu_rresp,",
+        "output wire nl_i_cpu_bcomp,", "output wire nl_i_cpu_bpersist,", "nl_i_cpu_awctlchk3",
+        "nl_i_cpu_awstashnidchk", "nl_i_cpu_awstashlpidchk", "nl_t_mmu_awctlchk3",
+        "nl_t_mmu_awstashnidchk", "nl_t_mmu_awstashlpidchk"})
+    CHECK(port(rtl, decl));
+
+  // storage_cmo on ace5_lite emits BOTH NCL_AXI5_PROPERTIES (ACE5-Lite table B2.4) and
+  // NCL_AXI5_UNSUPPORTED; on axi5 it emits NCL_AXI5_UNSUPPORTED only.
+  {
+    auto d = parsed(with("ace5_lite", "{storage_cmo: true}"));
+    const auto diags = refused(d);
+    CHECK(has(diags, "NCL_AXI5_PROPERTIES", "initiators[0].axi5.storage_cmo", "Storage_CMO"));
+    CHECK(has(diags, "NCL_AXI5_UNSUPPORTED", "initiators[0].axi5.storage_cmo", "Storage_CMO"));
+  }
+  {
+    auto d = parsed(with("axi5", "{storage_cmo: true}"));
+    const auto diags = refused(d);
+    CHECK_FALSE(has(diags, "NCL_AXI5_PROPERTIES", "initiators[0].axi5.storage_cmo"));
+    CHECK(has(diags, "NCL_AXI5_UNSUPPORTED", "initiators[0].axi5.storage_cmo", "Storage_CMO"));
+  }
+  // Out-of-range C++ cache_stash enum gives NCL_AXI5_PROPERTIES.
+  {
+    auto d = parsed(with("ace5_lite", "{}"));
+    d.initiators[0].axi5.emplace().cache_stash = static_cast<Axi5CacheStash>(9);
+    CHECK(has(refused(d), "NCL_AXI5_PROPERTIES", "initiators[0].axi5.cache_stash"));
+  }
+}

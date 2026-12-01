@@ -1253,7 +1253,8 @@ void check_ace5_lite(Checks &c, const Axi5Properties &p, const std::string &at, 
          initiator && p.write_snoop_width.value_or(4) != 4 && p.write_snoop_width.value_or(4) != 5,
          "An ace5_lite initiator port takes AWSNOOP: write_snoop_width is 4 or 5"},
         {"read_snoop_width", initiator && p.read_snoop_width.value_or(4) != 4,
-         "An ace5_lite initiator port takes ARSNOOP: read_snoop_width is 4"}})
+         "An ace5_lite initiator port takes ARSNOOP: read_snoop_width is 4"},
+        {"storage_cmo", p.storage_cmo, "ACE5-Lite has no Storage_CMO: storage_cmo is false"}})
     if (bad)
       c("NCL_AXI5_PROPERTIES", at + "." + key, message);
 }
@@ -1387,6 +1388,9 @@ void check_axi5(Checks &c, std::optional<Protocol> protocol,
          "untranslated is none, v1, v2, v3 or v4"},
         {"mte", p.mte < Axi5Tagging::None || p.mte > Axi5Tagging::Standard,
          "mte is none, basic, simplified or standard"},
+        {"cache_stash",
+         p.cache_stash < Axi5CacheStash::None || p.cache_stash > Axi5CacheStash::Full,
+         "cache_stash is none, basic or full"},
         {"sid_width", p.sid_width > 32, "sid_width is 0 to 32 bits"},
         {"ssid_width", p.ssid_width > 20, "ssid_width is 0 to 20 bits"},
         {"interface_check",

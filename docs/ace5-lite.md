@@ -196,7 +196,7 @@ every nonzero ARSNOOP as a data read, including the values in the table.
 | Definition | Diagnostic |
 | --- | --- |
 | `dvm`, `coherency_connection` | `NCL_AXI5_UNSUPPORTED` |
-| `storage_cmo` | `NCL_AXI5_UNSUPPORTED` |
+| `storage_cmo` | `NCL_AXI5_UNSUPPORTED` (and `NCL_AXI5_PROPERTIES` on `ace5_lite`) |
 | `shareable_cache` | `NCL_AXI5_UNSUPPORTED` |
 | `protocol: ace5_lite_dvm`, `ace5_lite_acp`, `ace5`, `ace` or `ace_lite` | `NCL_UNSUPPORTED_PROTOCOL` |
 
