@@ -137,23 +137,43 @@ int main(int argc, char **argv) {
   profile.data_bits = std::stoul(argv[3]);
   profile.axi_len_bits = std::stoul(argv[4]);
   profile.id_bits = std::stoul(argv[5]);
+  const std::string mode = argc == 7 ? std::string(argv[6]) : std::string{};
+  const bool resp3 = mode == "resp3" || mode == "resp3_multi";
+  if (resp3) {
+    profile.result_bits = 3;
+    profile.resp_bits = 3;
+    if (mode == "resp3_multi") {
+      profile.max_outstanding = 2;
+      profile.tag_bits = 1;
+      profile.destinations = {{0, 0x10000}};
+      profile.miss_destination = 0;
+    }
+  }
   auto lowered = nocloom::detail::lower_axi4_initiator(profile);
   if (!lowered) {
     for (const auto &d : lowered.diagnostics())
       std::cerr << d.code << ": " << d.message << '\n';
     return 1;
   }
-  if (argc == 7 && std::string(argv[6]) == "print_bindings") {
+  if (mode == "print_bindings") {
     for (const auto &[name, id] : lowered.value().bindings)
       std::cout << name << " nl_internal_v" << id.index << '\n';
     return 2;
   }
-  if (argc == 7 && !inject(lowered.value(), argv[6]))
+  if (!mode.empty() && !resp3 && !inject(lowered.value(), mode))
     return 2;
   const std::filesystem::path out = argv[1];
   std::filesystem::create_directories(out);
   std::ofstream rtl(out / "network.v");
   rtl << nocloom::detail::emit_verilog(lowered.value().ir);
   rtl.close();
+  if (resp3) {
+    std::ofstream ports(out / "ports.tsv");
+    for (const auto &port : lowered.value().ir.ports)
+      ports << port.name << ' ' << port.width << ' ' << port.input << '\n';
+    ports.close();
+    if (!ports)
+      return 1;
+  }
   return rtl ? 0 : 1;
 }

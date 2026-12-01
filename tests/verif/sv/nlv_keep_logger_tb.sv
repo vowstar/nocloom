@@ -21,6 +21,7 @@ module tb;
   reg ar_id = 0, aw_id = 0;
   reg [43:0] ar_user = 0, aw_user = 0;
   wire ar_ready, aw_ready, w_ready, b_valid, r_valid, r_last;
+  reg r_ready = 1;
   wire [1:0] b_resp, r_resp;
   wire t_ar_valid, t_aw_valid, t_w_valid, t_w_last;
   wire [47:0] t_ar_addr, t_aw_addr;
@@ -57,7 +58,7 @@ module tb;
     .nl_i_data_wvalid(w_valid), .nl_i_data_wready(w_ready), .nl_i_data_wdata(32'h1),
     .nl_i_data_wstrb(4'hf), .nl_i_data_wlast(w_last),
     .nl_i_data_bvalid(b_valid), .nl_i_data_bready(1'b1), .nl_i_data_bresp(b_resp), .nl_i_data_bid(),
-    .nl_i_data_rvalid(r_valid), .nl_i_data_rready(1'b1), .nl_i_data_rdata(), .nl_i_data_rresp(r_resp),
+    .nl_i_data_rvalid(r_valid), .nl_i_data_rready(r_ready), .nl_i_data_rdata(), .nl_i_data_rresp(r_resp),
     .nl_i_data_rlast(r_last), .nl_i_data_rid(),
     .nl_t_ram_arvalid(t_ar_valid), .nl_t_ram_arready(1'b1), .nl_t_ram_araddr(t_ar_addr),
     .nl_t_ram_arlen(t_ar_len), .nl_t_ram_arsize(), .nl_t_ram_arburst(), .nl_t_ram_arlock(),
@@ -95,7 +96,7 @@ module tb;
     end
   end
 
-  always @(posedge clk) if (rst_n && r_valid) returned_reads <= returned_reads + 1;
+  always @(posedge clk) if (rst_n && r_valid && r_ready) returned_reads <= returned_reads + 1;
 
   task check(input ok, input [8*24-1:0] what);
     begin
@@ -265,10 +266,150 @@ module tb;
   reg [47:0] fixed_address;
   reg [31:0] v;
 
+  // Send one burst and check the spacing of the actual target handshakes.
+  task segment_burst(input [47:0] address, input integer beats,
+                     input [7:0] responses, input [2:0] gaps);
+    integer k, previous;
+    begin
+      seen = ar_count;
+      reads_before = returned_reads;
+      send_ar(address, beats - 1, 2, 1, 1'b0, U0, 1'b0);
+      wait (ar_count == seen + 1);
+      check(ar_lens[seen] == beats - 1, "one_target_burst");
+      idle(2);
+      for (k = 0; k < beats; k = k + 1) begin
+        if (k > 0 && gaps[k - 1]) begin
+          t_r_valid = 0;
+          idle(3);
+        end
+        t_r_valid = 1; t_r_id = ar_ids[seen]; t_r_resp = responses[2*k +: 2];
+        t_r_last = k == beats - 1;
+        @(posedge clk);
+        while (!t_r_ready) @(posedge clk);
+        if (k > 0)
+          check(cycle - previous == (gaps[k - 1] ? 4 : 1), "target_spacing");
+        previous = cycle;
+        @(negedge clk);
+      end
+      t_r_valid = 0; t_r_last = 0;
+      idle(12);
+      check(returned_reads == reads_before + beats, "all_words_returned");
+    end
+  endtask
+
+  task segment_record(input [8*24-1:0] tag, input [47:0] address,
+                      input [3:0] code, input partial, input overflow, input waiting);
+    reg [31:0] expected;
+    begin
+      read_record(tag, 1'b1);
+      expected = HELD | ({28'b0, code} << `RECORD_CLASS_lsb)
+                 | ({31'b0, partial} << `RECORD_ADDRESS_PARTIAL_lsb)
+                 | ({31'b0, overflow} << `RECORD_OVERFLOW_lsb)
+                 | (waiting ? WAIT : 0);
+      if (head !== expected || address_of(extent, a_lo) !== address) begin
+        $display("STATE=%08x expected=%08x ADDRESS=%012x expected=%012x",
+                 head, expected, address_of(extent, a_lo), address);
+        check(0, tag);
+      end
+      $display("%0s STATE=%08x ADDRESS=%012x", tag, head, address_of(extent, a_lo));
+    end
+  endtask
+
+  task response_segments;
+    begin
+      segment_burst(A0, 3, 8'b00_10_10_00, 3'b000);
+      segment_record("consecutive", A0, CLASS_TARGET, 0, 0, 0);
+      clear;
+
+      segment_burst(A0, 3, 8'b00_10_10_00, 3'b001);
+      segment_record("gap_then_consecutive", 48'h44, CLASS_TARGET, 1, 0, 0);
+      clear;
+
+      segment_burst(A0, 3, 8'b00_10_10_00, 3'b011);
+      segment_record("two_segments", 48'h44, CLASS_TARGET, 1, 1, 0);
+      csr(1, `OFFSET_STATE, HELD | (32'h1 << `RECORD_OVERFLOW_lsb), unused_read);
+
+      segment_burst(A0, 4, 8'b10_11_00_00, 3'b001);
+      segment_record("late_first_failure", 48'h48, CLASS_DECODE, 1, 0, 0);
+      clear;
+
+      segment_burst(A0, 1, 8'h02, 3'b000);
+      segment_burst(A0 + 4, 1, 8'h03, 3'b000);
+      segment_record("separate_transactions", A0, CLASS_TARGET, 0, 1, 0);
+      csr(1, `OFFSET_STATE, HELD | (32'h1 << `RECORD_OVERFLOW_lsb), unused_read);
+
+      csr(1, `OFFSET_STATE, WAIT, unused_read);
+      segment_burst(A0, 1, 8'h02, 3'b000);
+      segment_burst(A0 + 16, 3, 8'b00_10_10_00, 3'b001);
+      segment_record("wait_retains_first", A0, CLASS_TARGET, 0, 0, 1);
+      clear;
+      segment_record("wait_delivers_second", 48'h54, CLASS_TARGET, 1, 0, 1);
+      csr(1, `OFFSET_STATE, HELD, unused_read);
+
+      // The offered response may stall at the initiator while the log records it once.
+      r_ready = 0;
+      fork
+        segment_burst(A0, 1, 8'h02, 3'b000);
+        begin
+          wait (r_valid);
+          repeat (3) begin
+            @(negedge clk);
+            check(r_valid && r_last && r_resp == 2'b10, "stalled_r_stable");
+          end
+          r_ready = 1;
+        end
+      join
+      segment_record("stalled_response", A0, CLASS_TARGET, 0, 0, 0);
+    end
+  endtask
+
+  task full_pool_turnover;
+    begin
+      clear;
+      csr(1, `OFFSET_STATE, WAIT, unused_read);
+      seen = ar_count;
+      reads_before = returned_reads;
+      send_ar(A0, 0, 2, 1, 1'b0, U0, 1'b0);
+      send_ar(A1, 0, 2, 1, 1'b1, U1, 1'b0);
+      wait (ar_count == seen + 2);
+      fork
+        send_ar(A0 + 4, 0, 2, 1, 1'b0, U0, 1'b0);
+        begin
+          idle(12);
+          check(ar_count == seen + 2, "third_read_waits");
+          word(ar_ids[seen], 2'b10, 1'b1);
+        end
+      join
+      wait (ar_count == seen + 3);
+      segment_record("first_context_retires", A0, CLASS_TARGET, 0, 0, 1);
+
+      // The second record waits behind the first. A successful response with different
+      // address and user bits must neither replace it nor stop returning data.
+      word(ar_ids[seen + 1], 2'b11, 1'b1);
+      word(ar_ids[seen + 2], 2'b00, 1'b1);
+      idle(12);
+      check(returned_reads == reads_before + 3, "pool_reads_returned");
+      clear;
+      read_record("waiting_context_record", 1'b1);
+      check(class_of(head) == CLASS_DECODE && (head & RECORD_ID_MASK) == ID_ONE &&
+            !head[`RECORD_OVERFLOW_lsb] && address_of(extent, a_lo) == A1 &&
+            {u_hi[7:0], u_lo} == U1[39:0], "waiting_context_fields");
+      clear;
+      read_record("no_success_record", 1'b0);
+    end
+  endtask
+
   initial begin
     repeat (5) @(negedge clk);
     rst_n = 1;
     idle(5);
+    if ($test$plusargs("response_segments")) begin
+      response_segments;
+      full_pool_turnover;
+      if (failures != 0) $fatal(1, "response segment checks failed");
+      $display("CHECK_PASS checks=%0d", checks);
+      $finish;
+    end
     if (!`TRIMMED_RECORD) begin
     // A failing write: its whole address and every flag, and the alarm.
     fork
@@ -285,8 +426,10 @@ module tb;
     check(class_of(head) == CLASS_TARGET, "whole_class_write");
     check(address_of(extent, a_lo) == A1, "whole_address_write");
     check({u_hi[7:0], u_lo} == U1[39:0], "whole_user_write");
+`ifdef OFFSET_AUDIT
     csr(0, `OFFSET_AUDIT, 0, v);
     check(v == 32'hA, "whole_audit_write");
+`endif
     check(head[`RECORD_WRITE_lsb], "opcode_write");
     clear;
     // Two reads in flight, the second answers first: the record is that second one's.
@@ -304,8 +447,10 @@ module tb;
     check(!head[`RECORD_WRITE_lsb], "slot_opcode_read");
     check(address_of(extent, a_lo) == A1, "slot_address");
     check({u_hi[7:0], u_lo} == U1[39:0], "slot_user");
+`ifdef OFFSET_AUDIT
     csr(0, `OFFSET_AUDIT, 0, v);
     check(v == 32'hA, "slot_audit");
+`endif
     clear;
     // Two reads of one ID: the first response word is the older one's.
     seen = ar_count;

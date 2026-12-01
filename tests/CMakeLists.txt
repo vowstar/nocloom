@@ -320,6 +320,12 @@ add_test(NAME log_mapping_transactions COMMAND ${Python3_EXECUTABLE} ${CMAKE_CUR
 set_tests_properties(log_mapping_transactions PROPERTIES TIMEOUT 180
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} LABELS "rtl;focused;ci" PROCESSORS 1)
 nocloom_test_memory(1536 log_mapping_transactions)
+add_test(NAME log_region_transactions
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/log_region_bench.py
+    --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/log_region_transactions)
+set_tests_properties(log_region_transactions PROPERTIES TIMEOUT 180
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} LABELS "rtl;focused;ci" PROCESSORS 1)
+nocloom_test_memory(1536 log_region_transactions)
 add_test(NAME canonical_ir COMMAND nocloom_unit "[canonical]")
 set_tests_properties(canonical_ir PROPERTIES TIMEOUT 60 LABELS "unit;quick")
 add_test(NAME connectivity_structure COMMAND nocloom_unit "[connectivity]")
@@ -465,6 +471,21 @@ foreach(axi5_mode IN ITEMS switch clocked)
   set_tests_properties(axi5_request_${axi5_mode} PROPERTIES TIMEOUT 600
     LABELS "rtl;axi5;focused;ci" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()
+# AXI5 untranslated transactions: MMU bit carriage, routing, address-map DECERR, parity and faults.
+foreach(axi5_mode IN ITEMS carry clocked routing fault check)
+  add_test(NAME axi5_mmu_${axi5_mode}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/axi5_mmu_bench.py
+      --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/axi5_mmu_${axi5_mode}
+      --mode ${axi5_mode})
+  set_tests_properties(axi5_mmu_${axi5_mode} PROPERTIES TIMEOUT 600
+    LABELS "rtl;axi5;focused;ci" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+endforeach()
+add_test(NAME axi5_transfault_formal
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/axi5_transfault_formal.py
+    --fixture $<TARGET_FILE:nocloom_axi4_initiator_fixture>
+    --work ${CMAKE_CURRENT_BINARY_DIR}/axi5_transfault_formal)
+set_tests_properties(axi5_transfault_formal PROPERTIES TIMEOUT 600 PROCESSORS 1
+  LABELS "formal;axi5;focused" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 # AXI5 data side: every byte group bit through width conversion, packet splitting and a crossing.
 foreach(axi5_mode IN ITEMS widths split net64 maxbytes clocked ace5_lite)
   add_test(NAME axi5_data_${axi5_mode}

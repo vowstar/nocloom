@@ -937,6 +937,10 @@ nocloom_verif_case(NAME verif_error_logger LAYER unit TIER focused TIMEOUT 600 F
     --crossed-bench ${CMAKE_CURRENT_SOURCE_DIR}/sv/nlv_crossed_logger_tb.sv
     --shared-bench ${CMAKE_CURRENT_SOURCE_DIR}/sv/nlv_shared_crossing_tb.sv --jobs 4)
 nocloom_test_memory(3840 verif_error_logger)
+nocloom_verif_case(NAME log_response_segments LAYER unit TIER focused TIMEOUT 180
+  FEATURES verif ci MEMORY_MB 1536
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/log_response_segments.py
+    --cli $<TARGET_FILE:nocloom_cli>)
 # Two logs in the banks' domain behind one crossing of the serial path each way: reads, writes and
 # clears of each bank while the banks' clock stops, two sources at once, and a reset at every
 # distance into an access.
