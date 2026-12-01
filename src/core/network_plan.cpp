@@ -88,6 +88,17 @@ Axi5RequestPorts axi5_request_ports(const std::optional<Axi5Properties> &propert
   ports.write_snoop = p.write_snoop_width.value_or(0) == 4;
   ports.read_snoop = p.read_snoop_width.value_or(0) == 4;
   ports.read_cmo = p.cmo_on_read;
+  if (p.untranslated != Axi5Untranslated::None) {
+    ports.mmu_secsid = true;
+    ports.mmu_sid = p.sid_width;
+    ports.mmu_ssid = p.ssid_width;
+    ports.mmu_valid =
+        p.untranslated == Axi5Untranslated::V3 || p.untranslated == Axi5Untranslated::V4;
+    ports.mmu_atst = p.mmu_flow && p.untranslated == Axi5Untranslated::V1;
+    ports.mmu_flow = p.mmu_flow && p.untranslated != Axi5Untranslated::V1;
+    ports.mmu_always_valid =
+        p.untranslated == Axi5Untranslated::V1 || p.untranslated == Axi5Untranslated::V2;
+  }
   return ports;
 }
 bool axi5_port(std::optional<Protocol> protocol) {
@@ -411,19 +422,37 @@ void plan_axi5_attributes(NetworkPlan &plan) {
         {a.subsystem_id, p.subsystem_id, static_cast<unsigned>(std::bit_width(p.subsystem_value))});
     a.mpam = std::max(a.mpam, p.mpam);
     a.trace = std::max(a.trace, p.trace ? 1U : 0U);
+    a.mmu_secsid = std::max(a.mmu_secsid, p.mmu_secsid ? 1U : 0U);
+    a.mmu_sid = std::max(a.mmu_sid, p.mmu_sid);
+    a.mmu_ssid = std::max(a.mmu_ssid, p.mmu_ssid ? 1U + p.mmu_ssid : 0U);
+    a.mmu_flow = std::max(a.mmu_flow, p.mmu_atst || p.mmu_flow ? 2U : 0U);
     a.domain = std::max(a.domain, p.domain ? 2U : 0U);
     a.snoop = std::max(a.snoop, p.domain && p.write_snoop ? 1U : 0U);
   };
-  for (const auto &s : plan.sources)
-    widest(sources, axi5_request_ports(s.axi5));
-  for (const auto &t : plan.targets)
-    widest(targets, axi5_request_ports(t.axi5));
+  bool v34_source = false, v12_source = false, plain_source = false;
+  bool mmu_target = false, v34_target = false;
+  for (const auto &s : plan.sources) {
+    const auto p = axi5_request_ports(s.axi5);
+    widest(sources, p);
+    v34_source = v34_source || p.mmu_valid;
+    v12_source = v12_source || p.mmu_always_valid;
+    plain_source = plain_source || !p.mmu_secsid;
+  }
+  for (const auto &t : plan.targets) {
+    const auto p = axi5_request_ports(t.axi5);
+    widest(targets, p);
+    mmu_target = mmu_target || p.mmu_secsid;
+    v34_target = v34_target || p.mmu_valid;
+  }
   auto &a = plan.axi5_attributes;
   for (const auto member :
        {&Axi5Attributes::nsaid, &Axi5Attributes::pbha, &Axi5Attributes::subsystem_id,
-        &Axi5Attributes::mpam, &Axi5Attributes::trace, &Axi5Attributes::domain,
-        &Axi5Attributes::snoop})
+        &Axi5Attributes::mpam, &Axi5Attributes::trace, &Axi5Attributes::mmu_secsid,
+        &Axi5Attributes::mmu_sid, &Axi5Attributes::mmu_ssid, &Axi5Attributes::mmu_flow,
+        &Axi5Attributes::domain, &Axi5Attributes::snoop})
     a.*member = targets.*member ? sources.*member : 0U;
+  if ((v34_source && mmu_target) || (v34_target && v12_source && plain_source))
+    a.mmu_valid = 1;
   if (std::ranges::any_of(plan.sources,
                           [](const SourcePlan &s) { return s.axi5 && s.axi5->cmo_on_read; })) {
     a.cmo = 2;

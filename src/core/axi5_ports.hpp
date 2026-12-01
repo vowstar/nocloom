@@ -1,20 +1,29 @@
 #pragma once
 
 namespace nocloom::detail {
+// Own internal 2-bit MMU flow encoding carried in Axi5Attributes::mmu_flow:
+// Stall (0), ATST (1), NoStall (2), PRI (3). v1 AxMMUATST maps 0->Stall and 1->ATST at the source.
+inline constexpr unsigned mmu_flow_stall = 0;
+inline constexpr unsigned mmu_flow_atst = 1;
+inline constexpr unsigned mmu_flow_no_stall = 2;
+inline constexpr unsigned mmu_flow_pri = 3;
+
 // The AXI5 request attributes in the request user field (message.hpp point 13). They sit above the
 // user flags and the AHB5 metadata, from low to high: NSAID, PBHA, the subsystem ID, MPAM, the
-// trace bit (AxTRACE), the read cache maintenance opcode, the domain and the write snoop bit.
-// Each field has the width of its widest source, and a zero width omits it.
+// trace bit (AxTRACE), the MMU request fields (mmu_valid, mmu_secsid, mmu_sid, mmu_ssid with SSIDV
+// in bit 0, and the 2-bit mmu_flow), the read cache maintenance opcode, the domain and the write
+// snoop bit. Each field has the width of its widest source, and a zero width omits it.
 // The MPAM field keeps MPAM_NS in bit 0, PARTID above it and PMG
 // in its top bit (IHI 0022 Issue L, A12.1.2). The domain field is AxDOMAIN. The snoop field is
 // AWSNOOP bit 0 of a WriteUniqueFull that is one Regular cache line at its source. Domain and snoop
-// are the two
-// top fields. A field added later goes below domain.
+// are the two top fields. A field added later goes below domain.
 struct Axi5Attributes {
   unsigned nsaid = 0, pbha = 0, subsystem_id = 0, mpam = 0, trace = 0;
+  unsigned mmu_valid = 0, mmu_secsid = 0, mmu_sid = 0, mmu_ssid = 0, mmu_flow = 0;
   unsigned cmo = 0, domain = 0, snoop = 0;
   unsigned bits() const {
-    return nsaid + pbha + subsystem_id + mpam + trace + cmo + domain + snoop;
+    return nsaid + pbha + subsystem_id + mpam + trace + mmu_valid + mmu_secsid + mmu_sid +
+           mmu_ssid + mmu_flow + cmo + domain + snoop;
   }
   bool operator==(const Axi5Attributes &) const = default;
 };
@@ -28,6 +37,13 @@ struct Axi5RequestPorts {
   // Shareable transactions: AWDOMAIN and ARDOMAIN, and the four-bit AWSNOOP and ARSNOOP.
   bool domain = false, write_snoop = false, read_snoop = false;
   bool read_cmo = false;
+  // Untranslated transactions (IHI 0022 Issue L chapter A13): AxMMUVALID (v3/v4), AxMMUSECSID
+  // (v1..v4), AxMMUSID (0..32), AxMMUSSIDV + AxMMUSSID (0..20), AxMMUATST (v1) or AxMMUFLOW
+  // (v2..v4). mmu_always_valid is true on v1/v2 sources and on v3/v4 targets reached only by
+  // v1/v2 sources when the mmu_valid transport field is omitted.
+  unsigned mmu_sid = 0, mmu_ssid = 0;
+  bool mmu_valid = false, mmu_secsid = false, mmu_atst = false, mmu_flow = false;
+  bool mmu_always_valid = false;
   bool operator==(const Axi5RequestPorts &) const = default;
 };
 // Whether an initiator checks the AxSNOOP and AxDOMAIN pair of each request: with any of their

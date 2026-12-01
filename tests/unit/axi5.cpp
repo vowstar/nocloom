@@ -1,3 +1,6 @@
+#include "core/axi4_initiator.hpp"
+#include "core/axi4_outlet.hpp"
+#include "core/network_plan.hpp"
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <fstream>
@@ -788,5 +791,158 @@ TEST_CASE("ACE5-Lite uses the same target transaction byte limit as AXI5", "[axi
       d.initiators[0].data_width = 1024;
       CHECK(has(refused(d), "NCL_AXI5_PROPERTIES", field, "one data word"));
     }
+  }
+}
+
+TEST_CASE("AXI5 MMU request ports and attributes follow each untranslated version", "[axi5]") {
+  using namespace nocloom;
+  using namespace nocloom::detail;
+  const auto has_port = [](const HardwareIR &ir, std::string_view name, unsigned width) {
+    const auto it = std::ranges::find(ir.ports, name, &Port::name);
+    return it != ir.ports.end() && it->width == width;
+  };
+  const auto absent_port = [](const HardwareIR &ir, std::string_view name) {
+    return std::ranges::find(ir.ports, name, &Port::name) == ir.ports.end();
+  };
+
+  // Version signal sets from axi5_request_ports.
+  {
+    Axi5Properties v1;
+    v1.untranslated = Axi5Untranslated::V1;
+    v1.sid_width = 16;
+    v1.ssid_width = 8;
+    v1.mmu_flow = true;
+    const auto p1 = axi5_request_ports(v1);
+    CHECK_FALSE(p1.mmu_valid);
+    CHECK(p1.mmu_secsid);
+    CHECK(p1.mmu_sid == 16);
+    CHECK(p1.mmu_ssid == 8);
+    CHECK(p1.mmu_atst);
+    CHECK_FALSE(p1.mmu_flow);
+    CHECK(p1.mmu_always_valid);
+
+    Axi5Properties v2 = v1;
+    v2.untranslated = Axi5Untranslated::V2;
+    const auto p2 = axi5_request_ports(v2);
+    CHECK_FALSE(p2.mmu_valid);
+    CHECK(p2.mmu_secsid);
+    CHECK_FALSE(p2.mmu_atst);
+    CHECK(p2.mmu_flow);
+    CHECK(p2.mmu_always_valid);
+
+    Axi5Properties v3 = v1;
+    v3.untranslated = Axi5Untranslated::V3;
+    const auto p3 = axi5_request_ports(v3);
+    CHECK(p3.mmu_valid);
+    CHECK(p3.mmu_secsid);
+    CHECK_FALSE(p3.mmu_atst);
+    CHECK(p3.mmu_flow);
+    CHECK_FALSE(p3.mmu_always_valid);
+
+    Axi5Properties v4 = v1;
+    v4.untranslated = Axi5Untranslated::V4;
+    CHECK(axi5_request_ports(v4) == p3);
+  }
+
+  // Initiator lowers v1 ATST and v3 FLOW+VALID ports and packs MMU attributes below domain.
+  {
+    Axi5Attributes attr;
+    attr.mmu_valid = 1;
+    attr.mmu_secsid = 1;
+    attr.mmu_sid = 16;
+    attr.mmu_ssid = 9; // SSIDV + 8-bit SSID
+    attr.mmu_flow = 2;
+    attr.domain = 2;
+    CHECK(attr.bits() == 31);
+
+    Axi4InitiatorProfile v1_init{"s_v1", 64, 32, 4, 8, true, true, 0};
+    v1_init.user_bits = attr.bits();
+    v1_init.axi5_attributes = attr;
+    Axi5Properties v1;
+    v1.untranslated = Axi5Untranslated::V1;
+    v1.sid_width = 12;
+    v1.ssid_width = 6;
+    v1.mmu_flow = true;
+    v1_init.axi5_ports = axi5_request_ports(v1);
+    const auto hw1 = lower_axi4_initiator(v1_init);
+    REQUIRE(hw1);
+    const auto &ir1 = hw1.value().ir;
+    CHECK(has_port(ir1, "nl_axi_awmmusecsid", 1));
+    CHECK(has_port(ir1, "nl_axi_armmusecsid", 1));
+    CHECK(has_port(ir1, "nl_axi_awmmusid", 12));
+    CHECK(has_port(ir1, "nl_axi_armmusid", 12));
+    CHECK(has_port(ir1, "nl_axi_awmmussidv", 1));
+    CHECK(has_port(ir1, "nl_axi_awmmussid", 6));
+    CHECK(has_port(ir1, "nl_axi_awmmuatst", 1));
+    CHECK(absent_port(ir1, "nl_axi_awmmuflow"));
+    CHECK(absent_port(ir1, "nl_axi_awmmuvalid"));
+    CHECK(has_port(ir1, "nl_wreq_user", attr.bits()));
+
+    Axi4InitiatorProfile v3_init = v1_init;
+    v3_init.name = "s_v3";
+    Axi5Properties v3 = v1;
+    v3.untranslated = Axi5Untranslated::V3;
+    v3.sid_width = 16;
+    v3.ssid_width = 8;
+    v3_init.axi5_ports = axi5_request_ports(v3);
+    const auto hw3 = lower_axi4_initiator(v3_init);
+    REQUIRE(hw3);
+    const auto &ir3 = hw3.value().ir;
+    CHECK(has_port(ir3, "nl_axi_awmmuvalid", 1));
+    CHECK(has_port(ir3, "nl_axi_armmuvalid", 1));
+    CHECK(has_port(ir3, "nl_axi_awmmuflow", 2));
+    CHECK(has_port(ir3, "nl_axi_armmuflow", 2));
+    CHECK(absent_port(ir3, "nl_axi_awmmuatst"));
+
+    // Invalid MMU widths are rejected at the initiator profile boundary.
+    auto bad = v3_init;
+    bad.axi5_ports.mmu_sid = 33;
+    CHECK_FALSE(lower_axi4_initiator(bad));
+    bad = v3_init;
+    bad.axi5_ports.mmu_ssid = 21;
+    CHECK_FALSE(lower_axi4_initiator(bad));
+  }
+
+  // Outlet lowers v1 ATST and v3/v4 MMUVALID+MMUFLOW ports and resizes SID/SSID cleanly.
+  {
+    Axi5Attributes attr;
+    attr.mmu_valid = 1;
+    attr.mmu_secsid = 1;
+    attr.mmu_sid = 12;
+    attr.mmu_ssid = 7; // SSIDV + 6-bit SSID
+    attr.mmu_flow = 2;
+
+    Axi4OutletProfile out{"t_v3", 64, 4, 8, 2, true};
+    out.user_bits = attr.bits();
+    out.axi5_attributes = attr;
+    Axi5Properties t3;
+    t3.untranslated = Axi5Untranslated::V3;
+    t3.sid_width = 16;
+    t3.ssid_width = 10;
+    t3.mmu_flow = true;
+    out.axi5_ports = axi5_request_ports(t3);
+    const auto hw = lower_axi4_outlet(out);
+    REQUIRE(hw);
+    const auto &ir = hw.value().ir;
+    CHECK(has_port(ir, "nl_axi_awmmuvalid", 1));
+    CHECK(has_port(ir, "nl_axi_armmuvalid", 1));
+    CHECK(has_port(ir, "nl_axi_awmmusecsid", 1));
+    CHECK(has_port(ir, "nl_axi_awmmusid", 16));
+    CHECK(has_port(ir, "nl_axi_awmmussidv", 1));
+    CHECK(has_port(ir, "nl_axi_awmmussid", 10));
+    CHECK(has_port(ir, "nl_axi_awmmuflow", 2));
+    CHECK(absent_port(ir, "nl_axi_awmmuatst"));
+
+    // v1 outlet exposes AxMMUATST and omits AxMMUVALID and AxMMUFLOW.
+    Axi4OutletProfile out1 = out;
+    out1.name = "t_v1";
+    Axi5Properties t1 = t3;
+    t1.untranslated = Axi5Untranslated::V1;
+    out1.axi5_ports = axi5_request_ports(t1);
+    const auto hw1 = lower_axi4_outlet(out1);
+    REQUIRE(hw1);
+    CHECK(has_port(hw1.value().ir, "nl_axi_awmmuatst", 1));
+    CHECK(absent_port(hw1.value().ir, "nl_axi_awmmuflow"));
+    CHECK(absent_port(hw1.value().ir, "nl_axi_awmmuvalid"));
   }
 }

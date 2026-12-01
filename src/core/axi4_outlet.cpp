@@ -123,6 +123,11 @@ static Axi5Attributes axi5_target_fields(const Axi4OutletProfile &p) {
   used.subsystem_id = ports.subsystem_id ? used.subsystem_id : 0;
   used.mpam = ports.mpam ? used.mpam : 0;
   used.trace = ports.trace ? used.trace : 0;
+  used.mmu_valid = ports.mmu_valid ? used.mmu_valid : 0;
+  used.mmu_secsid = ports.mmu_secsid ? used.mmu_secsid : 0;
+  used.mmu_sid = ports.mmu_sid ? used.mmu_sid : 0;
+  used.mmu_ssid = ports.mmu_ssid ? used.mmu_ssid : 0;
+  used.mmu_flow = (ports.mmu_atst || ports.mmu_flow) ? used.mmu_flow : 0;
   used.cmo = ports.read_cmo ? used.cmo : 0;
   used.domain = ports.domain ? used.domain : 0;
   used.snoop = ports.domain && ports.write_snoop ? used.snoop : 0;
@@ -434,7 +439,12 @@ struct EngineLowering {
                                      {all.pbha, used.pbha},
                                      {all.subsystem_id, used.subsystem_id},
                                      {all.mpam, used.mpam},
-                                     {all.trace, used.trace}}) {
+                                     {all.trace, used.trace},
+                                     {all.mmu_valid, used.mmu_valid},
+                                     {all.mmu_secsid, used.mmu_secsid},
+                                     {all.mmu_sid, used.mmu_sid},
+                                     {all.mmu_ssid, used.mmu_ssid},
+                                     {all.mmu_flow, used.mmu_flow}}) {
       if (kept) {
         const auto slice = l.b.slice(f.at("user"), at, bits);
         word = word ? l.b.concat(slice, *word) : slice;
@@ -2832,7 +2842,12 @@ Result<NodeHardware> lower_axi4_outlet(const Axi4OutletProfile &p) {
       p.address_bits < 2 || p.address_bits > 48 ||
       (p.transport_address_bits && (p.transport_address_bits < std::max(32U, p.address_bits) ||
                                     p.transport_address_bits > 48)) ||
-      (p.result_bits != 2 && p.result_bits != 3))
+      (p.result_bits != 2 && p.result_bits != 3) || p.axi5_ports.mmu_sid > 32 ||
+      p.axi5_ports.mmu_ssid > 20 || (p.axi5_ports.mmu_atst && p.axi5_ports.mmu_flow) ||
+      p.axi5_attributes.mmu_valid > 1 || p.axi5_attributes.mmu_secsid > 1 ||
+      p.axi5_attributes.mmu_sid > 32 || p.axi5_attributes.mmu_ssid == 1 ||
+      p.axi5_attributes.mmu_ssid > 21 ||
+      (p.axi5_attributes.mmu_flow != 0 && p.axi5_attributes.mmu_flow != 2))
     return Result<NodeHardware>::failure(
         {{"NCL_AXI4_OUTLET_PROFILE",
           "axi4_outlet",

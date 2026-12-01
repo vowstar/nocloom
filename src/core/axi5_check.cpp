@@ -23,30 +23,35 @@ struct Group {
   const char *check = "";
   std::initializer_list<const char *> fields;
   bool bytes = false;
-  bool completion = false;
+  const char *default_one = nullptr;
 };
-// IHI 0022 Issue L, Table A16.4, restricted to signals this port can expose. BCOMP has
-// the default value one. Other absent members of these implemented groups have even parity.
-const Group address_groups[] = {{"idchk", {"id", "idunq"}, true},
-                                {"addrchk", {"addr"}, true},
-                                {"lenchk", {"len"}},
-                                {"ctlchk0", {"size", "burst", "lock", "prot"}},
-                                {"ctlchk1", {"region", "cache", "qos"}},
-                                {"ctlchk2", {"domain", "snoop"}},
-                                {"paschk", {"pas"}},
-                                {"instprivchk", {"inst", "priv"}},
-                                {"userchk", {"user"}, true},
-                                {"tracechk", {"trace"}},
-                                {"loopchk", {"loop"}, true},
-                                {"pbhachk", {"pbha"}},
-                                {"nsaidchk", {"nsaid"}},
-                                {"mpamchk", {"mpam"}},
-                                {"subsysidchk", {"subsysid"}}};
+// IHI 0022 Issue L, A16.2.3 and Table A16.4, restricted to signals this port can expose.
+// BCOMP (Table A3.26) and AxMMUVALID (Table A13.2) default to 1 when absent on a port.
+// Other absent members of these implemented groups have even parity.
+const Group address_groups[] = {
+    {"idchk", {"id", "idunq"}, true},
+    {"addrchk", {"addr"}, true},
+    {"lenchk", {"len"}},
+    {"ctlchk0", {"size", "burst", "lock", "prot"}},
+    {"ctlchk1", {"region", "cache", "qos"}},
+    {"ctlchk2", {"domain", "snoop"}},
+    {"paschk", {"pas"}},
+    {"instprivchk", {"inst", "priv"}},
+    {"userchk", {"user"}, true},
+    {"tracechk", {"trace"}},
+    {"loopchk", {"loop"}, true},
+    {"pbhachk", {"pbha"}},
+    {"nsaidchk", {"nsaid"}},
+    {"mpamchk", {"mpam"}},
+    {"subsysidchk", {"subsysid"}},
+    {"mmuchk", {"mmuatst", "mmuflow", "mmusecsid", "mmussidv", "mmuvalid"}, false, "mmuvalid"},
+    {"mmusidchk", {"mmusid"}, true},
+    {"mmussidchk", {"mmussid"}, true}};
 const Group write_groups[] = {{"datachk", {"data"}, true},     {"strbchk", {"strb"}, true},
                               {"lastchk", {"last"}},           {"userchk", {"user"}, true},
                               {"poisonchk", {"poison"}, true}, {"tracechk", {"trace"}}};
 const Group write_response_groups[] = {{"idchk", {"id", "idunq"}, true},
-                                       {"respchk", {"resp"}, false, true},
+                                       {"respchk", {"resp"}, false, "comp"},
                                        {"userchk", {"user"}, true},
                                        {"tracechk", {"trace"}},
                                        {"loopchk", {"loop"}, true}};
@@ -113,10 +118,10 @@ private:
     const auto high = xor_bits(b.slice(value, half, w - half));
     return b.binary(Op::BitXor, low, high);
   }
-  ValueId parity(ValueId payload, bool bytes, bool completion) {
+  ValueId parity(ValueId payload, bool bytes, bool absent_one) {
     if (!bytes) {
       const auto even = xor_bits(payload);
-      return completion ? even : inv(even);
+      return absent_one ? even : inv(even);
     }
     std::optional<ValueId> result;
     const auto size = width(payload);
@@ -144,8 +149,10 @@ private:
         payload = payload ? b.concat(it->second.value, *payload) : it->second.value;
     if (!payload)
       return std::nullopt;
+    const bool absent_one =
+        group.default_one && !face_.contains(std::string(ch.name) + group.default_one);
     return check(std::string(ch.name) + group.check,
-                 {parity(*payload, group.bytes, group.completion), input});
+                 {parity(*payload, group.bytes, absent_one), input});
   }
   // VALID and READY are checked independently of the payload. One continuous control mismatch
   // reports once. A payload can become bad on any cycle of an offered beat, including a stall.

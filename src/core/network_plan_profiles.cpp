@@ -1774,6 +1774,12 @@ Axi4OutletProfile axi4_outlet_profile(const NetworkPlan &plan, unsigned index) {
   profile.axi3 = tp.axi3;
   profile.axi5_ports = axi5_request_ports(tp.axi5);
   profile.axi5_attributes = plan.axi5_attributes;
+  profile.id_sources = reaching_sources(plan, tp.name);
+  if (profile.axi5_ports.mmu_valid && !plan.axi5_attributes.mmu_valid &&
+      !profile.id_sources.empty() && std::ranges::all_of(profile.id_sources, [&](unsigned si) {
+        return axi5_request_ports(plan.sources[si].axi5).mmu_always_valid;
+      }))
+    profile.axi5_ports.mmu_always_valid = true;
   profile.data_ports = axi5_data_ports(tp.axi5, tp.data_user_bits);
   profile.carry_groups = data_side(plan, tp.axi5, tp.data_user_bits);
   profile.echo = axi5_echo_ports(tp.axi5);
@@ -1782,7 +1788,6 @@ Axi4OutletProfile axi4_outlet_profile(const NetworkPlan &plan, unsigned index) {
   profile.level_bits = tp.axqos_levels.empty() ? 0 : plan.burst_level_bits;
   profile.flows = tp.flows;
   profile.align_wrap = aligns_wrap_reads(plan, index);
-  profile.id_sources = reaching_sources(plan, tp.name);
   set_ahb5_domain_sources(profile, plan, profile.id_sources);
   if (folds_target_id(plan, index)) {
     // Transaction identities contain no mapping-block index.

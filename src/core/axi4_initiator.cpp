@@ -770,7 +770,15 @@ void initiator_axi5_errors(const Axi4InitiatorProfile &profile, std::vector<Diag
       (a.subsystem_id && !ports.subsystem_id &&
        a.subsystem_id < static_cast<unsigned>(std::bit_width(ports.subsystem_value))) ||
       (a.domain != 0 && a.domain != 2) || a.snoop > 1 || (a.snoop && !a.domain) ||
-      (a.cmo != 0 && a.cmo != 2) || (ports.read_cmo && (!ports.read_snoop || !a.cmo)))
+      (a.cmo != 0 && a.cmo != 2) || (ports.read_cmo && (!ports.read_snoop || !a.cmo)) ||
+      ports.mmu_sid > 32 || ports.mmu_ssid > 20 || (ports.mmu_atst && ports.mmu_flow) ||
+      ((ports.mmu_valid || ports.mmu_sid || ports.mmu_ssid || ports.mmu_atst || ports.mmu_flow ||
+        ports.mmu_always_valid) &&
+       !ports.mmu_secsid) ||
+      (ports.mmu_valid && ports.mmu_always_valid) || a.mmu_valid > 1 || a.mmu_secsid > 1 ||
+      a.mmu_sid > 32 || a.mmu_ssid == 1 || a.mmu_ssid > 21 ||
+      (a.mmu_flow != 0 && a.mmu_flow != 2) || (a.mmu_sid && a.mmu_sid < ports.mmu_sid) ||
+      (a.mmu_ssid && ports.mmu_ssid && a.mmu_ssid < 1U + ports.mmu_ssid))
     errors.push_back(initiator_error(
         "NCL_AXI4_INITIATOR_AXI5", "axi5_ports",
         "AXI5 request ports need a full AXI face and request attributes that hold them"));
