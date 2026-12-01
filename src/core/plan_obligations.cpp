@@ -1,3 +1,4 @@
+#include "atomic.hpp"
 #include "axi4_outlet.hpp"
 #include "capability.hpp"
 #include "diagnostic.hpp"
@@ -382,6 +383,8 @@ struct Obligations {
         source_state.source_engine[1] += sp.engine_slots * std::countr_zero(sp.engine_bits / 8);
       if (has_match && sp.engine_slots > 1)
         source_state.source_engine[0] += sp.engine_slots;
+      if (axi5_request_ports(sp.axi5).atomic)
+        source_state.source_engine[0] += atomic_code_bits;
       // An APB face holds its transfer: no descriptor, beat or count in the engine.
       if (sp.apb)
         source_state.source_engine[0] = source_state.source_engine[1] = 0;

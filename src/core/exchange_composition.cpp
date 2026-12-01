@@ -1195,6 +1195,9 @@ public:
     ValueId packets;       // the burst's packets sent and not yet answered
     ValueId whole, narrow; // the burst's final packet was sent; the burst splits into pieces
     ValueId rq, bs, fs;    // a packet tail entered; the burst starts; that tail is its final one
+    // Atomic write units returning read data expect both B (write tag) and R (pair_tag).
+    std::optional<ValueId> atomic_r = std::nullopt, pair_tag = std::nullopt,
+                           bs_atomic_r = std::nullopt, rq_two = std::nullopt;
   };
   struct Pool {
     ValueId count, incr;                  // units in flight; a unit entered this cycle
@@ -1319,15 +1322,27 @@ public:
     }
   }
   void rejoin_pool_units(Pool &p, unsigned pool, unsigned width, ValueId dir, ValueId tag,
-                         ValueId sent, ValueId starting, ValueId final_w, ValueId narrow) {
+                         ValueId sent, ValueId starting, ValueId final_w, ValueId narrow,
+                         std::optional<ValueId> atomic_r = std::nullopt,
+                         std::optional<ValueId> pair_tag = std::nullopt) {
     for (unsigned d = 0; d < 2; ++d)
       for (unsigned t = 0; t < pool; ++t) {
         const auto here = and_(eq(dir, d), eq(tag, t));
-        const auto &u = p.units[d].emplace_back(
+        auto &u = p.units[d].emplace_back(
             PoolUnit{b.state(std::max(piece_count::kBits, width), clock, reset),
                      b.state(1, clock, reset), b.state(1, clock, reset), and_(sent, here),
                      and_(starting, here), and_(sent, and_(here, final_w))});
         b.update(u.narrow, b.select(u.bs, narrow, u.narrow));
+        if (d == 1 && atomic_r) {
+          u.atomic_r = b.state(1, clock, reset);
+          u.bs_atomic_r = *atomic_r;
+          if (pair_tag) {
+            u.pair_tag = b.state(out.plan.burst_pair_tag_bits, clock, reset);
+            b.update(*u.pair_tag, b.select(u.bs, *pair_tag, *u.pair_tag));
+          }
+          const auto ar_now = b.select(u.bs, *atomic_r, *u.atomic_r);
+          u.rq_two = and_(u.rq, ar_now);
+        }
       }
   }
   // A face whose engine holds a burst waiting for its ID competes as if it had a packet (the extra
@@ -1469,6 +1484,8 @@ public:
         narrow = and_(narrow, and_(eq(field("length"), 0), not_(final_w)));
         if (out.plan.exclusive)
           narrow = and_(narrow, not_(field("lock")));
+        if (out.plan.atomic)
+          narrow = and_(narrow, eq(field("atomic"), 0));
       }
       // piece_wait: the held burst is narrow and a piece of it has left, so its next packet
       // head starts a unit and waits for room. The starting burst's own narrow marks it (a
@@ -1495,7 +1512,13 @@ public:
       bind(id + ".pool_admit", p.incr);
       const auto dir = field("write");
       const auto tag = out.plan.burst_tag_bits ? field("tag") : bit(0);
-      rejoin_pool_units(p, slots, width, dir, tag, sent, starting, final_w, narrow);
+      const auto atomic_r =
+          out.plan.atomic ? std::optional{b.slice(field("atomic"), 0, 1)} : std::nullopt;
+      const auto pair_tag = out.plan.atomic && out.plan.burst_pair_tag_bits
+                                ? std::optional{field("pair_tag")}
+                                : std::nullopt;
+      rejoin_pool_units(p, slots, width, dir, tag, sent, starting, final_w, narrow, atomic_r,
+                        pair_tag);
       if (checks)
         p.pending = pending;
       bind(id + ".pool", p.count);
@@ -1538,10 +1561,47 @@ public:
       if (b.ir.values.at(freed_id.index).width > p.id_bits)
         freed_id = b.slice(freed_id, 0, p.id_bits);
     }
+    std::vector<ValueId> atomic_r_hits;
+    ValueId any_atomic_r_hit{}, any_atomic_r_done{};
+    if (out.plan.atomic) {
+      any_atomic_r_hit = bit(0);
+      any_atomic_r_done = bit(0);
+      for (const auto &u : p.units[1]) {
+        const auto tag_hit = u.pair_tag ? b.binary(Op::Equal, *u.pair_tag, tag) : bit(1);
+        const auto hit = and_(tail, and_(eq(dir, 1), and_(*u.atomic_r, tag_hit)));
+        atomic_r_hits.push_back(hit);
+        any_atomic_r_hit = or_(any_atomic_r_hit, hit);
+      }
+    }
     for (unsigned d = 0; d < 2; ++d)
       for (const auto &u : p.units[d]) {
         const auto t = static_cast<unsigned>(&u - p.units[d].data());
-        const auto rs = and_(tail, and_(eq(dir, d ^ 1), eq(tag, t)));
+        ValueId rs{};
+        if (out.plan.atomic && d == 1) {
+          const auto rs_b = and_(tail, and_(eq(dir, 0), eq(tag, t)));
+          const auto rs_r = atomic_r_hits[t];
+          rs = or_(rs_b, rs_r);
+          const auto done = and_(rs, and_(u.whole, eq(u.packets, 1)));
+          any_atomic_r_done = or_(any_atomic_r_done, and_(rs_r, done));
+          decr = or_(decr, and_(rs, or_(u.narrow, done)));
+          const auto pw = b.ir.values.at(u.packets.index).width;
+          const auto down = and_(rs, not_(eq(u.packets, 0)));
+          b.update(
+              u.packets,
+              b.select(*u.rq_two, b.constant(pw, 2),
+                       b.select(and_(u.rq, not_(down)),
+                                b.binary(Op::Subtract, u.packets, b.constant(pw, (1U << pw) - 1)),
+                                b.select(and_(down, not_(u.rq)),
+                                         b.binary(Op::Subtract, u.packets, b.constant(pw, 1)),
+                                         u.packets))));
+          b.update(*u.atomic_r,
+                   b.select(u.bs, *u.bs_atomic_r, b.select(or_(rs_r, done), bit(0), *u.atomic_r)));
+          b.update(u.whole, b.select(done, bit(0), or_(u.whole, u.fs)));
+          continue;
+        }
+        rs = out.plan.atomic
+                 ? and_(tail, and_(eq(dir, d ^ 1), and_(eq(tag, t), not_(any_atomic_r_hit))))
+                 : and_(tail, and_(eq(dir, d ^ 1), eq(tag, t)));
         const auto done = and_(rs, and_(u.whole, eq(u.packets, 1)));
         decr = or_(decr, and_(rs, or_(u.narrow, done)));
         step_counter(u.packets, u.rq, rs);
@@ -1554,7 +1614,7 @@ public:
       return;
     // The ID table: the starting unit joins its key's entry or takes the lowest free one; the
     // freed unit leaves its key's entry.
-    const auto write = not_(dir);
+    const auto write = out.plan.atomic ? or_(not_(dir), any_atomic_r_done) : not_(dir);
     const auto freed_key = p.id_bits ? b.concat(write, freed_id) : write;
     auto known = bit(0);
     for (std::size_t e = 0; e < p.id_count.size(); ++e)
@@ -2754,6 +2814,17 @@ void add_source_progress(Names &words, const Imported &ep, const SourcePlan &sp,
     controls.push_back("rr.miss_tail");
   if (read && ep.states.contains("rr.tf_first"))
     controls.push_back("rr.tf_first");
+  if (!read) {
+    for (const auto *name : {"wr.pair_held", "wr.pair_tag", "wr.local_r_active", "wr.local_r_left",
+                             "wr.local_r_id", "wr.local_r_decerr", "wr.local_r_echo"})
+      if (ep.states.contains(name))
+        controls.push_back(name);
+  } else {
+    for (const auto *name :
+         {"rr.local_atomic", "rr.atomic_active", "rr.atomic_id", "rr.atomic_echo"})
+      if (ep.states.contains(name))
+        controls.push_back(name);
+  }
 }
 // The ID and source words of a stem, where the network carries them.
 void add_id_source(std::vector<std::string> &words, const std::string &stem, unsigned id_bits,
@@ -4126,6 +4197,8 @@ private:
         fields.push_back(at + "match");
       if (states.contains(at + "tf"))
         controls.push_back(at + "tf");
+      if (states.contains(at + "is_atomic"))
+        controls.push_back(at + "is_atomic");
       controls.push_back(at + "valid");
     }
     for (unsigned j = 0; j < sp.outstanding_ids; ++j) {
@@ -4186,6 +4259,8 @@ private:
       // An engine of one burst holds it until its staged response leaves.
       if (staged_one)
         full = c.or_(full, states.at(read ? "rr.rsp_full" : "wr.b_full"));
+      if (states.contains("wr.local_r_active"))
+        full = c.or_(full, states.at("wr.local_r_active"));
       c.bind(key + "/" + way + ".capture", capture);
       c.bind(key + "/" + way + ".transfer", bound.at(read ? "rr.emit_fire" : "wr.transfer"));
       c.bind(key + "/" + way + ".deliver", bound.at(read ? "rr.rsp_load" : "wr.wrsp_fire"));
@@ -4203,6 +4278,8 @@ private:
         fields.push_back(dir + ".desc.tag_op");
       if (states.contains(dir + ".desc.echo"))
         fields.push_back(dir + ".desc.echo");
+      if (!read && states.contains("wr.desc.atop"))
+        fields.push_back("wr.desc.atop");
       add_source_progress(words, side.ep, sp, read);
       plane_words(side.ep.states, dir, words);
       if (read)
@@ -4237,8 +4314,13 @@ private:
         if (side.pool->pending)
           control.push_back(*side.pool->pending);
         for (const auto &units : side.pool->units)
-          for (const auto &u : units)
+          for (const auto &u : units) {
             control.insert(control.end(), {u.packets, u.whole, u.narrow});
+            if (u.atomic_r)
+              control.push_back(*u.atomic_r);
+            if (u.pair_tag)
+              control.push_back(*u.pair_tag);
+          }
         control.insert(control.end(), side.pool->id_count.begin(), side.pool->id_count.end());
         control.insert(control.end(), side.pool->id_key.begin(), side.pool->id_key.end());
         control.insert(control.end(), side.pool->more.begin(), side.pool->more.end());

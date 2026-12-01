@@ -1,4 +1,5 @@
 #include "axi4_initiator.hpp"
+#include "atomic.hpp"
 #include "attribute_map.hpp"
 #include "axi5_attributes.hpp"
 #include "beat_stage.hpp"
@@ -57,8 +58,9 @@ struct Descriptor {
   ValueId level; // the scheduling level from the AxQOS map
   // Whether AxSNOOP and AxDOMAIN form an admitted transaction, with AxDOMAIN or AxSNOOP ports.
   std::optional<ValueId> coherent;
-  ValueId tag_op; // internal tag_op code, with Axi4InitiatorProfile::mte
-  ValueId echo;   // the response echoes (Axi4InitiatorProfile::echo)
+  ValueId tag_op;              // internal tag_op code, with Axi4InitiatorProfile::mte
+  ValueId echo;                // the response echoes (Axi4InitiatorProfile::echo)
+  std::optional<ValueId> atop; // captured AWATOP[5:0] on an atomic write channel
 };
 
 // The face inputs of one address channel (AW or AR), in port order.
@@ -70,6 +72,8 @@ struct AddressFace {
   std::optional<ValueId> coherent; // Descriptor::coherent
   ValueId tag_op;                  // internal tag_op code, with Axi4InitiatorProfile::mte
   ValueId echo;                    // AxIDUNQ low, AxLOOP above it, with Axi4InitiatorProfile::echo
+  std::optional<ValueId> atop;     // AWATOP[5:0] on an atomic write channel
+  std::optional<ValueId> snoop_nonzero; // AWSNOOP != 0 on a write channel with AWSNOOP
 };
 
 // Admission checks over a captured descriptor. Invalid bursts complete locally with SLVERR.
@@ -87,6 +91,9 @@ struct Admission {
   // The burst goes to the network, admitted or as an error request: admitted | missing. With a
   // miss window the route decode cancels out of that, so it stays off the request valid.
   ValueId sent{};
+  // AXI5 atomic transaction decode on an atomic write channel.
+  ValueId atomic_is{}, atomic_ret{}, atomic_compare{}, atomic_code{};
+  ValueId atomic_base{}, atomic_total_mask{};
 };
 
 // Admission projects the captured transaction ID into a mask of route classes.
@@ -332,8 +339,107 @@ Admission check_admission(logic::Logic &l, const Axi4InitiatorProfile &p, const 
     size_ok = l.both(size_ok, cmo_route_ok(l, p, d));
   const std::array checks{size_ok,   lock_ok,    a.exclusive_ok, a.burst_ok,
                           a.wrap_ok, a.fixed_ok, a.incr_ok};
-  auto admitted = l.every(checks);
-  const auto legal = admitted;
+  const auto ordinary_legal = l.every(checks);
+  auto legal = ordinary_legal;
+  auto admitted = ordinary_legal;
+  if (d.atop) {
+    ValueId atomic_window_ok{};
+    // AXI5 atomic transactions (IHI 0022 Issue L, A6.4): decode AWATOP[5:0], verify burst shape,
+    // operand size, container alignment, and target atomic window limits.
+    const auto atop = *d.atop;
+    const auto top = l.b.slice(atop, 4, 2);
+    const auto be = l.b.slice(atop, 3, 1);
+    const auto sub = l.b.slice(atop, 0, 3);
+    const auto is_atomic = l.bind(prefix + ".atomic_is", l.inv(l.eq(atop, 0)));
+    const auto is_store = l.eq(top, 1);
+    const auto is_load = l.eq(top, 2);
+    const auto is_swap = l.eq(atop, 0x30U);
+    const auto is_compare = l.eq(atop, 0x31U);
+    const auto returns_data =
+        l.bind(prefix + ".atomic_ret", l.either(is_load, l.either(is_swap, is_compare)));
+    const auto is_known = l.either(is_store, returns_data);
+    const auto word_size = static_cast<unsigned>(std::countr_zero(p.data_bits / 8));
+    const auto len0 = l.eq(d.len, 0);
+    const auto len1 = l.eq(d.len, 1);
+    const auto len3 = l.eq(d.len, 3);
+    const auto len7 = l.eq(d.len, 7);
+    const auto beats_valid = l.either(l.either(len0, len1), l.either(len3, len7));
+    const auto multi_size_ok = l.either(len0, l.eq(d.size, word_size));
+    const auto log_beats =
+        l.b.select(len7, l.num(2, 3),
+                   l.b.select(len3, l.num(2, 2), l.b.select(len1, l.num(2, 1), l.num(2, 0))));
+    const auto log_total = l.plus(l.zext(d.size, 4), l.zext(log_beats, 4));
+    const auto total_size_ok =
+        l.b.select(is_compare, l.both(l.inv(l.eq(log_total, 0)), l.below(log_total, l.num(4, 6))),
+                   l.below(log_total, l.num(4, 4)));
+    auto total_mask = l.num(transport_address_bits, 0);
+    for (unsigned t = 1; t <= 5; ++t)
+      total_mask =
+          l.b.select(l.eq(log_total, t), l.num(transport_address_bits, (std::uint64_t{1} << t) - 1),
+                     total_mask);
+    auto half_mask = l.num(transport_address_bits, 0);
+    for (unsigned t = 2; t <= 5; ++t)
+      half_mask =
+          l.b.select(l.eq(log_total, t),
+                     l.num(transport_address_bits, (std::uint64_t{1} << (t - 1)) - 1), half_mask);
+    auto upper_half = l.bit(0);
+    for (unsigned t = 1; t <= 5; ++t)
+      upper_half = l.b.select(l.eq(log_total, t), l.b.slice(d.addr, t - 1, 1), upper_half);
+    const auto align_mask_eff = l.b.select(is_compare, half_mask, total_mask);
+    const auto atomic_aligned = l.eq(l.both(d.addr, align_mask_eff), 0);
+    const auto atomic_burst_ok = l.b.select(
+        is_compare, l.b.select(upper_half, l.eq(d.burst, 2), l.eq(d.burst, 1)), l.eq(d.burst, 1));
+    const auto atomic_legal =
+        l.bind(prefix + ".atomic_legal",
+               l.every(std::array{is_known, a.size_ok, d.coherent ? *d.coherent : l.bit(1),
+                                  l.inv(d.lock), beats_valid, multi_size_ok, total_size_ok,
+                                  atomic_aligned, atomic_burst_ok}));
+    const auto container_base =
+        l.bind(prefix + ".atomic_base",
+               l.both(d.addr, l.b.unary(Op::BitNot, total_mask, transport_address_bits)));
+    const auto container_last = l.either(container_base, total_mask);
+    if (!p.atomic || p.atomic_windows.empty()) {
+      atomic_window_ok = l.bind(prefix + ".atomic_window_ok", l.bit(0));
+    } else {
+      std::vector<ValueId> hits;
+      for (const auto &w : p.atomic_windows) {
+        const auto limit = std::min(w.max_bytes, w.boundary_bytes);
+        if (!limit)
+          continue;
+        const auto max_log =
+            std::min<unsigned>(5U, static_cast<unsigned>(std::bit_width(limit) - 1));
+        auto hit = l.both(l.within(container_base, w.window.base, w.window.base + w.window.size),
+                          l.within(container_last, w.window.base, w.window.base + w.window.size));
+        hit = l.both(hit, l.below(log_total, l.num(4, max_log + 1)));
+        if (w.flows)
+          hit = l.both(hit, flow_in(l, p.flows, d.id, w.flows));
+        hits.push_back(hit);
+      }
+      atomic_window_ok =
+          l.bind(prefix + ".atomic_window_ok", hits.empty() ? l.bit(0) : l.any(hits));
+    }
+    std::array<ValueId, 8> alu_arms{};
+    for (unsigned k = 0; k < 8; ++k)
+      alu_arms[k] = l.num(4, static_cast<unsigned>(awatop_alu_op(k)));
+    const auto alu_op = l.by_index(sub, alu_arms);
+    const auto cmp_op =
+        l.b.select(upper_half, l.num(4, static_cast<unsigned>(AtomicOp::CompareHigh)),
+                   l.num(4, static_cast<unsigned>(AtomicOp::CompareLow)));
+    const auto op4 = l.b.select(l.either(is_store, is_load), alu_op,
+                                l.b.select(is_swap, l.num(4, static_cast<unsigned>(AtomicOp::Swap)),
+                                           l.b.select(is_compare, cmp_op, l.num(4, 0))));
+    const auto be_bit = l.both(l.either(is_store, is_load), be);
+    const auto own_code = l.b.select(is_known, l.b.concat(op4, l.b.concat(be_bit, returns_data)),
+                                     l.num(atomic_code_bits, 0));
+    a.atomic_is = is_atomic;
+    a.atomic_ret = returns_data;
+    a.atomic_compare = is_compare;
+    a.atomic_code = l.bind(prefix + ".atomic_code", own_code);
+    a.atomic_base = container_base;
+    a.atomic_total_mask = total_mask;
+    legal = l.b.select(is_atomic, atomic_legal, ordinary_legal);
+    admitted = l.b.select(is_atomic, l.both(atomic_legal, atomic_window_ok), ordinary_legal);
+  }
   a.local_miss = a.missing = a.unmapped = l.bit(0);
   if (p.admitted_windows) {
     // Adjacent admitted windows are compared as one interval; a bound at the edge of the transport
@@ -369,15 +475,20 @@ Admission check_admission(logic::Logic &l, const Axi4InitiatorProfile &p, const 
                                              ? l.either(untranslated_request(l, p, d), phys_mapped)
                                              : phys_mapped);
     if (p.miss_window) {
-      a.missing = l.bind(prefix + ".missing", l.both(admitted, l.inv(mapped)));
-      a.unmapped = l.inv(mapped);
+      const auto miss_ordinary = d.atop ? l.both(l.inv(a.atomic_is), ordinary_legal) : admitted;
+      a.missing = l.bind(prefix + ".missing", l.both(miss_ordinary, l.inv(mapped)));
+      a.unmapped = d.atop ? l.both(l.inv(a.atomic_is), l.inv(mapped)) : l.inv(mapped);
     }
     if (p.local_decode_miss)
       a.local_miss = l.bind(prefix + ".local_miss", l.both(legal, l.inv(mapped)));
+    else if (d.atop)
+      a.local_miss =
+          l.bind(prefix + ".local_miss", l.both(a.atomic_is, l.both(legal, l.inv(mapped))));
     admitted = l.both(admitted, mapped);
   }
   a.admitted = l.bind(prefix + ".admitted", admitted);
-  a.sent = p.miss_window ? legal : a.admitted;
+  a.sent = p.miss_window ? (d.atop ? l.b.select(a.atomic_is, a.admitted, ordinary_legal) : legal)
+                         : a.admitted;
   return a;
 }
 
@@ -412,10 +523,12 @@ struct Tracker {
   std::vector<std::map<std::string, ValueId>> fields;
   std::vector<ValueId> count, ids, dests;
   ValueId room, alloc;
+  ValueId alloc_hi{}, two_free{};
 };
 Tracker open_tracker(logic::Logic &l, const std::string &prefix, unsigned slots, unsigned entries,
                      unsigned id_bits, unsigned dest_bits,
-                     const std::vector<std::pair<std::string, unsigned>> &fields) {
+                     const std::vector<std::pair<std::string, unsigned>> &fields,
+                     bool dual_alloc = false) {
   Tracker t;
   t.slots = slots;
   t.tag_bits = static_cast<unsigned>(std::bit_width(slots - 1));
@@ -446,6 +559,14 @@ Tracker open_tracker(logic::Logic &l, const std::string &prefix, unsigned slots,
   }
   t.room = l.bind(prefix + ".room", room);
   t.alloc = l.bind(prefix + ".alloc", alloc);
+  if (dual_alloc) {
+    // The highest free slot pairs with an atomic write without contending with the lowest slot.
+    auto alloc_hi = l.b.constant(t.tag_bits, 0);
+    for (unsigned k = 0; k < slots; ++k)
+      alloc_hi = l.b.select(vacant[k], l.b.constant(t.tag_bits, k), alloc_hi);
+    t.alloc_hi = l.bind(prefix + ".alloc_hi", alloc_hi);
+    t.two_free = l.bind(prefix + ".two_free", l.both(t.room, l.inv(l.same(t.alloc, t.alloc_hi))));
+  }
   return t;
 }
 // A slot field selected by tag; an empty name selects the slot's taken flag.
@@ -490,21 +611,34 @@ ValueId tracker_admits(logic::Logic &l, const Tracker &t, const std::string &pre
 // completion taking the face or the staging), released with its slot from its ID's count; two fire
 // together only for different IDs. A burst's response beat staged for the AXI face keeps its own
 // ID, so a slot lives only as long as the network holds its burst.
+struct ExtraSlotFill {
+  ValueId fire;
+  ValueId tag;
+  std::map<std::string, ValueId> values;
+};
 void close_tracker(logic::Logic &l, const Tracker &t, ValueId capture,
                    const std::map<std::string, ValueId> &captured, ValueId issue, ValueId issue_tag,
                    const std::map<std::string, ValueId> &issued, ValueId id, ValueId dest,
-                   bool rebind, const std::vector<std::tuple<ValueId, ValueId, ValueId>> &frees) {
+                   bool rebind, const std::vector<std::tuple<ValueId, ValueId, ValueId>> &frees,
+                   const std::optional<ExtraSlotFill> &extra_fill = std::nullopt,
+                   const std::vector<ValueId> *id_free_enable = nullptr) {
   for (unsigned k = 0; k < t.slots; ++k) {
     const auto fill = l.both(capture, l.eq(t.alloc, k));
+    const auto efill = extra_fill ? l.both(extra_fill->fire, l.eq(extra_fill->tag, k)) : ValueId{};
+    const auto any_fill = extra_fill ? l.either(fill, efill) : fill;
     const auto mark = l.both(issue, l.eq(issue_tag, k));
     auto release = l.bit(0);
     for (const auto &[fire, tag, freed_id] : frees)
       release = l.either(release, l.both(fire, l.eq(tag, k)));
-    l.b.update(t.valid[k], l.b.select(fill, l.bit(1), l.b.select(release, l.bit(0), t.valid[k])));
+    l.b.update(t.valid[k],
+               l.b.select(any_fill, l.bit(1), l.b.select(release, l.bit(0), t.valid[k])));
     for (const auto &[name, reg] : t.fields[k]) {
       auto next = reg;
       if (const auto it = captured.find(name); it != captured.end())
         next = l.b.select(fill, it->second, next);
+      if (extra_fill)
+        if (const auto it = extra_fill->values.find(name); it != extra_fill->values.end())
+          next = l.b.select(efill, it->second, next);
       if (const auto it = issued.find(name); it != issued.end())
         next = l.b.select(mark, it->second, next);
       l.b.update(reg, next);
@@ -524,8 +658,12 @@ void close_tracker(logic::Logic &l, const Tracker &t, ValueId capture,
     earlier = l.either(earlier, vacant);
     const auto up = l.both(issue, l.either(match[j], take));
     auto down = l.bit(0);
-    for (std::size_t f = 0; f < frees.size(); ++f)
-      down = l.either(down, l.both(std::get<0>(frees[f]), finished[f][j]));
+    for (std::size_t f = 0; f < frees.size(); ++f) {
+      auto fire = std::get<0>(frees[f]);
+      if (id_free_enable && f < id_free_enable->size())
+        fire = l.both(fire, (*id_free_enable)[f]);
+      down = l.either(down, l.both(fire, finished[f][j]));
+    }
     l.b.update(t.count[j],
                l.b.select(l.both(up, l.inv(down)), l.inc(t.count[j]),
                           l.b.select(l.both(down, l.inv(up)), l.dec(t.count[j]), t.count[j])));
@@ -597,6 +735,8 @@ std::pair<ValueId, ValueId> destination(logic::Logic &l, const Axi4InitiatorProf
     last_dest = l.bind(prefix + ".last_dest",
                        with_translation(l.pick(
                            a.admitted, decode(l.b.slice(last, 0, transport_address_bits)), other)));
+    if (d.atop)
+      last_dest = l.pick(a.atomic_is, first, last_dest);
   }
   return {first, last_dest};
 }
@@ -693,6 +833,8 @@ CapturedDescriptor capture_descriptor(logic::Logic &l, const Axi4InitiatorProfil
     cap.d.tag_op = capture("tag_op", 2, face.tag_op);
   if (const auto bits = p.echo.bits(dir == "wr"))
     cap.d.echo = capture("echo", bits, face.echo);
+  if (face.atop)
+    cap.d.atop = capture("atop", atomic_code_bits, *face.atop);
   return cap;
 }
 
@@ -739,7 +881,9 @@ ValueId record_field(logic::Logic &l, const Axi4InitiatorProfile &p, const Descr
 void request_descriptor_fields(logic::Logic &l, const Axi4InitiatorProfile &p,
                                std::map<std::string, ValueId> &rq, const Descriptor &d,
                                const Admission &a, ValueId write, ValueId length,
-                               std::optional<ValueId> tag_slot) {
+                               std::optional<ValueId> tag_slot,
+                               std::optional<ValueId> atomic_field = std::nullopt,
+                               std::optional<ValueId> pair_tag = std::nullopt) {
   rq["write"] = write;
   rq["protection"] = d.prot;
   rq["length"] = l.fit(length, p.packet_bits());
@@ -748,6 +892,8 @@ void request_descriptor_fields(logic::Logic &l, const Axi4InitiatorProfile &p,
   rq["cache"] = d.cache;
   if (p.exclusive)
     rq["lock"] = a.locked;
+  if (p.atomic)
+    rq["atomic"] = atomic_field ? *atomic_field : l.b.constant(atomic_code_bits, 0);
   if (p.user_bits)
     rq["user"] = d.user;
   if (p.record_bits)
@@ -761,6 +907,9 @@ void request_descriptor_fields(logic::Logic &l, const Axi4InitiatorProfile &p,
                                 ? l.b.unary(Op::ZeroExtend, *tag_slot, p.tag_bits)
                                 : *tag_slot)
                          : l.b.constant(p.tag_bits, 0);
+  if (p.pair_tag_bits)
+    rq["pair_tag"] =
+        pair_tag ? l.fit(*pair_tag, p.pair_tag_bits) : l.b.constant(p.pair_tag_bits, 0);
   if (p.id_bits)
     rq["id"] = d.id;
   if (p.source_bits)
@@ -858,7 +1007,8 @@ void initiator_axi5_errors(const Axi4InitiatorProfile &profile, std::vector<Diag
       (profile.translation_by_valid && !a.mmu_valid) ||
       (profile.translation_destination &&
        *profile.translation_destination >= profile.destinations.size()) ||
-      (profile.resp_bits != 2 && profile.resp_bits != 3) || (profile.resp_bits == 3 && face))
+      (profile.resp_bits != 2 && profile.resp_bits != 3) || (profile.resp_bits == 3 && face) ||
+      (ports.atomic && (!profile.read || !profile.write)))
     errors.push_back(initiator_error(
         "NCL_AXI4_INITIATOR_AXI5", "axi5_ports",
         "AXI5 request ports need a full AXI face and request attributes that hold them"));
@@ -889,6 +1039,13 @@ void initiator_capacity_errors(const Axi4InitiatorProfile &profile,
     errors.push_back(initiator_error(
         "NCL_AXI4_INITIATOR_CAPACITY", "tag_bits",
         "The Weft tag field must number every burst in flight and is at most 6 bits"));
+  if (profile.pair_tag_bits > 6 || (profile.pair_tag_bits && !profile.atomic) ||
+      (profile.atomic && profile.max_outstanding > 1 && profile.max_outstanding <= 64 &&
+       profile.pair_tag_bits &&
+       profile.pair_tag_bits < static_cast<unsigned>(std::bit_width(profile.max_outstanding - 1))))
+    errors.push_back(initiator_error(
+        "NCL_AXI4_INITIATOR_CAPACITY", "pair_tag_bits",
+        "The Weft pair tag field requires atomic transport and must number every burst in flight"));
   if (profile.apb &&
       (!profile.lite || !profile.read || !profile.write || profile.data_bits != 32 ||
        profile.max_outstanding != 1 || profile.address_bits > 32 ||
@@ -965,6 +1122,8 @@ struct InitiatorLowering {
     burst.result_bits = p.result_bits;
     burst.memory_tags = p.memory_tags;
     burst.tag_match = p.tag_match;
+    burst.atomic = p.atomic;
+    burst.pair_tag_bits = p.pair_tag_bits;
     // Bound constants double as designated fault-injection anchors.
     l.bind("c.zero", zero);
     l.bind("c.one", one);
@@ -1134,11 +1293,12 @@ struct InitiatorLowering {
 
   // Write-side handles handed from write_issue to write_complete.
   AddressFace w_aw{};
-  ValueId w_wdata{}, w_wstrb{}, w_wlast{}, w_wid{}, w_bready{}, w_wrsp_valid{};
+  ValueId w_wdata{}, w_wstrb{}, w_wlast{}, w_wid{}, w_wvalid{}, w_bready{}, w_wrq_ready{},
+      w_wrsp_valid{};
   std::map<std::string, ValueId> w_wrsp_in;
   ValueId w_wr_state{}, w_remaining{}, w_beat_addr{}, w_poisoned{};
   ValueId w_beat_full{}, w_beat_data{}, w_beat_be{}, w_bresp_reg{};
-  ValueId w_idle{}, w_waiting{}, w_respond{};
+  ValueId w_idle{}, w_beats{}, w_waiting{}, w_respond{};
   ValueId w_awready{}, w_aw_fire{}, w_straight{}, w_start{};
   Tracker w_track{};
   CapturedDescriptor w_cap{};
@@ -1147,11 +1307,18 @@ struct InitiatorLowering {
   ValueId w_left{}, w_frag_last{}, w_frag_first{}, w_sent{}, w_carry{}, w_wrq_valid{}, w_transfer{};
   ValueId w_accept{}, w_wlast_mismatch{}, w_last_transfer{};
   ValueId w_absorbed{}, w_last_absorb{}, w_wready{};
+  ValueId w_issuing_pre{}, w_admits{};
   std::pair<ValueId, ValueId> w_dest{};
+  // AXI5 atomic write-side handles (present when p.axi5_ports.atomic).
+  ValueId w_eff_burst{}, w_eff_start{}, w_exp_r_len{}, w_atomic_r_echo{};
+  ValueId w_pair_held{}, w_pair_tag_reg{};
+  ValueId w_wants_pair{}, w_atomic_pair_alloc{}, w_atomic_block_ar{};
+  ValueId w_lr_active{}, w_lr_left{}, w_lr_id{}, w_lr_decerr{}, w_lr_echo{};
+  ValueId w_lr_load{}, w_lr_miss_now{};
 
   // Read-side handles handed from read_issue to read_response.
   AddressFace r_ar{};
-  ValueId r_rready{}, r_rrsp_valid{};
+  ValueId r_rready{}, r_rrq_ready{}, r_rrsp_valid{};
   std::map<std::string, ValueId> r_rrsp_in;
   ValueId r_rr_state{}, r_remaining{};
   ValueId r_rsp_full{}, r_rsp_data{}, r_rsp_result{}, r_rsp_error{}, r_rsp_last{};
@@ -1173,9 +1340,36 @@ struct InitiatorLowering {
   ValueId r_issue_tag{}, r_sent{}, r_emit_fire{}, r_decode_miss{};
   std::pair<ValueId, ValueId> r_dest{};
   ValueId r_issuing{};
+  // AXI5 atomic read-side handles (present when p.axi5_ports.atomic).
+  ValueId r_offered_atomic{}, r_face_atomic{};
+  ValueId r_atomic_active{}, r_atomic_id{}, r_atomic_echo{};
   // A local completion answers DECERR for a decode miss and SLVERR for any other failure.
   bool local_miss_decerr() const {
     return p.local_decode_miss && !p.slverr_only && !p.apb && !p.ahb && !p.tilelink;
+  }
+  bool write_local_miss_decerr() const {
+    return (p.local_decode_miss || (p.axi5_ports.atomic && p.admitted_windows.has_value())) &&
+           !p.slverr_only && !p.apb && !p.ahb && !p.tilelink;
+  }
+  bool sends_atomic() const { return p.axi5_ports.atomic && p.atomic; }
+  // Translates an AW echo value into the R echo value returned for an atomic transaction.
+  ValueId atomic_read_echo(ValueId w_echo) {
+    if (!p.echo.bits(false))
+      return zero;
+    std::optional<ValueId> out;
+    const auto add = [&](ValueId v) { out = out ? l.b.concat(v, *out) : v; };
+    unsigned at = 0;
+    if (p.echo.unique)
+      add(l.b.slice(w_echo, at++, 1));
+    if (p.echo.read_loop) {
+      if (p.echo.write_loop)
+        add(l.fit(l.b.slice(w_echo, at, p.echo.write_loop), p.echo.read_loop));
+      else
+        add(l.num(p.echo.read_loop, 0));
+    }
+    if (p.echo.trace)
+      add(l.b.slice(w_echo, p.echo.bits(true) - 1, 1));
+    return *out;
   }
   ValueId local_response(ValueId miss) {
     return p.resp_bits == 2 ? l.b.concat(one, miss) : l.b.concat(l.num(2, 1), miss);
@@ -1183,6 +1377,9 @@ struct InitiatorLowering {
   // Issue L A13.6.4: TRANSFAULT applies to all or no transfers of a read burst.
   bool tf_rule() const { return p.resp_bits == 3 && p.result_bits == 3 && !p.slverr_only; }
   std::vector<ValueId> r_tf;
+  ValueId local_atomic_r_code() {
+    return write_local_miss_decerr() ? local_response(w_lr_decerr) : l.num(p.resp_bits, 2);
+  }
   bool reuse_read_count() const {
     return !multi && !p.lite && !p.apb && !p.ahb &&
            std::countr_zero(be_bits) <= int(p.axi_len_bits);
@@ -1197,10 +1394,14 @@ struct InitiatorLowering {
     return l.pick(r_sent, l.fit(prefix, p.axi_len_bits), r_ar.len);
   }
   void update_read_count(ValueId step) {
-    if (!p.apb)
-      l.b.update(r_remaining,
-                 l.pick(r_start, initial_read_count(),
-                        l.pick(step, l.minus(r_remaining, l.num(p.axi_len_bits, 1)), r_remaining)));
+    if (!p.apb) {
+      auto next = l.pick(r_start, initial_read_count(),
+                         l.pick(step, l.minus(r_remaining, l.num(p.axi_len_bits, 1)), r_remaining));
+      if (sends_atomic() && !multi)
+        next = l.pick(w_atomic_pair_alloc,
+                      reuse_read_count() ? l.num(p.axi_len_bits, 0) : w_exp_r_len, next);
+      l.b.update(r_remaining, next);
+    }
   }
 
   // ~(2^size - 1) over the transport address: aligns down, and as a subtrahend adds 2^size.
@@ -1388,6 +1589,11 @@ struct InitiatorLowering {
         add(trace_port ? *trace_port : axi_input(ch + "trace", 1));
       f.echo = *echo;
     }
+    if (ch == "aw" && p.axi5_ports.atomic) {
+      f.atop = axi_input("awatop", atomic_code_bits);
+      if (f.coherent && f.snoop_nonzero)
+        f.coherent = l.both(*f.coherent, l.inv(l.both(l.inv(l.eq(*f.atop, 0)), *f.snoop_nonzero)));
+    }
     f.valid = axi_input(ch + "valid", 1);
     return f;
   }
@@ -1410,6 +1616,8 @@ struct InitiatorLowering {
     if (ports.domain)
       is_shared = shared;
     const auto opcode = snoop_port ? axi_input(ch + "snoop", 4) : l.num(4, 0);
+    if (write && snoop_port && ports.atomic)
+      f.snoop_nonzero = l.inv(l.eq(opcode, 0));
     const auto unique_full = write ? l.both(l.eq(opcode, 1), shared) : zero;
     if (coherence_checked(ports)) {
       // IHI 0022 Issue L tables A7.3 and A7.4: opcode zero in every domain, WriteUniqueFull in the
@@ -1496,12 +1704,23 @@ struct InitiatorLowering {
 
   void apb_face();
   void ahb_face();
-  void write_issue();
+  void write_issue_setup();
+  void write_issue_finish();
+  void write_issue() {
+    write_issue_setup();
+    write_issue_finish();
+  }
   void write_waiting(ValueId issuing, ValueId admits, ValueId fresh, ValueId wvalid);
   void update_write_issue(ValueId wrsp_fire, ValueId local_fill);
   void write_complete();
-  void read_issue();
+  void read_issue_setup();
+  void read_issue_finish();
+  void read_issue() {
+    read_issue_setup();
+    read_issue_finish();
+  }
   void stage_beat(ValueId load);
+  void update_local_atomic_r(ValueId raccept);
   void read_response();
   void apb_tail();
   void ahb_tail();
@@ -1765,14 +1984,14 @@ void InitiatorLowering::write_waiting(ValueId issuing, ValueId admits, ValueId f
   }
   // Only a burst bound for the network: a local answer would leave the merger waiting for it.
   l.b.output("nl_hint_write_waiting",
-             p.mode_windows.empty()
+             p.mode_windows.empty() && !p.axi5_ports.atomic
                  ? l.both(l.both(l.reset, l.inv(fresh)),
                           l.both(l.both(w_aw.valid, wvalid),
                                  l.either(w_admission.admitted, w_admission.missing)))
                  : zero,
              "hint", "write_waiting");
 }
-void InitiatorLowering::write_issue() {
+void InitiatorLowering::write_issue_setup() {
   w_aw = address_face("aw");
   w_wdata = axi_input("wdata", p.data_bits);
   w_wstrb = axi_input("wstrb", be_bits);
@@ -1780,10 +1999,10 @@ void InitiatorLowering::write_issue() {
   if (p.axi3 && p.id_bits)
     w_wid = axi_input("wid", p.id_bits);
   data_side_inputs();
-  auto wvalid = axi_input("wvalid", 1);
+  w_wvalid = axi_input("wvalid", 1);
   if (!p.tilelink || p.tilelink_uh)
     w_bready = axi_input("bready", 1);
-  auto wrq_ready = l.b.input("nl_wreq_ready", 1, "wreq", "ready");
+  w_wrq_ready = l.b.input("nl_wreq_ready", 1, "wreq", "ready");
   w_wrsp_valid = l.b.input("nl_wrsp_valid", 1, "wrsp", "valid");
   for (const auto &[field, width] : burst_response_fields(p.data_bits, burst, p.source_bits))
     w_wrsp_in[field] = l.b.input("nl_wrsp_" + field, width, "wrsp", field);
@@ -1820,7 +2039,7 @@ void InitiatorLowering::write_issue() {
     w_b_tagmatch = l.state("wr.b_tagmatch", 2);
 
   w_idle = l.eq(w_wr_state, 0);
-  const auto beats = l.eq(w_wr_state, 1);
+  w_beats = l.eq(w_wr_state, 1);
   w_waiting = l.eq(w_wr_state, 2);
   w_respond = l.eq(w_wr_state, 3);
 
@@ -1851,19 +2070,51 @@ void InitiatorLowering::write_issue() {
       held ? l.bind("wr.start",
                     l.both(l.reset, l.both(l.both(fresh, w_aw.valid), multi ? w_track.room : one)))
            : w_aw_fire;
-  w_straight = l.bind("wr.straight", l.both(fresh, w_start));
+  // An atomic transaction captures its AW descriptor before decoding or issuing so legality checks
+  // stay on registered descriptor outputs and never sit on AWVALID to AWREADY.
+  const auto straight_base = l.both(fresh, w_start);
+  w_straight =
+      l.bind("wr.straight", w_aw.atop ? l.both(straight_base, l.eq(*w_aw.atop, 0)) : straight_base);
   // A held engine with one burst reads its descriptor from the face alone: the AW stays there until
   // the burst leaves the issue stage, and nothing issues after that until the next AW is wanted. A
   // stored mode plane samples the address every cycle, so with mode windows the descriptor follows
   // the engine going idle. With several bursts the face holds the burst in issue only while the
   // engine is fresh.
-  const auto w_pass = held && !multi && p.mode_windows.empty() ? std::optional<ValueId>{}
-                                                               : std::optional<ValueId>{fresh};
+  const auto w_pass = held && !multi && p.mode_windows.empty() && !p.axi5_ports.atomic
+                          ? std::optional<ValueId>{}
+                          : std::optional<ValueId>{fresh};
   w_cap = capture_descriptor(l, p, w_track, "wr", w_start, w_pass, multi, w_aw);
   w_plane = open_plane("wr", w_cap.d.addr, true);
   w_cap.d.addr = planed(w_plane, w_cap.d.addr, w_cap.d);
   const auto &d = w_cap.d;
   w_admission = check_admission(l, p, d, "wr");
+  w_eff_burst = p.axi5_ports.atomic ? l.b.select(w_admission.atomic_is, l.b.constant(2, 1), d.burst)
+                                    : d.burst;
+  w_eff_start = p.axi5_ports.atomic
+                    ? l.b.select(w_admission.atomic_is, w_admission.atomic_base, d.addr)
+                    : d.addr;
+  if (p.axi5_ports.atomic) {
+    // Expected R transfer count minus 1 (IHI 0022 Issue L, A6.4.7).
+    const auto cmp_len =
+        l.b.select(l.eq(d.len, 0), l.num(p.axi_len_bits, 0),
+                   l.b.concat(zero, l.b.slice(l.minus(d.len, l.num(p.axi_len_bits, 1)), 1,
+                                              p.axi_len_bits - 1)));
+    w_exp_r_len = l.b.select(w_admission.atomic_compare, cmp_len, d.len);
+    w_atomic_r_echo = p.echo.bits(false) ? atomic_read_echo(w_cap.echo_reg) : zero;
+    w_lr_active = l.state("wr.local_r_active", 1);
+    w_lr_left = l.state("wr.local_r_left", p.axi_len_bits);
+    if (p.id_bits)
+      w_lr_id = l.state("wr.local_r_id", p.id_bits);
+    if (write_local_miss_decerr())
+      w_lr_decerr = l.state("wr.local_r_decerr", 1);
+    if (p.echo.bits(false))
+      w_lr_echo = l.state("wr.local_r_echo", p.echo.bits(false));
+    if (sends_atomic()) {
+      w_pair_held = l.state("wr.pair_held", 1);
+      if (multi)
+        w_pair_tag_reg = l.state("wr.pair_tag", w_track.tag_bits);
+    }
+  }
   // A burst enters service from the AW face.
   const auto load_addr = w_cap.addr32;
   const auto load_size = w_aw.size;
@@ -1876,6 +2127,14 @@ void InitiatorLowering::write_issue() {
   auto align_nmask = size_nmask(load_size);
   w_aligned_input = l.b.binary(Op::BitAnd, load_addr, align_nmask);
   w_beat_address = p.apb ? w_aligned_input : l.b.select(fresh, w_aligned_input, w_beat_addr);
+  if (p.axi5_ports.atomic) {
+    // An atomic container image always starts at the container base and advances as aligned INCR.
+    const auto atomic_first = l.both(w_admission.atomic_is, l.same(w_remaining, d.len));
+    const auto atomic_base_unplaned =
+        l.both(w_cap.addr_reg,
+               l.b.unary(Op::BitNot, w_admission.atomic_total_mask, transport_address_bits));
+    w_beat_address = l.b.select(atomic_first, atomic_base_unplaned, w_beat_address);
+  }
   auto incr_next = l.bind("wr.addr_incr", next_write_address(w_beat_address, d.size));
   // WRAP region = (len+1) * 2^size for len in {1,3,7,15}: 16 constants by length class and size.
   std::array<ValueId, 4> region_masks;
@@ -1896,9 +2155,9 @@ void InitiatorLowering::write_issue() {
   auto wrap_turn = l.bind("wr.wrap_turn", l.eq(l.b.binary(Op::BitAnd, incr_next, wrap_mask), 0));
   auto wrap_next = l.b.select(wrap_turn, wrap_base, incr_next);
   auto addr_next_mode =
-      l.bind("wr.addr_next_mode", l.b.select(l.eq(d.burst, 2), wrap_next, incr_next));
+      l.bind("wr.addr_next_mode", l.b.select(l.eq(w_eff_burst, 2), wrap_next, incr_next));
   w_addr_next =
-      l.bind("wr.addr_next", l.b.select(l.eq(d.burst, 0), w_beat_address, addr_next_mode));
+      l.bind("wr.addr_next", l.b.select(l.eq(w_eff_burst, 0), w_beat_address, addr_next_mode));
 
   // The packet fields derive from the descriptor counters, never WLAST; fresh means first beat.
   w_left = l.bind("wr.left", l.b.select(fresh, w_load_len, w_remaining));
@@ -1906,23 +2165,53 @@ void InitiatorLowering::write_issue() {
   w_frag_first = l.bind("wr.frag_first", l.either(fresh, l.same(w_remaining, d.len)));
   // A tracked burst issues only when its ID is idle or bound to its own destination; until then
   // neither W nor the request packet moves.
-  ValueId issuing = l.either(beats, w_straight);
+  w_issuing_pre = l.either(w_beats, w_straight);
+  w_admits = one;
   if (multi) {
     w_dest = destination(l, p, d, w_admission, transport_address_bits, "wr");
     w_dest = bound_destination(l, p, w_dest);
-    const auto admits = tracker_admits(l, w_track, "wr", d.id, w_dest.first);
-    write_waiting(issuing, admits, fresh, wvalid);
-    issuing = l.bind("wr.issue", l.both(issuing, admits));
+    w_admits = tracker_admits(l, w_track, "wr", d.id, w_dest.first);
+    write_waiting(w_issuing_pre, w_admits, fresh, w_wvalid);
+    w_issuing_pre = l.bind("wr.issue", l.both(w_issuing_pre, w_admits));
   } else if (held) {
     // A burst at the port while the one in service is not done competes for the request merger.
-    write_waiting(issuing, one, fresh, wvalid);
+    write_waiting(w_issuing_pre, one, fresh, w_wvalid);
+  }
+  w_sent = w_admission.sent;
+}
+void InitiatorLowering::write_issue_finish() {
+  const auto &d = w_cap.d;
+  const auto wvalid = w_wvalid;
+  const auto wrq_ready = w_wrq_ready;
+  auto issuing = w_issuing_pre;
+  if (p.axi5_ports.atomic) {
+    ValueId pair_wait = zero;
+    if (sends_atomic()) {
+      w_wants_pair = l.every(std::array{l.reset, w_beats, multi ? w_admits : one, w_sent,
+                                        w_admission.atomic_ret, l.inv(w_pair_held)});
+      if (multi) {
+        w_atomic_pair_alloc = l.bind("wr.pair_alloc", l.both(w_wants_pair, r_track.room));
+        w_atomic_block_ar = l.both(w_wants_pair, l.both(r_track.room, l.inv(r_track.two_free)));
+      } else {
+        const auto r_ready_for_atomic = l.both(r_idle, l.inv(r_rsp_full));
+        w_atomic_pair_alloc = l.bind("wr.pair_alloc", l.both(w_wants_pair, r_ready_for_atomic));
+        w_atomic_block_ar = w_atomic_pair_alloc;
+      }
+      pair_wait = l.both(l.both(w_sent, w_admission.atomic_ret), l.inv(w_pair_held));
+    } else {
+      w_wants_pair = zero;
+      w_atomic_pair_alloc = zero;
+      w_atomic_block_ar = zero;
+    }
+    const auto lr_wait =
+        l.both(l.both(l.inv(w_sent), w_admission.atomic_ret), l.both(w_frag_last, w_lr_active));
+    issuing = l.both(issuing, l.inv(l.either(pair_wait, lr_wait)));
   }
   // A W beat leaves in the cycle it is taken (a Lite engine's from its beat buffer). A burst sent
   // to the network (sent) carries all its beats, or, as a decode miss, only its last one as an
   // error request; with address hints the packet splitter behind cuts a missed burst, so it
   // carries all its beats too.
   const auto offered = p.lite ? l.bind("wr.offered", l.either(w_beat_full, wvalid)) : wvalid;
-  w_sent = w_admission.sent;
   w_carry = p.address_hints
                 ? w_sent
                 : l.either(w_admission.admitted, l.both(w_admission.missing, w_frag_last));
@@ -1934,7 +2223,7 @@ void InitiatorLowering::write_issue() {
   w_wready =
       l.both(l.reset, l.bind("wr.refill", l.both(l.b.select(w_carry, wrq_ready, one), issuing)));
   if (p.lite)
-    w_wready = l.both(l.reset, l.both(l.either(w_idle, beats), l.inv(w_beat_full)));
+    w_wready = l.both(l.reset, l.both(l.either(w_idle, w_beats), l.inv(w_beat_full)));
   w_accept = l.bind("wr.accept", l.both(wvalid, w_wready));
   // The accepted beat's WLAST must mark the final beat of the burst (a Lite beat taken while its
   // buffered predecessor drains sits one position ahead).
@@ -1948,6 +2237,12 @@ void InitiatorLowering::write_issue() {
     mismatch = l.either(mismatch, l.inv(l.b.binary(Op::Equal, w_wid, d.id)));
   w_wlast_mismatch = l.bind("wr.wlast_mismatch", mismatch);
   w_last_transfer = l.both(w_transfer, w_frag_last);
+  if (sends_atomic()) {
+    l.b.update(w_pair_held,
+               l.b.select(w_last_transfer, zero, l.either(w_pair_held, w_atomic_pair_alloc)));
+    if (multi)
+      l.b.update(w_pair_tag_reg, l.b.select(w_atomic_pair_alloc, r_track.alloc_hi, w_pair_tag_reg));
+  }
   // A local burst's beats: accepted from W.
   w_absorbed = w_accept;
   // A tracked Lite write completes locally only once its issue gate opens, after every earlier
@@ -1955,7 +2250,7 @@ void InitiatorLowering::write_issue() {
   w_last_absorb = p.lite ? l.both(issuing, l.both(l.inv(w_sent), w_beat_full))
                          : l.both(l.inv(w_sent), l.both(w_absorbed, l.eq(w_left, 0)));
   if (p.address_hints) {
-    l.b.output("nl_hint_write_start", d.addr, "hint", "write_start");
+    l.b.output("nl_hint_write_start", w_eff_start, "hint", "write_start");
     l.b.output("nl_hint_write_address", planed(w_plane, w_beat_address, d), "hint",
                "write_address");
     l.b.output("nl_hint_write_length", l.fit(d.len, p.packet_bits()), "hint", "write_length");
@@ -2009,8 +2304,10 @@ void InitiatorLowering::update_write_issue(ValueId wrsp_fire, ValueId local_fill
     l.b.update(w_beat_addr, l.b.select(fresh_load, w_aligned_input,
                                        l.b.select(w_transfer, w_addr_next, w_beat_address)));
   }
-  const auto taken =
-      l.both(w_accept, p.local_decode_miss ? l.either(w_carry, w_admission.local_miss) : w_carry);
+  const auto taken = l.both(
+      w_accept, (p.local_decode_miss || (p.axi5_ports.atomic && p.admitted_windows.has_value()))
+                    ? l.either(w_carry, w_admission.local_miss)
+                    : w_carry);
   if (!p.apb)
     l.b.update(
         w_poisoned,
@@ -2078,12 +2375,15 @@ void InitiatorLowering::write_complete() {
   const auto b_pop =
       staged ? l.bind("wr.pop", l.both(l.both(l.reset, w_b_full), w_bready)) : ValueId{};
   auto local_code = l.num(p.resp_bits, 2);
-  if (local_miss_decerr()) {
+  if (write_local_miss_decerr()) {
     auto miss = w_admission.local_miss;
-    if (staged) {
+    if (staged || p.axi5_ports.atomic) {
       const auto poison =
           l.either(l.both(l.inv(w_straight), w_poisoned), l.both(w_accept, w_wlast_mismatch));
-      miss = l.latch("wr.miss_response", l.both(miss, l.inv(poison)), w_last_absorb);
+      if (p.axi5_ports.atomic)
+        w_lr_miss_now = l.both(miss, l.inv(poison));
+      if (staged)
+        miss = l.latch("wr.miss_response", l.both(miss, l.inv(poison)), w_last_absorb);
     }
     local_code = local_response(miss);
   }
@@ -2103,6 +2403,8 @@ void InitiatorLowering::write_complete() {
     const auto local_match = l.eq(staged ? w_cap.tag_op_reg : d.tag_op, tag_op_match);
     local_tm = l.pick(local_match, l.num(2, 2), l.num(2, 0));
   }
+  if (p.axi5_ports.atomic)
+    w_lr_load = l.both(w_last_absorb, w_admission.atomic_ret);
   if (staged) {
     l.b.update(w_bresp_reg,
                l.b.select(wrsp_fire, wrsp_mapped, l.b.select(local_fill, local_code, w_bresp_reg)));
@@ -2170,7 +2472,16 @@ void InitiatorLowering::write_complete() {
       l, p, wrq, d, w_admission, one,
       p.address_hints ? d.len
                       : l.b.select(w_admission.unmapped, l.b.constant(p.axi_len_bits, 0), d.len),
-      multi ? std::optional{w_issue_tag} : std::nullopt);
+      multi ? std::optional{w_issue_tag} : std::nullopt,
+      p.axi5_ports.atomic ? std::optional{w_admission.atomic_code} : std::nullopt,
+      sends_atomic() && multi ? std::optional{l.b.select(w_admission.atomic_ret, w_pair_tag_reg,
+                                                         l.b.constant(r_track.tag_bits, 0))}
+                              : std::nullopt);
+  if (p.axi5_ports.atomic) {
+    wrq["burst"] = w_eff_burst;
+    if (p.start_address)
+      wrq["start_address"] = missed(l, p, w_admission.unmapped, w_eff_start, w_eff_start);
+  }
   wrq["wrap_end"] = wrap_end_of(l, wrq.at("write"), wrq.at("burst"), wrq.at("length"),
                                 wrq.at("size"), wrq.at("address"));
   wrq["first"] = p.address_hints ? w_frag_first : l.either(w_frag_first, w_admission.unmapped);
@@ -2230,11 +2541,11 @@ void InitiatorLowering::write_complete() {
     echo_outputs("b", d.echo);
   }
 }
-void InitiatorLowering::read_issue() {
+void InitiatorLowering::read_issue_setup() {
   r_ar = address_face("ar");
   if (!p.tilelink || p.tilelink_uh)
     r_rready = axi_input("rready", 1);
-  auto rrq_ready = l.b.input("nl_rreq_ready", 1, "rreq", "ready");
+  r_rrq_ready = l.b.input("nl_rreq_ready", 1, "rreq", "ready");
   r_rrsp_valid = l.b.input("nl_rrsp_valid", 1, "rrsp", "valid");
   for (const auto &[field, width] : burst_response_fields(p.data_bits, burst, p.source_bits))
     r_rrsp_in[field] = l.b.input("nl_rrsp_" + field, width, "rrsp", field);
@@ -2269,6 +2580,16 @@ void InitiatorLowering::read_issue() {
     else
       r_tf.push_back(l.state("rr.tf_first", 1));
   }
+  if (p.axi5_ports.atomic) {
+    r_offered_atomic = l.state("rr.local_atomic", 1);
+    if (sends_atomic() && !multi) {
+      r_atomic_active = l.state("rr.atomic_active", 1);
+      if (p.id_bits)
+        r_atomic_id = l.state("rr.atomic_id", p.id_bits);
+      if (p.echo.bits(false))
+        r_atomic_echo = l.state("rr.atomic_echo", p.echo.bits(false));
+    }
+  }
 
   r_idle = l.eq(r_rr_state, 0);
   r_emitting = l.eq(r_rr_state, 1);
@@ -2280,18 +2601,28 @@ void InitiatorLowering::read_issue() {
     slot_fields.emplace_back("prefix", std::countr_zero(be_bits));
   if (const auto bits = p.echo.bits(false))
     slot_fields.emplace_back("echo", bits);
+  if (sends_atomic() && multi)
+    slot_fields.emplace_back("is_atomic", 1);
   r_track = multi ? open_tracker(l, "rr", p.max_outstanding, id_entries, p.id_bits, dest_bits,
-                                 slot_fields)
+                                 slot_fields, sends_atomic())
                   : Tracker{};
+}
+void InitiatorLowering::read_issue_finish() {
+  const auto rrq_ready = r_rrq_ready;
   r_arready = held    ? ValueId{}
               : multi ? l.both(l.reset, l.both(r_idle, r_track.room))
                       : l.both(l.reset, r_idle);
+  if (!held && sends_atomic())
+    r_arready = l.both(r_arready, l.inv(w_atomic_block_ar));
   if (!held)
     r_ar_fire = l.bind("rr.ar_fire", l.both(r_ar.valid, r_arready));
   // A held engine with one burst is done once its last R beat is staged.
   r_fresh = r_idle;
-  r_start = held ? l.bind("rr.start", l.both(l.reset, l.both(l.both(r_fresh, r_ar.valid),
-                                                             multi ? r_track.room : one)))
+  r_start = held ? l.bind("rr.start",
+                          l.both(l.reset, l.both(l.both(r_fresh, r_ar.valid),
+                                                 sends_atomic() ? l.both(multi ? r_track.room : one,
+                                                                         l.inv(w_atomic_block_ar))
+                                                                : (multi ? r_track.room : one))))
                  : r_ar_fire;
   // A held engine with one burst reads its descriptor from the face alone: the AR stays there until
   // the network takes the request or the burst turns local, and nothing issues after that until
@@ -2388,12 +2719,14 @@ void InitiatorLowering::stage_beat(ValueId load) {
   // its byte groups.
   std::optional<std::pair<ValueId, ValueId>> prefix;
   if (!p.lite && !p.apb && !p.ahb) {
-    const auto offset = multi ? slot_field(l, r_track, "prefix", slot_of(r_rrsp_in, r_track))
-                        : reuse_read_count()
-                            ? l.b.slice(r_remaining, 0, std::countr_zero(be_bits))
-                            : l.pick(l.eq(r_cap.burst_reg, 1),
-                                     l.b.slice(r_cap.addr_reg, 0, std::countr_zero(be_bits)),
-                                     l.num(std::countr_zero(be_bits), 0));
+    auto offset = multi ? slot_field(l, r_track, "prefix", slot_of(r_rrsp_in, r_track))
+                  : reuse_read_count()
+                      ? l.b.slice(r_remaining, 0, std::countr_zero(be_bits))
+                      : l.pick(l.eq(r_cap.burst_reg, 1),
+                               l.b.slice(r_cap.addr_reg, 0, std::countr_zero(be_bits)),
+                               l.num(std::countr_zero(be_bits), 0));
+    if (sends_atomic() && !multi && !reuse_read_count())
+      offset = l.b.select(r_atomic_active, l.num(std::countr_zero(be_bits), 0), offset);
     const auto lanes =
         l.shl(l.b.unary(Op::BitNot, l.num(be_bits, 0), be_bits), offset, be_bits - 1);
     const auto first = l.both(r_rrsp_in.at("first"), l.both(l.eq(r_rrsp_in.at("result"), 0),
@@ -2449,6 +2782,24 @@ void InitiatorLowering::stage_beat(ValueId load) {
   }
 }
 
+void InitiatorLowering::update_local_atomic_r(ValueId raccept) {
+  if (!p.axi5_ports.atomic)
+    return;
+  const auto step = l.both(raccept, r_face_atomic);
+  const auto done = l.both(step, l.eq(w_lr_left, 0));
+  l.b.update(w_lr_active, l.b.select(w_lr_load, one, l.b.select(done, zero, w_lr_active)));
+  l.b.update(w_lr_left,
+             l.b.select(w_lr_load, w_exp_r_len,
+                        l.b.select(step, l.minus(w_lr_left, l.num(p.axi_len_bits, 1)), w_lr_left)));
+  if (p.id_bits)
+    l.b.update(w_lr_id, l.b.select(w_lr_load, w_cap.id_reg, w_lr_id));
+  if (write_local_miss_decerr())
+    l.b.update(w_lr_decerr, l.b.select(w_lr_load, w_lr_miss_now, w_lr_decerr));
+  if (p.echo.bits(false))
+    l.b.update(w_lr_echo, l.b.select(w_lr_load, w_atomic_r_echo, w_lr_echo));
+  l.b.update(r_offered_atomic, l.both(l.both(l.reset, r_face_atomic), l.inv(done)));
+}
+
 // Build state-only valid cones before the shared face chooses either ready.
 void InitiatorLowering::write_response_valid() {
   if (multi || held) {
@@ -2468,15 +2819,43 @@ void InitiatorLowering::read_response_valid() {
     r_beat = l.state("rr.beat", p.axi_len_bits);
     r_local_burst = l.state("rr.local_burst", 1);
     r_offered = l.state("rr.offered", 1);
-    r_face_local = l.bind("rr.face_local", l.b.select(r_offered, r_local_burst,
-                                                      l.both(l.inv(r_rsp_full), r_errstream)));
-    r_rvalid = l.both(l.reset, l.b.select(r_face_local, r_errstream, r_rsp_full));
+    if (p.axi5_ports.atomic) {
+      const auto pick_local = l.both(l.inv(r_rsp_full), r_errstream);
+      const auto pick_atomic = l.both(l.inv(r_rsp_full), l.both(l.inv(r_errstream), w_lr_active));
+      r_face_atomic =
+          l.bind("rr.face_atomic",
+                 l.b.select(r_offered_atomic, one, l.b.select(r_offered, zero, pick_atomic)));
+      r_face_local =
+          l.bind("rr.face_local", l.b.select(r_offered_atomic, zero,
+                                             l.b.select(r_offered, r_local_burst, pick_local)));
+      r_rvalid = l.both(l.reset, l.b.select(r_face_atomic, w_lr_active,
+                                            l.b.select(r_face_local, r_errstream, r_rsp_full)));
+    } else {
+      r_face_local = l.bind("rr.face_local", l.b.select(r_offered, r_local_burst,
+                                                        l.both(l.inv(r_rsp_full), r_errstream)));
+      r_rvalid = l.both(l.reset, l.b.select(r_face_local, r_errstream, r_rsp_full));
+    }
   } else if (held) {
     r_rsp_id = p.id_bits ? l.state("rr.rsp_id", p.id_bits) : ValueId{};
-    r_face_local = l.both(r_errstream, l.inv(r_rsp_full));
-    r_rvalid = l.both(l.reset, l.either(r_rsp_full, r_errstream));
+    if (p.axi5_ports.atomic) {
+      const auto other_valid = l.either(r_rsp_full, r_errstream);
+      r_face_atomic = l.bind("rr.face_atomic", l.b.select(r_offered_atomic, one,
+                                                          l.both(l.inv(other_valid), w_lr_active)));
+      r_face_local = l.both(l.both(r_errstream, l.inv(r_rsp_full)), l.inv(r_face_atomic));
+      r_rvalid = l.both(l.reset, l.either(other_valid, w_lr_active));
+    } else {
+      r_face_local = l.both(r_errstream, l.inv(r_rsp_full));
+      r_rvalid = l.both(l.reset, l.either(r_rsp_full, r_errstream));
+    }
   } else {
-    r_rvalid = l.both(l.reset, l.either(l.both(r_stream, r_rsp_full), r_errstream));
+    if (p.axi5_ports.atomic) {
+      const auto other_valid = l.either(l.both(r_stream, r_rsp_full), r_errstream);
+      r_face_atomic = l.bind("rr.face_atomic", l.b.select(r_offered_atomic, one,
+                                                          l.both(l.inv(other_valid), w_lr_active)));
+      r_rvalid = l.both(l.reset, l.either(other_valid, w_lr_active));
+    } else {
+      r_rvalid = l.both(l.reset, l.either(l.both(r_stream, r_rsp_full), r_errstream));
+    }
   }
 }
 
@@ -2485,8 +2864,14 @@ void InitiatorLowering::read_response_held(ValueId local_code) {
   // burst issue while its last beat waits for RREADY. A local answer takes the face once no
   // beat is staged.
   const auto raccept = l.bind("rr.accept", l.both(r_rvalid, r_rready));
-  const auto rrsp_ready =
-      l.both(l.reset, l.either(r_idle, l.both(r_stream, return_room(r_rsp_full, raccept))));
+  const auto rrsp_ready = l.both(
+      l.reset,
+      l.either(r_idle,
+               l.both(r_stream,
+                      return_room(r_rsp_full, p.axi5_ports.atomic
+                                                  ? l.both(raccept, l.inv(l.either(r_face_local,
+                                                                                   r_face_atomic)))
+                                                  : raccept))));
   const auto rrsp_load = l.bind("rr.rsp_load", l.both(l.both(r_rrsp_valid, rrsp_ready), r_stream));
   const auto last_beat = l.eq(r_remaining, 0);
   auto tail_saved = zero, tail_in_staging = zero;
@@ -2503,23 +2888,45 @@ void InitiatorLowering::read_response_held(ValueId local_code) {
       l.either(l.both(rrsp_load, network_last), l.both(l.both(raccept, r_face_local), last_beat));
   if (p.local_decode_miss)
     done = l.either(done, tail_saved);
-  l.b.update(r_rr_state,
-             l.b.select(r_start, l.b.select(r_emit_fire, l.b.constant(2, 2), l.b.constant(2, 1)),
-                        l.b.select(l.both(r_emitting, l.inv(r_sent)), l.b.constant(2, 3),
-                                   l.b.select(r_emit_fire, l.b.constant(2, 2),
-                                              l.b.select(done, l.b.constant(2, 0), r_rr_state)))));
+  auto next_state =
+      l.b.select(r_start, l.b.select(r_emit_fire, l.b.constant(2, 2), l.b.constant(2, 1)),
+                 l.b.select(l.both(r_emitting, l.inv(r_sent)), l.b.constant(2, 3),
+                            l.b.select(r_emit_fire, l.b.constant(2, 2),
+                                       l.b.select(done, l.b.constant(2, 0), r_rr_state))));
+  if (sends_atomic()) {
+    next_state = l.b.select(w_atomic_pair_alloc, l.b.constant(2, 2), next_state);
+    l.b.update(r_atomic_active,
+               l.b.select(w_atomic_pair_alloc, one, l.b.select(done, zero, r_atomic_active)));
+    if (p.id_bits)
+      l.b.update(r_atomic_id, l.b.select(w_atomic_pair_alloc, w_cap.id_reg, r_atomic_id));
+    if (p.echo.bits(false))
+      l.b.update(r_atomic_echo, l.b.select(w_atomic_pair_alloc, w_atomic_r_echo, r_atomic_echo));
+  }
+  l.b.update(r_rr_state, next_state);
   const auto count_step = reuse_read_count() ? l.both(raccept, r_face_local)
                                              : l.either(rrsp_load, l.both(raccept, r_face_local));
   update_read_count(count_step);
+  update_local_atomic_r(raccept);
   const auto stage = p.local_decode_miss ? l.either(rrsp_load, tail_saved) : rrsp_load;
   l.b.update(
       r_rsp_full,
-      l.b.select(stage, one, l.b.select(l.both(raccept, l.inv(r_face_local)), zero, r_rsp_full)));
+      l.b.select(stage, one,
+                 l.b.select(p.axi5_ports.atomic
+                                ? l.both(raccept, l.inv(l.either(r_face_local, r_face_atomic)))
+                                : l.both(raccept, l.inv(r_face_local)),
+                            zero, r_rsp_full)));
   stage_beat(rrsp_load);
-  if (p.id_bits)
-    l.b.update(r_rsp_id, l.b.select(stage, r_cap.id_reg, r_rsp_id));
-  if (p.echo.bits(false))
-    l.b.update(r_rsp_echo, l.b.select(stage, r_cap.echo_reg, r_rsp_echo));
+  if (p.id_bits) {
+    const auto stage_id =
+        sends_atomic() ? l.b.select(r_atomic_active, r_atomic_id, r_cap.id_reg) : r_cap.id_reg;
+    l.b.update(r_rsp_id, l.b.select(stage, stage_id, r_rsp_id));
+  }
+  if (p.echo.bits(false)) {
+    const auto stage_echo = sends_atomic()
+                                ? l.b.select(r_atomic_active, r_atomic_echo, r_cap.echo_reg)
+                                : r_cap.echo_reg;
+    l.b.update(r_rsp_echo, l.b.select(stage, stage_echo, r_rsp_echo));
+  }
   l.b.output("nl_rrsp_ready", rrsp_ready, "rrsp", "ready");
   r_arready = l.both(l.reset, l.either(r_taken, l.both(r_emitting, l.inv(r_sent))));
   r_ar_fire = l.bind("rr.ar_fire", l.both(r_ar.valid, r_arready));
@@ -2530,21 +2937,32 @@ void InitiatorLowering::read_response_held(ValueId local_code) {
   const auto face_error =
       local_miss_decerr() ? local_response(l.either(tail_in_staging, l.b.slice(local_code, 0, 1)))
                           : local_code;
-  axi_output("rdata", l.b.select(face_local, l.b.constant(p.data_bits, 0), r_rsp_data));
-  const auto rresp = l.b.select(
+  const auto face_zero_data =
+      p.axi5_ports.atomic ? l.either(face_local, r_face_atomic) : face_local;
+  axi_output("rdata", l.b.select(face_zero_data, l.b.constant(p.data_bits, 0), r_rsp_data));
+  auto rresp = l.b.select(
       face_local, face_error,
       map_result(l, r_rsp_result, r_rsp_error, p.slverr_only, r_rsp_exclusive, p.resp_bits));
+  if (p.axi5_ports.atomic)
+    rresp = l.b.select(r_face_atomic, local_atomic_r_code(), rresp);
   axi_output("rresp", rresp);
-  axi_output("rlast", l.bind("rr.rlast",
-                             l.b.select(r_face_local, last_beat,
-                                        p.local_decode_miss ? l.either(tail_in_staging, r_rsp_last)
-                                                            : r_rsp_last)));
-  if (p.id_bits)
-    axi_output("rid", l.b.select(r_face_local, r_cap.id_reg, r_rsp_id));
-  const auto echo =
-      p.echo.bits(false) ? l.b.select(r_face_local, r_cap.echo_reg, r_rsp_echo) : zero;
+  auto rlast_val =
+      l.b.select(r_face_local, last_beat,
+                 p.local_decode_miss ? l.either(tail_in_staging, r_rsp_last) : r_rsp_last);
+  if (p.axi5_ports.atomic)
+    rlast_val = l.b.select(r_face_atomic, l.eq(w_lr_left, 0), rlast_val);
+  axi_output("rlast", l.bind("rr.rlast", rlast_val));
+  if (p.id_bits) {
+    auto rid = l.b.select(r_face_local, r_cap.id_reg, r_rsp_id);
+    if (p.axi5_ports.atomic)
+      rid = l.b.select(r_face_atomic, w_lr_id, rid);
+    axi_output("rid", rid);
+  }
+  auto echo = p.echo.bits(false) ? l.b.select(r_face_local, r_cap.echo_reg, r_rsp_echo) : zero;
+  if (p.axi5_ports.atomic && p.echo.bits(false))
+    echo = l.b.select(r_face_atomic, w_lr_echo, echo);
   echo_outputs("r", echo);
-  read_group_outputs(face_local, rresp, request_trace(echo, false));
+  read_group_outputs(face_zero_data, rresp, request_trace(echo, false));
 }
 
 void InitiatorLowering::read_response() {
@@ -2559,11 +2977,16 @@ void InitiatorLowering::read_response() {
     // The local completion in the issue stage (state 3) counts its beats against its descriptor
     // and takes the face when no beat is staged (nothing else issues meanwhile). An offered
     // beat stays until accepted (AXI A3.2.1); return_room controls refill on a pop.
-    const auto last_beat = l.bind(
-        "rr.last_beat", l.b.select(r_face_local, l.b.binary(Op::Equal, r_beat, d.len), r_rsp_last));
+    auto last_beat_raw = l.b.select(r_face_local, l.b.binary(Op::Equal, r_beat, d.len), r_rsp_last);
+    if (p.axi5_ports.atomic)
+      last_beat_raw = l.b.select(r_face_atomic, l.eq(w_lr_left, 0), last_beat_raw);
+    const auto last_beat = l.bind("rr.last_beat", last_beat_raw);
     auto raccept = l.bind("rr.accept", l.both(r_rvalid, r_rready));
-    auto rrsp_ready =
-        l.both(l.reset, return_room(r_rsp_full, l.both(raccept, l.inv(r_face_local))));
+    auto rrsp_ready = l.both(
+        l.reset,
+        return_room(r_rsp_full, p.axi5_ports.atomic
+                                    ? l.both(raccept, l.inv(l.either(r_face_local, r_face_atomic)))
+                                    : l.both(raccept, l.inv(r_face_local))));
     auto rrsp_load =
         l.bind("rr.rsp_load", l.both(l.both(r_rrsp_valid, rrsp_ready), owns(r_rrsp_in, r_track)));
     const auto pop = l.bind("rr.pop", l.both(raccept, last_beat));
@@ -2588,11 +3011,18 @@ void InitiatorLowering::read_response() {
     l.b.update(r_beat,
                l.b.select(l.both(pop, r_face_local), l.b.constant(p.axi_len_bits, 0),
                           l.b.select(l.both(raccept, r_face_local), l.inc(r_beat), r_beat)));
-    l.b.update(r_local_burst, l.b.select(r_rvalid, r_face_local, r_local_burst));
-    l.b.update(r_offered, l.both(r_rvalid, l.inv(r_rready)));
-    l.b.update(r_rsp_full,
-               l.b.select(rrsp_load, one,
-                          l.b.select(l.both(raccept, l.inv(r_face_local)), zero, r_rsp_full)));
+    const auto non_atomic_valid =
+        p.axi5_ports.atomic ? l.both(r_rvalid, l.inv(r_face_atomic)) : r_rvalid;
+    l.b.update(r_local_burst, l.b.select(non_atomic_valid, r_face_local, r_local_burst));
+    l.b.update(r_offered, l.both(non_atomic_valid, l.inv(r_rready)));
+    update_local_atomic_r(raccept);
+    l.b.update(
+        r_rsp_full,
+        l.b.select(rrsp_load, one,
+                   l.b.select(p.axi5_ports.atomic
+                                  ? l.both(raccept, l.inv(l.either(r_face_local, r_face_atomic)))
+                                  : l.both(raccept, l.inv(r_face_local)),
+                              zero, r_rsp_full)));
     if (p.id_bits)
       l.b.update(r_rsp_id, l.b.select(rrsp_load, response_id(r_rrsp_in), r_rsp_id));
     if (p.echo.bits(false))
@@ -2607,11 +3037,26 @@ void InitiatorLowering::read_response() {
                  l.num(std::countr_zero(be_bits), 0));
     if (p.echo.bits(false))
       captured["echo"] = r_ar.echo;
+    if (sends_atomic())
+      captured["is_atomic"] = zero;
+    std::optional<ExtraSlotFill> extra_fill;
+    std::vector<ValueId> id_free_enable;
+    if (sends_atomic()) {
+      std::map<std::string, ValueId> atomic_vals{{"is_atomic", one}};
+      if (!p.lite && !p.apb && !p.ahb)
+        atomic_vals["prefix"] = l.num(std::countr_zero(be_bits), 0);
+      if (p.echo.bits(false))
+        atomic_vals["echo"] = w_atomic_r_echo;
+      extra_fill = ExtraSlotFill{w_atomic_pair_alloc, r_track.alloc_hi, std::move(atomic_vals)};
+      id_free_enable = {l.inv(slot_field(l, r_track, "is_atomic", slot_of(r_rrsp_in, r_track))),
+                        one};
+    }
     close_tracker(l, r_track, r_start, captured, push, r_issue_tag, {}, d.id, r_dest.second,
                   p.crossing,
                   {{l.both(rrsp_load, r_rrsp_in.at("last")), slot_of(r_rrsp_in, r_track),
                     p.id_bits ? response_id(r_rrsp_in) : ValueId{}},
-                   {l.both(pop, r_face_local), r_cap.tag, r_cap.id_reg}});
+                   {l.both(pop, r_face_local), r_cap.tag, r_cap.id_reg}},
+                  extra_fill, sends_atomic() ? &id_free_enable : nullptr);
     l.b.output("nl_rrsp_ready", rrsp_ready, "rrsp", "ready");
     if (held) {
       // The AR leaves the port pipe as the network takes its request, or on a local answer.
@@ -2620,21 +3065,30 @@ void InitiatorLowering::read_response() {
     }
     axi_output("arready", r_arready);
     axi_output("rvalid", r_rvalid);
-    axi_output("rdata", l.b.select(r_face_local, l.b.constant(p.data_bits, 0), r_rsp_data));
-    const auto rresp = l.b.select(
+    const auto face_zero_data =
+        p.axi5_ports.atomic ? l.either(r_face_local, r_face_atomic) : r_face_local;
+    axi_output("rdata", l.b.select(face_zero_data, l.b.constant(p.data_bits, 0), r_rsp_data));
+    auto rresp = l.b.select(
         r_face_local, local_code,
         map_result(l, r_rsp_result, r_rsp_error, p.slverr_only, r_rsp_exclusive, p.resp_bits));
+    if (p.axi5_ports.atomic)
+      rresp = l.b.select(r_face_atomic, local_atomic_r_code(), rresp);
     axi_output("rresp", rresp);
     // An AXI4-Lite face has neither RLAST nor RID.
     const auto rlast = l.bind("rr.rlast", last_beat);
     if (!p.lite)
       axi_output("rlast", rlast);
-    if (p.id_bits && !p.lite)
-      axi_output("rid", l.bind("rr.face_id", l.b.select(r_face_local, r_cap.id_reg, r_rsp_id)));
-    const auto echo =
-        p.echo.bits(false) ? l.b.select(r_face_local, r_cap.echo_reg, r_rsp_echo) : zero;
+    if (p.id_bits && !p.lite) {
+      auto rid = l.b.select(r_face_local, r_cap.id_reg, r_rsp_id);
+      if (p.axi5_ports.atomic)
+        rid = l.b.select(r_face_atomic, w_lr_id, rid);
+      axi_output("rid", l.bind("rr.face_id", rid));
+    }
+    auto echo = p.echo.bits(false) ? l.b.select(r_face_local, r_cap.echo_reg, r_rsp_echo) : zero;
+    if (p.axi5_ports.atomic && p.echo.bits(false))
+      echo = l.b.select(r_face_atomic, w_lr_echo, echo);
     echo_outputs("r", echo);
-    read_group_outputs(r_face_local, rresp, request_trace(echo, false));
+    read_group_outputs(face_zero_data, rresp, request_trace(echo, false));
     // A tracked engine never reaches the APB tail (an APB face holds at most one
     // burst), so this return is the final finish of lower_axi4_initiator.
     return;
@@ -2646,42 +3100,69 @@ void InitiatorLowering::read_response() {
   // Response beat skid buffer with flow-through; RLAST is forwarded from the fragment's last
   // marker. The local error stream counts rejected burst beats on the same valid/accept cone.
   auto raccept = l.bind("rr.accept", l.both(r_rvalid, r_rready));
+  const auto read_accept = p.axi5_ports.atomic ? l.both(raccept, l.inv(r_face_atomic)) : raccept;
   // An idle engine takes and drops a beat (see wr.wrsp_fire).
   auto rrsp_ready =
-      l.both(l.reset, l.either(r_idle, l.both(r_stream, return_room(r_rsp_full, raccept))));
+      l.both(l.reset, l.either(r_idle, l.both(r_stream, return_room(r_rsp_full, read_accept))));
   auto rrsp_load = l.bind("rr.rsp_load", l.both(l.both(r_rrsp_valid, rrsp_ready), r_stream));
   // An APB burst has one beat.
   auto last_beat = p.apb ? one : l.eq(r_remaining, 0);
   const auto final = reuse_read_count() ? l.pick(r_errstream, last_beat, r_rsp_last) : last_beat;
-  auto stream_done = l.both(raccept, final);
+  auto stream_done = l.both(read_accept, final);
 
-  l.b.update(
-      r_rr_state,
+  auto next_state =
       l.b.select(r_start, l.b.select(r_emit_fire, l.b.constant(2, 2), l.b.constant(2, 1)),
                  l.b.select(l.both(r_emitting, l.inv(r_sent)), l.b.constant(2, 3),
                             l.b.select(r_emit_fire, l.b.constant(2, 2),
-                                       l.b.select(stream_done, l.b.constant(2, 0), r_rr_state)))));
-  update_read_count(reuse_read_count() ? l.both(raccept, r_errstream) : raccept);
+                                       l.b.select(stream_done, l.b.constant(2, 0), r_rr_state))));
+  if (sends_atomic()) {
+    next_state = l.b.select(w_atomic_pair_alloc, l.b.constant(2, 2), next_state);
+    l.b.update(r_atomic_active, l.b.select(w_atomic_pair_alloc, one,
+                                           l.b.select(stream_done, zero, r_atomic_active)));
+    if (p.id_bits)
+      l.b.update(r_atomic_id, l.b.select(w_atomic_pair_alloc, w_cap.id_reg, r_atomic_id));
+    if (p.echo.bits(false))
+      l.b.update(r_atomic_echo, l.b.select(w_atomic_pair_alloc, w_atomic_r_echo, r_atomic_echo));
+  }
+  l.b.update(r_rr_state, next_state);
+  update_read_count(reuse_read_count() ? l.both(read_accept, r_errstream) : read_accept);
+  update_local_atomic_r(raccept);
   l.b.update(r_rsp_full,
              l.b.select(stream_done, zero,
-                        l.b.select(rrsp_load, one, l.b.select(raccept, zero, r_rsp_full))));
+                        l.b.select(rrsp_load, one, l.b.select(read_accept, zero, r_rsp_full))));
   stage_beat(rrsp_load);
   l.b.output("nl_rrsp_ready", rrsp_ready, "rrsp", "ready");
 
   axi_output("arready", r_arready);
   axi_output("rvalid", r_rvalid);
-  axi_output("rdata", l.b.select(r_errstream, l.b.constant(p.data_bits, 0), r_rsp_data));
-  const auto rresp = l.b.select(
+  const auto face_zero_data =
+      p.axi5_ports.atomic ? l.either(r_errstream, r_face_atomic) : r_errstream;
+  axi_output("rdata", l.b.select(face_zero_data, l.b.constant(p.data_bits, 0), r_rsp_data));
+  auto rresp = l.b.select(
       r_errstream, local_code,
       map_result(l, r_rsp_result, r_rsp_error, p.slverr_only, r_rsp_exclusive, p.resp_bits));
+  if (p.axi5_ports.atomic)
+    rresp = l.b.select(r_face_atomic, local_atomic_r_code(), rresp);
   axi_output("rresp", rresp);
-  const auto last = l.bind("rr.rlast", l.b.select(r_errstream, last_beat, r_rsp_last));
+  auto last_val = l.b.select(r_errstream, last_beat, r_rsp_last);
+  if (p.axi5_ports.atomic)
+    last_val = l.b.select(r_face_atomic, l.eq(w_lr_left, 0), last_val);
+  const auto last = l.bind("rr.rlast", last_val);
   if (!p.lite)
     axi_output("rlast", last);
-  if (p.id_bits && !p.lite)
-    axi_output("rid", d.id);
-  echo_outputs("r", d.echo);
-  read_group_outputs(r_errstream, rresp, request_trace(d.echo, false));
+  if (p.id_bits && !p.lite) {
+    auto rid = sends_atomic() ? l.b.select(r_atomic_active, r_atomic_id, d.id) : d.id;
+    if (p.axi5_ports.atomic)
+      rid = l.b.select(r_face_atomic, w_lr_id, rid);
+    axi_output("rid", rid);
+  }
+  auto echo = sends_atomic() && p.echo.bits(false)
+                  ? l.b.select(r_atomic_active, r_atomic_echo, d.echo)
+                  : d.echo;
+  if (p.axi5_ports.atomic && p.echo.bits(false))
+    echo = l.b.select(r_face_atomic, w_lr_echo, echo);
+  echo_outputs("r", echo);
+  read_group_outputs(face_zero_data, rresp, request_trace(echo, false));
 }
 void InitiatorLowering::apb_tail() {
   if (p.apb) {
@@ -2805,6 +3286,8 @@ Result<NodeHardware> lower_axi4_initiator(const Axi4InitiatorProfile &profile) {
   auto resolved = profile;
   if (resolved.max_outstanding > 1 && !resolved.tag_bits)
     resolved.tag_bits = static_cast<unsigned>(std::bit_width(resolved.max_outstanding - 1));
+  if (resolved.atomic && resolved.max_outstanding > 1 && !resolved.pair_tag_bits)
+    resolved.pair_tag_bits = static_cast<unsigned>(std::bit_width(resolved.max_outstanding - 1));
   const auto &p = resolved;
   logic::Logic l;
   InitiatorLowering engine(l, p);
@@ -2820,26 +3303,38 @@ Result<NodeHardware> lower_axi4_initiator(const Axi4InitiatorProfile &profile) {
     engine.face_in = tilelink->inputs;
   }
 
-  if (p.write) {
-    engine.write_issue();
+  if (p.axi5_ports.atomic) {
+    // Open both channel states first so atomic writes can allocate a read slot and route local R.
+    engine.write_issue_setup();
+    engine.read_issue_setup();
+    engine.write_issue_finish();
     engine.write_response_valid();
-    if (!tilelink)
-      engine.write_complete();
-  }
-  if (p.read) {
-    engine.read_issue();
-    engine.read_response_valid();
-  }
-  if (tilelink) {
-    // Shared D arbitration must not couple the two network return lifecycles.
-    engine.refill_return_on_pop = false;
-    tilelink->response_ready({{"bvalid", engine.w_bvalid}, {"rvalid", engine.r_rvalid}});
-    engine.w_bready = tilelink->inputs.at("bready");
-    engine.r_rready = tilelink->inputs.at("rready");
     engine.write_complete();
-  }
-  if (p.read)
+    engine.read_issue_finish();
+    engine.read_response_valid();
     engine.read_response();
+  } else {
+    if (p.write) {
+      engine.write_issue();
+      engine.write_response_valid();
+      if (!tilelink)
+        engine.write_complete();
+    }
+    if (p.read) {
+      engine.read_issue();
+      engine.read_response_valid();
+    }
+    if (tilelink) {
+      // Shared D arbitration must not couple the two network return lifecycles.
+      engine.refill_return_on_pop = false;
+      tilelink->response_ready({{"bvalid", engine.w_bvalid}, {"rvalid", engine.r_rvalid}});
+      engine.w_bready = tilelink->inputs.at("bready");
+      engine.r_rready = tilelink->inputs.at("rready");
+      engine.write_complete();
+    }
+    if (p.read)
+      engine.read_response();
+  }
 
   engine.apb_tail();
   engine.ahb_tail();
