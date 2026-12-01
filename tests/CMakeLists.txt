@@ -567,6 +567,28 @@ foreach(cmo_mode IN ITEMS mixed clocked wide plain interleaved disabled)
   set_tests_properties(ace5_cmo_${cmo_mode} PROPERTIES TIMEOUT 120
     LABELS "rtl;axi5;focused;ci" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()
+# AXI5 atomic transactions: independent IHI 0022 memory model across native and network engine
+# targets, width pairs, contention, exclusive access, timeouts and local error answers.
+add_test(NAME axi5_atomic_self_test
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/axi5_atomic_bench.py --mode self_test)
+set_tests_properties(axi5_atomic_self_test PROPERTIES TIMEOUT 60
+  LABELS "unit;axi5;quick;ci" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+foreach(atomic_mode IN ITEMS matrix_native native_response_timing matrix_engine memory_types contention_errors)
+  add_test(NAME axi5_atomic_${atomic_mode}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/axi5_atomic_bench.py
+      --cli $<TARGET_FILE:nocloom_cli>
+      --work ${CMAKE_CURRENT_BINARY_DIR}/axi5_atomic_${atomic_mode}
+      --mode ${atomic_mode})
+  set_tests_properties(axi5_atomic_${atomic_mode} PROPERTIES TIMEOUT 600
+    LABELS "rtl;axi5;focused;ci" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+endforeach()
+add_test(NAME axi5_atomic_wide_1024
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/axi5_atomic_bench.py
+    --cli $<TARGET_FILE:nocloom_cli>
+    --work ${CMAKE_CURRENT_BINARY_DIR}/axi5_atomic_wide_1024
+    --mode wide_1024)
+set_tests_properties(axi5_atomic_wide_1024 PROPERTIES TIMEOUT 600
+  LABELS "rtl;axi5;focused" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 # The shorthand pairs read tests/shorthand and examples from the source tree.
 target_sources(nocloom_unit PRIVATE unit/shorthand.cpp ${PROJECT_SOURCE_DIR}/cli/diff.cpp)
 target_include_directories(nocloom_unit PRIVATE ${PROJECT_SOURCE_DIR}/cli)
