@@ -603,6 +603,26 @@ foreach(atomic_mode IN ITEMS matrix_native native_response_timing matrix_engine 
   set_tests_properties(axi5_atomic_${atomic_mode} PROPERTIES TIMEOUT 600
     LABELS "rtl;axi5;focused;ci" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()
+# TL-UH atomic messages: an independent TileLink memory model across AXI5, adapter and TL-UH
+# targets, both port widths, local answers, target errors and concurrent traffic.
+add_test(NAME tilelink_atomic_self_test
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tilelink_atomic_bench.py --mode self_test)
+set_tests_properties(tilelink_atomic_self_test PROPERTIES TIMEOUT 60
+  LABELS "unit;tilelink;quick;ci" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+foreach(tl_atomic_mode IN ITEMS matrix32 matrix64 reverse errors32 errors64 contention32
+    contention64)
+  add_test(NAME tilelink_atomic_${tl_atomic_mode}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tilelink_atomic_bench.py
+      --cli $<TARGET_FILE:nocloom_cli>
+      --work ${CMAKE_CURRENT_BINARY_DIR}/tilelink_atomic_${tl_atomic_mode}
+      --mode ${tl_atomic_mode})
+  set(tl_atomic_labels "rtl;tilelink;focused")
+  if(tl_atomic_mode MATCHES "^(matrix32|reverse|errors32|contention64)$")
+    set(tl_atomic_labels "rtl;tilelink;focused;ci")
+  endif()
+  set_tests_properties(tilelink_atomic_${tl_atomic_mode} PROPERTIES TIMEOUT 600
+    LABELS "${tl_atomic_labels}" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+endforeach()
 add_test(NAME axi5_atomic_wide_1024
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/axi5_atomic_bench.py
     --cli $<TARGET_FILE:nocloom_cli>
