@@ -10,6 +10,7 @@ and [port rules](tilelink.md#clock-reset-and-ports).
 | --- | --- | --- |
 | `max_outstanding` | 1 to 16 packets in flight, reads and writes combined | 1 |
 | `source_width` | At least ceil(log2(max_outstanding)), at most the shared width limit | ceil(log2(max_outstanding)), zero for one context |
+| `atomic` | `none` or `target`. See [atomic messages](#atomic-messages) | `none` |
 
 The [target example](../examples/tilelink_uh_target.yaml) connects a 128-bit
 AXI4 initiator to a TL-UH target with three packet contexts and a 4096-byte
@@ -70,8 +71,8 @@ at a message boundary.
 
 ## Messages
 
-The target sends Get, PutFullData and PutPartialData. It sends no Intent or
-atomic operations.
+The target sends Get, PutFullData and PutPartialData. With `atomic: target`
+it also sends ArithmeticData and LogicalData. It sends no Intent.
 
 The target covers each received byte interval with aligned power-of-two
 messages. Each block fits the remaining interval, mapping and maximum size.
@@ -105,13 +106,52 @@ one target word uses separate messages. Whole words can use multibeat
 messages.
 
 An independent zero-mask word causes no target access. Zero-mask beats inside
-a multibeat Put are sent. `a_param` and `a_corrupt` are zero. Unselected data
-bytes are zero.
+a multibeat Put are sent. `a_corrupt` is zero. `a_param` is zero for Get and
+Put, and holds the operation for an atomic message. Unselected data bytes are
+zero.
 
 The target accepts AccessAck before the last A beat, including the first A
 handshake cycle. It stores the Ack independently of read data. The target sends
 the remaining A beats after an early denied Ack. D ready does not depend on A
 ready. The next message starts after both A and D complete.
+
+## Atomic messages
+
+Set `atomic: target` to pass [atomic transactions](axi5-atomic.md) to the
+external slave as ArithmeticData and LogicalData (sections 8.2.1 and 8.2.2).
+`max_transfer_bytes` must be at least 8, or validation fails with
+`NCL_TILELINK_PROFILE`. `atomic: network` gives `NCL_TARGET_ATOMIC`.
+
+| AXI5 operation | Byte order | TileLink message | Param |
+| --- | --- | --- | --- |
+| SMIN | Little-endian | ArithmeticData | MIN (0) |
+| SMAX | Little-endian | ArithmeticData | MAX (1) |
+| UMIN | Little-endian | ArithmeticData | MINU (2) |
+| UMAX | Little-endian | ArithmeticData | MAXU (3) |
+| ADD | Little-endian | ArithmeticData | ADD (4) |
+| EOR | Either | LogicalData | XOR (0) |
+| SET | Either | LogicalData | OR (1) |
+| CLR | Either | LogicalData | AND (2) of the inverted operand |
+| AtomicSwap | No byte order bit | LogicalData | SWAP (3) |
+
+AtomicLoad and AtomicStore use the same rows. The AXI initiator answers
+AtomicCompare and big-endian SMIN, SMAX, UMIN, UMAX or ADD itself. It returns
+SLVERR on B, and on R when the class returns data. The external slave is not
+accessed.
+
+Each transaction uses one packet context and one message of 1, 2, 4 or 8
+bytes with every byte of the message selected. An 8-byte message on a 32-bit
+port has two A beats and two D beats. The message leaves in write packet
+order.
+
+| D answer | B | R |
+| --- | --- | --- |
+| No denied or corrupt beat | OKAY | The old value |
+| Denied | SLVERR | SLVERR on every beat |
+| A corrupt beat without denied | OKAY | SLVERR on the beats that hold its bytes |
+
+For an AtomicStore the target drops the D data and returns only B. The
+context is free after B leaves, and after R when the class returns data.
 
 ## Error responses
 

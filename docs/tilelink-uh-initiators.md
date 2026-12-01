@@ -5,7 +5,8 @@ This page covers TileLink TL-UH initiator fields, message admission and completi
 Set `protocol: tl_uh` on an initiator. Use the shared
 [fields](tilelink.md#endpoint-fields), [size encoding](tilelink.md#tl-uh-size-encoding)
 and [port rules](tilelink.md#clock-reset-and-ports).
-The initiator denies atomic operations, so it does not conform to TL-UH.
+Set `atomic: true` to accept [atomic messages](#atomic-messages). Without it
+the initiator denies atomic messages, so it does not conform to TL-UH.
 
 The effective `address_width` must be at least `log2(max_transfer_bytes)`.
 For example, an 8-bit address port permits a maximum of 256 bytes. A smaller
@@ -48,13 +49,67 @@ AccessAck, with the original source and size.
 Reads retain their requested byte range through packet formation and width
 conversion, subject to the target's physical read granularity.
 
+## Atomic messages
+
+With `atomic: true` the initiator accepts ArithmeticData and LogicalData
+(sections 8.2.1 and 8.2.2). It sends each message as one
+[AXI5 atomic transaction](axi5-atomic.md) to a target with `atomic: target`
+or `atomic: network`. The transaction returns a write response and read data
+with the old value.
+
+```yaml
+initiators:
+  - {name: cpu, clock_domain: main, protocol: tl_uh, data_width: 64,
+     atomic: true}
+targets:
+  - {name: ram, clock_domain: main, protocol: tl_uh, data_width: 64,
+     atomic: target, mappings: [{base: '0x0', size: '0x10000'}]}
+```
+
+| Message | Param | Atomic transaction |
+| --- | --- | --- |
+| ArithmeticData | MIN (0) | AtomicLoad SMIN |
+| ArithmeticData | MAX (1) | AtomicLoad SMAX |
+| ArithmeticData | MINU (2) | AtomicLoad UMIN |
+| ArithmeticData | MAXU (3) | AtomicLoad UMAX |
+| ArithmeticData | ADD (4) | AtomicLoad ADD |
+| LogicalData | XOR (0) | AtomicLoad EOR |
+| LogicalData | OR (1) | AtomicLoad SET |
+| LogicalData | AND (2) | AtomicLoad CLR |
+| LogicalData | SWAP (3) | AtomicSwap |
+
+For AND, the initiator sends AtomicLoad CLR with the inverted operand.
+
+| Rule | Value |
+| --- | --- |
+| Size | 1, 2, 4 or 8 bytes, at most `max_transfer_bytes` |
+| Address | Aligned to the size |
+| Mask | Exactly the bytes of the message, on every A beat |
+| Param | 0 to 4 for ArithmeticData, 0 to 3 for LogicalData |
+| Corrupt | Clear on every A beat |
+| Byte order | Little-endian |
+| Beats | One A beat and one D beat. An 8-byte message on a 32-bit port has two of each |
+| Network request | Sent after the last A beat |
+| In flight | One atomic message. The first A beat of the next ArithmeticData or LogicalData waits until the D message of the previous one ends |
+| Write data | Puts and atomic messages share one write path. The first A beat of one waits while an earlier one still sends write data. Gets with other sources continue |
+
+D starts when B and every R beat have arrived.
+
+| Result | D beats |
+| --- | --- |
+| Success | The old value, with denied and corrupt clear |
+| Error on B | Every beat is denied and corrupt with zero data |
+| Error on an R beat only | That beat is corrupt with zero data. Denied stays clear |
+
 ## Local responses
 
 | Local request | Response | Network access |
 | --- | --- | --- |
 | Intent param 0 or 1 with supported size | One successful HintAck | None |
 | Intent with another param or unsupported size | One denied HintAck | None |
-| ArithmeticData or LogicalData, all params | D starts only after the last A beat handshake. All size-dependent AccessAckData beats are denied and corrupt with zero data | None |
+| ArithmeticData or LogicalData without `atomic: true` | D starts only after the last A beat handshake. All size-dependent AccessAckData beats are denied and corrupt with zero data | None |
+| Atomic message that breaks a rule of the [rule table](#atomic-messages) | The same denied AccessAckData beats | None |
+| Atomic message to a target with `atomic: none`, or to an unmapped address also with `default_target` set | The same denied AccessAckData beats | None |
 | Get or Put larger than `max_transfer_bytes`, or not aligned to its size | Denied response after all A beats. Get returns all size-dependent beats with corrupt set and zero data | None |
 | Opcode 6 or 7 | One denied AccessAck | None |
 

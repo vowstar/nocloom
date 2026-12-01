@@ -209,7 +209,7 @@ See [TL-UL](tilelink-ul.md) for message and error behavior and
 TL-UH initiators accept multibeat Get and Put and complete Intent locally.
 `max_transfer_bytes` is a power of two from 4 to 4096, with default 64.
 `size_width` is 2 to 4, with default 3, and must encode the largest message.
-Atomic operations return denied AccessAckData without network access.
+Without `atomic: true`, atomic messages return denied AccessAckData.
 Initiator `address_width` must be at least `log2(max_transfer_bytes)`.
 See [TL-UH initiators](tilelink-uh-initiators.md#tl-uh-initiators).
 

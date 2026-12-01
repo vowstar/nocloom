@@ -21,6 +21,7 @@ The initiator must have `access: read_write`, or validation fails with
 | --- | --- | --- | --- |
 | `none` | Any | No `AWATOP` | Atomic transactions return SLVERR locally with no target access |
 | `target` | `axi5`, `ace5_lite` | `AWATOP[5:0]` | The target adapter passes the atomic transaction natively on `AWATOP` |
+| `target` | `tl_uh` | ArithmeticData and LogicalData | The target adapter sends one [TileLink atomic message](tilelink-uh-targets.md#atomic-messages) |
 | `network` | `axi5`, `ace5_lite`, `axi4`, `axi3` | No `AWATOP` | For Normal memory, the target adapter runs a read, compute and write sequence on ordinary AXI channels |
 
 Targets with `atomic: target` or `atomic: network` require `access: read_write`.
@@ -32,6 +33,10 @@ cannot have memory tagging (`NCL_AXI5_ATOMIC_TAGS`) or untranslated `v2` to `v4`
 
 See [axi5_atomic.yaml](../examples/axi5_atomic.yaml) for a complete definition
 with `target` and `network` atomic modes.
+
+A TL-UH initiator with `atomic: true` sends ArithmeticData and LogicalData as
+atomic transactions. See the
+[message table](tilelink-uh-initiators.md#atomic-messages).
 
 ## Supported classes and local answers
 
@@ -68,6 +73,7 @@ operation that returns read data, R carries zero data and SLVERR.
 | Burst type | Store, Load, Swap and AtomicCompare starting in the lower half of its container require INCR (`01`). AtomicCompare starting in the upper half requires WRAP (`10`). FIXED (`00`) and reserved (`11`) are refused |
 | Packet and window limit | The full atomic container must stay in one target mapping and within the pair packet and boundary limits |
 | Target mode | Target `atomic` must be `target` or `network` |
+| TL-UH target | No AtomicCompare and no big-endian SMIN, SMAX, UMIN, UMAX or ADD |
 
 A legal atomic transaction to an unmapped 4 KiB page returns DECERR locally on
 B and on every expected R beat. That holds even when `default_target` is set.
@@ -91,7 +97,8 @@ either order. The adapter keeps each response pending until it can forward it.
 An atomic transaction takes one `max_outstanding` capacity entry and releases
 it after both B and R (when returned) complete. While in flight, a
 data-returning atomic transaction holds one write tracker slot and one read
-tracker slot at the initiator and at an `atomic: target` adapter. See
+tracker slot at the initiator and at an `atomic: target` adapter. A TL-UH
+target holds one packet context. See
 [initiator capacity](transactions.md#initiator-capacity) and
 [target capacity](transactions.md#target-capacity).
 
@@ -132,7 +139,7 @@ engine map to SLVERR on both R and B.
 
 | Feature | Rule with atomic transactions |
 | --- | --- |
-| [Target IDs](transactions.md#target-identifiers) | `atomic: target` requires `fields` IDs wide enough for flow, source route class and initiator ID. `folded`, `pooled` or too-narrow IDs give `NCL_TARGET_ID_POLICY` (or `NCL_AXI4_EXCHANGE_ID_WIDTH` if narrower than flow and exclusive owner bits). `atomic: network` accepts `fields`, `folded` and `pooled` IDs |
+| [Target IDs](transactions.md#target-identifiers) | An AXI target with `atomic: target` requires `fields` IDs wide enough for flow, source route class and initiator ID. `folded`, `pooled` or too-narrow IDs give `NCL_TARGET_ID_POLICY` (or `NCL_AXI4_EXCHANGE_ID_WIDTH` if narrower than flow and exclusive owner bits). `atomic: network` accepts `fields`, `folded` and `pooled` IDs |
 | [Separate or mixed paths](read-write-paths.md#unsupported-options) | An atomic initiator reaching an atomic target gives `NCL_READ_WRITE_PATHS` in `separate` or `mixed` networks |
 | [Interface checks](axi5-interface-checks.md) | `interface_check: all` adds `AWCTLCHK3` covering `AWATOP` on ports that expose `AWATOP` |
 | [Exclusive access](exclusive-access.md#interaction-with-atomic-transactions) | Clears overlapping network-monitor reservations on target write |

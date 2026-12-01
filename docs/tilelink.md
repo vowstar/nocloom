@@ -22,6 +22,7 @@ profile-specific fields and defaults.
 | `source_width` | A and D source bits | 0 to 16 bits. Initiators default to 4. Target defaults depend on capacity |
 | `size_width` | A and D size encoding bits | 2 to 4 bits |
 | `sink_width` | D sink bits | 0 to 16 bits, default 0 |
+| `atomic` | Atomic messages, TL-UH only. See [initiators](tilelink-uh-initiators.md#atomic-messages) and [targets](tilelink-uh-targets.md#atomic-messages) | Initiator: Boolean, default `false`. Target: `none` or `target`, default `none` |
 | Initiator `max_outstanding` | Shared capacity for reads and writes | 1 to 64 messages. Inherits `transport.max_outstanding`, which defaults to 1 |
 | Target `flows` | Target port sets | 1, the default |
 | Target `fixed_bursts` | Incoming FIXED packet handling | `reject` (default) or `single` |
@@ -52,7 +53,8 @@ size 7 (128 bytes). Use 4 bits for larger messages up to the 4096-byte limit.
 | --- | --- |
 | Both roles | `id_width`, `len_width`, user ports and nonzero scheduling levels. TileLink uses `source_width` and has no length port |
 | Initiators | `access`, `narrow_bursts`, changes to port pipes, shapers and markers |
-| Targets | `attributes`, `timeout.on_expiry: error` and `exclusive: target`. Only a TL-UL target with one packet context accepts `exclusive: network` |
+| Targets | `attributes`, `timeout.on_expiry: error`, `exclusive: target` and `atomic: network`. Only a TL-UL target with one packet context accepts `exclusive: network` |
+| TL-UL endpoints | Initiator `atomic`, and target `atomic` other than `none` |
 
 Invalid TileLink fields produce
 [`NCL_TILELINK_PROFILE`](diagnostics.md#tilelink). Other limits produce the
@@ -116,6 +118,7 @@ source port is present.
 | TL-UL | A and D operations | [Supported operations and local responses](tilelink-ul.md#initiators) |
 | TL-UH | Initiator A and D operations | [Supported operations and local responses](tilelink-uh-initiators.md#messages) |
 | TL-UH | Target A and D operations | [Supported messages and packet handling](tilelink-uh-targets.md#messages) |
+| TL-UH | ArithmeticData and LogicalData | [Initiators](tilelink-uh-initiators.md#atomic-messages) with `atomic: true` and [targets](tilelink-uh-targets.md#atomic-messages) with `atomic: target`, up to 8 bytes |
 | TL-C | B, C and E channels and coherent operations | No protocol value or ports. Unknown fields produce diagnostics (section 9) |
 
 [spec]: https://sifive.cdn.prismic.io/sifive/7bef6f5c-ed3a-4712-866a-1a2e0c6b7b13_tilelink_spec_1.8.1.pdf
