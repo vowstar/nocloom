@@ -136,6 +136,14 @@ set_tests_properties(atomic_engine_formal PROPERTIES
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 900 PROCESSORS 1
   LABELS "formal;axi5;focused")
 nocloom_test_memory(2048 atomic_engine_formal)
+add_test(NAME atomic_alu_lean
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/atomic_alu_lean.py
+    --fixture $<TARGET_FILE:nocloom_atomic_engine_fixture>
+    --work ${CMAKE_CURRENT_BINARY_DIR}/atomic_alu_lean)
+set_tests_properties(atomic_alu_lean PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 600 PROCESSORS 1
+  LABELS "formal;axi5;focused")
+nocloom_test_memory(2048 atomic_alu_lean)
 # Each pair proves its checks in sixteen groups, four at a time, with its own input directory.
 foreach(kind IN ITEMS footprint errors)
   foreach(first IN ITEMS 4 16 64 256 1024 4096)
