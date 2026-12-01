@@ -116,13 +116,19 @@ still returns OKAY.
 | Refused transfer or timeout with `on_expiry: error` | SLVERR |
 | Target DECERR on a read | DECERR on each initiator beat supplied by that target read |
 | Target DECERR on a write | DECERR write response |
+| Untranslated request to a target window without `axi5.untranslated` | DECERR with no target access. See [AXI5 untranslated transactions](axi5-untranslated.md#target-selection) |
+| Target TRANSFAULT on an untranslated PRI request | TRANSFAULT on `v2` through `v4` AXI5 or ACE5-Lite initiators, or SLVERR with `slverr_only` |
+| Target TRANSFAULT on a non-PRI or physical request | SLVERR |
 | AXI4-Lite write with several target words | Response code of the first failed word |
 
 A failed read beat returns zero data. If any target word of a merged initiator
 beat fails, that whole initiator beat returns zero.
 
 Each initiator read beat merges only the target sub-reads that supply its bytes.
-The priority is DECERR, then SLVERR, then OKAY.
+Any DECERR returns DECERR. All OKAY returns OKAY, and all TRANSFAULT returns
+TRANSFAULT. Any SLVERR, or mixed TRANSFAULT and OKAY, returns SLVERR. See
+[response codes for untranslated transactions](axi5-untranslated.md#response-codes)
+for the multi-beat read rule.
 
 An exclusive beat returns EXOKAY only when every contributing sub-read reports
 exclusive success. A target EXOKAY on a non-exclusive read is a protocol error

@@ -22,7 +22,7 @@ can be shorter. A fixed group uses one check bit for all its fields.
 
 | Channel | Byte groups | Fixed groups |
 | --- | --- | --- |
-| AW, AR | AxIDCHK covers AxID in the low bits and AxIDUNQ above it. AxADDRCHK, AxUSERCHK and AxLOOPCHK each cover their matching signal | AxCTLCHK0 covers AxSIZE, AxBURST, AxLOCK and AxPROT. AxCTLCHK1 covers AxREGION, AxCACHE and AxQOS. AxCTLCHK2 covers AxDOMAIN and AxSNOOP. AxINSTPRIVCHK covers AxINST and AxPRIV. AxLENCHK, AxPASCHK, AxTRACECHK, AxPBHACHK, AxNSAIDCHK, AxMPAMCHK and AxSUBSYSIDCHK each cover their matching signal |
+| AW, AR | AxIDCHK covers AxID in the low bits and AxIDUNQ above it. AxADDRCHK, AxUSERCHK, AxLOOPCHK, AxMMUSIDCHK and AxMMUSSIDCHK each cover their matching signal | AxCTLCHK0 covers AxSIZE, AxBURST, AxLOCK and AxPROT. AxCTLCHK1 covers AxREGION, AxCACHE and AxQOS. AxCTLCHK2 covers AxDOMAIN and AxSNOOP. AxINSTPRIVCHK covers AxINST and AxPRIV. AxMMUCHK covers AxMMUATST, AxMMUFLOW, AxMMUSECSID, AxMMUSSIDV and AxMMUVALID, using the implicit AxMMUVALID value of 1 on `v1` and `v2` ports. AxLENCHK, AxPASCHK, AxTRACECHK, AxPBHACHK, AxNSAIDCHK, AxMPAMCHK and AxSUBSYSIDCHK each cover their matching signal |
 | W | WDATACHK, WSTRBCHK, WUSERCHK and WPOISONCHK | WLASTCHK and WTRACECHK |
 | B | BIDCHK covers BID in the low bits and BIDUNQ above it. BUSERCHK and BLOOPCHK each cover their matching signal | BRESPCHK covers BRESP and the implicit BCOMP value of 1. BTRACECHK covers BTRACE |
 | R | RIDCHK covers RID in the low bits and RIDUNQ above it. RDATACHK, RUSERCHK, RPOISONCHK and RLOOPCHK each cover their matching signal | RRESPCHK, RLASTCHK and RTRACECHK |

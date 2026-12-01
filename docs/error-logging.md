@@ -184,7 +184,7 @@ Set `watch_parity: true` for a [parity log](link-parity.md#error-log).
 
 | Field | Behavior |
 | --- | --- |
-| `accept.classes` | Accept only the listed classes (`target` and `decode` for target logs, `parity` for parity logs). Omitting it accepts all classes. Filtering a target log requires `error_logging.capture_class: true` |
+| `accept.classes` | Accept only the listed classes. Target logs accept `target` and `decode`, and `translation_fault` when a connected [AXI5 untranslated `v2` through `v4`](axi5-untranslated.md#response-codes) pair enables `mmu_flow`. Parity logs accept `parity`. Omitting it accepts all classes. Filtering a target log requires `error_logging.capture_class: true` |
 | `accept.flags` | Require specified audit or user flag values. Unlisted flags can have either value. A user flag requires `whole_record: true` |
 | `pass_on: rejected` | Pass a record to the next logger only when the filters of this logger reject it. This is the default |
 | `pass_on: all` | Pass every record to the next logger |

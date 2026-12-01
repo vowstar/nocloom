@@ -31,7 +31,6 @@ packet splitting and clock domain crossings.
 | SECSID_WIDTH | 1 bit when `untranslated` is set. AxMMUSECSID goes with each packet. Width 2 needs RME, which is rejected |
 | SID_WIDTH | `sid_width` sets AxMMUSID width, 0 to 32 bits. AxMMUSID goes with each packet |
 | SSID_WIDTH | `ssid_width` sets AxMMUSSID width, 0 to 20 bits, with AxMMUSSIDV when nonzero. Both go with each packet |
-| MMUFLOW_Present | `mmu_flow` gives AxMMUATST on `v1` and AxMMUFLOW on `v2` through `v4`. Flows go with each packet |
 
 ## Interpreted properties
 
@@ -75,7 +74,8 @@ packet splitting and clock domain crossings.
 | ARSNOOP_WIDTH | 0 or 4. The network admits `0000` and the enabled read cache maintenance opcodes |
 | Cache_Line_Size | Only 64 bytes. The network checks WriteUniqueFull and read cache maintenance against this size |
 | CMO_On_Read | `cmo_on_read` enables CleanShared, CleanInvalid and MakeInvalid. The network checks the shape of each request, selects the target and sends it a whole-line INCR request. See [read cache maintenance](ace5-lite.md#read-cache-maintenance) |
-| Untranslated_Transactions | `untranslated` selects `v1`, `v2`, `v3` or `v4`. Initiators with `translation_target` route requests that need translation directly with full addresses. `v1` and `v2` initiators without `translation_target` decode through MMU target windows |
+| Untranslated_Transactions | `untranslated` selects `v1`, `v2`, `v3` or `v4`. Initiators with `translation_target` route untranslated requests directly with full addresses. `v1` and `v2` initiators without `translation_target` decode through MMU target windows. See [untranslated transactions](axi5-untranslated.md) |
+| MMUFLOW_Present | `mmu_flow` gives AxMMUATST on `v1` and AxMMUFLOW on `v2` through `v4`. The network maps `v1` AxMMUATST to Stall or ATST, rejects `v2` flows to `v1`, and gates target TRANSFAULT on PRI (`11`) |
 
 ## Rejected properties
 
@@ -89,7 +89,7 @@ packet splitting and clock domain crossings.
 | RCHUNKSTRB_WIDTH | The property follows Read_Data_Chunking |
 | MTE_Support | A tag belongs to 16 bytes of data, and a write can have two response transfers |
 | Atomic_Transactions | Some atomic transactions return read data and a write response for one request |
-| UnstashTranslation_Transaction | The AWSNOOP opcode has no data channel path in this release |
+| UnstashTranslation_Transaction | The AWSNOOP transaction carries no write data |
 | RME_Support | The request names more address spaces than the three protection bits hold |
 | GDI_Support | The property needs the 3-bit AxPAS codes |
 | MEC_Support | The network has no field for AxMECID |
@@ -104,11 +104,11 @@ packet splitting and clock domain crossings.
 | Storage_CMO | The property adds a cache maintenance operation to the point of physical storage |
 | Prefetch_Transaction | A Prefetch request has no data transfer |
 | WriteZero_Transaction | The write must be one full cache line. Packet splitting can break that shape |
-| WriteDeferrable_Transaction | The transaction needs the 3-bit response code and the 5-bit AWSNOOP |
+| WriteDeferrable_Transaction | The transaction needs the DEFER response code and the 5-bit AWSNOOP |
 | WriteNoSnoopFull_Transaction | The write must be one full cache line. Packet splitting can break that shape |
 | InvalidateHint_Transaction | The transaction needs the 5-bit AWSNOOP |
 | DeAllocation_Transactions | The legal transaction set has no deallocating read |
-| Shareable_Cache_Support | The property needs the 3-bit read response code |
+| Shareable_Cache_Support | The network does not carry the coherent 3-bit read response codes |
 | DVM_Message_Support | The messages use the AC and CR channels. The network has no such channels |
 | DVM_v8 | The property follows DVM_Message_Support |
 | DVM_v8.1 | The property follows DVM_Message_Support |

@@ -29,7 +29,7 @@ conversion, packet splitting, pipes and clock domain crossings.
 | Case | Data user bits |
 | --- | --- |
 | A write byte with its WSTRB bit low | Zero at the target |
-| A read transfer with SLVERR or DECERR | Zero |
+| A read transfer with SLVERR, DECERR or TRANSFAULT | Zero |
 | An initiator without the ports writes | Zero at the target |
 | A target without the ports is read | Zero |
 | A target without the ports is written | The network drops them |
@@ -52,7 +52,7 @@ word. A poisoned byte keeps its mark through every width conversion.
 | Case | Poison bits |
 | --- | --- |
 | A granule of a write transfer without a strobed byte | Zero at the target |
-| A read transfer with SLVERR or DECERR | Zero |
+| A read transfer with SLVERR, DECERR or TRANSFAULT | Zero |
 | An initiator without the ports writes | Zero at the target |
 | A target without the ports is read | Zero |
 | A target without the ports is written | The network drops them, so the target does not see that the data is poisoned |

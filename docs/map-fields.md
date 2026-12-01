@@ -40,6 +40,7 @@ formats. Profile-specific JSON records appear only for that profile.
 | `definition.endpoint_data_widths`, `definition.target_data_widths`, `definition.apb_target_data_widths` | Port and transport data widths, with separate records for changed target widths and APB target widths below 32 bits |
 | `definition.address_inputs`, `definition.address_selectors`, `network.address_selectors` | Address selection ports, selector conditions and their signal bindings |
 | `definition.default_targets` | Explicitly selected miss targets |
+| `definition.translation_targets` | Configured translation target by initiator name |
 | `definition.address_selection_holes` | Coverage by initiator when the network has more than 16 selectors. `possible` is true if a selector assignment leaves an unmapped address or the search reaches its budget. `exact` is false when `possible` is based on the budget |
 | `definition.local_decode_misses` | Initiators that answer decode misses without sending a network request |
 | `definition.outstanding` | Configured capacities by endpoint |
@@ -138,7 +139,7 @@ These names are relative to `definition.contract`.
 | Field | Rules |
 | --- | --- |
 | `profile`, `routing`, `progress`, `capacity` | Exchange profile, route selection, progress and shared capacity |
-| `connectivity` | Admission and miss responses. When `local_decode_misses` is present, the miss rule names the local path and `target_fallback` describes any target path. A named default takes precedence over implicit target selection |
+| `connectivity` | Admission, miss responses and untranslated routing. When `local_decode_misses` is present, the miss rule names the local path and `target_fallback` describes any target path. A named default takes precedence over implicit target selection. `translation_target` and `untranslated_address_map` record how untranslated requests route |
 | `transport_address`, `address_transform`, `start_address` | Restored addresses, target local address and burst start address |
 | `burst_admission`, `attributes`, `omitted_attributes`, `target_attributes` | Burst limits and endpoint attribute handling |
 | `unmapped`, `target_response`, `read_error`, `write_error`, `write_last_mismatch` | Error handling in the exchange |

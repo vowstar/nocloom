@@ -54,6 +54,14 @@ range gives `NCL_AXI5_PROPERTIES`.
 | `ssid_width` | SSID_WIDTH | 0 to 20 | 0 |
 | `mmu_flow` | MMUFLOW_Present | Boolean | `false` |
 
+`prot: true` excludes `priv_inst` and `pas_width` (Issue L, A4.5.1).
+`shareable`, `write_snoop_width` and `read_snoop_width` add the AxDOMAIN and
+AxSNOOP ports of [shareable transactions](ace5-lite.md).
+`cmo_on_read` enables [read cache maintenance](ace5-lite.md#read-cache-maintenance).
+See [interface checks](axi5-interface-checks.md) for the check groups and
+error output. See [untranslated transactions](axi5-untranslated.md) for MMU
+signals, initiator `translation_target` and TRANSFAULT.
+
 These fields accept only their default value. Other values in the range give
 `NCL_AXI5_UNSUPPORTED`.
 
@@ -86,13 +94,6 @@ These fields accept only their default value. Other values in the range give
 | `coherency_connection` | Coherency_Connection_Signals | Boolean | `false` |
 | `flow_control` | AXI_Transport, Credit_Control, Num_RP_AR, Num_RP_AWW, Shared_Credits_AR, Shared_Credits_AW, Shared_Credits_W | `ready`, `credited` | `ready` |
 | `act` | ACT_Support, ACT_R_WIDTH, ACT_W_WIDTH | Boolean | `false` |
-
-`prot: true` excludes `priv_inst` and `pas_width` (Issue L, A4.5.1).
-`shareable`, `write_snoop_width` and `read_snoop_width` add the AxDOMAIN and
-AxSNOOP ports of [shareable transactions](ace5-lite.md).
-`cmo_on_read` enables [read cache maintenance](ace5-lite.md#read-cache-maintenance).
-See [interface checks](axi5-interface-checks.md) for the check groups and
-error output.
 
 ## Request attributes
 
@@ -153,7 +154,7 @@ have the ports.
 | AWTRACE, ARTRACE | The request's bit goes with each packet. A target gets 0 from an initiator without the port |
 | WTRACE | Each strobed byte carries the bit of its write transfer. A target gets the OR of the strobed bytes of its transfer, so a transfer without a strobed byte has WTRACE 0 |
 | RTRACE at a target | Each byte of the read transfer carries the bit |
-| RTRACE at an initiator | ARTRACE of the request OR the bits of the bytes of the read word. A transfer with SLVERR or DECERR has only the request's bit |
+| RTRACE at an initiator | ARTRACE of the request OR the bits of the bytes of the read word. A transfer with SLVERR, DECERR or TRANSFAULT has only the request's bit |
 | BTRACE at a target | The bit goes back with the write response |
 | BTRACE at an initiator | AWTRACE of the request OR the BTRACE of each packet of a split write |
 

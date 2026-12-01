@@ -46,6 +46,7 @@ At offset `0x10`, software uses `0x100010` and the target receives `0x1010`.
 | `<TOP>_ERROR_LOG_<FIELD>_MASK` | Mask of the field in its word, at the field's position |
 | `<TOP>_ERROR_LOG_CLASS_DECODE`, `<TOP>_ERROR_LOG_CLASS_TARGET` | `(0x1U)`, `(0x2U)` |
 | `<TOP>_ERROR_LOG_CLASS_PARITY` | `(0x4U)`. Only when a [parity log](link-parity.md#error-log) is present |
+| `<TOP>_ERROR_LOG_CLASS_TRANSLATION_FAULT` | `(0x8U)`. Only when a connected [AXI5 untranslated `v2` through `v4`](axi5-untranslated.md#response-codes) pair enables `mmu_flow` |
 | `<TOP>_<INITIATOR>_<REGISTERS>_WINDOW_<N>_<BANK>_OFFSET` | Byte offset of the bank from the global base of that address window |
 | `<TOP>_<INITIATOR>_<REGISTERS>_WINDOW_<N>_<BANK>_ID_VALUE` | Expected value of the whole word at `0x00` |
 | `<TOP>_<INITIATOR>_<REGISTERS>_WINDOW_<N>_<BANK>_REVISION_VALUE` | Expected value of the whole word at `0x1c`. Only with `error_logging.revision` |

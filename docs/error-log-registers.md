@@ -138,11 +138,13 @@ to distinguish a probe drop from a drop at a full logger.
 | `decode` | 4 | 1 | Address decode or connectivity miss, or a target DECERR |
 | `target` | 5 | 2 | Other target failures |
 | `parity` | 6 | 4 | A link parity checker reports a failed group |
-| Reserved | 7 | 0 | Reserved for a future class |
+| `translation_fault` | 7 | 8 | Target TRANSFAULT response on an untranslated PRI request |
 
 With `error_logging.capture_class: false`, the field reads zero in target logs.
 
-See [parity record layout](link-parity.md#parity-record-layout) for class `parity`.
+See [parity record layout](link-parity.md#parity-record-layout) for class
+`parity`, and [AXI5 untranslated response codes](axi5-untranslated.md#response-codes)
+for class `translation_fault`.
 
 ## Driver rules
 
