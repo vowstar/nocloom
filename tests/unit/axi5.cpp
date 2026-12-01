@@ -2,6 +2,7 @@
 #include "core/axi4_outlet.hpp"
 #include "core/axi4_packetizer.hpp"
 #include "core/axi4_width_clamp.hpp"
+#include "core/error_logger.hpp"
 #include "core/network_plan.hpp"
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
@@ -1024,4 +1025,109 @@ TEST_CASE("Translation target routing profiles widen address carriage and lower 
   clamp.translation =
       Axi4WidthCutProfile::TranslationOverride{2, std::nullopt, true, attr.mmu_valid_offset()};
   REQUIRE(lower_axi4_width_clamp(clamp));
+}
+
+TEST_CASE("AXI5 3-bit responses map TRANSFAULT, read consistency and error log class", "[axi5]") {
+  using namespace nocloom;
+  using namespace nocloom::detail;
+  const auto has_port = [](const HardwareIR &ir, std::string_view name, unsigned width) {
+    const auto it = std::ranges::find(ir.ports, name, &Port::name);
+    return it != ir.ports.end() && it->width == width;
+  };
+
+  Axi5Attributes attr;
+  attr.mmu_valid = 1;
+  attr.mmu_secsid = 1;
+  attr.mmu_sid = 16;
+  attr.mmu_flow = 2;
+
+  Axi5Properties v3;
+  v3.untranslated = Axi5Untranslated::V3;
+  v3.sid_width = 16;
+  v3.mmu_flow = true;
+
+  // Single-burst 3-bit initiator gets 3-bit BRESP/RRESP and 1 read TRANSFAULT flop.
+  Axi4InitiatorProfile init{"s_tf", 64, 32, 4, 8, true, true, 0};
+  init.result_bits = 3;
+  init.resp_bits = 3;
+  init.user_bits = attr.bits();
+  init.axi5_attributes = attr;
+  init.axi5_ports = axi5_request_ports(v3);
+  const auto single_hw = lower_axi4_initiator(init);
+  REQUIRE(single_hw);
+  CHECK(has_port(single_hw.value().ir, "nl_axi_bresp", 3));
+  CHECK(has_port(single_hw.value().ir, "nl_axi_rresp", 3));
+  CHECK(single_hw.value().bindings.contains("rr.tf_first"));
+
+  // slverr_only keeps 3-bit ports without read TRANSFAULT flops.
+  auto folded = init;
+  folded.slverr_only = true;
+  const auto folded_hw = lower_axi4_initiator(folded);
+  REQUIRE(folded_hw);
+  CHECK(has_port(folded_hw.value().ir, "nl_axi_bresp", 3));
+  CHECK(has_port(folded_hw.value().ir, "nl_axi_rresp", 3));
+  CHECK_FALSE(folded_hw.value().bindings.contains("rr.tf_first"));
+
+  // Multi-outstanding 3-bit initiator allocates 1 TRANSFAULT flop per read slot.
+  auto multi = init;
+  multi.max_outstanding = 4;
+  multi.destinations = {{0x0, 0x10000}};
+  multi.miss_destination = 0;
+  const auto multi_hw = lower_axi4_initiator(multi);
+  REQUIRE(multi_hw);
+  CHECK(multi_hw.value().bindings.contains("rr.s0.tf"));
+  CHECK(multi_hw.value().bindings.contains("rr.s3.tf"));
+  CHECK_FALSE(multi_hw.value().bindings.contains("rr.tf_first"));
+
+  // 3-bit external response with 2-bit internal result keeps 3-bit ports without TRANSFAULT flops.
+  auto narrow_init = init;
+  narrow_init.result_bits = 2;
+  const auto narrow_init_hw = lower_axi4_initiator(narrow_init);
+  REQUIRE(narrow_init_hw);
+  CHECK(has_port(narrow_init_hw.value().ir, "nl_axi_bresp", 3));
+  CHECK(has_port(narrow_init_hw.value().ir, "nl_axi_rresp", 3));
+  CHECK_FALSE(narrow_init_hw.value().bindings.contains("rr.tf_first"));
+  auto bad_init = init;
+  bad_init.lite = true;
+  CHECK_FALSE(lower_axi4_initiator(bad_init));
+
+  // 3-bit outlet with MMUFLOW tracks PRI in write slots and exposes 3-bit BRESP/RRESP.
+  Axi4OutletProfile out{
+      "t_tf", 64, 4, 8, 2, true, std::vector<AddressMapping>{{0x0, 0x10000, 0, {}, 0, 0}}};
+  out.result_bits = 3;
+  out.resp_bits = 3;
+  out.max_outstanding = 4;
+  out.id_sources = {0};
+  out.user_bits = attr.bits();
+  out.axi5_attributes = attr;
+  out.axi5_ports = axi5_request_ports(v3);
+  out.translation_target = true;
+  const auto out_hw = lower_axi4_outlet(out);
+  REQUIRE(out_hw);
+  CHECK(has_port(out_hw.value().ir, "nl_axi_bresp", 3));
+  CHECK(has_port(out_hw.value().ir, "nl_axi_rresp", 3));
+  CHECK(out_hw.value().bindings.contains("w.slot0.pri"));
+  CHECK(out_hw.value().bindings.contains("w.slot3.pri"));
+  auto no_flow = out;
+  no_flow.axi5_ports.mmu_flow = false;
+  CHECK(axi4_outlet_outstanding_bits(out).first ==
+        axi4_outlet_outstanding_bits(no_flow).first + 4 + 2);
+  auto narrow_out = out;
+  narrow_out.result_bits = 2;
+  const auto narrow_out_hw = lower_axi4_outlet(narrow_out);
+  REQUIRE(narrow_out_hw);
+  CHECK(has_port(narrow_out_hw.value().ir, "nl_axi_bresp", 3));
+  CHECK(has_port(narrow_out_hw.value().ir, "nl_axi_rresp", 3));
+  CHECK_FALSE(narrow_out_hw.value().bindings.contains("w.slot0.pri"));
+
+  // Error logger accepts 4-bit error class including ClassTranslationFault (8).
+  ErrorLoggerPlan logger;
+  logger.name = "tf_log";
+  logger.shape = {4, 32, 0, 0, 4, extended_error_class_bits, 1, 1, 1, 1, 0, 0};
+  logger.serial_words = error_record_layout(logger).words(32);
+  logger.excluded_classes = {ClassTranslationFault};
+  const auto log_hw = lower_error_logger(logger);
+  REQUIRE(log_hw);
+  CHECK(has_port(log_hw.value().ir, "nl_event0_class", 4));
+  CHECK(has_port(log_hw.value().ir, "nl_field_record_class", 4));
 }

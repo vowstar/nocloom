@@ -364,18 +364,24 @@ Admission check_admission(logic::Logic &l, const Axi4InitiatorProfile &p, const 
   return a;
 }
 
-// Internal result {0 success, 1 network_miss, 2 target_error} plus the transport error fold mapped
-// to the AXI response encoding. A success with exclusive_okay (when carried) is EXOKAY.
+// Internal result {0 success, 1 network_miss, 2 target_error, 4 translation_fault} plus the
+// transport error fold mapped to the AXI response encoding. A success with exclusive_okay (when
+// carried) is EXOKAY.
 ValueId map_result(logic::Logic &l, ValueId result, ValueId error_fold, bool slverr_only,
-                   std::optional<ValueId> exclusive_okay = std::nullopt) {
-  const auto okay = exclusive_okay
-                        ? l.b.select(*exclusive_okay, l.b.constant(2, 1), l.b.constant(2, 0))
-                        : l.b.constant(2, 0);
-  const auto slverr = l.b.constant(2, 2);
+                   std::optional<ValueId> exclusive_okay = std::nullopt, unsigned resp_bits = 2) {
+  const auto okay = exclusive_okay ? l.b.select(*exclusive_okay, l.b.constant(resp_bits, 1),
+                                                l.b.constant(resp_bits, 0))
+                                   : l.b.constant(resp_bits, 0);
+  const auto slverr = l.b.constant(resp_bits, 2);
   if (slverr_only)
     return l.b.select(l.either(error_fold, l.inv(l.eq(result, 0))), slverr, okay);
-  const auto decerr = l.b.constant(2, 3);
+  const auto decerr = l.b.constant(resp_bits, 3);
   auto bad = l.either(error_fold, l.inv(l.eq(result, 0)));
+  if (resp_bits == 3 && l.width(result) == 3) {
+    const auto tf = l.both(l.inv(error_fold), l.eq(result, result_translation_fault));
+    return l.b.select(l.eq(result, 1), decerr,
+                      l.b.select(tf, l.b.constant(resp_bits, 5), l.b.select(bad, slverr, okay)));
+  }
   return l.b.select(l.eq(result, 1), decerr, l.b.select(bad, slverr, okay));
 }
 
@@ -830,7 +836,8 @@ void initiator_axi5_errors(const Axi4InitiatorProfile &profile, std::vector<Diag
       (profile.translation_always && profile.translation_by_valid) ||
       (profile.translation_by_valid && !a.mmu_valid) ||
       (profile.translation_destination &&
-       *profile.translation_destination >= profile.destinations.size()))
+       *profile.translation_destination >= profile.destinations.size()) ||
+      (profile.resp_bits != 2 && profile.resp_bits != 3) || (profile.resp_bits == 3 && face))
     errors.push_back(initiator_error(
         "NCL_AXI4_INITIATOR_AXI5", "axi5_ports",
         "AXI5 request ports need a full AXI face and request attributes that hold them"));
@@ -986,7 +993,9 @@ struct InitiatorLowering {
       return;
     }
     const auto &g = p.byte_groups;
-    const auto fail = l.either(local, l.b.slice(rresp, 1, 1));
+    const auto fail = l.either(
+        local, p.resp_bits == 2 ? l.b.slice(rresp, 1, 1)
+                                : l.either(l.b.slice(rresp, 1, 1), l.b.slice(rresp, 2, 1)));
     const auto staged =
         r_rsp_groups ? l.pick(fail, l.num(be_bits * g.bits(), 0), *r_rsp_groups) : ValueId{};
     if (p.data_ports.user || p.response_user_port_bits) {
@@ -1118,7 +1127,12 @@ struct InitiatorLowering {
   bool local_miss_decerr() const {
     return p.local_decode_miss && !p.slverr_only && !p.apb && !p.ahb && !p.tilelink;
   }
-  ValueId local_response(ValueId miss) { return l.b.concat(one, miss); }
+  ValueId local_response(ValueId miss) {
+    return p.resp_bits == 2 ? l.b.concat(one, miss) : l.b.concat(l.num(2, 1), miss);
+  }
+  // Issue L A13.6.4: TRANSFAULT applies to all or no transfers of a read burst.
+  bool tf_rule() const { return p.resp_bits == 3 && p.result_bits == 3 && !p.slverr_only; }
+  std::vector<ValueId> r_tf;
   bool reuse_read_count() const {
     return !multi && !p.lite && !p.apb && !p.ahb &&
            std::countr_zero(be_bits) <= int(p.axi_len_bits);
@@ -1693,7 +1707,7 @@ void InitiatorLowering::write_issue() {
     }
   } else
     w_beat_full = zero;
-  w_bresp_reg = l.state("wr.bresp", 2);
+  w_bresp_reg = l.state("wr.bresp", p.resp_bits);
   if (p.response_user_bits)
     w_buser_reg = l.state("wr.b_user", p.response_user_bits);
   if (p.echo.trace && p.carry_groups && p.byte_groups.trace)
@@ -1929,13 +1943,13 @@ void InitiatorLowering::write_complete() {
                                                  multi ? owns(w_wrsp_in, w_track) : w_waiting));
   auto rsp_bad = l.inv(l.both(w_wrsp_in.at("first"), w_wrsp_in.at("last")));
   auto wrsp_mapped = map_result(l, w_wrsp_in.at("result"), l.either(w_wrsp_in.at("error"), rsp_bad),
-                                p.slverr_only, exclusive_okay(w_wrsp_in));
+                                p.slverr_only, exclusive_okay(w_wrsp_in), p.resp_bits);
   // The WLAST poison of a tracked burst folds into its staged response.
   if (multi)
     wrsp_mapped = l.b.select(slot_field(l, w_track, "poison", slot_of(w_wrsp_in, w_track)),
-                             l.b.constant(2, 2), wrsp_mapped);
+                             l.b.constant(p.resp_bits, 2), wrsp_mapped);
   else if (held)
-    wrsp_mapped = l.b.select(w_poisoned, l.b.constant(2, 2), wrsp_mapped);
+    wrsp_mapped = l.b.select(w_poisoned, l.b.constant(p.resp_bits, 2), wrsp_mapped);
 
   // A local completion waits in state 2 until the staging has room and no response packet
   // competes; responses in flight are bounded by the slot table, and nothing else issues
@@ -1955,7 +1969,7 @@ void InitiatorLowering::write_complete() {
   // completion with its own code and ID. Either releases its slot and its ID count.
   const auto b_pop =
       staged ? l.bind("wr.pop", l.both(l.both(l.reset, w_b_full), w_bready)) : ValueId{};
-  auto local_code = l.num(2, 2);
+  auto local_code = l.num(p.resp_bits, 2);
   if (local_miss_decerr()) {
     auto miss = w_admission.local_miss;
     if (staged) {
@@ -2060,7 +2074,7 @@ void InitiatorLowering::write_complete() {
     echo_outputs("b", w_b_echo);
   } else {
     axi_output("bvalid", w_bvalid);
-    axi_output("bresp", l.b.select(w_poisoned, l.b.constant(2, 2), w_bresp_reg));
+    axi_output("bresp", l.b.select(w_poisoned, l.b.constant(p.resp_bits, 2), w_bresp_reg));
     if (p.id_bits && !p.lite)
       axi_output("bid", d.id);
     user_output("buser", w_buser_reg, zero);
@@ -2097,6 +2111,13 @@ void InitiatorLowering::read_issue() {
     r_rsp_exclusive = l.state("rr.rsp_exclusive_okay", 1);
   if (p.response_user_bits)
     r_rsp_user = l.state("rr.rsp_user", p.response_user_bits);
+  if (tf_rule()) {
+    if (multi)
+      for (unsigned k = 0; k < p.max_outstanding; ++k)
+        r_tf.push_back(l.state("rr.s" + std::to_string(k) + ".tf", 1));
+    else
+      r_tf.push_back(l.state("rr.tf_first", 1));
+  }
 
   r_idle = l.eq(r_rr_state, 0);
   r_emitting = l.eq(r_rr_state, 1);
@@ -2222,6 +2243,28 @@ void InitiatorLowering::stage_beat(ValueId load) {
                                                             l.inv(r_rrsp_in.at("error"))));
     prefix = {first, strobe_lanes(l.b, lanes, be_bits)};
   }
+  // Issue L A13.6.4: TRANSFAULT applies to all or no transfers of a read burst. Capture whether
+  // beat 0 was TRANSFAULT (1 flop per read slot); force later beats to TRANSFAULT with zero data
+  // when beat 0 faulted, or downgrade a later TRANSFAULT beat to SLVERR when beat 0 did not.
+  std::optional<ValueId> tf_force, tf_downgrade;
+  if (tf_rule()) {
+    const auto beat_is_tf = l.both(l.eq(r_rrsp_in.at("result"), result_translation_fault),
+                                   l.inv(r_rrsp_in.at("error")));
+    const auto is_first = r_rrsp_in.at("first");
+    ValueId slot_tf = r_tf.front();
+    if (multi) {
+      const auto tag = slot_of(r_rrsp_in, r_track);
+      for (unsigned k = 1; k < r_tf.size(); ++k)
+        slot_tf = l.b.select(l.eq(tag, k), r_tf[k], slot_tf);
+      for (unsigned k = 0; k < r_tf.size(); ++k)
+        l.b.update(r_tf[k],
+                   l.b.select(l.both(l.both(load, is_first), l.eq(tag, k)), beat_is_tf, r_tf[k]));
+    } else {
+      l.b.update(r_tf.front(), l.b.select(l.both(load, is_first), beat_is_tf, r_tf.front()));
+    }
+    tf_force = l.both(l.inv(is_first), slot_tf);
+    tf_downgrade = l.both(l.inv(is_first), l.both(l.inv(slot_tf), beat_is_tf));
+  }
   for (const auto &[reg, field] : staged) {
     auto value = r_rrsp_in.at(field);
     if (field == "data_user" && p.data_user_port_bits)
@@ -2233,6 +2276,18 @@ void InitiatorLowering::stage_beat(ValueId load) {
           prefix->first,
           l.both(value, groups::gather(l, prefix->second, be_bits, p.data_user_bits_per_byte)),
           value);
+    if (tf_force) {
+      if (field == "result") {
+        value = l.pick(*tf_downgrade, l.num(p.result_bits, result_target_error), value);
+        value = l.pick(*tf_force, l.num(p.result_bits, result_translation_fault), value);
+      } else if (field == "error" || field == "exclusive_okay") {
+        value = l.pick(*tf_force, zero, value);
+      } else if (field == "data") {
+        value = l.pick(*tf_force, l.num(p.data_bits, 0), value);
+      } else if (field == "data_user") {
+        value = l.pick(*tf_force, l.num(l.width(value), 0), value);
+      }
+    }
     l.b.update(reg, l.b.select(load, value, reg));
   }
 }
@@ -2319,9 +2374,9 @@ void InitiatorLowering::read_response_held(ValueId local_code) {
       local_miss_decerr() ? local_response(l.either(tail_in_staging, l.b.slice(local_code, 0, 1)))
                           : local_code;
   axi_output("rdata", l.b.select(face_local, l.b.constant(p.data_bits, 0), r_rsp_data));
-  const auto rresp =
-      l.b.select(face_local, face_error,
-                 map_result(l, r_rsp_result, r_rsp_error, p.slverr_only, r_rsp_exclusive));
+  const auto rresp = l.b.select(
+      face_local, face_error,
+      map_result(l, r_rsp_result, r_rsp_error, p.slverr_only, r_rsp_exclusive, p.resp_bits));
   axi_output("rresp", rresp);
   axi_output("rlast", l.bind("rr.rlast",
                              l.b.select(r_face_local, last_beat,
@@ -2337,7 +2392,7 @@ void InitiatorLowering::read_response_held(ValueId local_code) {
 
 void InitiatorLowering::read_response() {
   const auto &d = r_cap.d;
-  auto local_code = l.num(2, 2);
+  auto local_code = l.num(p.resp_bits, 2);
   if (local_miss_decerr())
     local_code = local_response(
         l.latch("rr.miss_response", r_decode_miss, l.both(r_issuing, l.inv(r_sent))));
@@ -2409,9 +2464,9 @@ void InitiatorLowering::read_response() {
     axi_output("arready", r_arready);
     axi_output("rvalid", r_rvalid);
     axi_output("rdata", l.b.select(r_face_local, l.b.constant(p.data_bits, 0), r_rsp_data));
-    const auto rresp =
-        l.b.select(r_face_local, local_code,
-                   map_result(l, r_rsp_result, r_rsp_error, p.slverr_only, r_rsp_exclusive));
+    const auto rresp = l.b.select(
+        r_face_local, local_code,
+        map_result(l, r_rsp_result, r_rsp_error, p.slverr_only, r_rsp_exclusive, p.resp_bits));
     axi_output("rresp", rresp);
     // An AXI4-Lite face has neither RLAST nor RID.
     const auto rlast = l.bind("rr.rlast", last_beat);
@@ -2459,9 +2514,9 @@ void InitiatorLowering::read_response() {
   axi_output("arready", r_arready);
   axi_output("rvalid", r_rvalid);
   axi_output("rdata", l.b.select(r_errstream, l.b.constant(p.data_bits, 0), r_rsp_data));
-  const auto rresp =
-      l.b.select(r_errstream, local_code,
-                 map_result(l, r_rsp_result, r_rsp_error, p.slverr_only, r_rsp_exclusive));
+  const auto rresp = l.b.select(
+      r_errstream, local_code,
+      map_result(l, r_rsp_result, r_rsp_error, p.slverr_only, r_rsp_exclusive, p.resp_bits));
   axi_output("rresp", rresp);
   const auto last = l.bind("rr.rlast", l.b.select(r_errstream, last_beat, r_rsp_last));
   if (!p.lite)

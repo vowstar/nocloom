@@ -75,17 +75,25 @@ RecordLayout error_record_layout(const ErrorLoggerPlan &plan);
 // Related probes sample on the root clock, qualified by the target and log edges.
 Result<NodeHardware> lower_error_logger(const ErrorLoggerPlan &plan,
                                         std::span<const unsigned> related_probes = {},
-                                        bool selected_log_edges = false);
+                                        bool selected_log_edges = false,
+                                        bool decouple_payload = false);
 inline unsigned error_record_word_bits(const ErrorLoggerPlan &plan) {
   return plan.serial_word_bits;
 }
 // Fields of one parity record crossing beat, in channel order.
 std::vector<std::pair<std::string, unsigned>> parity_record_fields(const ErrorRecordShape &shape);
 // Sender: event_* and word_ready inputs, word_valid, word_data and word_last outputs.
-Result<NodeHardware> lower_error_sender(const ErrorLoggerPlan &plan, unsigned target);
+Result<NodeHardware> lower_error_sender(const ErrorLoggerPlan &plan, unsigned target,
+                                        bool decouple_payload = false);
 // The classes of an error, a bit each, in the order a request meets their checks. A network
 // that tells no classes apart has none in its records.
-enum ErrorClass : unsigned { ClassDecode = 1, ClassTarget = 2, ClassParity = 4 };
+enum ErrorClass : unsigned {
+  ClassDecode = 1,
+  ClassTarget = 2,
+  ClassParity = 4,
+  ClassTranslationFault = 8
+};
 inline constexpr unsigned error_class_bits = 2;
 inline constexpr unsigned parity_class_bits = 3;
+inline constexpr unsigned extended_error_class_bits = 4;
 } // namespace nocloom::detail

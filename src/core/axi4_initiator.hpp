@@ -261,6 +261,8 @@ struct Axi4InitiatorProfile {
   std::optional<unsigned> packet_len_bits = std::nullopt;
   // Width of the internal Weft response result field (message.hpp point 8): 2 or 3.
   unsigned result_bits = 2;
+  // Width of the external AXI BRESP and RRESP ports: 2, or 3 for AXI5 untranslated v2 and up.
+  unsigned resp_bits = 2;
   unsigned packet_bits() const { return packet_len_bits.value_or(axi_len_bits); }
   bool operator==(const Axi4InitiatorProfile &) const = default;
 };

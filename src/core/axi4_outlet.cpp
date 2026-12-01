@@ -48,19 +48,27 @@ ValueId advance(Logic &l, ValueId address, const Fields &d, unsigned sizes) {
 
 // RESP to the internal result: OKAY success, DECERR network miss, anything
 // else a target error. EXOKAY succeeds only for an exclusive burst (lock)
-// passed to the target; to a normal burst it is a protocol error.
+// passed to the target; to a normal burst it is a protocol error. With a 3-bit
+// response and a PRI-flow untranslated request (Issue L A13.6.4), TRANSFAULT
+// (3'b101) maps to internal code 4; otherwise it becomes SLVERR.
 ValueId result(Logic &l, ValueId response, ValueId fault,
-               std::optional<ValueId> lock = std::nullopt, unsigned result_bits = 2) {
+               std::optional<ValueId> lock = std::nullopt, unsigned result_bits = 2,
+               std::optional<ValueId> pri = std::nullopt) {
+  const auto fallback = [&] {
+    return pri ? l.b.select(l.both(*pri, l.eq(response, 5)),
+                            l.b.constant(result_bits, result_translation_fault),
+                            l.b.constant(result_bits, result_target_error))
+               : l.b.constant(result_bits, result_target_error);
+  };
   if (!lock)
-    return l.b.select(fault, l.b.constant(result_bits, 2),
-                      l.b.select(l.eq(response, 3), l.b.constant(result_bits, 1),
-                                 l.b.select(l.eq(response, 0), l.b.constant(result_bits, 0),
-                                            l.b.constant(result_bits, 2))));
+    return l.b.select(
+        fault, l.b.constant(result_bits, 2),
+        l.b.select(l.eq(response, 3), l.b.constant(result_bits, 1),
+                   l.b.select(l.eq(response, 0), l.b.constant(result_bits, 0), fallback())));
   const auto success = l.either(l.eq(response, 0), l.both(*lock, l.eq(response, 1)));
-  return l.b.select(
-      fault, l.b.constant(result_bits, 2),
-      l.b.select(l.eq(response, 3), l.b.constant(result_bits, 1),
-                 l.b.select(success, l.b.constant(result_bits, 0), l.b.constant(result_bits, 2))));
+  return l.b.select(fault, l.b.constant(result_bits, 2),
+                    l.b.select(l.eq(response, 3), l.b.constant(result_bits, 1),
+                               l.b.select(success, l.b.constant(result_bits, 0), fallback())));
 }
 // The target's EXOKAY to an exclusive burst passed to it.
 ValueId exclusive_success(Logic &l, ValueId response, ValueId fault, ValueId lock) {
@@ -113,6 +121,8 @@ struct WriteSlot {
   ValueId excluded, length, burst;
   // Multi-flow v3/v4 translation target: whether the write needs translation (flow 0).
   ValueId untranslated;
+  // 3-bit response target with MMUFLOW: whether the write is an untranslated PRI request.
+  ValueId pri;
 };
 
 // The AXI5 attributes that a target's ports read (axi5_ports.hpp), in their order: a descriptor
@@ -209,6 +219,21 @@ struct EngineLowering {
   }
   bool dynamic_translation() const {
     return p.translation_target && p.axi5_ports.mmu_valid && p.axi5_attributes.mmu_valid;
+  }
+  bool tracks_pri() const {
+    return p.result_bits == 3 && p.resp_bits == 3 && p.axi5_ports.mmu_flow &&
+           p.axi5_attributes.mmu_flow;
+  }
+  std::optional<ValueId> pri_desc(const Fields &d) {
+    if (!tracks_pri())
+      return std::nullopt;
+    const auto used = axi5_used();
+    const auto is_pri = l.eq(l.b.slice(d.at("axi5"), used.mmu_flow_offset(), 2), mmu_flow_pri);
+    if (!p.axi5_ports.mmu_valid || p.axi5_ports.mmu_always_valid)
+      return is_pri;
+    if (!used.mmu_valid)
+      return zero;
+    return l.both(is_pri, l.b.slice(d.at("axi5"), used.mmu_valid_offset(), 1));
   }
   std::optional<ValueId> untranslated_req(const Fields &f) {
     if (!p.translation_target)
@@ -716,7 +741,7 @@ struct EngineLowering {
                         ValueId &address) {
     if (!p.failure_classes)
       return;
-    code = l.b.select(local_error_on, l.b.constant(2, p.decode_flag ? 1 : 3), code);
+    code = l.b.select(local_error_on, l.b.constant(p.result_bits, p.decode_flag ? 1 : 3), code);
     data =
         l.b.select(local_error_on, decode_packet::word_data(l, d.at("length"), p.data_bits), data);
     first = l.b.select(local_error_on, one, first);
@@ -1086,6 +1111,8 @@ void EngineLowering::write_accept() {
     }
     if (dynamic_translation() && flow_bits)
       ws[k].untranslated = l.state(at + "untranslated", 1);
+    if (tracks_pri())
+      ws[k].pri = l.state(at + "pri", 1);
   }
   std::ranges::transform(ws, std::back_inserter(free_slot),
                          [&](const WriteSlot &slot) { return l.inv(slot.valid); });
@@ -1414,7 +1441,7 @@ ValueId EngineLowering::write_local_code() {
 void EngineLowering::write_respond() {
   if (ilv)
     join_states();
-  const auto bresp = in("axi", "bresp", 2);
+  const auto bresp = in("axi", "bresp", p.resp_bits);
   const auto bid = target_id_bits ? id_from_port(in("axi", "bid", target_id_bits)) : zero;
   if (p.data_ports.trace)
     btrace_port = in("axi", "btrace", 1);
@@ -1526,9 +1553,11 @@ void EngineLowering::write_respond_several(ValueId bresp, ValueId bid, WriteFace
   const auto freed_bad = pick(l, field(&WriteSlot::bad), freed);
   const auto freed_lock = passthrough || network ? pick(l, field(&WriteSlot::lock), freed) : zero;
   const auto freed_excluded = network ? pick(l, field(&WriteSlot::excluded), freed) : zero;
+  const auto freed_pri =
+      tracks_pri() ? std::optional{pick(l, field(&WriteSlot::pri), freed)} : std::nullopt;
   auto bcode = l.bind("w.result", result(l, bresp, freed_bad,
                                          passthrough ? std::optional{freed_lock} : std::nullopt,
-                                         p.result_bits));
+                                         p.result_bits, freed_pri));
   if (network)
     bcode = l.b.select(freed_excluded, l.b.constant(p.result_bits, 0), bcode);
   // A write-only target offers a B to the network in the cycle it arrives while the stage is
@@ -1644,6 +1673,8 @@ void EngineLowering::write_respond_several(ValueId bresp, ValueId bid, WriteFace
     }
     if (dynamic_translation() && flow_bits)
       l.b.update(ws[k].untranslated, l.b.select(write, *untranslated_desc(aw), ws[k].untranslated));
+    if (tracks_pri())
+      l.b.update(ws[k].pri, l.b.select(write, *pri_desc(aw), ws[k].pri));
   }
 }
 
@@ -1674,7 +1705,7 @@ void EngineLowering::write_respond_single(ValueId bresp, ValueId bid, WriteFace 
       target_id_bits ? l.either(bad, l.inv(l.b.binary(Op::Equal, bid, aw_id))) : bad;
   auto bcode = l.bind("w.result", result(l, bresp, bfault,
                                          passthrough ? std::optional{aw.at("lock")} : std::nullopt,
-                                         p.result_bits));
+                                         p.result_bits, pri_desc(aw)));
   // A refused burst answers as its last word enters, by the head's own decode when that word is
   // the head; a burst drained after the target failed answers with its last drained beat.
   const auto refused =
@@ -2073,11 +2104,12 @@ void EngineLowering::read_receive() {
                                       : l.b.binary(Op::Equal, rid, descriptor_id(recv, 1)));
   watchdog(rready, rvalid_input, receiving, r_owed);
   // Target mode keeps the response and fault for the EXOKAY decision.
-  const auto rresp = in("axi", "rresp", 2);
+  const auto rresp = in("axi", "rresp", p.resp_bits);
   const auto rfault = l.either(recv_rejecting, l.either(rid_bad, rlast_bad));
   auto rcode =
-      l.bind("r.result", passthrough ? result(l, rresp, rfault, recv.at("lock"), p.result_bits)
-                                     : result(l, rresp, rfault, std::nullopt, p.result_bits));
+      l.bind("r.result",
+             passthrough ? result(l, rresp, rfault, recv.at("lock"), p.result_bits, pri_desc(recv))
+                         : result(l, rresp, rfault, std::nullopt, p.result_bits, pri_desc(recv)));
   if (windowed)
     rcode = l.b.select(recv_miss, l.b.constant(p.result_bits, 1), rcode);
   const auto data_ok =
@@ -2406,11 +2438,12 @@ void EngineLowering::read_receive_joined() {
     rid_bad = l.inv(received_id_match ? *received_id_match
                                       : l.b.binary(Op::Equal, rid, descriptor_id(recv, 1)));
   watchdog(rready, rvalid_input, receiving, target_ready);
-  const auto rresp = in("axi", "rresp", 2);
+  const auto rresp = in("axi", "rresp", p.resp_bits);
   const auto rfault = l.either(recv_rejecting, l.either(rid_bad, rlast_bad));
   auto rcode =
-      l.bind("r.result", passthrough ? result(l, rresp, rfault, recv.at("lock"), p.result_bits)
-                                     : result(l, rresp, rfault, std::nullopt, p.result_bits));
+      l.bind("r.result",
+             passthrough ? result(l, rresp, rfault, recv.at("lock"), p.result_bits, pri_desc(recv))
+                         : result(l, rresp, rfault, std::nullopt, p.result_bits, pri_desc(recv)));
   if (windowed)
     rcode = l.b.select(recv_miss, l.b.constant(p.result_bits, 1), rcode);
   const auto data_ok =
@@ -2892,11 +2925,11 @@ Result<NodeHardware> lower_axi4_outlet(const Axi4OutletProfile &p) {
       p.address_bits < 2 || p.address_bits > 48 ||
       (p.transport_address_bits && (p.transport_address_bits < std::max(32U, p.address_bits) ||
                                     p.transport_address_bits > 48)) ||
-      (p.result_bits != 2 && p.result_bits != 3) || p.axi5_ports.mmu_sid > 32 ||
-      p.axi5_ports.mmu_ssid > 20 || (p.axi5_ports.mmu_atst && p.axi5_ports.mmu_flow) ||
-      p.axi5_attributes.mmu_valid > 1 || p.axi5_attributes.mmu_secsid > 1 ||
-      p.axi5_attributes.mmu_sid > 32 || p.axi5_attributes.mmu_ssid == 1 ||
-      p.axi5_attributes.mmu_ssid > 21 ||
+      (p.result_bits != 2 && p.result_bits != 3) || (p.resp_bits != 2 && p.resp_bits != 3) ||
+      p.axi5_ports.mmu_sid > 32 || p.axi5_ports.mmu_ssid > 20 ||
+      (p.axi5_ports.mmu_atst && p.axi5_ports.mmu_flow) || p.axi5_attributes.mmu_valid > 1 ||
+      p.axi5_attributes.mmu_secsid > 1 || p.axi5_attributes.mmu_sid > 32 ||
+      p.axi5_attributes.mmu_ssid == 1 || p.axi5_attributes.mmu_ssid > 21 ||
       (p.axi5_attributes.mmu_flow != 0 && p.axi5_attributes.mmu_flow != 2))
     return Result<NodeHardware>::failure(
         {{"NCL_AXI4_OUTLET_PROFILE",
@@ -2984,10 +3017,12 @@ std::pair<unsigned, unsigned> axi4_outlet_outstanding_bits(const Axi4OutletProfi
   const unsigned flow_bits = static_cast<unsigned>(std::bit_width(p.flows - 1));
   const bool slot_untranslated =
       p.translation_target && p.axi5_ports.mmu_valid && p.axi5_attributes.mmu_valid && flow_bits;
+  const bool slot_pri =
+      p.result_bits == 3 && p.resp_bits == 3 && p.axi5_ports.mmu_flow && p.axi5_attributes.mmu_flow;
   const unsigned write_slot =
       p.source_bits + p.id_bits + address + 3 + p.result_bits +
       (p.exclusive_target.mode == ExclusiveAccess::Network ? p.packet_len_bits + 2 : 0U) +
-      (owned ? p.user_bits : 0U) + (slot_untranslated ? 1U : 0U);
+      (owned ? p.user_bits : 0U) + (slot_untranslated ? 1U : 0U) + (slot_pri ? 1U : 0U);
   // The response user field of a target with BUSER and RUSER: staged with B and each R beat,
   // and the head of a read packet.
   const unsigned user = p.response_user_port_bits ? p.response_user_bits : 0U;
@@ -3007,7 +3042,8 @@ std::pair<unsigned, unsigned> axi4_outlet_outstanding_bits(const Axi4OutletProfi
   }
   // An AXI3 target with several bursts keeps the W entry beat's WID; behind the response merger
   // the parked B keeps its ID, result and user field.
-  const unsigned parked = p.merger_hints || joined ? axi4_outlet_id_bits(p) + 2 + user : 0U;
+  const unsigned parked =
+      p.merger_hints || joined ? axi4_outlet_id_bits(p) + p.resp_bits + user : 0U;
   // Interleave mode with several bursts: the B pipe holds one staged response, and the joined
   // stage keeps a B's size, source, ID and level (its result, address and user ride with the
   // read side's).

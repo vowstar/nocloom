@@ -2727,6 +2727,8 @@ void add_source_progress(Names &words, const Imported &ep, const SourcePlan &sp,
     controls.push_back(miss);
   if (read && ep.states.contains("rr.miss_tail"))
     controls.push_back("rr.miss_tail");
+  if (read && ep.states.contains("rr.tf_first"))
+    controls.push_back("rr.tf_first");
 }
 // The ID and source words of a stem, where the network carries them.
 void add_id_source(std::vector<std::string> &words, const std::string &stem, unsigned id_bits,
@@ -4088,6 +4090,8 @@ private:
         fields.push_back(payload);
       if (states.contains(at + "echo"))
         fields.push_back(at + "echo");
+      if (states.contains(at + "tf"))
+        controls.push_back(at + "tf");
       controls.push_back(at + "valid");
     }
     for (unsigned j = 0; j < sp.outstanding_ids; ++j) {
@@ -5974,14 +5978,16 @@ private:
         auto hit_entry = b.constant(shape.entry_bits, 0);
         bool has_hit = false;
         const auto whole = of_request("address");
-        const auto top = b.ir.values.at(whole.index).width;
+        const auto width = b.ir.values.at(whole.index).width;
+        const auto top = std::min(width, seen.entry_address_bits.value_or(width));
         for (const auto &[key, ignored] : nonzero_blocks) {
           (void)ignored;
           const auto [base, size, entry] = key;
           const auto bits = static_cast<unsigned>(std::countr_zero(size));
+          const auto prefix = top == width ? base : base & ((std::uint64_t{1} << top) - 1);
           const auto hit = bits >= top ? b.constant(1, 1)
                                        : b.binary(Op::Equal, b.slice(whole, bits, top - bits),
-                                                  b.constant(top - bits, base >> bits));
+                                                  b.constant(top - bits, prefix >> bits));
           const auto piece = (shape.entry_bits == 1 && entry == 1)
                                  ? hit
                                  : b.select(hit, b.constant(shape.entry_bits, entry),
@@ -6067,31 +6073,39 @@ private:
     }
     if (shape.audit_bits)
       fields["audit_flags"] = of_request("audit");
-    const bool one = plan.targets[seen.target].outstanding == 1;
+    const auto &target = plan.targets[seen.target];
+    const bool one = target.outstanding == 1;
+    const bool axi4 = target.protocol == Protocol::Axi4;
+    const bool registered_pool =
+        !one && target.external_protocol == Protocol::Axi4 && !t.shared_bus && !target.log_bank &&
+        !target.tilelink_packet_outlet() && !target.upsize && !target.timeout && !t.admits;
     const auto write_moved = c.transfer(t.wrsp), read_moved = c.transfer(t.rrsp);
     const auto response = [&](const char *name) {
       const auto at = c.endpoint_field_index(true, name);
       return one ? b.select(write_moved, t.wrsp.data[at], t.rrsp.data[at]) : rejoined.data[at];
+    };
+    const auto read_field = [&](const char *name) {
+      return t.rrsp.data[c.endpoint_field_index(true, name)];
     };
     const auto moved = one ? c.or_(write_moved, read_moved) : c.transfer(rejoined);
     const auto is_first = response("first"), is_last = response("last");
     // A read word that came after two cycles or more without one at the target's port heads a
     // packet of its own, when it is not its burst's first.
     auto cut = b.constant(1, 0);
-    if (plan.targets[seen.target].protocol == Protocol::Axi4) {
+    ValueId continuation{}, split = cut;
+    if (axi4) {
       const auto port_valid = c.wire(1), port_ready = c.wire(1);
       observed_reads.emplace(seen.target, std::pair{port_valid, port_ready});
       const auto quiet = b.state(2, c.clock, c.reset), marked = b.state(1, c.clock, c.reset);
       c.bind(id + "quiet", quiet);
       c.bind(id + "marked", marked);
-      const auto idle_long = c.eq(quiet, 2);
+      const auto idle_long = b.slice(quiet, 1, 1);
       b.update(quiet, b.select(port_valid, b.constant(2, 0),
-                               b.select(idle_long, quiet,
-                                        b.binary(Op::Subtract, quiet, b.constant(2, 3)))));
+                               b.concat(b.slice(quiet, 0, 1), b.constant(1, 1))));
       const auto taken = c.and_(port_valid, port_ready);
       const auto arrived = c.and_(taken, idle_long);
       b.update(marked, b.select(read_moved, b.constant(1, 0), c.or_(marked, arrived)));
-      cut = c.and_(read_moved, c.and_(c.not_(is_first), c.or_(marked, arrived)));
+      split = c.or_(marked, arrived);
     }
     std::map<std::string, ValueId> kept_fields;
     if (one) {
@@ -6100,32 +6114,40 @@ private:
     } else {
       const auto with_id = plan.burst_id_bits != 0;
       const auto key_of = [&](ValueId from_source, const auto &id_field) {
+        if (axi4 && seen.sources.size() == 1 && plan.source_bits > 1)
+          from_source = b.slice(from_source, 0, 1);
         return with_id ? b.concat(from_source, id_field()) : from_source;
       };
       const auto response_key = key_of(response("source"), [&] { return response("id"); });
-      kept_fields = held_contexts(id, plan.targets[seen.target].outstanding, fields, head,
+      kept_fields = held_contexts(id, target.outstanding, fields, head,
                                   key_of(source, [&] { return of_request("id"); }), response_key,
-                                  c.and_(moved, is_last));
+                                  c.and_(moved, is_last), registered_pool);
       // So does one after a word of another burst, a write response included.
       const auto last_key = latched(id + "last_key", response_key, moved);
-      cut = c.or_(cut,
-                  c.and_(read_moved, c.and_(c.not_(is_first),
-                                            c.not_(b.binary(Op::Equal, last_key, response_key)))));
+      const auto cut_key =
+          axi4 ? key_of(read_field("source"), [&] { return read_field("id"); }) : response_key;
+      const auto key_diff = c.not_(b.binary(Op::Equal, last_key, cut_key));
+      if (axi4)
+        split = c.or_(split, key_diff);
+      else
+        cut = c.or_(cut, c.and_(read_moved, c.and_(c.not_(is_first), key_diff)));
+    }
+    if (axi4) {
+      continuation = c.not_(is_first);
+      cut = c.and_(continuation, split);
     }
     const auto result = response("result");
     const auto failed = c.or_(
         response("error"),
         b.unary(Op::BitNot, b.binary(Op::Equal, result, b.constant(plan.result_bits(), 0)), 1));
-    // A packet that a cut started records the low address bits of its first failed word. That
-    // word heads the record in its turn.
-    if (plan.targets[seen.target].protocol == Protocol::Axi4) {
+    // A packet that starts at a cut records the low address bits of its first failed word.
+    // Only the cut itself starts a packet for the probe's first-failure tracking.
+    auto partial = cut;
+    if (axi4) {
       const auto cut_started = b.state(1, c.clock, c.reset);
       c.bind(id + "cut_started", cut_started);
-      b.update(cut_started,
-               b.select(read_moved,
-                        c.and_(c.not_(is_last), c.or_(cut, c.and_(c.not_(is_first), cut_started))),
-                        cut_started));
-      cut = c.or_(cut, c.and_(c.and_(read_moved, failed), c.and_(cut_started, c.not_(is_first))));
+      partial = c.and_(continuation, c.or_(split, cut_started));
+      b.update(cut_started, b.select(read_moved, c.and_(c.not_(is_last), partial), cut_started));
     }
     // A local length descriptor is tagged separately from a native target DECERR.
     const auto decode_word = !plan.failure_classes ? b.constant(1, 0)
@@ -6146,18 +6168,25 @@ private:
     for (const auto &[name, value] : kept_fields)
       event[name] = value;
     // Such a packet's record has only its word's low address bits, and says so.
-    const auto word = b.binary(Op::BitAnd, b.slice(response("address"), 0, shape.address_bits),
-                               b.constant(shape.address_bits, low_mask));
-    event["address"] = b.select(cut, word, event.at("address"));
+    const auto word =
+        b.binary(Op::BitAnd,
+                 b.slice(axi4 ? read_field("address") : response("address"), 0, shape.address_bits),
+                 b.constant(shape.address_bits, low_mask));
+    event["address"] = b.select(partial, word, event.at("address"));
     const bool full_target_address =
         observer.whole_record ||
         (observer.target_address_bits && *observer.target_address_bits >= shape.address_bits);
     const auto low_only = full_target_address ? b.constant(1, 0) : c.not_(kept_fields.at("miss"));
-    event["address_partial"] = c.or_(cut, low_only);
-    if (shape.class_bits)
-      event["class"] =
-          b.select(c.or_(decode_word, c.eq(result, 1)), b.constant(error_class_bits, ClassDecode),
-                   b.constant(error_class_bits, ClassTarget));
+    event["address_partial"] = c.or_(partial, low_only);
+    if (shape.class_bits) {
+      const auto bits = shape.class_bits;
+      auto code = b.select(c.or_(decode_word, c.eq(result, 1)), b.constant(bits, ClassDecode),
+                           b.constant(bits, ClassTarget));
+      if (bits > error_class_bits)
+        code = b.select(c.eq(result, result_translation_fault),
+                        b.constant(bits, ClassTranslationFault), code);
+      event["class"] = code;
+    }
     return event;
   }
   // A target of several bursts holds a request's fields from its head until its response tail, a
@@ -6165,7 +6194,8 @@ private:
   std::map<std::string, ValueId> held_contexts(const std::string &id, unsigned contexts,
                                                const std::map<std::string, ValueId> &fields,
                                                ValueId head, ValueId request_key,
-                                               ValueId response_key, ValueId tail) {
+                                               ValueId response_key, ValueId tail,
+                                               bool registered_pool = false) {
     const auto name = [&](unsigned k) { return id + "context" + std::to_string(k) + "."; };
     std::vector<ValueId> valid, stored_key, matches, selected, releases, allocates;
     std::map<std::pair<unsigned, unsigned>, ValueId> older;
@@ -6192,7 +6222,7 @@ private:
     }
     auto earlier_free = b.constant(1, 0);
     for (unsigned k = 0; k < contexts; ++k) {
-      const auto free = c.or_(c.not_(valid[k]), releases[k]);
+      const auto free = registered_pool ? c.not_(valid[k]) : c.or_(c.not_(valid[k]), releases[k]);
       allocates.push_back(c.and_(head, c.and_(free, c.not_(earlier_free))));
       earlier_free = c.or_(earlier_free, free);
     }
@@ -6231,6 +6261,11 @@ private:
     const auto edge = c.selected_edge(domain);
     c.bind("domain/" + domain + "/log_edge", edge);
     return edge;
+  }
+  bool decouple_log_payload(const ErrorLogPlan &observer) const {
+    return std::ranges::any_of(observer.observed, [&](const ObservedTarget &seen) {
+      return plan.targets[seen.target].protocol == Protocol::Axi4;
+    });
   }
   std::vector<unsigned> related_log_probes(const std::string &log) const {
     std::vector<unsigned> probes;
@@ -6363,7 +6398,8 @@ private:
       const bool selected_edges = b.ir.values.at(c.clock.index).op == Op::ClockGate;
       Imported imported;
       c.import_component(
-          admitted(lower_error_logger(observer.logger, probes, selected_edges)),
+          admitted(lower_error_logger(observer.logger, probes, selected_edges,
+                                      decouple_log_payload(observer))),
           "observe/" + name + "/", imported,
           [&](const Port &port) -> ValueId {
             if (port.endpoint.starts_with("control"))
@@ -6408,7 +6444,7 @@ private:
     Channel word{ValueId{}, c.wire(1), {}};
     Imported sender;
     c.import_component(
-        admitted(lower_error_sender(observer.logger, k)),
+        admitted(lower_error_sender(observer.logger, k, decouple_log_payload(observer))),
         "observe/" + name + "/sender" + std::to_string(k) + "/", sender,
         [&](const Port &port) -> ValueId {
           if (port.endpoint == "word")

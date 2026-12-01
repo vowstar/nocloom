@@ -490,6 +490,7 @@ struct ObservedSource {
 struct ObservedTarget {
   unsigned target = 0;
   std::vector<ObservedSource> sources;
+  std::optional<unsigned> entry_address_bits;
   bool operator==(const ObservedTarget &) const = default;
 };
 // One first-error logger (error_logger.hpp), its bank on a log bank target.
@@ -792,6 +793,8 @@ bool connects(const Definition &d, const std::string &source, const std::string 
 // Whether it connects one flow pair of them (ConnectivityEntry).
 bool connects(const Definition &d, const std::string &source, unsigned source_path,
               const std::string &target, unsigned target_path);
+// Whether a v2+ AXI5/ACE5-Lite initiator with mmu_flow reaches a v2+ target with mmu_flow.
+bool has_translation_fault_path(const Definition &d);
 // The flow pairs (initiator, target, route class, target flow) of connected pairs that the
 // matrix leaves out.
 std::set<std::tuple<std::string, std::string, unsigned, unsigned>>

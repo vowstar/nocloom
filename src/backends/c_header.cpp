@@ -164,10 +164,14 @@ struct Headers {
     const auto path = module + ".error_logs.h";
     auto text = begin(module + "_ERROR_LOGS_H", path);
     const auto &registers = definition.at("log_registers");
-    const auto parity = std::find_if(registers.begin(), registers.end(), [](const Json &record) {
-      return record.contains("error_classes") && record.at("error_classes").contains("parity");
-    });
-    layout(text, module, parity != registers.end() ? *parity : registers.begin().value());
+    const auto has_extra = [](const Json &record) {
+      return record.contains("error_classes") &&
+             (record.at("error_classes").contains("parity") ||
+              record.at("error_classes").contains("translation_fault"));
+    };
+    const auto found = std::ranges::find_if(registers, has_extra);
+    const Json &layout_record = found != registers.end() ? *found : registers.begin().value();
+    layout(text, module, layout_record);
     for (const auto &record : definition.at("log_registers"))
       if (record.contains("banks")) {
         for (const auto &placed : record.at("banks"))

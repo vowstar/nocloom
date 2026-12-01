@@ -92,7 +92,8 @@ struct Record {
 // Packet tracking and event ownership have independent flags.
 class Probe {
 public:
-  Probe(logic::Logic &logic, const ErrorLoggerPlan &plan) : l(logic), p(plan) {}
+  Probe(logic::Logic &logic, const ErrorLoggerPlan &plan, bool decouple_payload = false)
+      : l(logic), p(plan), decouple_payload_enable(decouple_payload) {}
   ValueId tracking{}, wanting{};
   Record held{};
   void declare(const std::string &probe, ValueId clock, ValueId reset, ValueId target_reset) {
@@ -133,6 +134,7 @@ public:
 private:
   logic::Logic &l;
   const ErrorLoggerPlan &p;
+  const bool decouple_payload_enable;
   ValueId target_live{};
   // A failure waits while the probe keeps a record that is released and not leaving. A related
   // probe also needs an open log edge to take one.
@@ -141,7 +143,9 @@ private:
     const auto head = l.in(face, "head", 1), tail = l.in(face, "tail", 1);
     const auto failed = l.in(face, "failed", 1);
     const auto event =
-        l.bind(face + ".event", l.every(std::array{moved, failed, l.either(head, tracking)}));
+        l.bind(face + ".event", decouple_payload_enable
+                                    ? l.both(l.both(failed, l.either(head, tracking)), moved)
+                                    : l.every(std::array{moved, failed, l.either(head, tracking)}));
     // Track the first failure independently of the log's reset and queue. The target supplies
     // the packet fields again on the failed word, including when its head preceded log release.
     l.b.update(tracking,
@@ -156,7 +160,10 @@ private:
     l.b.update(wanting, l.either(accepted, waiting));
     const auto overflow = held.probe_overflow;
     l.b.update(overflow, l.either(dropped, l.both(waiting, overflow)));
-    store(face, accepted, accepted);
+    // Same-domain payload registers are observed only while wanting is set, so they may sample
+    // continuously whenever the probe is not holding an undelivered record.
+    const auto payload_sample = (decouple_payload_enable && !released) ? l.inv(waiting) : accepted;
+    store(face, payload_sample, payload_sample);
   }
   void store(const std::string &face, ValueId sample, ValueId sample_class) {
     const auto &shape = p.shape;
@@ -186,11 +193,12 @@ private:
 
 class Logger {
 public:
-  Logger(const ErrorLoggerPlan &plan, std::span<const unsigned> related, bool selected_edges)
+  Logger(const ErrorLoggerPlan &plan, std::span<const unsigned> related, bool selected_edges,
+         bool decouple_payload)
       : p(plan), shape(plan.shape), related_probes(related), selected_log_edges(selected_edges),
-        with_route(shape.route_bits != 0), with_class(shape.class_bits != 0),
-        with_user(shape.user_bits != 0), with_audit(shape.audit_bits != 0),
-        frame_words(plan.crossed ? plan.serial_words : 1),
+        decouple_payload_enable(decouple_payload), with_route(shape.route_bits != 0),
+        with_class(shape.class_bits != 0), with_user(shape.user_bits != 0),
+        with_audit(shape.audit_bits != 0), frame_words(plan.crossed ? plan.serial_words : 1),
         count_bits(std::max(1U, static_cast<unsigned>(std::bit_width(frame_words - 1)))) {}
 
   Result<NodeHardware> build() {
@@ -237,6 +245,7 @@ private:
   const ErrorRecordShape &shape;
   const std::span<const unsigned> related_probes;
   const bool selected_log_edges;
+  const bool decouple_payload_enable;
   const bool with_route, with_class, with_user, with_audit;
   const unsigned frame_words, count_bits;
   logic::Logic l;
@@ -311,7 +320,7 @@ private:
         words(k);
         continue;
       }
-      auto &probe = probe_of.emplace_back(l, p);
+      auto &probe = probe_of.emplace_back(l, p, decouple_payload_enable);
       const auto index = std::to_string(k);
       const bool related = std::ranges::binary_search(related_probes, k);
       const auto target_reset = related ? l.in("event" + index, "target_live", 1) : l.reset;
@@ -588,10 +597,11 @@ private:
 };
 } // namespace
 
-Result<NodeHardware> lower_error_sender(const ErrorLoggerPlan &p, unsigned target) {
+Result<NodeHardware> lower_error_sender(const ErrorLoggerPlan &p, unsigned target,
+                                        bool decouple_payload) {
   logic::Logic l;
   auto &b = l.b;
-  Probe probe(l, p);
+  Probe probe(l, p, decouple_payload);
   probe.declare("probe.", l.clock, l.reset, l.reset);
   l.bindings.erase("probe.pending");
   const auto words = p.serial_words;
@@ -643,7 +653,7 @@ Result<NodeHardware> lower_error_sender(const ErrorLoggerPlan &p, unsigned targe
 
 Result<NodeHardware> lower_error_logger(const ErrorLoggerPlan &p,
                                         std::span<const unsigned> related_probes,
-                                        bool selected_log_edges) {
+                                        bool selected_log_edges, bool decouple_payload) {
   const auto &shape = p.shape;
   const auto bad_target_shape =
       shape.address_bits == 0 || shape.length_bits == 0 ||
@@ -655,6 +665,6 @@ Result<NodeHardware> lower_error_logger(const ErrorLoggerPlan &p,
        (p.serial_words != error_record_layout(p).words(p.serial_word_bits) || bad_target_shape)))
     return Result<NodeHardware>::failure(
         error("NCL_INTERNAL_PLAN", "error_logger." + p.name, "Bad logger geometry"));
-  return Logger(p, related_probes, selected_log_edges).build();
+  return Logger(p, related_probes, selected_log_edges, decouple_payload).build();
 }
 } // namespace nocloom::detail

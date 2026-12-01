@@ -1395,6 +1395,8 @@ private:
       if (std::ranges::any_of(p.error_logs,
                               [](const ErrorLogPlan &log) { return !log.parity_domains.empty(); }))
         entry["error_classes"]["parity"] = ClassParity;
+      if (p.extended_result)
+        entry["error_classes"]["translation_fault"] = ClassTranslationFault;
       if (banks.size() > 1) {
         entry["banks"] = Json::array();
         for (const auto &bank : banks) {

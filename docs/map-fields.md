@@ -85,6 +85,14 @@ formats. Profile-specific JSON records appear only for that profile.
 | `definition.log_registers` | Bank names, local addresses (`base`) and `bank_bytes`. Banks record layout, log and logger indices, capabilities, and reachability when limited. Registers record names, offsets, lowest bits, widths, access, values or reset values, units and descriptions. The window also records error classes, access kinds and unmapped access behavior. With more than one bank, `banks` lists every bank |
 | `definition.error_logs` | Register window, watched targets, alarm ports, stored fields, serial lengths, per-log endpoint values, entries, reachable entries, miss values and audit flag names. The stored `class` field appears when `error_logging.capture_class` is true |
 
+In `definition.error_logs.<log>`, `entries` and `reachable_entries` describe
+physical decode. An entry value does not establish that a request used that
+decode. For class 8 (`translation_fault`), the stored `address` holds virtual
+address bits. Compare its width in `record_fields` with the initiator's virtual
+address width. A narrower field holds only the low bits even when the stored
+`address_partial` bit is 0. For address interpretation, see
+[address reconstruction](error-log-capture.md#miss-detection-and-address-reconstruction).
+
 The map and bundle store whole periods as numbers when they fit in an unsigned
 64-bit integer. Larger values use a decimal string. Fractional periods use
 `whole`, `numerator` and `denominator` to represent `whole + numerator / denominator`

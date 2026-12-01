@@ -241,6 +241,8 @@ struct Axi4OutletProfile {
   bool align_wrap = false;
   // Width of the internal Weft response result field (message.hpp point 8): 2 or 3.
   unsigned result_bits = 2;
+  // Width of the external AXI BRESP and RRESP ports: 2, or 3 for AXI5 untranslated v2 and up.
+  unsigned resp_bits = 2;
 };
 // AXI ID width at the target port: port_id_bits, else id_bits plus the source
 // index bits when more than one burst is in flight, plus the flow bits.

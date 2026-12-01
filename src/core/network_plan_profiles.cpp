@@ -209,6 +209,41 @@ static std::vector<AddressWindow> source_blocks(const NetworkPlan &plan, const M
   std::erase_if(blocks, [&](const AddressWindow &b) { return b.base >> source_bits != 0; });
   return blocks;
 }
+// Keep the entry numbers of the declared blocks, but decode only the intervals they own.
+static std::vector<ObservedBlock> observed_blocks(const NetworkPlan &plan, unsigned si, unsigned ti,
+                                                  const std::vector<AddressWindow> &entries,
+                                                  const std::vector<unsigned> &reachable,
+                                                  bool overlaps) {
+  const auto &mappings = plan.targets[ti].mappings;
+  std::vector<ObservedBlock> blocks;
+  if (!overlaps) {
+    std::ranges::transform(reachable, std::back_inserter(blocks), [&](unsigned idx) {
+      return ObservedBlock{entries[idx].base, entries[idx].size, idx};
+    });
+    return blocks;
+  }
+  const auto space = std::uint64_t{1} << plan.sources[si].address_bits;
+  for (const auto &m : mappings) {
+    if (!plan.route_index.reaching[si][ti].flows[m.flow])
+      continue;
+    const auto declared = source_blocks(plan, m, plan.sources[si].address_bits);
+    for (const auto idx : reachable) {
+      const auto &entry = entries[idx];
+      if (std::ranges::find(declared, entry) == declared.end())
+        continue;
+      for (const auto &route : m.routes) {
+        const auto lo = std::max(entry.base, route.base);
+        const auto hi = std::min({entry.base + entry.size, route.base + route.size, space});
+        if (lo < hi)
+          std::ranges::transform(aligned_blocks({lo, hi - lo}), std::back_inserter(blocks),
+                                 [&](const AddressWindow &block) {
+                                   return ObservedBlock{block.base, block.size, idx};
+                                 });
+      }
+    }
+  }
+  return blocks;
+}
 // The base-sorted blocks must cover the space without a gap between visible blocks.
 static bool leaves_hole(const std::vector<WindowBlock> &blocks, unsigned bits,
                         const auto &visible) {
@@ -578,6 +613,19 @@ Result<ErrorLogPlan> plan_error_log(const NetworkPlan &plan, const ErrorLogReque
     seen.target = ti;
     const auto target_idx = out.targets.at(name);
     const auto &entries = out.entries.at(name);
+    const auto &mappings = plan.targets[ti].mappings;
+    const bool overlaps = std::ranges::adjacent_find(mappings, [](const auto &a, const auto &b) {
+                            return b.window.base < a.window.base + a.window.size;
+                          }) != mappings.end();
+    // A physical hit has already selected this target. Decode only the bits that vary across its
+    // windows. A fixed translation path can deliver an address outside those windows.
+    if (overlaps && !plan.targets[ti].translation_target) {
+      const auto bottom = mappings.front().window.base;
+      const auto top = std::ranges::max(mappings | std::views::transform([](const auto &m) {
+                                          return m.window.base + m.window.size - 1;
+                                        }));
+      seen.entry_address_bits = static_cast<unsigned>(std::bit_width(bottom ^ top));
+    }
     for (unsigned si = 0; si < plan.sources.size(); ++si) {
       const auto &source = plan.sources[si];
       if (!plan.route_index.reaching[si][ti].reached)
@@ -588,8 +636,7 @@ Result<ErrorLogPlan> plan_error_log(const NetworkPlan &plan, const ErrorLogReque
       row.miss_target = target_idx;
       row.miss_entry = 0;
       const auto reachable_indices = source_reachable_entries(si, ti, entries);
-      for (const unsigned idx : reachable_indices)
-        row.blocks.push_back({entries[idx].base, entries[idx].size, idx});
+      row.blocks = observed_blocks(plan, si, ti, entries, reachable_indices, overlaps);
       out.reachable_entries[source.name][name] = reachable_indices;
       if (miss_route(plan, source.name)) {
         row.miss_mask = kept_of_miss(plan, si).bits;
@@ -618,7 +665,9 @@ Result<ErrorLogPlan> plan_error_log(const NetworkPlan &plan, const ErrorLogReque
     }
     out.observed.push_back(std::move(seen));
   }
-  const auto class_bits = request.capture_class ? error_class_bits : 0U;
+  const auto class_bits =
+      request.capture_class ? (plan.extended_result ? extended_error_class_bits : error_class_bits)
+                            : 0U;
   // A record has room for every user flag either way (without whole_record only a miss fills it).
   const auto user_bits = plan.burst_user_bits - plan.axi5_attributes.bits();
   std::vector<std::string> filtered_users;
@@ -1490,6 +1539,7 @@ Axi4InitiatorProfile initiator_profile(const NetworkPlan &plan, unsigned index) 
       std::min(8U, plan.packet_len_bits), true,           true, plan.source_bits};
   profile.packet_len_bits = plan.packet_len_bits;
   profile.result_bits = plan.result_bits();
+  profile.resp_bits = sp.axi5 && sp.axi5->untranslated >= Axi5Untranslated::V2 ? 3U : 2U;
   profile.address_bits = sp.address_bits;
   profile.transport_address_bits = plan.burst_address_bits;
   profile.start_address = true;
@@ -1873,6 +1923,7 @@ Axi4OutletProfile axi4_outlet_profile(const NetworkPlan &plan, unsigned index) {
   profile.axi5_ports = axi5_request_ports(tp.axi5);
   profile.axi5_attributes = plan.axi5_attributes;
   profile.translation_target = tp.translation_target;
+  profile.resp_bits = tp.axi5 && tp.axi5->untranslated >= Axi5Untranslated::V2 ? 3U : 2U;
   profile.id_sources = reaching_sources(plan, tp.name);
   if (profile.axi5_ports.mmu_valid && !plan.axi5_attributes.mmu_valid &&
       !profile.id_sources.empty() && std::ranges::all_of(profile.id_sources, [&](unsigned si) {

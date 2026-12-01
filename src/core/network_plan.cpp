@@ -29,6 +29,17 @@ bool connects(const Definition &d, const std::string &source, unsigned source_pa
                   e.target_path.value_or(target_path) == target_path;
          });
 }
+bool has_translation_fault_path(const Definition &d) {
+  const auto pri = [](const auto &endpoint) {
+    return axi5_port(endpoint.protocol) && endpoint.axi5 &&
+           endpoint.axi5->untranslated >= Axi5Untranslated::V2 && endpoint.axi5->mmu_flow;
+  };
+  return std::ranges::any_of(d.initiators, [&](const Initiator &s) {
+    return pri(s) && std::ranges::any_of(d.targets, [&](const Target &t) {
+             return !t.log_registers && pri(t) && connects(d, s.name, t.name);
+           });
+  });
+}
 std::set<std::tuple<std::string, std::string, unsigned, unsigned>>
 unconnected_flows(const Definition &d) {
   std::set<std::tuple<std::string, std::string, unsigned, unsigned>> out;
@@ -773,6 +784,7 @@ void plan_endpoints(NetworkPlan &plan, const Definition &d) {
           it != plan.targets.end())
         it->translation_target = true;
   plan_axi5_attributes(plan);
+  plan.extended_result = has_translation_fault_path(d);
   plan_byte_groups(plan);
   plan_routes(plan);
 }
@@ -1290,9 +1302,14 @@ static Status check_error_logs(const NetworkPlan &plan) {
       return bad(observer.logger.name, "Error logs share one window");
     if (!observer.parity_domains.empty())
       continue;
-    if (std::ranges::any_of(observer.logger.excluded_classes,
-                            [](unsigned one) { return one != ClassTarget && one != ClassDecode; }))
-      return bad("accept.classes", "A logger accepts target, decode or both");
+    if (std::ranges::any_of(observer.logger.excluded_classes, [&](unsigned one) {
+          return one != ClassTarget && one != ClassDecode &&
+                 (!plan.extended_result || one != ClassTranslationFault);
+        }))
+      return bad("accept.classes",
+                 plan.extended_result
+                     ? "A logger accepts target, decode, translation_fault or a subset"
+                     : "A logger accepts target, decode or both");
     if (observer.observed.empty())
       return bad("targets", "A log watches at least one target");
     for (const auto &observed : observer.observed) {
@@ -1519,6 +1536,7 @@ static InternalNetwork with_error_logging(const Definition &d, InternalNetwork i
       else
         users[flag] = value;
   };
+  const bool has_translation_fault = has_translation_fault_path(d);
   const auto codes = [&](const ErrorLogger &logger, bool watch_parity) {
     std::vector<unsigned> out;
     if (!logger.accept.classes)
@@ -1533,6 +1551,8 @@ static InternalNetwork with_error_logging(const Definition &d, InternalNetwork i
       out.push_back(ClassDecode);
     if (std::ranges::find(wanted, "target") == wanted.end())
       out.push_back(ClassTarget);
+    if (has_translation_fault && std::ranges::find(wanted, "translation_fault") == wanted.end())
+      out.push_back(ClassTranslationFault);
     return out;
   };
   for (const auto &log : logging.logs) {

@@ -37,7 +37,7 @@ record field is a field with a name that starts with `record_`, except
 | `0x00` | 1 | `capability_user_flags` | `ro` | 1 when the network has user flags. The `USER` words then have content |
 | `0x00` | 0 | `capability_audit_flags` | `ro` | 1 when the definition declares audit flags. The `AUDIT` word then has content |
 | `0x04` | 31:16 | `record_id` | `ro` | Source AxID, zero for APB4 |
-| `0x04` | 15 | `record_address_partial` | `ro` | The address contains only the retained low bits |
+| `0x04` | 15 | `record_address_partial` | `ro` | Indicates truncation within the stored address field. A cut read also sets it |
 | `0x04` | 14 | `record_exclusive` | `ro` | Exclusive access. Set only on a decode miss |
 | `0x04` | 13 | `record_wrap` | `ro` | The access is a WRAP burst |
 | `0x04` | 12 | `record_write` | `ro` | The access is a write |
@@ -46,9 +46,9 @@ record field is a field with a name that starts with `record_`, except
 | `0x04` | 7:4 | `record_class` | `ro` | One bit per [error class](#error-classes) |
 | `0x04` | 1 | `record_overflow` | `rw1c` | Reports a loss at this logger, or at a probe of its log when this logger is the first in its chain |
 | `0x04` | 0 | `record_held` | `rw1c` | The logger holds a record. Writing one does not erase the record fields |
-| `0x08` | 31:0 | `record_address_low` | `ro` | Address bits 31:0 |
+| `0x08` | 31:0 | `record_address_low` | `ro` | Retained address bits 31:0, virtual for class 8 |
 | `0x0c` | 31:16 | `record_bytes` | `ro` | Byte count of the access, 1 to 32768 |
-| `0x0c` | 15:0 | `record_address_high` | `ro` | Address bits 47:32 |
+| `0x0c` | 15:0 | `record_address_high` | `ro` | Retained address bits 47:32, virtual for class 8 |
 | `0x10` | 23:16 | `record_target` | `ro` | Per-log target index from `endpoint_values.target`, or part of an unreachable target and entry pair on a single-target miss |
 | `0x10` | 7:0 | `record_initiator` | `ro` | Per-log initiator index from `endpoint_values.initiator` |
 | `0x14` | 31:0 | `record_entry` | `ro` | Per-target decode entry index from `entries`, or part of an unreachable target and entry pair on a single-target miss |
@@ -111,12 +111,12 @@ positions in the stored record and not register positions. `record_fields`
 omits stored fields of zero width. The stored field `last_offset` is
 `record_bytes` minus one.
 
-Each log in `definition.error_logs` lists `endpoint_values`, `entries`,
-`reachable_entries` and, when single-target miss markers exist, `miss_values`.
-Record endpoint indices are compact per log and independent of target-port AxID
-indices in `definition.target_ids`. See
-[record encoding](error-log-capture.md#record-encoding) for numbering, miss
-detection and address reconstruction rules.
+Each log lists `endpoint_values`, `entries`, `reachable_entries` and optional
+`miss_values`. Its endpoint indices are independent of `definition.target_ids`.
+For class 8, compare the stored `address` width with the initiator's virtual
+address width. A narrower field keeps low bits even when `record_address_partial`
+is 0. Use the entry only for requests known to use physical decode. See
+[address reconstruction](error-log-capture.md#miss-detection-and-address-reconstruction).
 
 When records reach the log through an asynchronous FIFO, `record_fields` also
 lists `probe_overflow` as the highest stored bit. A parity log always lists

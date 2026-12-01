@@ -34,12 +34,13 @@ low address bits (default 8, range 0 to `address_width`). It sets
 `record_address_partial` whenever fewer bits than the record address width are
 kept. On a decode miss that bit is 0, and the address uses the initiator miss
 mask and the record address width. A `record_address_partial` of 0 does not
-guarantee the complete original address. Partial target records have zero user
-flags. Decode misses can retain them.
+guarantee the complete original address. With `whole_record: false`, target
+errors record zero user flags. Decode misses can retain them.
 
 A new recorded packet can start at a read word that follows a gap of two or
 more cycles. It can also start after a word of another burst or after a write
-response. Such a record keeps only the configured low target address bits
+response. Each packet contributes at most one failure to the log.
+Such a record keeps only the configured low target address bits
 (default 8) of its first failed word and sets `record_address_partial`. All
 words of a FIXED burst have the burst address.
 
@@ -104,13 +105,34 @@ targets, `E = 2^entry_bits` and `T = 2^target_bits` before fallback.
 Software maps `record_initiator` through `endpoint_values.initiator` and
 `record_target` through `endpoint_values.target`.
 
+Apply this table only to requests known to have used physical address decode.
+An untranslated request sent to a fixed translation target bypasses that
+decode. Its entry can look reachable even when the virtual address lies
+outside the entry's physical window.
+
 | Reachability check | Result |
 | --- | --- |
 | `record_target` unmapped, target absent from `reachable_entries[initiator]`, or `record_entry` absent from `reachable_entries[initiator][target]` | Single-target decode miss. `record_address` holds the miss address |
 | Entry reachable | Matched `entries[target][record_entry]` (`base`, `size`). Full address is `base \| (record_address & (size - 1))` when at least `log2(size)` low bits were kept |
 
+When windows overlap, `record_entry` identifies the original entry of the
+window selected by physical decode.
+
 A multi-target initiator steers implicit misses to its smallest block with high
 bits masked. It uses `(target, 0)` with no separate miss marker.
+
+A `translation_fault` record (class 8) keeps virtual address bits.
+`record_address_partial` reports truncation within the stored address field.
+Find the width of `address` in the map's `record_fields` and compare it with
+the initiator's virtual address width. A narrower field keeps only the low
+bits even when `record_address_partial` is 0. Treat the logged address as
+complete when the field covers the initiator width and the flag is clear.
+
+If software cannot establish whether a request to a translation target was
+physical or virtual, the address space is ambiguous.
+This can occur when class capture is off or when an untranslated request
+reports a target error other than TRANSFAULT. Report the retained bits with
+that ambiguity.
 
 ## Serial delivery
 
