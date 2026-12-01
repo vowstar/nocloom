@@ -10,7 +10,7 @@
 
 namespace nocloom::config::detail {
 namespace {
-constexpr std::array<std::string_view, 34> initiator_keys{"name",
+constexpr std::array<std::string_view, 35> initiator_keys{"name",
                                                           "clock_domain",
                                                           "clock_gating",
                                                           "address_width",
@@ -25,6 +25,7 @@ constexpr std::array<std::string_view, 34> initiator_keys{"name",
                                                           "qos",
                                                           "pipes",
                                                           "default_target",
+                                                          "translation_target",
                                                           "slverr_only",
                                                           "user_width",
                                                           "user_flags",

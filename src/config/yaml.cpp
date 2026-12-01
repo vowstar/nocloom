@@ -107,6 +107,8 @@ Axi5Properties axi5_properties(Reader &r, const YAML::Node &node, const std::str
       {"busy", &P::busy},
       {"read_chunking", &P::read_chunking},
       {"atomic", &P::atomic},
+      {"mmu_flow", &P::mmu_flow},
+      {"unstash_translation", &P::unstash_translation},
       {"rme", &P::rme},
       {"gdi", &P::gdi},
       {"mec", &P::mec},
@@ -129,6 +131,8 @@ Axi5Properties axi5_properties(Reader &r, const YAML::Node &node, const std::str
       {"write_loop_width", &P::write_loop_width},
       {"read_loop_width", &P::read_loop_width},
       {"pas_width", &P::pas_width},
+      {"sid_width", &P::sid_width},
+      {"ssid_width", &P::ssid_width},
       {"cache_line_bytes", &P::cache_line_bytes},
       {"max_transaction_bytes", &P::max_transaction_bytes}};
   static const std::vector<std::pair<const char *, std::optional<unsigned> P::*>> optional_numbers{
@@ -1375,6 +1379,10 @@ Result<ParsedDefinition> parse(std::string_view text, std::string_view source_la
       if (node["default_target"])
         d.initiators.back().default_target = r.string(
             r.field(node, "default_target", path + ".default_target"), path + ".default_target");
+      if (node["translation_target"])
+        d.initiators.back().translation_target =
+            r.string(r.field(node, "translation_target", path + ".translation_target"),
+                     path + ".translation_target");
       if (node["user_width"])
         d.initiators.back().user_width =
             r.integer(r.field(node, "user_width", path + ".user_width"), path + ".user_width");

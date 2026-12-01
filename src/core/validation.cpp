@@ -749,16 +749,22 @@ void check_error_logging(Checks &c) {
             if (code != "parity")
               c("NCL_UNSUPPORTED_TOPOLOGY", classes, "Expected parity");
         } else {
-          bool has_target = false, has_decode = false;
+          const bool has_tf = detail::has_translation_fault_path(d);
+          bool has_target = false, has_decode = false, has_translation_fault = false;
           for (const auto &code : *logger.accept.classes) {
             if (code == "target")
               has_target = true;
             else if (code == "decode")
               has_decode = true;
+            else if (has_tf && code == "translation_fault")
+              has_translation_fault = true;
             else
-              c("NCL_UNSUPPORTED_TOPOLOGY", classes, "Expected target or decode");
+              c("NCL_UNSUPPORTED_TOPOLOGY", classes,
+                has_tf ? "Expected target, decode or translation_fault"
+                       : "Expected target or decode");
           }
-          if (!logging.capture_class && !(has_target && has_decode))
+          if (!logging.capture_class &&
+              !(has_target && has_decode && (!has_tf || has_translation_fault)))
             c("NCL_UNSUPPORTED_TOPOLOGY", classes,
               "Filtering by class requires error_logging.capture_class");
         }
@@ -1215,10 +1221,8 @@ constexpr Axi5Refusal axi5_refusals[] = {
      [](const Axi5Properties &p) { return p.read_chunking; }},
     {"mte", "MTE_Support", [](const Axi5Properties &p) { return p.mte != Axi5Tagging::None; }},
     {"atomic", "Atomic_Transactions", [](const Axi5Properties &p) { return p.atomic; }},
-    {"untranslated",
-     "Untranslated_Transactions, SID_WIDTH, SSID_WIDTH, SECSID_WIDTH, MMUFLOW_Present and "
-     "UnstashTranslation_Transaction",
-     [](const Axi5Properties &p) { return p.untranslated != Axi5Untranslated::None; }},
+    {"unstash_translation", "UnstashTranslation_Transaction",
+     [](const Axi5Properties &p) { return p.unstash_translation; }},
     {"rme", "RME_Support", [](const Axi5Properties &p) { return p.rme; }},
     {"gdi", "GDI_Support", [](const Axi5Properties &p) { return p.gdi; }},
     {"mec", "MEC_Support and MECID_WIDTH", [](const Axi5Properties &p) { return p.mec; }},
@@ -1317,6 +1321,11 @@ void check_axi5(Checks &c, std::optional<Protocol> protocol,
         {"write_loop_width", p.write_loop_width > 8, "write_loop_width is 0 to 8 bits"},
         {"read_loop_width", p.read_loop_width > 8, "read_loop_width is 0 to 8 bits"},
         {"pas_width", p.pas_width > 3, "pas_width is 0 to 3 bits"},
+        {"untranslated",
+         p.untranslated < Axi5Untranslated::None || p.untranslated > Axi5Untranslated::V4,
+         "untranslated is none, v1, v2, v3 or v4"},
+        {"sid_width", p.sid_width > 32, "sid_width is 0 to 32 bits"},
+        {"ssid_width", p.ssid_width > 20, "ssid_width is 0 to 20 bits"},
         {"interface_check",
          p.interface_check != Axi5InterfaceCheck::None &&
              p.interface_check != Axi5InterfaceCheck::Data &&
@@ -1343,6 +1352,14 @@ void check_axi5(Checks &c, std::optional<Protocol> protocol,
   if (p.prot && (p.priv_inst || p.pas_width))
     c("NCL_AXI5_PROPERTIES", at + ".prot",
       "prot: true excludes priv_inst and pas_width. Set prot: false to use them");
+  if (p.untranslated == Axi5Untranslated::None) {
+    if (p.sid_width && p.sid_width <= 32)
+      c("NCL_AXI5_UNTRANSLATED", at + ".sid_width", "sid_width requires untranslated");
+    if (p.ssid_width && p.ssid_width <= 20)
+      c("NCL_AXI5_UNTRANSLATED", at + ".ssid_width", "ssid_width requires untranslated");
+    if (p.mmu_flow)
+      c("NCL_AXI5_UNTRANSLATED", at + ".mmu_flow", "mmu_flow requires untranslated");
+  }
   for (const auto &refusal : axi5_refusals)
     if (refusal.enabled(p) && !(refusal.field == std::string_view("pas_width") && p.pas_width > 3))
       c("NCL_AXI5_UNSUPPORTED", at + "." + refusal.field,
@@ -1448,6 +1465,90 @@ void check_axi5_pairs(Checks &c) {
           "Device_Normal_Independence at a target needs the same declaration at each initiator "
           "that reaches it. Initiator " +
               s.name + " does not declare it");
+  }
+  const auto untranslated_of = [](const auto &endpoint) {
+    return detail::axi5_port(endpoint.protocol) && endpoint.axi5 ? endpoint.axi5->untranslated
+                                                                 : Axi5Untranslated::None;
+  };
+  const auto is_v12 = [](Axi5Untranslated v) {
+    return v == Axi5Untranslated::V1 || v == Axi5Untranslated::V2;
+  };
+  const auto is_v34 = [](Axi5Untranslated v) {
+    return v == Axi5Untranslated::V3 || v == Axi5Untranslated::V4;
+  };
+  for (std::size_t i = 0; i < d.initiators.size(); ++i) {
+    const auto &s = d.initiators[i];
+    const auto s_ver = untranslated_of(s);
+    const auto at = "initiators[" + std::to_string(i) + "].translation_target";
+    if (is_v34(s_ver) && !s.translation_target)
+      c("NCL_AXI5_UNTRANSLATED", at,
+        "Initiator " + s.name + " with untranslated v3 or v4 requires translation_target");
+    if (!s.translation_target) {
+      // With several bursts in flight the engine needs a destination: an MMU target that the
+      // address map can reach, since other windows only answer DECERR.
+      if (is_v12(s_ver) && capacity_at(d, s, "initiators[" + std::to_string(i) + "]").first > 1 &&
+          std::ranges::none_of(d.targets, [&](const Target &t) {
+            return !t.log_registers && untranslated_of(t) != Axi5Untranslated::None &&
+                   connects(d, s.name, t.name);
+          }))
+        c("NCL_AXI5_TRANSLATION_TARGET", at,
+          "Initiator " + s.name +
+              " with untranslated v1 or v2 and more than one burst in flight needs "
+              "translation_target or a connected target with untranslated");
+      continue;
+    }
+    if (s_ver == Axi5Untranslated::None) {
+      c("NCL_AXI5_UNTRANSLATED", at,
+        "translation_target requires an axi5 or ace5_lite initiator with untranslated");
+      continue;
+    }
+    const auto t = std::ranges::find(d.targets, *s.translation_target, &Target::name);
+    if (t == d.targets.end() || t->log_registers || !connects(d, s.name, t->name)) {
+      c("NCL_AXI5_UNTRANSLATED", at,
+        "translation_target " + *s.translation_target + " must name a connected target");
+      continue;
+    }
+    if (untranslated_of(*t) == Axi5Untranslated::None) {
+      c("NCL_AXI5_UNTRANSLATED", at,
+        "translation_target " + t->name + " must be an axi5 or ace5_lite target with untranslated");
+      continue;
+    }
+    if (t->address_width.value_or(d.address_width) < s.address_width.value_or(d.address_width))
+      c("NCL_AXI5_UNTRANSLATED", at,
+        "Translation target " + t->name + " address_width must be at least initiator " + s.name +
+            " address_width");
+  }
+  for (std::size_t k = 0; k < d.targets.size(); ++k) {
+    const auto &t = d.targets[k];
+    if (t.log_registers)
+      continue;
+    const auto t_ver = untranslated_of(t);
+    const auto at = "targets[" + std::to_string(k) + "].axi5.";
+    for (const auto &s : d.initiators) {
+      if (!connects(d, s.name, t.name))
+        continue;
+      const auto s_ver = untranslated_of(s);
+      if (is_v12(t_ver)) {
+        if (s_ver == Axi5Untranslated::None)
+          c("NCL_AXI5_UNTRANSLATED", at + "untranslated",
+            "A v1 or v2 target cannot accept physical requests from initiator " + s.name);
+        else if (is_v34(s_ver))
+          c("NCL_AXI5_UNTRANSLATED", at + "untranslated",
+            "A v1 or v2 target cannot connect to v3 or v4 initiator " + s.name);
+        else if (t_ver == Axi5Untranslated::V1 && s_ver == Axi5Untranslated::V2 && s.axi5->mmu_flow)
+          c("NCL_AXI5_UNTRANSLATED", at + "untranslated",
+            "A v1 target cannot carry AxMMUFLOW from initiator " + s.name);
+      }
+      if (s_ver != Axi5Untranslated::None && t_ver != Axi5Untranslated::None &&
+          (!s.translation_target || *s.translation_target == t.name)) {
+        if (t.axi5->sid_width < s.axi5->sid_width)
+          c("NCL_AXI5_UNTRANSLATED", at + "sid_width",
+            "Target sid_width must hold AxMMUSID of initiator " + s.name);
+        if (t.axi5->ssid_width < s.axi5->ssid_width)
+          c("NCL_AXI5_UNTRANSLATED", at + "ssid_width",
+            "Target ssid_width must hold AxMMUSSID of initiator " + s.name);
+      }
+    }
   }
 }
 template <class Endpoint>
@@ -1940,6 +2041,11 @@ void check_target_exclusive(Checks &c, const Target &t, const std::string &field
       "exclusive_owner_flags applies to exclusive: network or target only");
   else if (mode == ExclusiveAccess::None)
     ;
+  else if (mode == ExclusiveAccess::Network &&
+           std::ranges::any_of(c.d.initiators,
+                               [&](const Initiator &i) { return i.translation_target == t.name; }))
+    c("NCL_TARGET_EXCLUSIVE", at,
+      "A translation target cannot use exclusive: network. Use exclusive: target or none");
   else if (mode == ExclusiveAccess::Target &&
            !detail::protocol_caps(t.protocol.value_or(Protocol::Axi4)).lock &&
            t.protocol != Protocol::Ahb5)
@@ -2060,9 +2166,9 @@ bool interleave_size_source(const Definition &d, const Initiator &i, const Targe
   return connects(d, i.name, t.name) && i.protocol && axi4_port(i.protocol) &&
          (width == 32 || width == 64) && i.data_width == first.data_width && i.len_width == 8U &&
          i.max_outstanding == first.max_outstanding && !i.access && !i.narrow_bursts &&
-         !i.id_table_entries && !i.default_target && !i.user_width && !i.response_user_width &&
-         !i.data_user_width && i.qos == InitiatorQos{} && i.route_classes.empty() &&
-         i.pipes == InitiatorPipes{};
+         !i.id_table_entries && !i.default_target && !i.translation_target && !i.user_width &&
+         !i.response_user_width && !i.data_user_width && i.qos == InitiatorQos{} &&
+         i.route_classes.empty() && i.pipes == InitiatorPipes{};
 }
 void check_read_interleave(Checks &c, const Target &t, const std::string &field) {
   if (!t.read_interleaving_disabled && !t.read_block_words)
@@ -2115,6 +2221,10 @@ void check_target_id_policy(Checks &c, const Target &t, const std::string &field
   };
   if (!full_axi(t.protocol))
     return reject("An ID policy needs a full AXI target");
+  if (t.id_policy == TargetIdPolicy::Folded &&
+      std::ranges::any_of(c.d.initiators,
+                          [&](const Initiator &i) { return i.translation_target == t.name; }))
+    return reject("A translation target cannot use id_policy: folded");
   if (t.id_policy == TargetIdPolicy::Fields || t.id_policy == TargetIdPolicy::Folded)
     return;
   if (t.id_policy != TargetIdPolicy::Pooled)

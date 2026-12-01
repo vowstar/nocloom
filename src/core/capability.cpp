@@ -462,9 +462,13 @@ constexpr CapabilityRule rules[] = {
     {"target.id_policy", "NCL_TARGET_ID_POLICY", Scope::Target, Stage::Plan,
      [](const RuleView &v) {
        const auto &t = v.plan.targets[v.at];
+       const auto at = target_field(v.def, t.name, "id_policy");
+       if (t.translation_target && folds_target_id(v.plan, v.at))
+         return when(true, at,
+                     "A translation target cannot use folded IDs. Widen id_width or use "
+                     "id_policy: pooled");
        if (t.id_policy != TargetIdPolicy::Folded && t.id_policy != TargetIdPolicy::Fields)
          return std::optional<Finding>{};
-       const auto at = target_field(v.def, t.name, "id_policy");
        const auto width = t.id_bits.value_or(0);
        if (t.id_policy == TargetIdPolicy::Folded)
          return when(width <= t.flow_bits(), at,

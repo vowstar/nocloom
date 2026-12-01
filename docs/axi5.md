@@ -49,6 +49,10 @@ range gives `NCL_AXI5_PROPERTIES`.
 | `device_normal_independence` | Device_Normal_Independence | Boolean | `false` |
 | `interface_check` | Check_Type | `none`, `data`, `all` | `none` |
 | `cmo_on_read` | CMO_On_Read | Boolean | `false`. Issue L, Table A9.10, gives `true` |
+| `untranslated` | Untranslated_Transactions, SECSID_WIDTH, BRESP_WIDTH, RRESP_WIDTH | `none`, `v1`, `v2`, `v3`, `v4` | `none` |
+| `sid_width` | SID_WIDTH | 0 to 32 | 0 |
+| `ssid_width` | SSID_WIDTH | 0 to 20 | 0 |
+| `mmu_flow` | MMUFLOW_Present | Boolean | `false` |
 
 These fields accept only their default value. Other values in the range give
 `NCL_AXI5_UNSUPPORTED`.
@@ -62,7 +66,7 @@ These fields accept only their default value. Other values in the range give
 | `read_chunking` | Read_Data_Chunking, RCHUNKNUM_WIDTH, RCHUNKSTRB_WIDTH | Boolean | `false` |
 | `mte` | MTE_Support | `none`, `basic`, `simplified`, `standard` | `none` |
 | `atomic` | Atomic_Transactions | Boolean | `false` |
-| `untranslated` | Untranslated_Transactions, SID_WIDTH, SSID_WIDTH, SECSID_WIDTH, MMUFLOW_Present, UnstashTranslation_Transaction | `none`, `v1`, `v2`, `v3`, `v4` | `none` |
+| `unstash_translation` | UnstashTranslation_Transaction | Boolean | `false` |
 | `rme` | RME_Support | Boolean | `false` |
 | `gdi` | GDI_Support | Boolean | `false` |
 | `mec` | MEC_Support, MECID_WIDTH | Boolean | `false` |

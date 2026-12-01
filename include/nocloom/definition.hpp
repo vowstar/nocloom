@@ -497,6 +497,7 @@ struct Axi5Properties {
   Axi5Untranslated untranslated = Axi5Untranslated::None;
   unsigned sid_width = 0, ssid_width = 0; // AxMMUSID 0..32, AxMMUSSID 0..20 (+ AxMMUSSIDV)
   bool mmu_flow = false;                  // MMUFLOW_Present: AxMMUATST (v1) or AxMMUFLOW (v2+)
+  bool unstash_translation = false;       // UnstashTranslation_Transaction (AWSNOOP opcode)
   bool rme = false, gdi = false, mec = false;
   Axi5CacheStash cache_stash = Axi5CacheStash::None;
   bool cmo_on_read = false; // Cache maintenance on AR and R, with read_snoop_width defaulting to 4.

@@ -28,6 +28,10 @@ packet splitting and clock domain crossings.
 | USER_DATA_WIDTH | `data_user_width` gives WUSER and the data part of RUSER. Each data byte carries its own group of user bits. See [data side](axi5.md#data-side) |
 | Poison | `poison` gives WPOISON and RPOISON. Each data byte carries a poison bit. See [data side](axi5.md#data-side) |
 | Trace_Signals | `trace` gives the five trace signals. AWTRACE and ARTRACE go with each packet. WTRACE and RTRACE follow the data bytes. BTRACE and RTRACE at an initiator include the trace bit of the request. See [trace](axi5.md#trace) |
+| SECSID_WIDTH | 1 bit when `untranslated` is set. AxMMUSECSID goes with each packet. Width 2 needs RME, which is rejected |
+| SID_WIDTH | `sid_width` sets AxMMUSID width, 0 to 32 bits. AxMMUSID goes with each packet |
+| SSID_WIDTH | `ssid_width` sets AxMMUSSID width, 0 to 20 bits, with AxMMUSSIDV when nonzero. Both go with each packet |
+| MMUFLOW_Present | `mmu_flow` gives AxMMUATST on `v1` and AxMMUFLOW on `v2` through `v4`. Flows go with each packet |
 
 ## Interpreted properties
 
@@ -43,8 +47,8 @@ packet splitting and clock domain crossings.
 | WSTRB_Present | WSTRB is always present. The network uses the strobes to select bytes |
 | WLAST_Present | WLAST is always present. An initiator checks it against the burst length |
 | RLAST_Present | RLAST is always present. The network uses it to find the end of a read |
-| BRESP_WIDTH | BRESP has 2 bits. The 3-bit codes belong to rejected properties |
-| RRESP_WIDTH | RRESP has 2 bits. The 3-bit codes belong to rejected properties |
+| BRESP_WIDTH | 2 bits by default, 3 bits when `untranslated` is `v2` through `v4` to carry TRANSFAULT |
+| RRESP_WIDTH | 2 bits by default, 3 bits when `untranslated` is `v2` through `v4` to carry TRANSFAULT |
 | Check_Type | [Interface checks](axi5-interface-checks.md) generate and check odd parity at each enabled port |
 | PROT_Present | `prot` selects the AxPROT ports. The three protection bits go with each packet |
 | INSTPRIV_Present | `priv_inst` selects the AxPRIV and AxINST ports. They map to protection bits 0 and 2 |
@@ -71,6 +75,7 @@ packet splitting and clock domain crossings.
 | ARSNOOP_WIDTH | 0 or 4. The network admits `0000` and the enabled read cache maintenance opcodes |
 | Cache_Line_Size | Only 64 bytes. The network checks WriteUniqueFull and read cache maintenance against this size |
 | CMO_On_Read | `cmo_on_read` enables CleanShared, CleanInvalid and MakeInvalid. The network checks the shape of each request, selects the target and sends it a whole-line INCR request. See [read cache maintenance](ace5-lite.md#read-cache-maintenance) |
+| Untranslated_Transactions | `untranslated` selects `v1`, `v2`, `v3` or `v4`. Initiators with `translation_target` route requests that need translation directly with full addresses. `v1` and `v2` initiators without `translation_target` decode through MMU target windows |
 
 ## Rejected properties
 
@@ -84,12 +89,7 @@ packet splitting and clock domain crossings.
 | RCHUNKSTRB_WIDTH | The property follows Read_Data_Chunking |
 | MTE_Support | A tag belongs to 16 bytes of data, and a write can have two response transfers |
 | Atomic_Transactions | Some atomic transactions return read data and a write response for one request |
-| Untranslated_Transactions | The request carries a virtual address. The address map holds physical addresses |
-| SID_WIDTH | The property follows Untranslated_Transactions |
-| SSID_WIDTH | The property follows Untranslated_Transactions |
-| SECSID_WIDTH | The property follows Untranslated_Transactions |
-| MMUFLOW_Present | The property follows Untranslated_Transactions |
-| UnstashTranslation_Transaction | The property follows Untranslated_Transactions |
+| UnstashTranslation_Transaction | The AWSNOOP opcode has no data channel path in this release |
 | RME_Support | The request names more address spaces than the three protection bits hold |
 | GDI_Support | The property needs the 3-bit AxPAS codes |
 | MEC_Support | The network has no field for AxMECID |

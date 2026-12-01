@@ -71,6 +71,8 @@ The codes of the C++ tree helper are in
 | `NCL_AXI5_PROPERTIES` | The `axi5` object requires `axi5` or `ace5_lite`. A field is outside its range, `prot: true` comes with `priv_inst` or `pas_width`, or a constraint property does not hold for a connected pair. An `ace5_lite` endpoint breaks an ACE5-Lite rule. See [AXI5 interfaces](axi5.md) and [ACE5-Lite interfaces](ace5-lite.md) |
 | `NCL_AXI5_UNSUPPORTED` | The `axi5` object enables a property that the network does not support. The message names the property. See the [AXI5 property table](axi5-properties.md) |
 | `NCL_AXI5_DATA_WIDTH` | An AXI5 or ACE5-Lite endpoint with data user, poison or trace ports is not 32, 64 or 128 bits wide. See [AXI5 data side](axi5.md#data-side) |
+| `NCL_AXI5_UNTRANSLATED` | Invalid AXI5 untranslated transaction configuration, version pair, `translation_target` binding, MMU signal width or translation target address width |
+| `NCL_AXI5_TRANSLATION_TARGET` | An initiator with untranslated `v1` or `v2`, more than one burst in flight and no `translation_target` reaches no target with `untranslated` |
 | `NCL_TARGET_AHB_BURSTS`, `NCL_TARGET_AHB_HRESP` | Burst shaping or `hresp_width` on a target that is not AHB, an invalid value, or two-bit HRESP on AHB5 |
 | `NCL_ENDPOINT_ACCESS` | `access` is not `read_write`, `read_only` or `write_only` |
 | `NCL_APB_INITIATOR`, `NCL_AHB_INITIATOR` | Unsupported options on a dedicated initiator |

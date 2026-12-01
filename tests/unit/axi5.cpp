@@ -9,6 +9,7 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <nlohmann/json.hpp>
 #include <nocloom/config.hpp>
 #include <nocloom/generation.hpp>
 #include <regex>
@@ -359,7 +360,8 @@ TEST_CASE("The axi5 object reads every field and refuses other interface classes
                         "trace: true, poison: true, unique_id: true, write_loop_width: 3, "
                         "read_loop_width: 4, prot: false, priv_inst: true, pas_width: 1, "
                         "cache: false, max_transaction_bytes: 256, mte: standard, "
-                        "untranslated: v4, cache_stash: full, interface_check: all, dvm: "
+                        "untranslated: v4, sid_width: 16, ssid_width: 10, mmu_flow: true, "
+                        "unstash_translation: true, cache_stash: full, interface_check: all, dvm: "
                         "receiver, flow_control: credited, shareable: true, write_snoop_width: "
                         "5, read_snoop_width: 4, cache_line_bytes: 128}");
   REQUIRE(all);
@@ -374,6 +376,10 @@ TEST_CASE("The axi5 object reads every field and refuses other interface classes
   CHECK(p.max_transaction_bytes == 256);
   CHECK(p.mte == Axi5Tagging::Standard);
   CHECK(p.untranslated == Axi5Untranslated::V4);
+  CHECK(p.sid_width == 16);
+  CHECK(p.ssid_width == 10);
+  CHECK(p.mmu_flow);
+  CHECK(p.unstash_translation);
   CHECK(p.cache_stash == Axi5CacheStash::Full);
   CHECK(p.interface_check == Axi5InterfaceCheck::All);
   CHECK(p.dvm == Axi5Dvm::Receiver);
@@ -442,11 +448,11 @@ TEST_CASE("Each rejected property of the manual has a diagnostic", "[axi5]") {
     INFO(property);
     REQUIRE(field != declared.end());
     static const std::map<std::string, std::string> values{
-        {"mpam", "partid_9"},         {"subsystem_id_width", "1"}, {"write_loop_width", "1"},
-        {"read_loop_width", "1"},     {"pas_width", "2"},          {"mte", "basic"},
-        {"untranslated", "v1"},       {"cache_stash", "basic"},    {"dvm", "receiver"},
-        {"flow_control", "credited"}, {"write_snoop_width", "4"},  {"read_snoop_width", "4"},
-        {"cache_line_bytes", "128"},  {"prot", "false"},           {"cache", "false"}};
+        {"mpam", "partid_9"},       {"subsystem_id_width", "1"}, {"write_loop_width", "1"},
+        {"read_loop_width", "1"},   {"pas_width", "2"},          {"mte", "basic"},
+        {"cache_stash", "basic"},   {"dvm", "receiver"},         {"flow_control", "credited"},
+        {"write_snoop_width", "4"}, {"read_snoop_width", "4"},   {"cache_line_bytes", "128"},
+        {"prot", "false"},          {"cache", "false"}};
     auto key = field->first;
     // PAS_WIDTH of one bit needs prot: false.
     std::string object = "{" + key + ": " +
@@ -468,7 +474,7 @@ TEST_CASE("Each rejected property of the manual has a diagnostic", "[axi5]") {
                   std::string::npos);
     }));
   }
-  CHECK(rows == 49);
+  CHECK(rows == 44);
   // The property table lists each of the 97 properties of the specification once.
   const auto &table = properties;
   const std::regex any_row(R"(\n\| ([A-Z][A-Za-z_0-9.]+) \| )");
@@ -1130,4 +1136,465 @@ TEST_CASE("AXI5 3-bit responses map TRANSFAULT, read consistency and error log c
   REQUIRE(log_hw);
   CHECK(has_port(log_hw.value().ir, "nl_event0_class", 4));
   CHECK(has_port(log_hw.value().ir, "nl_field_record_class", 4));
+}
+
+TEST_CASE("AXI5 untranslated validation rules and end-to-end generation", "[axi5]") {
+  using namespace nocloom;
+  const auto has_code = [](const auto &result, std::string_view code) {
+    return !result && std::ranges::any_of(result.diagnostics(),
+                                          [&](const Diagnostic &d) { return d.code == code; });
+  };
+  const auto parse_yaml = [](const std::string &text) {
+    const auto parsed = config::parse(text, "axi5_mmu.yaml");
+    REQUIRE(parsed);
+    return parsed.value().definition;
+  };
+
+  // v3 initiator with translation_target, 40-bit virtual address, and two memory targets.
+  const std::string v3_yaml = R"(schema_version: 10
+name: axi5_v3_mmu
+address_width: 40
+reset_ports: [{name: reset_n}]
+clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n}]
+clock_gating: false
+initiators:
+  - name: dma
+    clock_domain: main
+    protocol: axi5
+    data_width: 64
+    address_width: 40
+    id_width: 4
+    len_width: 8
+    max_outstanding: 4
+    translation_target: smmu
+    axi5: {untranslated: v3, sid_width: 16, ssid_width: 8, mmu_flow: true}
+targets:
+  - name: smmu
+    clock_domain: main
+    protocol: axi5
+    data_width: 64
+    address_width: 40
+    id_width: 6
+    len_width: 8
+    max_outstanding: 4
+    attributes: amba
+    mappings: [{base: '0x0', size: '0x10000'}]
+    axi5: {untranslated: v3, sid_width: 16, ssid_width: 8, mmu_flow: true}
+  - name: mem
+    clock_domain: main
+    protocol: axi5
+    data_width: 32
+    address_width: 32
+    id_width: 6
+    len_width: 8
+    max_outstanding: 4
+    attributes: amba
+    mappings: [{base: '0x10000', size: '0x10000'}]
+connectivity: all
+output: {backend: verilog, language: verilog_2001}
+)";
+  const auto base_v3 = parse_yaml(v3_yaml);
+  REQUIRE(validate(base_v3));
+  const auto gen_v3 = generate(base_v3);
+  REQUIRE(gen_v3);
+  const auto find_rtl = [](const std::vector<Artifact> &artifacts, std::string_view name) {
+    const auto it = std::ranges::find(artifacts, name, &Artifact::path);
+    REQUIRE(it != artifacts.end());
+    return it->text;
+  };
+  const auto v3_rtl = find_rtl(gen_v3.value(), "nocloom_axi5_v3_mmu.v");
+  CHECK(v3_rtl.find("nl_i_dma_awmmuvalid") != std::string::npos);
+  CHECK(v3_rtl.find("nl_i_dma_awmmusecsid") != std::string::npos);
+  CHECK(v3_rtl.find("nl_i_dma_awmmusid") != std::string::npos);
+  CHECK(v3_rtl.find("nl_i_dma_awmmussidv") != std::string::npos);
+  CHECK(v3_rtl.find("nl_i_dma_awmmussid") != std::string::npos);
+  CHECK(v3_rtl.find("nl_i_dma_awmmuflow") != std::string::npos);
+  CHECK(v3_rtl.find("output wire [2:0] nl_i_dma_bresp") != std::string::npos);
+  CHECK(v3_rtl.find("output wire [2:0] nl_i_dma_rresp") != std::string::npos);
+  CHECK(v3_rtl.find("input wire [2:0] nl_t_smmu_bresp") != std::string::npos);
+  CHECK(v3_rtl.find("input wire [2:0] nl_t_smmu_rresp") != std::string::npos);
+  CHECK(v3_rtl.find("input wire [1:0] nl_t_mem_bresp") != std::string::npos);
+
+  // Range and missing-untranslated diagnostics.
+  {
+    auto d = base_v3;
+    d.initiators[0].axi5->sid_width = 33;
+    CHECK(has_code(validate(d), "NCL_AXI5_PROPERTIES"));
+  }
+  {
+    auto d = base_v3;
+    d.initiators[0].axi5->ssid_width = 21;
+    CHECK(has_code(validate(d), "NCL_AXI5_PROPERTIES"));
+  }
+  {
+    auto d = base_v3;
+    d.targets[1].axi5 = Axi5Properties{};
+    d.targets[1].axi5->sid_width = 4;
+    CHECK(has_code(validate(d), "NCL_AXI5_UNTRANSLATED"));
+    d.targets[1].axi5->sid_width = 0;
+    d.targets[1].axi5->ssid_width = 4;
+    CHECK(has_code(validate(d), "NCL_AXI5_UNTRANSLATED"));
+    d.targets[1].axi5->ssid_width = 0;
+    d.targets[1].axi5->mmu_flow = true;
+    CHECK(has_code(validate(d), "NCL_AXI5_UNTRANSLATED"));
+  }
+  // RME, GDI and UnstashTranslation stay refused with NCL_AXI5_UNSUPPORTED.
+  for (const auto mut : std::array<std::function<void(Axi5Properties &)>, 3>{
+           [](Axi5Properties &p) { p.rme = true; }, [](Axi5Properties &p) { p.gdi = true; },
+           [](Axi5Properties &p) { p.unstash_translation = true; }}) {
+    auto d = base_v3;
+    mut(*d.initiators[0].axi5);
+    CHECK(has_code(validate(d), "NCL_AXI5_UNSUPPORTED"));
+  }
+  // v3/v4 without translation_target, unknown/unconnected/non-MMU/narrow translation_target.
+  {
+    auto d = base_v3;
+    d.initiators[0].translation_target.reset();
+    CHECK(has_code(validate(d), "NCL_AXI5_UNTRANSLATED"));
+  }
+  {
+    auto d = base_v3;
+    d.initiators[0].axi5->untranslated = Axi5Untranslated::V4;
+    d.initiators[0].translation_target.reset();
+    CHECK(has_code(validate(d), "NCL_AXI5_UNTRANSLATED"));
+  }
+  {
+    auto d = base_v3;
+    d.initiators[0].translation_target = "absent";
+    CHECK(has_code(validate(d), "NCL_AXI5_UNTRANSLATED"));
+  }
+  {
+    auto d = base_v3;
+    d.initiators[0].translation_target = "mem";
+    CHECK(has_code(validate(d), "NCL_AXI5_UNTRANSLATED"));
+  }
+  {
+    auto d = base_v3;
+    d.targets[0].address_width = 32;
+    CHECK(has_code(validate(d), "NCL_AXI5_UNTRANSLATED"));
+  }
+  {
+    auto d = base_v3;
+    d.initiators[0].axi5 = Axi5Properties{};
+    CHECK(has_code(validate(d), "NCL_AXI5_UNTRANSLATED"));
+  }
+  // Target sid_width / ssid_width below reaching initiator width.
+  {
+    auto d = base_v3;
+    d.targets[0].axi5->sid_width = 8;
+    CHECK(has_code(validate(d), "NCL_AXI5_UNTRANSLATED"));
+  }
+  {
+    auto d = base_v3;
+    d.targets[0].axi5->ssid_width = 4;
+    CHECK(has_code(validate(d), "NCL_AXI5_UNTRANSLATED"));
+  }
+  // Translation target forbids exclusive: network and folded IDs (explicit or automatic).
+  {
+    auto d = base_v3;
+    d.targets[0].exclusive = ExclusiveAccess::Network;
+    CHECK(has_code(validate(d), "NCL_TARGET_EXCLUSIVE"));
+  }
+  {
+    auto d = base_v3;
+    d.targets[0].id_policy = TargetIdPolicy::Folded;
+    CHECK(has_code(validate(d), "NCL_TARGET_ID_POLICY"));
+  }
+  {
+    auto d = base_v3;
+    d.targets[0].id_policy = TargetIdPolicy::Automatic;
+    d.targets[0].id_width = 2; // narrower than initiator's 4-bit AxID -> automatic resolves folded
+    CHECK(has_code(validate(d), "NCL_TARGET_ID_POLICY"));
+  }
+  {
+    auto d = base_v3;
+    d.targets[0].id_policy = TargetIdPolicy::Pooled;
+    d.targets[0].id_width = 2;
+    REQUIRE(validate(d));
+    REQUIRE(generate(d));
+  }
+  // Version pair matrix: v3->v1/v2 rejected, physical->v1/v2 rejected, v2(mmu_flow)->v1 rejected.
+  {
+    auto d = base_v3;
+    d.targets[0].axi5->untranslated = Axi5Untranslated::V2;
+    CHECK(has_code(validate(d), "NCL_AXI5_UNTRANSLATED"));
+    d.targets[0].axi5->untranslated = Axi5Untranslated::V1;
+    CHECK(has_code(validate(d), "NCL_AXI5_UNTRANSLATED"));
+  }
+  {
+    auto d = base_v3;
+    d.initiators[0].translation_target.reset();
+    d.initiators[0].axi5->untranslated = Axi5Untranslated::V2;
+    d.targets[0].axi5->untranslated = Axi5Untranslated::V1;
+    CHECK(has_code(validate(d), "NCL_AXI5_UNTRANSLATED"));
+    // Without mmu_flow, v2 -> v1 is accepted, and v1/v2 address-map rule with non-MMU mem works.
+    d.initiators[0].axi5->mmu_flow = false;
+    d.targets[0].axi5->mmu_flow = false;
+    REQUIRE(validate(d));
+    REQUIRE(generate(d));
+  }
+  {
+    auto d = base_v3;
+    d.initiators[0].translation_target.reset();
+    d.initiators[0].axi5 = Axi5Properties{};
+    d.targets[0].axi5->untranslated = Axi5Untranslated::V2;
+    CHECK(has_code(validate(d), "NCL_AXI5_UNTRANSLATED"));
+  }
+  // A v1 or v2 initiator with several bursts in flight and no translation_target needs a
+  // connected target with untranslated. One burst in flight needs none.
+  {
+    auto d = base_v3;
+    d.initiators[0].translation_target.reset();
+    d.initiators[0].axi5->untranslated = Axi5Untranslated::V2;
+    d.targets[0].axi5 = Axi5Properties{};
+    const auto refused_v2 = validate(d);
+    REQUIRE_FALSE(refused_v2);
+    CHECK(std::ranges::any_of(refused_v2.diagnostics(), [](const Diagnostic &x) {
+      return x.code == "NCL_AXI5_TRANSLATION_TARGET" &&
+             x.field == "initiators[0].translation_target";
+    }));
+    d.initiators[0].axi5->untranslated = Axi5Untranslated::V1;
+    d.initiators[0].axi5->mmu_flow = false;
+    CHECK(has_code(validate(d), "NCL_AXI5_TRANSLATION_TARGET"));
+    d.initiators[0].max_outstanding = 1;
+    const auto single = validate(d);
+    CHECK_FALSE(std::ranges::any_of(single.diagnostics(), [](const Diagnostic &x) {
+      return x.code == "NCL_AXI5_TRANSLATION_TARGET";
+    }));
+  }
+  // Map and bundle expose translation_targets and routing rules when configured.
+  for (const auto *artifact_name :
+       {"nocloom_axi5_v3_mmu.map.json", "nocloom_axi5_v3_mmu.bundle.json"}) {
+    const auto doc = nlohmann::json::parse(find_rtl(gen_v3.value(), artifact_name));
+    const auto &def = doc.at("definition");
+    CHECK(def.at("translation_targets") == nlohmann::json{{"dma", "smmu"}});
+    CHECK(def.at("contract").at("connectivity").contains("translation_target"));
+    CHECK_FALSE(def.at("contract").at("connectivity").contains("untranslated_address_map"));
+  }
+  {
+    const auto plan_v3 = detail::build_network_plan(base_v3);
+    REQUIRE(plan_v3);
+    CHECK(plan_v3.value().extended_result);
+    CHECK(plan_v3.value().result_bits() == 3);
+  }
+  // Narrowed 3-bit widening: without a connected v2+ mmu_flow pair, internal results stay 2 bits
+  // while v2+ endpoints still expose 3-bit BRESP/RRESP ports.
+  {
+    for (const auto &[src_flow, dst_flow] :
+         std::array<std::pair<bool, bool>, 3>{{{false, false}, {true, false}, {false, true}}}) {
+      auto d = base_v3;
+      d.initiators[0].axi5->mmu_flow = src_flow;
+      d.targets[0].axi5->mmu_flow = dst_flow;
+      REQUIRE(validate(d));
+      const auto plan = detail::build_network_plan(d);
+      REQUIRE(plan);
+      CHECK_FALSE(plan.value().extended_result);
+      CHECK(plan.value().result_bits() == 2);
+      const auto g = generate(d);
+      REQUIRE(g);
+      const auto rtl = find_rtl(g.value(), "nocloom_axi5_v3_mmu.v");
+      CHECK(rtl.find("output wire [2:0] nl_i_dma_bresp") != std::string::npos);
+      CHECK(rtl.find("input wire [2:0] nl_t_smmu_bresp") != std::string::npos);
+    }
+  }
+  // Disconnected v3 mmu_flow source and v3 mmu_flow target stay 2-bit internally.
+  {
+    const std::string disc_yaml = R"(schema_version: 10
+name: axi5_v3_disc
+address_width: 32
+reset_ports: [{name: reset_n}]
+clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n}]
+clock_gating: false
+initiators:
+  - name: s_flow
+    clock_domain: main
+    protocol: axi5
+    data_width: 32
+    id_width: 4
+    len_width: 8
+    translation_target: t_plain
+    axi5: {untranslated: v3, sid_width: 8, mmu_flow: true}
+  - name: s_plain
+    clock_domain: main
+    protocol: axi5
+    data_width: 32
+    id_width: 4
+    len_width: 8
+    translation_target: t_flow
+    axi5: {untranslated: v3, sid_width: 8, mmu_flow: false}
+targets:
+  - name: t_plain
+    clock_domain: main
+    protocol: axi5
+    data_width: 32
+    id_width: 6
+    len_width: 8
+    attributes: amba
+    mappings: [{base: '0x0', size: '0x10000'}]
+    axi5: {untranslated: v3, sid_width: 8, mmu_flow: false}
+  - name: t_flow
+    clock_domain: main
+    protocol: axi5
+    data_width: 32
+    id_width: 6
+    len_width: 8
+    attributes: amba
+    mappings: [{base: '0x10000', size: '0x10000'}]
+    axi5: {untranslated: v3, sid_width: 8, mmu_flow: true}
+connectivity:
+  s_flow: [t_plain]
+  s_plain: [t_flow]
+output: {backend: verilog, language: verilog_2001}
+)";
+    const auto disc = parse_yaml(disc_yaml);
+    REQUIRE(validate(disc));
+    const auto plan = detail::build_network_plan(disc);
+    REQUIRE(plan);
+    CHECK_FALSE(plan.value().extended_result);
+    CHECK(plan.value().result_bits() == 2);
+    REQUIRE(generate(disc));
+  }
+  // v1 -> v3 conversion (ATST -> FLOW) keeps 2-bit internal results and converts ATST to FLOW.
+  {
+    auto d = base_v3;
+    d.initiators[0].axi5->untranslated = Axi5Untranslated::V1;
+    d.targets[0].axi5->untranslated = Axi5Untranslated::V4;
+    REQUIRE(validate(d));
+    const auto plan = detail::build_network_plan(d);
+    REQUIRE(plan);
+    CHECK_FALSE(plan.value().extended_result);
+    CHECK(plan.value().result_bits() == 2);
+    const auto g = generate(d);
+    REQUIRE(g);
+    const auto rtl = find_rtl(g.value(), "nocloom_axi5_v3_mmu.v");
+    CHECK(rtl.find("nl_i_dma_awmmuatst") != std::string::npos);
+    CHECK(rtl.find("nl_t_smmu_awmmuflow") != std::string::npos);
+    CHECK(rtl.find("nl_t_smmu_awmmuvalid") != std::string::npos);
+  }
+  // v2 without translation_target records untranslated_address_map in map and bundle.
+  {
+    auto d = base_v3;
+    d.initiators[0].translation_target.reset();
+    d.initiators[0].axi5->untranslated = Axi5Untranslated::V2;
+    d.targets[0].axi5->untranslated = Axi5Untranslated::V2;
+    REQUIRE(validate(d));
+    const auto g = generate(d);
+    REQUIRE(g);
+    for (const auto *artifact_name :
+         {"nocloom_axi5_v3_mmu.map.json", "nocloom_axi5_v3_mmu.bundle.json"}) {
+      const auto doc = nlohmann::json::parse(find_rtl(g.value(), artifact_name));
+      const auto &def = doc.at("definition");
+      CHECK_FALSE(def.contains("translation_targets"));
+      CHECK_FALSE(def.at("contract").at("connectivity").contains("translation_target"));
+      CHECK(def.at("contract").at("connectivity").contains("untranslated_address_map"));
+    }
+  }
+  // Separate read and write paths + slverr_only + error logging with translation_fault class.
+  {
+    auto d = base_v3;
+    d.initiators[0].slverr_only = true;
+    d.targets[0].axi5->untranslated = Axi5Untranslated::V4;
+    d.initiators[0].axi5->untranslated = Axi5Untranslated::V4;
+    REQUIRE(validate(d));
+    REQUIRE(generate(d));
+  }
+  // Error logging filter subsets with translation_fault (both including and excluding it).
+  for (const std::string classes : {"[decode]", "[target]", "[translation_fault]",
+                                    "[target, decode]", "[translation_fault, decode]"}) {
+    const std::string log_yaml = R"(schema_version: 10
+name: axi5_v3_log
+address_width: 32
+reset_ports: [{name: reset_n}]
+clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n}]
+clock_gating: false
+initiators:
+  - name: dma
+    clock_domain: main
+    protocol: axi5
+    data_width: 32
+    id_width: 4
+    len_width: 8
+    translation_target: smmu
+    axi5: {untranslated: v3, sid_width: 8, mmu_flow: true}
+  - name: cfg
+    clock_domain: main
+    protocol: apb4
+    data_width: 32
+targets:
+  - name: smmu
+    clock_domain: main
+    protocol: axi5
+    data_width: 32
+    id_width: 6
+    len_width: 8
+    attributes: amba
+    mappings: [{base: '0x0', size: '0x10000'}]
+    axi5: {untranslated: v3, sid_width: 8, mmu_flow: true}
+error_logging:
+  registers: {name: csr, base: '0x20000', size: '0x1000', clock_domain: main}
+  capture_class: true
+  logs:
+    - name: mmu_log
+      watch: [smmu]
+      loggers:
+        - {accept: {classes: )" + classes +
+                                 R"(}}
+        - {}
+connectivity:
+  dma: [smmu]
+  cfg: [csr]
+output: {backend: verilog, language: verilog_2001}
+)";
+    const auto def = parse_yaml(log_yaml);
+    INFO(classes);
+    REQUIRE(validate(def));
+    REQUIRE(generate(def));
+  }
+  // Without a PRI path, error logging rejects translation_fault in accept.classes.
+  {
+    const std::string no_pri_log = R"(schema_version: 10
+name: axi5_v3_log_nopri
+address_width: 32
+reset_ports: [{name: reset_n}]
+clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n}]
+clock_gating: false
+initiators:
+  - name: dma
+    clock_domain: main
+    protocol: axi5
+    data_width: 32
+    id_width: 4
+    len_width: 8
+    translation_target: smmu
+    axi5: {untranslated: v3, sid_width: 8, mmu_flow: false}
+  - name: cfg
+    clock_domain: main
+    protocol: apb4
+    data_width: 32
+targets:
+  - name: smmu
+    clock_domain: main
+    protocol: axi5
+    data_width: 32
+    id_width: 6
+    len_width: 8
+    attributes: amba
+    mappings: [{base: '0x0', size: '0x10000'}]
+    axi5: {untranslated: v3, sid_width: 8, mmu_flow: false}
+error_logging:
+  registers: {name: csr, base: '0x20000', size: '0x1000', clock_domain: main}
+  capture_class: true
+  logs:
+    - name: mmu_log
+      watch: [smmu]
+      loggers:
+        - {accept: {classes: [translation_fault]}}
+connectivity:
+  dma: [smmu]
+  cfg: [csr]
+output: {backend: verilog, language: verilog_2001}
+)";
+    const auto def = parse_yaml(no_pri_log);
+    CHECK(has_code(validate(def), "NCL_UNSUPPORTED_TOPOLOGY"));
+  }
 }
