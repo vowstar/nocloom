@@ -54,6 +54,7 @@ struct PacketizerLowering {
     burst.response_user_bits = p.response_user_bits;
     burst.data_user_bits_per_byte = p.data_user_bits_per_byte;
     burst.level_bits = p.level_bits;
+    burst.result_bits = p.result_bits;
     if (p.split_narrow || exact_any) {
       if (p.write)
         write_lock_hint = l.b.input("nl_hint_write_lock", 1, "hint", "write_lock");
@@ -1163,7 +1164,7 @@ void PacketizerLowering::write_response() {
     else
       b_ready = l.both(b_ready, l.inv(hold)), b_passes = l.both(b_passes, l.inv(hold));
   }
-  ValueId held = l.num(2, 0), held_error = zero, held_trace = zero;
+  ValueId held = l.num(p.result_bits, 0), held_valid = zero, held_error = zero, held_trace = zero;
   const auto trace_now = p.group_trace_bit
                              ? groups::any_bit(l, wb.at("data_user"), bytes,
                                                p.data_user_bits_per_byte, *p.group_trace_bit)
@@ -1174,7 +1175,9 @@ void PacketizerLowering::write_response() {
     const auto load_k = load_of[k], hit = hit_of[k], done = done_of[k];
     if (multi)
       l.b.update(w_split[k], l.pick(load_k, wsplit_now, w_split[k]));
-    const auto acc = l.state(name + ".result", 2), acc_error = l.state(name + ".error", 1);
+    const auto acc = l.state(name + ".result", p.result_bits),
+               acc_error = l.state(name + ".error", 1);
+    const auto acc_valid = p.result_bits > 2 ? l.state(name + ".result_valid", 1) : ValueId{};
     const auto fire = l.both(l.both(b_valid, b_ready), hit), absorb = l.both(fire, l.inv(done));
     const auto cur = l.either(load_k, w_opened[k]);
     if (multi) {
@@ -1184,11 +1187,18 @@ void PacketizerLowering::write_response() {
     }
     l.b.update(w_opened[k], l.pick(l.both(load, wi.at("last")), zero, cur));
     l.b.update(w_used[k], l.pick(load_k, one, l.pick(l.both(fire, done), zero, w_used[k])));
-    l.b.update(acc, l.pick(load_k, l.num(2, 0), l.pick(absorb, merge(acc, wb.at("result")), acc)));
+    const auto next_acc = p.result_bits > 2
+                              ? l.pick(acc_valid, merge(acc, wb.at("result")), wb.at("result"))
+                              : merge(acc, wb.at("result"));
+    l.b.update(acc, l.pick(load_k, l.num(p.result_bits, 0), l.pick(absorb, next_acc, acc)));
+    if (p.result_bits > 2)
+      l.b.update(acc_valid, l.pick(load_k, zero, l.pick(absorb, one, acc_valid)));
     l.b.update(acc_error, l.pick(load_k, zero,
                                  l.pick(absorb, l.either(acc_error, wb.at("error")), acc_error)));
     current = l.either(current, cur);
     held = l.pick(hit, acc, held), held_error = l.either(held_error, l.both(hit, acc_error));
+    if (p.result_bits > 2)
+      held_valid = l.either(held_valid, l.both(hit, acc_valid));
     if (p.group_trace_bit) {
       const auto acc_trace = l.state(name + ".trace", 1);
       l.b.update(acc_trace,
@@ -1202,7 +1212,9 @@ void PacketizerLowering::write_response() {
     counts = l.either(counts, *miss_entered);
   piece_count::step(l, w_count, counts, l.both(l.both(b_fire, mine), l.inv(hit_split)));
   Fields wr = wb;
-  wr["result"] = merge(held, wb.at("result"));
+  wr["result"] = p.result_bits > 2
+                     ? l.pick(held_valid, merge(held, wb.at("result")), wb.at("result"))
+                     : merge(held, wb.at("result"));
   wr["error"] = l.either(held_error, wb.at("error"));
   if (p.group_trace_bit)
     wr["data_user"] =
@@ -1462,17 +1474,27 @@ void PacketizerLowering::read_response() {
       const auto lanes = strobe_lanes(
           l.b, l.shl(l.b.unary(Op::BitNot, l.num(bytes, 0), bytes), offset, bytes - 1), bytes);
       const auto data = l.state(name + ".gather", p.data_bits);
-      const auto result = l.state(name + ".gather_result", 2);
+      const auto result = l.state(name + ".gather_result", p.result_bits);
+      const auto result_valid =
+          p.result_bits > 2 ? l.state(name + ".gather_result_valid", 1) : ValueId{};
       const auto flag = l.state(name + ".gather_error", 1);
       const auto joined = l.either(l.both(up.at("data"), lanes),
                                    l.both(data, l.b.unary(Op::BitNot, lanes, p.data_bits)));
-      const auto joined_result = merge(result, up.at("result"));
+      const auto joined_result =
+          p.result_bits > 2 ? l.pick(result_valid, merge(result, up.at("result")), up.at("result"))
+                            : merge(result, up.at("result"));
       const auto joined_error = l.either(flag, up.at("error"));
       // A beat with a failed block returns zero data as a whole.
       const auto failed = l.either(joined_error, l.inv(l.eq(joined_result, 0)));
       const auto take = l.both(fire, absorb);
       l.b.update(data, l.pick(load_k, l.num(p.data_bits, 0), l.pick(take, joined, data)));
-      l.b.update(result, l.pick(load_k, l.num(2, 0), l.pick(take, joined_result, result)));
+      l.b.update(result,
+                 l.pick(load_k, l.num(p.result_bits, 0), l.pick(take, joined_result, result)));
+      if (p.result_bits > 2)
+        l.b.update(
+            result_valid,
+            l.pick(load_k, zero,
+                   l.pick(take, one, l.pick(l.both(fire, l.inv(absorb)), zero, result_valid))));
       l.b.update(flag, l.pick(load_k, zero, l.pick(take, joined_error, flag)));
       gathered = {l.pick(merging, l.pick(failed, l.num(p.data_bits, 0), joined), gathered.first),
                   l.pick(merging, joined_result, gathered.second)};
@@ -1643,6 +1665,7 @@ Result<NodeHardware> lower_axi4_packetizer(const Axi4PacketizerProfile &p) {
       p.source_bits > max_source_bits || p.tag_bits > 6 || p.max_outstanding < 1 ||
       p.max_outstanding > 64 || (p.max_outstanding > 1 && p.tag_bits < tag_need) || ab < 32 ||
       ab > 48 || !std::has_single_bit(p.data_bits) || p.data_bits < 32 || p.data_bits > 1024 ||
+      (p.result_bits != 2 && p.result_bits != 3) ||
       std::ranges::any_of(p.windows,
                           [&](const auto &w) {
                             return !w.window.size || !std::has_single_bit(w.boundary_bytes) ||

@@ -61,7 +61,7 @@ std::vector<std::pair<std::string, unsigned>>
 burst_response_fields(unsigned data_bits, BurstProfile profile, unsigned source_bits) {
   std::vector<std::pair<std::string, unsigned>> fields;
   fields.emplace_back("address", profile.address_bits);
-  fields.emplace_back("result", 2);
+  fields.emplace_back("result", profile.result_bits);
   if (profile.exclusive)
     fields.emplace_back("exclusive_okay", 1);
   if (profile.response_user_bits)

@@ -236,6 +236,8 @@ struct Axi4OutletProfile {
   // meanwhile. Each read descriptor owns its saved word until its final response is accepted.
   // Different target IDs can retain saved words concurrently.
   bool align_wrap = false;
+  // Width of the internal Weft response result field (message.hpp point 8): 2 or 3.
+  unsigned result_bits = 2;
 };
 // AXI ID width at the target port: port_id_bits, else id_bits plus the source
 // index bits when more than one burst is in flight, plus the flow bits.

@@ -145,6 +145,8 @@ struct Axi4PacketizerProfile : ComponentProfileBase {
   // reaches the entry later; at capacity one its packet counts as the hint face's
   // write_miss_entered marks it passing there.
   bool miss_lag = false;
+  // Width of the internal Weft response result field (message.hpp point 8): 2 or 3.
+  unsigned result_bits = 2;
 };
 
 Result<NodeHardware> lower_axi4_packetizer(const Axi4PacketizerProfile &profile);

@@ -113,6 +113,8 @@ struct BurstOutletProfile {
   // Words issue back to back without waiting for B or R whatever the value;
   // a direction change still waits until every earlier packet is answered.
   unsigned max_outstanding = 1;
+  // Width of the internal Weft response result field (message.hpp point 8): 2 or 3.
+  unsigned result_bits = 2;
 };
 std::optional<Diagnostic> burst_outlet_error(const BurstOutletProfile &profile);
 using AhbOutletProfile = BurstOutletProfile;

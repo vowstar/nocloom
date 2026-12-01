@@ -61,6 +61,7 @@ struct WidthCutLowering {
     burst.response_user_bits = p.response_user_bits;
     burst.data_user_bits_per_byte = p.data_user_bits_per_byte;
     burst.level_bits = p.level_bits;
+    burst.result_bits = p.result_bits;
   }
 
   Logic &l;
@@ -441,8 +442,8 @@ struct WidthCutLowering {
 
   // Write-side handles handed from write_request to write_response.
   Fields up_w, wb;
-  ValueId up_b_ready{}, local_b{}, cut_w{}, vserial{}, acc{}, acc_error{}, wcount{}, transfer{},
-      burst_last{}, accept{}, write_class{}, wbegin{};
+  ValueId up_b_ready{}, local_b{}, cut_w{}, vserial{}, acc{}, acc_valid{}, acc_error{}, wcount{},
+      transfer{}, burst_last{}, accept{}, write_class{}, wbegin{};
   Fields w, wo, write_metadata;
   std::vector<ValueId> ends;
   std::optional<serial_class::Gate> write_gate;
@@ -508,8 +509,9 @@ struct WidthCutLowering {
   }
   // A packet's mark stays on the word: a part left of its last beat holds network_miss.
   ValueId arrived_result(const DecodeWord &word) {
-    return p.decode_flag ? rr.at("result")
-                         : unless_decoded(word, rr.at("result"), [&] { return l.num(2, 1); });
+    return p.decode_flag
+               ? rr.at("result")
+               : unless_decoded(word, rr.at("result"), [&] { return l.num(p.result_bits, 1); });
   }
   void gather_step(const DecodeWord &decoded, ValueId loaded, ValueId take, ValueId start_in,
                    ValueId length_in, ValueId own_pop);
@@ -595,7 +597,9 @@ void WidthCutLowering::write_request() {
   auto sa = l.state("w.sub_address", ab), open = l.state("w.open", 1);
   auto left = l.state("w.left", lb + 1), plen = l.state("w.piece_length", lb);
   auto pstart = l.state("w.piece_start", ab);
-  acc = l.state("w.result", 2);
+  acc = l.state("w.result", p.result_bits);
+  if (p.result_bits > 2)
+    acc_valid = l.state("w.result_valid", 1);
   acc_error = l.state("w.error", 1);
   // Pieces sent whose B has not come back, oldest first; ends[k] marks a
   // piece that ends its burst, so its B is the burst's final one.
@@ -788,7 +792,13 @@ void WidthCutLowering::write_response() {
     l.b.update(ends[k], l.pick(l.both(serial_sent, l.eq(at, k)), burst_last, shifted));
   }
   const auto closed = l.both(b_fire, final_b);
-  l.b.update(acc, l.pick(closed, l.num(2, 0), l.pick(absorb, merge(acc, wb.at("result")), acc)));
+  auto merged_b = [&] {
+    return p.result_bits > 2 ? l.pick(acc_valid, merge(acc, wb.at("result")), wb.at("result"))
+                             : merge(acc, wb.at("result"));
+  };
+  l.b.update(acc, l.pick(closed, l.num(p.result_bits, 0), l.pick(absorb, merged_b(), acc)));
+  if (p.result_bits > 2)
+    l.b.update(acc_valid, l.pick(closed, zero, l.pick(absorb, one, acc_valid)));
   l.b.update(acc_error,
              l.pick(closed, zero, l.pick(absorb, l.either(acc_error, wb.at("error")), acc_error)));
   // The trace bits of the earlier pieces' B, OR-ed into the final one's groups.
@@ -811,7 +821,7 @@ void WidthCutLowering::write_response() {
   // which is still the burst's last one unless a later burst has entered).
   const auto own_b = l.either(local_b, cut_w);
   wr["address"] = l.pick(own_b, floor_to(w.at("start_address"), w.at("size")), wb.at("address"));
-  wr["result"] = l.pick(local_b, l.num(2, 2), merge(acc, wb.at("result")));
+  wr["result"] = l.pick(local_b, l.num(p.result_bits, 2), merged_b());
   wr["error"] = l.pick(local_b, zero, l.either(acc_error, wb.at("error")));
   if (p.exclusive)
     wr["exclusive_okay"] = l.both(l.inv(local_b), wb.at("exclusive_okay"));
@@ -832,8 +842,8 @@ void WidthCutLowering::write_response() {
     const auto metadata = packet_context::front(l, *write_context, response_tag);
     wr["address"] = metadata.at("address");
     wr["count"] = metadata.at("count");
-    wr["result"] = l.pick(local_b, l.num(2, 2),
-                          l.pick(write_gate->serial, merge(acc, wb.at("result")), wb.at("result")));
+    wr["result"] = l.pick(local_b, l.num(p.result_bits, 2),
+                          l.pick(write_gate->serial, merged_b(), wb.at("result")));
     wr["error"] =
         l.pick(local_b, zero,
                l.pick(write_gate->serial, l.either(acc_error, wb.at("error")), wb.at("error")));
@@ -900,7 +910,7 @@ void WidthCutLowering::read_issue() {
     racc = l.state("r.gather_data", p.data_bits);
     if (p.carry_groups)
       racc_groups = l.state("r.gather_data_user", bytes * p.data_user_bits_per_byte);
-    code = l.state("r.gather_result", 2);
+    code = l.state("r.gather_result", p.result_bits);
     bad = l.state("r.gather_error", 1);
     gather_left = l.state("r.gather_left", lb);
   }
@@ -1317,10 +1327,10 @@ void WidthCutLowering::read_response() {
   own["address"] = l.pick(reject_v, reject_address, out_address);
   // A request's count is 2^size (message.hpp point 4), so is its response beats'.
   own["count"] = count_of(asize_v, count_bits);
-  own["result"] =
-      l.pick(reject_v, l.num(2, 2), unless_decoded(decoded, out_code, [&] {
-               return decode_packet::mark_result(l, p.decode_flag, l.inv(l.eq(remaining_v, 0)));
-             }));
+  own["result"] = l.pick(reject_v, l.num(p.result_bits, 2), unless_decoded(decoded, out_code, [&] {
+                           return decode_packet::mark_result(
+                               l, p.decode_flag, l.inv(l.eq(remaining_v, 0)), p.result_bits);
+                         }));
   // A local miss descriptor continues while beats remain.
   own["error"] =
       l.pick(reject_v, zero,
@@ -1380,7 +1390,7 @@ void WidthCutLowering::read_reassembly() {
   std::optional<PerTag> own_groups;
   if (p.carry_groups)
     own_groups = per_tag("data_user", stored_bytes * p.data_user_bits_per_byte);
-  const auto own_code = per_tag("result", 2), own_error = per_tag("error", 1);
+  const auto own_code = per_tag("result", p.result_bits), own_error = per_tag("error", 1);
   const auto serial = read_gate->serial;
   const auto rejecting = answering;
   const auto first_v = l.inv(own_started.now);
@@ -1497,9 +1507,10 @@ void WidthCutLowering::read_reassembly() {
   const auto own_address = floor_to(word_address, size);
   own["address"] = l.pick(rejecting, reject_address, own_address);
   own["count"] = count_of(own_size, count_bits);
-  own["result"] = l.pick(rejecting, l.num(2, 2), unless_decoded(decoded, gathered_code, [&] {
-                           return decode_packet::mark_result(l, p.decode_flag, one);
-                         }));
+  own["result"] =
+      l.pick(rejecting, l.num(p.result_bits, 2), unless_decoded(decoded, gathered_code, [&] {
+               return decode_packet::mark_result(l, p.decode_flag, one, p.result_bits);
+             }));
   own["error"] =
       l.pick(rejecting, zero,
              p.decode_flag ? unless_decoded(decoded, gathered_error, one) : gathered_error);
@@ -1546,7 +1557,7 @@ Result<NodeHardware> lower_axi4_width_cut(const Axi4WidthCutProfile &p) {
       p.source_bits > max_source_bits || ab < 32 || ab > 48 || !source_width(p.data_bits) ||
       (p.down_bits != p.data_bits && p.down_bits != 32) || p.tag_bits > 8 ||
       (p.reassembly && !multi) || p.max_outstanding < 1 || p.max_outstanding > 64 ||
-      (p.packet_depth != 1 && p.packet_depth != 4) ||
+      (p.packet_depth != 1 && p.packet_depth != 4) || (p.result_bits != 2 && p.result_bits != 3) ||
       ((p.write_hints || p.read_hints) && p.packet_depth == 1) ||
       (multi && p.tag_bits < unsigned(std::bit_width(p.max_outstanding - 1))) ||
       (p.fixed_width && (*p.fixed_width < 2 || *p.fixed_width > lw)) ||
@@ -1583,7 +1594,8 @@ Result<NodeHardware> lower_axi4_width_clamp(const Axi4WidthClampProfile &p) {
   const unsigned lw = std::bit_width(p.data_bits / 8) - 1;
   if (!valid_name(p.name) || p.id_bits > 16 || (p.packet_len_bits < 4 || p.packet_len_bits > 10) ||
       p.source_bits > max_source_bits || p.address_bits < 32 || p.address_bits > 48 ||
-      !source_width(p.data_bits) || std::ranges::any_of(p.windows, [&](const auto &w) {
+      (p.result_bits != 2 && p.result_bits != 3) || !source_width(p.data_bits) ||
+      std::ranges::any_of(p.windows, [&](const auto &w) {
         return w.second < 2 || w.second > lw || !w.first.size ||
                w.first.base + w.first.size > (std::uint64_t{1} << p.address_bits);
       }))
@@ -1623,6 +1635,7 @@ Result<NodeHardware> lower_axi4_width_clamp(const Axi4WidthClampProfile &p) {
   cut.read_hints = p.read_hints;
   cut.source_miss = p.source_miss;
   cut.reassembly = p.reassembly;
+  cut.result_bits = p.result_bits;
   return lower_axi4_width_cut(cut);
 }
 

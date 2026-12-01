@@ -47,7 +47,7 @@ std::vector<std::pair<std::string, unsigned>> control_fields(bool response, unsi
   std::vector<std::pair<std::string, unsigned>> fields;
   fields.emplace_back("address", burst ? burst->address_bits : 32);
   if (response) {
-    fields.emplace_back("result", 2);
+    fields.emplace_back("result", burst ? burst->result_bits : 2);
     if (burst && burst->exclusive)
       fields.emplace_back("exclusive_okay", 1);
     if (burst && burst->response_user_bits)

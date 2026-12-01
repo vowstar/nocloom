@@ -153,11 +153,15 @@ order.
 | A later logger of a log, with `logger_index` `n` | `<log>_<n>` |
 
 Bank names must be distinct (`NCL_NAME_OUTPUT_COLLISION`).
+
 `registers.local_address` is the target local byte address at the mapping base.
 It uses an [address string](address-map.md#target-mappings) and defaults to
-zero. The mapped interval must fit the target address width, which is the
-network address width for the register window. Whole-page mappings require 4 KiB
-alignment. A sub-page mapping requires alignment to its size.
+zero. The YAML window uses 32 local address bits, or the network address width
+if smaller. Every local byte of the window must fit that width.
+
+`base` and `size` define an interval in the global address space. Whole-page
+mappings require 4 KiB alignment. A sub-page mapping requires alignment to its
+size.
 
 Each piece uses `local = global - base + local_address`. Only the mapped interval
 is reachable. Each bank must fit in the window. The offsets in the

@@ -71,6 +71,8 @@ struct Axi4UpsizeProfile : ComponentProfileBase {
   // Joined at a read-only target: writes never merge, every beat passes on to the outlet, which
   // answers it locally.
   bool read_only = false;
+  // Width of the internal Weft response result field (message.hpp point 8): 2 or 3.
+  unsigned result_bits = 2;
 };
 
 Result<NodeHardware> lower_axi4_upsize(const Axi4UpsizeProfile &profile);

@@ -1,5 +1,6 @@
 #pragma once
 #include "logic.hpp"
+#include "message.hpp"
 #include <string>
 
 namespace nocloom::detail::piece_count {
@@ -35,9 +36,20 @@ inline void step(logic::Logic &l, ValueId count, ValueId up, ValueId down) {
 inline ValueId room(logic::Logic &l, ValueId count) {
   return l.below(count, l.num(kBits, kInFlight));
 }
-// Two internal result codes merged: network_miss (1) first, then target_error (2).
+// Two internal result codes merged: network_miss (1) first, then target_error (2). With three-bit
+// result codes, translation_fault (4) survives only when both contributions are translation_fault;
+// a mix of translation_fault and success (0) yields target_error (2).
 inline ValueId merge(logic::Logic &l, ValueId a, ValueId b) {
-  return l.pick(l.either(l.eq(a, 1), l.eq(b, 1)), l.num(2, 1),
-                l.pick(l.either(l.inv(l.eq(a, 0)), l.inv(l.eq(b, 0))), l.num(2, 2), l.num(2, 0)));
+  const unsigned bits = l.width(a);
+  if (bits == 2)
+    return l.pick(l.either(l.eq(a, 1), l.eq(b, 1)), l.num(2, 1),
+                  l.pick(l.either(l.inv(l.eq(a, 0)), l.inv(l.eq(b, 0))), l.num(2, 2), l.num(2, 0)));
+  const auto miss = l.either(l.eq(a, result_network_miss), l.eq(b, result_network_miss));
+  const auto both_ok = l.both(l.eq(a, result_ok), l.eq(b, result_ok));
+  const auto both_tf = l.both(l.eq(a, result_translation_fault), l.eq(b, result_translation_fault));
+  return l.pick(miss, l.num(bits, result_network_miss),
+                l.pick(both_ok, l.num(bits, result_ok),
+                       l.pick(both_tf, l.num(bits, result_translation_fault),
+                              l.num(bits, result_target_error))));
 }
 } // namespace nocloom::detail::piece_count

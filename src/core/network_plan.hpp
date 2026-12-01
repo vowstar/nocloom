@@ -518,6 +518,9 @@ struct NetworkPlan {
   unsigned address_bits = 32;
   // Carry the decode class for initiator responses or error records.
   bool failure_classes = false;
+  // Carry three-bit internal response result codes (message.hpp point 8).
+  bool extended_result = false;
+  unsigned result_bits() const { return extended_result ? 3U : 2U; }
   // transport.max_outstanding, id_table_entries and transport_word_bytes as written (map only).
   unsigned max_outstanding = 1;
   std::optional<unsigned> id_table_entries;

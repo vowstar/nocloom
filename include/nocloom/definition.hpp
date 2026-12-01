@@ -1112,7 +1112,8 @@ enum class BufferAdmission {
   ReserveBeforeRequest
 };
 enum class BufferRelease {
-  // The room of a response is free again after the network takes its transfer on waits_for.
+  // Free reserved room only after the whole response arrives and the network takes
+  // the corresponding transfer on waits_for.
   AfterAwaitedTransfer
 };
 struct WaitBuffer {

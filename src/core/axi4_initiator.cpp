@@ -732,6 +732,9 @@ void initiator_width_errors(const Axi4InitiatorProfile &profile, std::vector<Dia
   if (profile.packet_bits() < profile.axi_len_bits || profile.packet_bits() > 10)
     errors.push_back(initiator_error("NCL_AXI4_INITIATOR_LEN_WIDTH", "packet_len_bits",
                                      "Packet length requires AxLEN width through 10 bits"));
+  if (profile.result_bits != 2 && profile.result_bits != 3)
+    errors.push_back(initiator_error("NCL_AXI4_INITIATOR_RESULT_WIDTH", "result_bits",
+                                     "Internal response result width must be 2 or 3"));
 }
 
 void initiator_ahb5_errors(const Axi4InitiatorProfile &profile, std::vector<Diagnostic> &errors) {
@@ -871,6 +874,7 @@ struct InitiatorLowering {
     burst.response_user_bits = p.response_user_bits;
     burst.data_user_bits_per_byte = p.data_user_bits_per_byte;
     burst.level_bits = p.level_bits;
+    burst.result_bits = p.result_bits;
     // Bound constants double as designated fault-injection anchors.
     l.bind("c.zero", zero);
     l.bind("c.one", one);
@@ -2023,7 +2027,7 @@ void InitiatorLowering::read_issue() {
     face_ruser = l.state("rr.rsp_data_user", be_bits * p.byte_groups.user);
   if (p.carry_groups)
     r_rsp_groups = l.state("rr.rsp_data_user", be_bits * p.data_user_bits_per_byte);
-  r_rsp_result = l.state("rr.rsp_result", 2);
+  r_rsp_result = l.state("rr.rsp_result", p.result_bits);
   r_rsp_error = l.state("rr.rsp_error", 1);
   r_rsp_last = l.state("rr.rsp_last", 1);
   // The staged beat's exclusive_okay (EXOKAY), when the profile carries it.

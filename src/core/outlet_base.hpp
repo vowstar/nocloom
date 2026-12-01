@@ -313,7 +313,7 @@ struct OutletBase {
       l.b.output("nl_hint_wrap_end", d.at("run_end"), "hint", "wrap_end");
     l.out(face, "valid", active(full));
     l.out(face, "address", address);
-    l.out(face, "result", code);
+    l.out(face, "result", p.result_bits > 2 ? l.zext(code, p.result_bits) : code);
     if (p.exclusive)
       l.out(face, "exclusive_okay", exclusive_okay);
     // The target's response user field, or zero when the response has no value.

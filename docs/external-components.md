@@ -111,11 +111,14 @@ initiator without a wait. Declare the buffer on the wait of that initiator's
 | Field | Value | Duty of the component |
 | --- | --- | --- |
 | `admission` | `reserve_before_request` | It starts a request on the initiator only after it has reserved buffer room for the whole response of that request |
-| `release` | `after_awaited_transfer` | It frees the room of a response only after the network takes the transfer on `waits_for` that the response waited for |
+| `release` | `after_awaited_transfer` | Free each response's reserved room only after the whole response arrives and the network takes the corresponding transfer on `waits_for` |
 
 YAML requires both fields. The C++ `WaitBuffer` has these two rules as its
 defaults. The buffer must hold the whole response of the largest request that
 the component sends.
+
+While responses wait in the buffer, the component continues to present and
+complete transfers on `waits_for` without an undeclared wait.
 
 With these duties the component accepts each response at once. The graph then
 has no wait of the initiator's `response`. A new request waits for buffer room,

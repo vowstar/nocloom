@@ -173,7 +173,7 @@ Result<NodeHardware> lower_log_bank_outlet(const LogBankOutletProfile &p, bool s
     const bool for_write = name == "wrsp";
     l.out(name, "valid", l.active(l.both(answer, for_write ? stored_write : l.inv(stored_write))));
     l.out(name, "address", l.num(p.transport_address_bits, p.arrival.base));
-    l.out(name, "result", result);
+    l.out(name, "result", p.result_bits > 2 ? l.zext(result, p.result_bits) : result);
     if (p.exclusive)
       l.out(name, "exclusive_okay", l.bit(0));
     if (p.response_user_bits)

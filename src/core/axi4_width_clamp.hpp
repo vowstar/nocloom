@@ -97,6 +97,8 @@ struct Axi4WidthCutProfile : ComponentProfileBase {
   bool write_hints = false, read_hints = false;
   // The source's admission miss window (Axi4PacketizerProfile::source_miss), for the handed key.
   std::optional<AddressWindow> source_miss;
+  // Width of the internal Weft response result field (message.hpp point 8): 2 or 3.
+  unsigned result_bits = 2;
 };
 Result<NodeHardware> lower_axi4_width_cut(const Axi4WidthCutProfile &profile);
 
@@ -136,6 +138,7 @@ struct Axi4WidthClampProfile : ComponentProfileBase {
   bool reassembly = false; // Axi4WidthCutProfile
   bool write_hints = false, read_hints = false;
   std::optional<AddressWindow> source_miss;
+  unsigned result_bits = 2;
 };
 
 Result<NodeHardware> lower_axi4_width_clamp(const Axi4WidthClampProfile &profile);

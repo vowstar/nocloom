@@ -50,16 +50,17 @@ ValueId advance(Logic &l, ValueId address, const Fields &d, unsigned sizes) {
 // else a target error. EXOKAY succeeds only for an exclusive burst (lock)
 // passed to the target; to a normal burst it is a protocol error.
 ValueId result(Logic &l, ValueId response, ValueId fault,
-               std::optional<ValueId> lock = std::nullopt) {
+               std::optional<ValueId> lock = std::nullopt, unsigned result_bits = 2) {
   if (!lock)
-    return l.b.select(
-        fault, l.b.constant(2, 2),
-        l.b.select(l.eq(response, 3), l.b.constant(2, 1),
-                   l.b.select(l.eq(response, 0), l.b.constant(2, 0), l.b.constant(2, 2))));
+    return l.b.select(fault, l.b.constant(result_bits, 2),
+                      l.b.select(l.eq(response, 3), l.b.constant(result_bits, 1),
+                                 l.b.select(l.eq(response, 0), l.b.constant(result_bits, 0),
+                                            l.b.constant(result_bits, 2))));
   const auto success = l.either(l.eq(response, 0), l.both(*lock, l.eq(response, 1)));
-  return l.b.select(fault, l.b.constant(2, 2),
-                    l.b.select(l.eq(response, 3), l.b.constant(2, 1),
-                               l.b.select(success, l.b.constant(2, 0), l.b.constant(2, 2))));
+  return l.b.select(
+      fault, l.b.constant(result_bits, 2),
+      l.b.select(l.eq(response, 3), l.b.constant(result_bits, 1),
+                 l.b.select(success, l.b.constant(result_bits, 0), l.b.constant(result_bits, 2))));
 }
 // The target's EXOKAY to an exclusive burst passed to it.
 ValueId exclusive_success(Logic &l, ValueId response, ValueId fault, ValueId lock) {
@@ -987,6 +988,7 @@ EngineLowering::EngineLowering(const Axi4OutletProfile &p, unsigned address_bits
   profile.response_user_bits = p.response_user_bits;
   profile.data_user_bits_per_byte = p.data_user_bits_per_byte;
   profile.level_bits = p.level_bits;
+  profile.result_bits = p.result_bits;
   l.block = p.arrival;
   l.block_bits = address_bits;
 }
@@ -1015,7 +1017,7 @@ void EngineLowering::write_accept() {
       ws[k].id = l.state(at + "id", p.id_bits);
     ws[k].address = l.address_state(at + "address", address_bits);
     ws[k].size = l.state(at + "size", 3);
-    ws[k].code = l.state(at + "code", 2);
+    ws[k].code = l.state(at + "code", p.result_bits);
     ws[k].lock = passthrough || network ? l.state(at + "lock", 1) : zero;
     if (owned)
       ws[k].user = l.state(at + "user", p.user_bits);
@@ -1345,9 +1347,10 @@ std::optional<ValueId> EngineLowering::b_user(const ParkedB &b, ValueId fire, Va
 // The local code of a write: DECERR for a window miss or an error request, else SLVERR; a failed
 // exclusive write answers OKAY, a target timeout included.
 ValueId EngineLowering::write_local_code() {
-  auto code =
-      windowed ? l.b.select(missed_w, l.b.constant(2, 1), l.b.constant(2, 2)) : l.b.constant(2, 2);
-  return network ? l.b.select(excluded, l.b.constant(2, 0), code) : code;
+  auto code = windowed ? l.b.select(missed_w, l.b.constant(p.result_bits, 1),
+                                    l.b.constant(p.result_bits, 2))
+                       : l.b.constant(p.result_bits, 2);
+  return network ? l.b.select(excluded, l.b.constant(p.result_bits, 0), code) : code;
 }
 
 void EngineLowering::write_respond() {
@@ -1466,9 +1469,10 @@ void EngineLowering::write_respond_several(ValueId bresp, ValueId bid, WriteFace
   const auto freed_lock = passthrough || network ? pick(l, field(&WriteSlot::lock), freed) : zero;
   const auto freed_excluded = network ? pick(l, field(&WriteSlot::excluded), freed) : zero;
   auto bcode = l.bind("w.result", result(l, bresp, freed_bad,
-                                         passthrough ? std::optional{freed_lock} : std::nullopt));
+                                         passthrough ? std::optional{freed_lock} : std::nullopt,
+                                         p.result_bits));
   if (network)
-    bcode = l.b.select(freed_excluded, l.b.constant(2, 0), bcode);
+    bcode = l.b.select(freed_excluded, l.b.constant(p.result_bits, 0), bcode);
   // A write-only target offers a B to the network in the cycle it arrives while the stage is
   // empty; the B enters the stage only when the network refuses it.
   auto bpush = l.either(report_only ? l.both(releasing, l.inv(wsilent)) : releasing, refused);
@@ -1481,9 +1485,9 @@ void EngineLowering::write_respond_several(ValueId bresp, ValueId bid, WriteFace
   const auto offer = [&](ValueId main, ValueId now) {
     return p.write_only ? l.b.select(bf, main, now) : main;
   };
-  const auto refused_code = windowed
-                                ? l.b.select(head_missed, l.b.constant(2, 1), l.b.constant(2, 2))
-                                : l.b.constant(2, 2);
+  const auto refused_code = windowed ? l.b.select(head_missed, l.b.constant(p.result_bits, 1),
+                                                  l.b.constant(p.result_bits, 2))
+                                     : l.b.constant(p.result_bits, 2);
   const auto bnow = l.b.select(
       b_fire, bcode, l.b.select(local_fire, pick(l, field(&WriteSlot::code), freed), refused_code));
   const auto answer_address =
@@ -1608,9 +1612,9 @@ void EngineLowering::write_respond_single(ValueId bresp, ValueId bid, WriteFace 
     bdone = bpop = l.both(active(bf), in("wrsp", "ready", 1));
   const auto bfault =
       target_id_bits ? l.either(bad, l.inv(l.b.binary(Op::Equal, bid, aw_id))) : bad;
-  auto bcode =
-      l.bind("w.result",
-             result(l, bresp, bfault, passthrough ? std::optional{aw.at("lock")} : std::nullopt));
+  auto bcode = l.bind("w.result", result(l, bresp, bfault,
+                                         passthrough ? std::optional{aw.at("lock")} : std::nullopt,
+                                         p.result_bits));
   // A refused burst answers as its last word enters, by the head's own decode when that word is
   // the head; a burst drained after the target failed answers with its last drained beat.
   const auto refused =
@@ -1623,15 +1627,17 @@ void EngineLowering::write_respond_single(ValueId bresp, ValueId bid, WriteFace 
           : zero;
   const auto local_b = active(l.either(refused, drained));
   const auto bpush = l.either(b_fire, local_b);
-  const auto bfired = network ? l.b.select(excluded, l.b.constant(2, 0), bcode) : bcode;
+  const auto bfired = network ? l.b.select(excluded, l.b.constant(p.result_bits, 0), bcode) : bcode;
   if (ilv) {
     // The B pipe takes the B (or the local one); the joined stage takes it on, and the burst
     // keeps the main entry until its B leaves (join_responses).
     // A head refused as it enters answers by its own decode: the main entry takes it only now.
     const auto local_code =
-        windowed ? l.b.select(head, l.b.select(head_missed, l.num(2, 1), l.num(2, 2)),
-                              write_local_code())
-                 : write_local_code();
+        windowed
+            ? l.b.select(head,
+                         l.b.select(head_missed, l.num(p.result_bits, 1), l.num(p.result_bits, 2)),
+                         write_local_code())
+            : write_local_code();
     const auto bnow = l.b.select(local_b, local_code, bfired);
     Fields live{{"result", bnow}};
     if (network)
@@ -2009,10 +2015,11 @@ void EngineLowering::read_receive() {
   // Target mode keeps the response and fault for the EXOKAY decision.
   const auto rresp = in("axi", "rresp", 2);
   const auto rfault = l.either(recv_rejecting, l.either(rid_bad, rlast_bad));
-  auto rcode = l.bind("r.result", passthrough ? result(l, rresp, rfault, recv.at("lock"))
-                                              : result(l, rresp, rfault));
+  auto rcode =
+      l.bind("r.result", passthrough ? result(l, rresp, rfault, recv.at("lock"), p.result_bits)
+                                     : result(l, rresp, rfault, std::nullopt, p.result_bits));
   if (windowed)
-    rcode = l.b.select(recv_miss, l.b.constant(2, 1), rcode);
+    rcode = l.b.select(recv_miss, l.b.constant(p.result_bits, 1), rcode);
   const auto data_ok =
       l.both(l.inv(recv_miss),
              l.both(l.inv(rfault),
@@ -2341,10 +2348,11 @@ void EngineLowering::read_receive_joined() {
   watchdog(rready, rvalid_input, receiving, target_ready);
   const auto rresp = in("axi", "rresp", 2);
   const auto rfault = l.either(recv_rejecting, l.either(rid_bad, rlast_bad));
-  auto rcode = l.bind("r.result", passthrough ? result(l, rresp, rfault, recv.at("lock"))
-                                              : result(l, rresp, rfault));
+  auto rcode =
+      l.bind("r.result", passthrough ? result(l, rresp, rfault, recv.at("lock"), p.result_bits)
+                                     : result(l, rresp, rfault, std::nullopt, p.result_bits));
   if (windowed)
-    rcode = l.b.select(recv_miss, l.b.constant(2, 1), rcode);
+    rcode = l.b.select(recv_miss, l.b.constant(p.result_bits, 1), rcode);
   const auto data_ok =
       l.both(l.inv(recv_miss),
              l.both(l.inv(rfault),
@@ -2822,8 +2830,9 @@ Result<NodeHardware> lower_axi4_outlet(const Axi4OutletProfile &p) {
       p.axi_len_bits.value_or(p.packet_len_bits) < 4 ||
       p.axi_len_bits.value_or(p.packet_len_bits) > 8 || p.source_bits > max_source_bits ||
       p.address_bits < 2 || p.address_bits > 48 ||
-      (p.transport_address_bits &&
-       (p.transport_address_bits < std::max(32U, p.address_bits) || p.transport_address_bits > 48)))
+      (p.transport_address_bits && (p.transport_address_bits < std::max(32U, p.address_bits) ||
+                                    p.transport_address_bits > 48)) ||
+      (p.result_bits != 2 && p.result_bits != 3))
     return Result<NodeHardware>::failure(
         {{"NCL_AXI4_OUTLET_PROFILE",
           "axi4_outlet",
@@ -2906,9 +2915,9 @@ std::pair<unsigned, unsigned> axi4_outlet_outstanding_bits(const Axi4OutletProfi
       axi5_target_fields(p).bits() - axi5_target_fields(p).cmo + p.level_bits +
       (!p.ahb5_domain_sources.empty() && !p.axi5_attributes.domain ? 2U : 0U) +
       (p.max_outstanding > 1 ? 0 : axi4_outlet_id_bits(p));
-  const unsigned staging = 2 + 3 + p.source_bits + p.id_bits + address;
+  const unsigned staging = p.result_bits + 3 + p.source_bits + p.id_bits + address;
   const unsigned write_slot =
-      p.source_bits + p.id_bits + address + 3 + 2 +
+      p.source_bits + p.id_bits + address + 3 + p.result_bits +
       (p.exclusive_target.mode == ExclusiveAccess::Network ? p.packet_len_bits + 2 : 0U) +
       (owned ? p.user_bits : 0U);
   // The response user field of a target with BUSER and RUSER: staged with B and each R beat,
@@ -2940,7 +2949,7 @@ std::pair<unsigned, unsigned> axi4_outlet_outstanding_bits(const Axi4OutletProfi
   const unsigned b_users = p.interleave && !separate_b ? 1 : 2;
   const unsigned write =
       btrace + (p.max_outstanding < 2
-                    ? descriptor + p.data_bits + groups + p.data_bits / 8 + 2 + user
+                    ? descriptor + p.data_bits + groups + p.data_bits / 8 + p.result_bits + user
                     : descriptor + p.data_bits + groups + p.data_bits / 8 + b_staged +
                           p.max_outstanding * write_slot + b_users * user +
                           (p.axi3 ? axi4_outlet_id_bits(p) : 0U) + parked +
@@ -2955,12 +2964,12 @@ std::pair<unsigned, unsigned> axi4_outlet_outstanding_bits(const Axi4OutletProfi
       !p.align_wrap
           ? 0U
           : p.max_outstanding *
-                    (p.data_bits + groups + 2 + address + several + user +
+                    (p.data_bits + groups + p.result_bits + address + several + user +
                      (joined && p.exclusive_target.mode != ExclusiveAccess::None ? 1 : 0)) +
                 1 + std::max(1U, index) +
                 (joined || p.response_direct ? 0 : p.data_bits / 8 + 3 + several);
   const unsigned beats = (p.response_direct || (p.merged && !p.interleave) ? 1 : 2) *
-                         (2 + p.data_bits + groups + address + user);
+                         (p.result_bits + p.data_bits + groups + address + user);
   const auto axi5 = axi5_target_fields(p);
   const unsigned read_descriptor = descriptor - axi5.snoop + axi5.cmo;
   const unsigned read = (joined ? p.max_outstanding * (read_descriptor + user) + beats

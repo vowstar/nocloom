@@ -81,9 +81,13 @@ inline constexpr unsigned max_endpoints = 256, max_source_bits = 9, max_destinat
 //    request fragments have error == 0. On response fragments, error == 1
 //    maps to SLVERR at the AXI face unless the result already says DECERR.
 // 8. result uses the internal codes {0 success, 1 network_miss,
-//    2 target_error}; the AXI face maps them exactly like the AXI4-Lite
-//    profile: success -> OKAY (EXOKAY with exclusive_okay, see 11),
-//    network_miss -> DECERR, anything else or a fragment error -> SLVERR.
+//    2 target_error} in two bits by default, or {0..2, 4 translation_fault}
+//    in three bits when BurstProfile::result_bits is 3 (5..7 are reserved for
+//    extended response codes; 3 marks a local miss descriptor, point 19).
+//    The AXI face maps them: success -> OKAY (EXOKAY with exclusive_okay,
+//    see 11), network_miss -> DECERR, translation_fault -> TRANSFAULT on a
+//    three-bit response port (SLVERR otherwise), anything else or a fragment
+//    error -> SLVERR.
 // 9. Ordering and capacity: a source defaults to one shared burst slot.
 //    A source with capacity N keeps up to N bursts across reads and writes.
 //    Every in-flight burst of one AXI ID on a direction goes to one
@@ -270,8 +274,19 @@ struct BurstProfile {
   bool decode_flag = false;
   // Bits of the byte group carried with each data byte (point 20). Zero omits the data_user field.
   unsigned data_user_bits_per_byte = 0;
+  // Width of the internal response result field (point 8): 2 by default, 3 when a network carries
+  // three-bit response codes.
+  unsigned result_bits = 2;
   bool operator==(const BurstProfile &) const = default;
 };
+
+// Internal Weft response result codes (contract point 8). Codes 0..2 fit in two bits; 3 is the
+// local miss descriptor mark (point 19); 4..7 require result_bits == 3.
+inline constexpr unsigned result_ok = 0;
+inline constexpr unsigned result_network_miss = 1;
+inline constexpr unsigned result_target_error = 2;
+inline constexpr unsigned result_decode_mark = 3;
+inline constexpr unsigned result_translation_fault = 4;
 
 // Burst packet fragment fields in travel order, handshake aside: control
 // bundle, count, error, first, last, then payload data (and byte enables on

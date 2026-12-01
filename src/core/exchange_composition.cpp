@@ -3382,7 +3382,8 @@ private:
         c.drive(up.data[i], down.data[i]);
     c.drive(up.data[at("error")], plan_flag ? b.constant(1, 0) : field("error"));
     c.drive(up.data[at("result")],
-            plan_flag ? field("result") : b.select(packet, b.constant(2, 1), field("result")));
+            plan_flag ? field("result")
+                      : b.select(packet, b.constant(plan.result_bits(), 1), field("result")));
     c.drive(up.data[at("first")], c.and_(field("first"), c.not_(more)));
     // A packet's first beat is its word's last only with length zero.
     c.drive(up.data[at("last")],
@@ -6094,7 +6095,8 @@ private:
     }
     const auto result = response("result");
     const auto failed = c.or_(
-        response("error"), b.unary(Op::BitNot, b.binary(Op::Equal, result, b.constant(2, 0)), 1));
+        response("error"),
+        b.unary(Op::BitNot, b.binary(Op::Equal, result, b.constant(plan.result_bits(), 0)), 1));
     // A packet that a cut started records the low address bits of its first failed word. That
     // word heads the record in its turn.
     if (plan.targets[seen.target].protocol == Protocol::Axi4) {

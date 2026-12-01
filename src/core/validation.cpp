@@ -2002,7 +2002,8 @@ void check_mapping(Checks &c, const Target &t, const AddressMapping &m, const st
     return;
   }
   if (m.local_address >= local || m.size > local - m.local_address)
-    c("NCL_ENDPOINT_ADDRESS_WIDTH", field,
+    c("NCL_ENDPOINT_ADDRESS_WIDTH",
+      t.log_registers ? field + (m.size > local ? ".size" : ".local_address") : field,
       "Every local byte address of the mapping must fit the target address port");
   const bool page = m.base % 4096 == 0 && m.size % 4096 == 0 && m.local_address % 4096 == 0;
   if (!page && (m.size < 4 || m.size > 4096 || !std::has_single_bit(m.size) ||

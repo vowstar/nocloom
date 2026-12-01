@@ -32,6 +32,7 @@ struct UpsizeLowering {
     burst.level_bits = p.level_bits;
     burst.response_user_bits = p.response_user_bits;
     burst.data_user_bits_per_byte = p.data_user_bits_per_byte;
+    burst.result_bits = p.result_bits;
     l.block = p.arrival;
     l.block_bits = ab;
   }
@@ -58,7 +59,8 @@ struct UpsizeLowering {
       return;
     const auto more = l.inv(l.eq(left, 0));
     up["result"] =
-        l.pick(decoded, decode_packet::mark_result(l, p.decode_flag, more), up.at("result"));
+        l.pick(decoded, decode_packet::mark_result(l, p.decode_flag, more, p.result_bits),
+               up.at("result"));
     if (p.decode_flag)
       up["error"] = l.both(decoded, more);
   }
@@ -592,7 +594,7 @@ void UpsizeLowering::read_request() {
   saved_data = l.state("r.saved_data", p.data_bits);
   if (p.carry_groups)
     saved_groups = l.state("r.saved_data_user", bytes * p.data_user_bits_per_byte);
-  saved_result = l.state("r.saved_result", 2);
+  saved_result = l.state("r.saved_result", p.result_bits);
   saved_error = l.state("r.saved_error", 1);
   next_word = l.address_state("r.next_word", ab);
   rpass = l.eq(rmode, 0);
@@ -1028,7 +1030,8 @@ Result<NodeHardware> lower_axi4_upsize(const Axi4UpsizeProfile &p) {
       (p.arrival.keep && (p.arrival.keep < 12 || p.arrival.keep >= ab ||
                           p.arrival.base % (std::uint64_t{1} << p.arrival.keep))) ||
       (p.data_bits != 32 && p.data_bits != 64 && p.data_bits != 128 && p.data_bits != 256 &&
-       p.data_bits != 512 && p.data_bits != 1024))
+       p.data_bits != 512 && p.data_bits != 1024) ||
+      (p.result_bits != 2 && p.result_bits != 3))
     return Result<NodeHardware>::failure(error(
         "NCL_AXI4_UPSIZE_PROFILE", "axi4_upsize",
         "Expected 32..48 address bits, 0..16 ID bits, 4..10 packet length bits, 0..9 source bits, "

@@ -669,6 +669,8 @@ void error_logging(Reader &r, const YAML::Node &node, Definition &d) {
         r.field(registers, "local_address", window + ".local_address"), window + ".local_address");
   target.protocol = Protocol::Apb4;
   target.data_width = 32;
+  if (d.address_width > 32)
+    target.address_width = 32;
   target.attributes = TargetAttributes::amba();
   target.log_registers = true;
   if (node["audit_flags"])

@@ -12,8 +12,8 @@ inline ValueId marked(logic::Logic &l, bool flag, ValueId result, ValueId error)
   return flag ? error : l.eq(result, 3);
 }
 // The result of a word marked when more beats follow, network_miss otherwise (more is a value).
-inline ValueId mark_result(logic::Logic &l, bool flag, ValueId more) {
-  return flag ? l.num(2, 1) : l.pick(more, l.num(2, 3), l.num(2, 1));
+inline ValueId mark_result(logic::Logic &l, bool flag, ValueId more, unsigned result_bits = 2) {
+  return flag ? l.num(result_bits, 1) : l.pick(more, l.num(result_bits, 3), l.num(result_bits, 1));
 }
 inline ValueId word_data(logic::Logic &l, ValueId length, unsigned data_bits) {
   auto group = l.fit(length, 32);

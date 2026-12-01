@@ -294,10 +294,11 @@ void TileLinkUhOutlet::packet_response() {
   shape.tag_bits = b.tag_bits;
   shape.response_user_bits = b.response_user_bits;
   shape.data_user_bits_per_byte = b.data_user_bits_per_byte;
+  shape.result_bits = b.result_bits;
   for (const auto &[name, width] : burst_response_fields(b.data_bits, shape, b.source_bits))
     out[name] = packet.contains(name) ? packet.at(name) : l.num(width, 0);
   out["address"] = response_address;
-  out["result"] = response_code;
+  out["result"] = b.result_bits > 2 ? l.zext(response_code, b.result_bits) : response_code;
   out["count"] = l.pow2(packet.at("size"), burst_count_bits(b.data_bits), word_size);
   out["data"] = response_data;
   out["first"] = response_first;
@@ -318,7 +319,7 @@ void TileLinkUhOutlet::packet_response() {
     l.out("hint", "wrap_end", l.bindings.at("wrap_end"));
   const auto write_ready = l.both(busy, l.both(write, l.both(l.eq(left, 0), l.inv(message))));
   out["address"] = packet.at("address");
-  out["result"] = packet_error;
+  out["result"] = b.result_bits > 2 ? l.zext(packet_error, b.result_bits) : packet_error;
   // No data: a 32-bit word keeps a write response one fragment toward any narrower source.
   out["count"] = l.num(burst_count_bits(b.data_bits), 4);
   out["data"] = l.num(b.data_bits, 0);
