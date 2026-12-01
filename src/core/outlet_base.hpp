@@ -191,6 +191,8 @@ struct OutletBase {
   Fields request(const std::string &face) {
     BurstProfile profile{p.id_bits, p.packet_len_bits, true, bits};
     profile.exclusive = p.exclusive;
+    profile.atomic = p.atomic;
+    profile.pair_tag_bits = p.pair_tag_bits;
     profile.tag_bits = p.tag_bits;
     profile.user_bits = p.user_bits;
     profile.response_user_bits = p.response_user_bits;

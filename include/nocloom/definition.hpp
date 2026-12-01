@@ -118,6 +118,12 @@ enum class FixedBursts { Reject, Single };
 // receives AxLOCK or HEXCL, and an exclusive access carries those flags in its
 // target ID or HMASTER.
 enum class ExclusiveAccess { None, Network, Target };
+// Atomic transaction support on a target (AMBA AXI5 A6.4). None: the network
+// answers atomic transactions locally with SLVERR without accessing the target.
+// Network: the target adapter executes a read-modify-write sequence using
+// ordinary AXI reads and writes (full AXI targets). Target: an AXI5 or
+// ACE5-Lite target receives AWATOP and executes the atomic transaction itself.
+enum class AtomicAccess { None, Network, Target };
 // The reservations kept by a network monitor.
 struct ExclusiveMonitorOptions {
   // 1 to min(16, owner values). Absent uses that upper bound.

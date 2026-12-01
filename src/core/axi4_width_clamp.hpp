@@ -111,6 +111,9 @@ struct Axi4WidthCutProfile : ComponentProfileBase {
     std::optional<unsigned> valid_bit;
   };
   std::optional<TranslationOverride> translation;
+  // Atomic transaction request fields (message.hpp point 22).
+  bool atomic = false;
+  unsigned pair_tag_bits = 0;
 };
 Result<NodeHardware> lower_axi4_width_cut(const Axi4WidthCutProfile &profile);
 
@@ -154,6 +157,8 @@ struct Axi4WidthClampProfile : ComponentProfileBase {
   bool memory_tags = false;
   bool tag_match = false;
   std::optional<Axi4WidthCutProfile::TranslationOverride> translation;
+  bool atomic = false;
+  unsigned pair_tag_bits = 0;
 };
 
 Result<NodeHardware> lower_axi4_width_clamp(const Axi4WidthClampProfile &profile);

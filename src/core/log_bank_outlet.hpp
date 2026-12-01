@@ -21,6 +21,8 @@ struct LogBankOutletProfile {
   unsigned user_bits = 0, response_user_bits = 0;
   unsigned data_user_bits_per_byte = 0;
   bool exclusive = false;
+  bool atomic = false;
+  unsigned pair_tag_bits = 0;
   unsigned result_bits = 2;
   bool memory_tags = false;
   bool tag_match = false;

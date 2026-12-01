@@ -130,6 +130,7 @@ Axi5RequestPorts axi5_request_ports(const std::optional<Axi5Properties> &propert
     ports.mmu_always_valid =
         p.untranslated == Axi5Untranslated::V1 || p.untranslated == Axi5Untranslated::V2;
   }
+  ports.atomic = p.atomic;
   return ports;
 }
 bool axi5_port(std::optional<Protocol> protocol) {
@@ -1276,7 +1277,7 @@ static Status check_observed_target(const NetworkPlan &plan, const ErrorLogPlan 
   const bool axi4 = axi4_port(t.external_protocol) && t.data_bits == 32;
   if ((!apb4 && !axi4) || (apb4 && t.outstanding != 1) || t.flows != 1 || t.read_only ||
       t.write_only || t.timeout || !t.pipes.empty() || t.exclusive.mode != ExclusiveAccess::None ||
-      t.upsize)
+      t.atomic != AtomicAccess::None || t.upsize)
     return bad("Only a plain 32-bit APB4 target of one burst, or a plain 32-bit AXI4, AXI5 or "
                "ACE5-Lite target, is observed");
   // A kept record rests on what a request carries; flags without it only on an AXI4/AXI5/ACE5-Lite

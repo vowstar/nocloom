@@ -48,6 +48,8 @@ struct Axi5RequestPorts {
   unsigned mmu_sid = 0, mmu_ssid = 0;
   bool mmu_valid = false, mmu_secsid = false, mmu_atst = false, mmu_flow = false;
   bool mmu_always_valid = false;
+  // Atomic transactions: AWATOP[5:0] input on an initiator or output on a native target.
+  bool atomic = false;
   bool operator==(const Axi5RequestPorts &) const = default;
 };
 // Whether an initiator checks the AxSNOOP and AxDOMAIN pair of each request: with any of their

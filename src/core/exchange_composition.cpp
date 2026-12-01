@@ -2589,6 +2589,14 @@ Status plan_composition(NetworkPlan &plan) {
       [](unsigned widest, const SourcePlan &s) { return std::max(widest, s.engine_slots); });
   plan.burst_tag_bits =
       widest_capacity > 1 ? static_cast<unsigned>(std::bit_width(widest_capacity - 1)) : 0U;
+  // Atomic transactions add the Weft atomic and pair_tag request fields only when some atomic
+  // initiator reaches a target with atomic support (message.hpp point 22).
+  plan.atomic = std::ranges::any_of(plan.pairs, [&](const PairPlan &pair) {
+    const auto &s = plan.sources[pair.source];
+    const auto &t = plan.targets[pair.target];
+    return s.axi5 && s.axi5->atomic && t.atomic != AtomicAccess::None;
+  });
+  plan.burst_pair_tag_bits = plan.atomic ? plan.burst_tag_bits : 0U;
   if (plan.per_endpoint) {
     // Per-endpoint widths: every endpoint attaches at its own width and the
     // adapter ladder places each beat by address. A source wider than a
@@ -6112,7 +6120,8 @@ private:
     const bool axi4 = target.protocol == Protocol::Axi4;
     const bool registered_pool =
         !one && target.external_protocol == Protocol::Axi4 && !t.shared_bus && !target.log_bank &&
-        !target.tilelink_packet_outlet() && !target.upsize && !target.timeout && !t.admits;
+        !target.tilelink_packet_outlet() && !target.upsize && !target.timeout &&
+        target.atomic == AtomicAccess::None && !t.admits;
     const auto write_moved = c.transfer(t.wrsp), read_moved = c.transfer(t.rrsp);
     const auto response = [&](const char *name) {
       const auto at = c.endpoint_field_index(true, name);

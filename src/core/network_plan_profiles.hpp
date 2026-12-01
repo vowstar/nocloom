@@ -44,6 +44,7 @@ unsigned least_target_id_bits(const TargetPlan &target);
 // Whether a target's AxID port carries the folded form instead of its layout's fields.
 bool folds_target_id(const NetworkPlan &plan, unsigned target);
 std::vector<ExclusiveWindow> exclusive_windows(const NetworkPlan &plan, const std::string &source);
+std::vector<AtomicWindow> atomic_windows(const NetworkPlan &plan, unsigned source);
 bool ahb_target(const NetworkPlan &plan, const std::string &target);
 bool apb_target(const NetworkPlan &plan, const std::string &target);
 bool lite_target(const NetworkPlan &plan, const std::string &target);

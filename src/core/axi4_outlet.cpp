@@ -3439,7 +3439,9 @@ unsigned axi4_outlet_id_bits(const Axi4OutletProfile &p) {
   if (p.port_id_bits)
     return *p.port_id_bits;
   const auto sources = static_cast<unsigned>(p.id_sources.size());
-  const bool extended = p.max_outstanding > 1 || p.exclusive_target.mode == ExclusiveAccess::Target;
+  const bool extended = p.max_outstanding > 1 ||
+                        p.exclusive_target.mode == ExclusiveAccess::Target ||
+                        p.atomic_target == AtomicAccess::Target;
   return p.id_bits +
          (extended && sources > 1 ? static_cast<unsigned>(std::bit_width(sources - 1)) : 0U) +
          static_cast<unsigned>(std::bit_width(p.flows - 1));

@@ -1777,6 +1777,8 @@ Result<NodeHardware> lower_axi4_width_clamp(const Axi4WidthClampProfile &p) {
   cut.memory_tags = p.memory_tags;
   cut.tag_match = p.tag_match;
   cut.translation = p.translation;
+  cut.atomic = p.atomic;
+  cut.pair_tag_bits = p.pair_tag_bits;
   return lower_axi4_width_cut(cut);
 }
 

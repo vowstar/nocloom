@@ -155,6 +155,9 @@ struct Axi4PacketizerProfile : ComponentProfileBase {
   // absent applies translation_window to every request (v1/v2).
   std::optional<Axi4PacketWindow> translation_window;
   std::optional<unsigned> translation_valid_bit;
+  // Atomic transaction request fields (message.hpp point 22).
+  bool atomic = false;
+  unsigned pair_tag_bits = 0;
 };
 
 Result<NodeHardware> lower_axi4_packetizer(const Axi4PacketizerProfile &profile);

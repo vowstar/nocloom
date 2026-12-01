@@ -251,6 +251,10 @@ struct Axi4OutletProfile {
   // BTAGMATCH (2 bits) at the target port, merges Completion and Match parts in either order per
   // write context, and emits one write response packet after both arrive.
   bool two_part_b = false;
+  // Atomic transaction request fields (message.hpp point 22) and target atomic execution mode.
+  bool atomic = false;
+  unsigned pair_tag_bits = 0;
+  AtomicAccess atomic_target = AtomicAccess::None;
 };
 // AXI ID width at the target port: port_id_bits, else id_bits plus the source
 // index bits when more than one burst is in flight, plus the flow bits.

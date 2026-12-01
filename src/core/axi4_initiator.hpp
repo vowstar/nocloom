@@ -88,6 +88,16 @@ struct CmoWindow {
   std::uint64_t flows = 0; // Zero admits every route class.
   bool shareable = false;
 };
+// A routing window of a target with atomic support reached by this initiator. An atomic whose
+// container exceeds max_bytes or boundary_bytes, or starts outside these windows, completes
+// locally with SLVERR (or DECERR on a decode miss) without target access.
+struct AtomicWindow {
+  AddressWindow window;
+  std::uint64_t max_bytes = 32;
+  std::uint64_t boundary_bytes = 4096;
+  std::uint64_t flows = 0; // Zero admits every route class.
+  bool operator==(const AtomicWindow &) const = default;
+};
 struct Axi4InitiatorProfile {
   std::string name;
   unsigned data_bits = 32;             // 32, 64, 128, 256, 512 or 1024 (Lite: 32 or 64)
@@ -267,6 +277,11 @@ struct Axi4InitiatorProfile {
   bool memory_tags = false;
   bool tag_match = false;
   Axi5Tagging mte = Axi5Tagging::None;
+  // Atomic transaction transport fields (message.hpp point 22) and windows of targets with atomic
+  // support reached by this source.
+  bool atomic = false;
+  unsigned pair_tag_bits = 0;
+  std::vector<AtomicWindow> atomic_windows{};
   unsigned packet_bits() const { return packet_len_bits.value_or(axi_len_bits); }
   bool operator==(const Axi4InitiatorProfile &) const = default;
 };

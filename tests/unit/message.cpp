@@ -8,6 +8,7 @@
 #include "core/axi4_width_clamp.hpp"
 #include "core/link_parity.hpp"
 #include "core/log_bank_outlet.hpp"
+#include "core/network_plan_profiles.hpp"
 #include "core/piece_count.hpp"
 #include "core/tilelink_uh_outlet.hpp"
 #include "core/width_adapter.hpp"
@@ -656,4 +657,135 @@ TEST_CASE("Internal atomic code maps every AWATOP encoding cleanly", "[message]"
   CHECK(atomic_op(*awatop_to_code(0x15U)) == AtomicOp::Smin);
   CHECK(atomic_op(*awatop_to_code(0x16U)) == AtomicOp::Umax);
   CHECK(atomic_op(*awatop_to_code(0x17U)) == AtomicOp::Umin);
+}
+
+TEST_CASE("Atomic plan derivation propagates profile flags and atomic windows", "[message]") {
+  using namespace nocloom;
+  using namespace nocloom::detail;
+
+  Definition d;
+  d.schema_version = 10;
+  d.name = "atomic_plan_probe";
+  d.address_width = 32;
+  d.reset_ports = {{"reset_n"}};
+  d.clock_domains = {{.name = "main", .clock_port = "clk", .reset_port = "reset_n"}};
+
+  Initiator cpu;
+  cpu.name = "cpu";
+  cpu.clock_domain = "main";
+  cpu.protocol = Protocol::Axi5;
+  cpu.data_width = 64;
+  cpu.id_width = 3;
+  cpu.len_width = 8;
+  cpu.max_outstanding = 4;
+  cpu.axi5 = Axi5Properties{};
+
+  Initiator dma;
+  dma.name = "dma";
+  dma.clock_domain = "main";
+  dma.protocol = Protocol::Axi5;
+  dma.data_width = 32;
+  dma.id_width = 2;
+  dma.len_width = 4;
+  dma.max_outstanding = 1;
+  dma.axi5 = Axi5Properties{};
+
+  d.initiators = {cpu, dma};
+
+  Target ram;
+  ram.name = "ram";
+  ram.clock_domain = "main";
+  ram.protocol = Protocol::Axi5;
+  ram.data_width = 32;
+  ram.id_width = 6;
+  ram.len_width = 8;
+  ram.axi5 = Axi5Properties{};
+  ram.mappings = {{0x00000000ULL, 0x10000ULL}};
+
+  Target uart;
+  uart.name = "uart";
+  uart.clock_domain = "main";
+  uart.protocol = Protocol::Apb4;
+  uart.data_width = 32;
+  uart.mappings = {{0x10000ULL, 0x1000ULL}};
+
+  d.targets = {ram, uart};
+  d.connectivity = Connectivity{.all = true, .pairs = {}};
+
+  auto planned = build_network_plan(d);
+  REQUIRE(planned);
+  auto plan = planned.value();
+
+  // Validated input keeps atomic support off until validation admits it.
+  CHECK_FALSE(plan.atomic);
+  CHECK(plan.burst_pair_tag_bits == 0U);
+  CHECK_FALSE(endpoint_burst(plan).atomic);
+  CHECK_FALSE(transport_burst(plan).atomic);
+  CHECK(initiator_profile(plan, 0).atomic_windows.empty());
+
+  // Derive profiles directly on a plan with an atomic initiator and one native atomic target.
+  const unsigned cpu_idx = plan.sources[0].name == "cpu" ? 0U : 1U;
+  const unsigned dma_idx = 1U - cpu_idx;
+  const unsigned ram_idx = plan.targets[0].name == "ram" ? 0U : 1U;
+  const unsigned uart_idx = 1U - ram_idx;
+
+  plan.sources[cpu_idx].axi5->atomic = true;
+  plan.targets[ram_idx].atomic = AtomicAccess::Target;
+  plan.targets[ram_idx].axi5->atomic = true;
+  plan.atomic = true;
+  plan.burst_pair_tag_bits = plan.burst_tag_bits;
+  for (auto &pair : plan.pairs) {
+    if (pair.source == cpu_idx && pair.target == ram_idx)
+      pair.max_bytes = 16;
+  }
+
+  CHECK(plan.burst_tag_bits == 2U);
+  CHECK(plan.burst_pair_tag_bits == 2U);
+  CHECK(endpoint_burst(plan).atomic);
+  CHECK(endpoint_burst(plan).pair_tag_bits == 2U);
+  CHECK(transport_burst(plan).atomic);
+  CHECK(transport_burst(plan).pair_tag_bits == 2U);
+
+  const auto cpu_init = initiator_profile(plan, cpu_idx);
+  CHECK(cpu_init.axi5_ports.atomic);
+  CHECK(cpu_init.atomic);
+  CHECK(cpu_init.pair_tag_bits == 2U);
+  REQUIRE(cpu_init.atomic_windows.size() == 1U);
+  CHECK(cpu_init.atomic_windows.front().window == AddressWindow{0x0ULL, 0x10000ULL});
+  CHECK(cpu_init.atomic_windows.front().max_bytes == 16U);
+
+  const auto dma_init = initiator_profile(plan, dma_idx);
+  CHECK_FALSE(dma_init.axi5_ports.atomic);
+  CHECK(dma_init.atomic);
+  CHECK(dma_init.pair_tag_bits == 2U);
+  CHECK(dma_init.atomic_windows.empty());
+
+  const auto cpu_pkt = packet_profile(plan, cpu_idx);
+  CHECK(cpu_pkt.atomic);
+  CHECK(cpu_pkt.pair_tag_bits == 2U);
+  const auto dma_pkt = packet_profile(plan, dma_idx);
+  CHECK(dma_pkt.atomic);
+  CHECK(dma_pkt.pair_tag_bits == 0U);
+
+  const auto cpu_clamp = clamp_profile(plan, cpu_idx);
+  CHECK(cpu_clamp.atomic);
+  CHECK(cpu_clamp.pair_tag_bits == 2U);
+
+  const auto ram_up = upsize_profile(plan, ram_idx);
+  CHECK(ram_up.atomic);
+  CHECK(ram_up.pair_tag_bits == 2U);
+
+  const auto ram_out = axi4_outlet_profile(plan, ram_idx);
+  CHECK(ram_out.atomic);
+  CHECK(ram_out.pair_tag_bits == 2U);
+  CHECK(ram_out.atomic_target == AtomicAccess::Target);
+  CHECK(ram_out.axi5_ports.atomic);
+
+  const auto uart_out = outlet_profile(plan, uart_idx);
+  CHECK(uart_out.atomic);
+  CHECK(uart_out.pair_tag_bits == 2U);
+  const auto uart_hw = lower_apb_burst_outlet(uart_out);
+  REQUIRE(uart_hw);
+  CHECK(port_width(uart_hw.value().ir, "nl_wreq_atomic") == atomic_code_bits);
+  CHECK(port_width(uart_hw.value().ir, "nl_wreq_pair_tag") == 2U);
 }

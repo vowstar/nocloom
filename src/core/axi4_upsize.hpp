@@ -76,6 +76,9 @@ struct Axi4UpsizeProfile : ComponentProfileBase {
   // Weft memory tagging fields (message.hpp point 21).
   bool memory_tags = false;
   bool tag_match = false;
+  // Atomic transaction request fields (message.hpp point 22).
+  bool atomic = false;
+  unsigned pair_tag_bits = 0;
 };
 
 Result<NodeHardware> lower_axi4_upsize(const Axi4UpsizeProfile &profile);

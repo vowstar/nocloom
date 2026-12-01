@@ -118,6 +118,9 @@ struct BurstOutletProfile {
   // Weft memory tagging fields (message.hpp point 21); non-MTE outlets drop tags and report none.
   bool memory_tags = false;
   bool tag_match = false;
+  // Atomic transaction request fields (message.hpp point 22).
+  bool atomic = false;
+  unsigned pair_tag_bits = 0;
 };
 std::optional<Diagnostic> burst_outlet_error(const BurstOutletProfile &profile);
 using AhbOutletProfile = BurstOutletProfile;

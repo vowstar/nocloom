@@ -195,6 +195,7 @@ struct TargetPlan {
   unsigned response_user_bits = 0; // BUSER and RUSER port width
   std::optional<TargetTimeout> timeout;
   ExclusiveTarget exclusive{}; // mode None without support
+  AtomicAccess atomic = AtomicAccess::None;
   // The state bits of the narrow-burst merge of an upsized target, counted in its outlet engine.
   std::optional<StateBits> upsize;
   // Its pipes in data flow order: arrival, dispatch, aw, w, ar, response.
@@ -632,6 +633,11 @@ struct NetworkPlan {
   // (message.hpp contract point 11) to every channel; false keeps the layout and bytes of the
   // default.
   bool exclusive = false;
+  // Atomic transactions: true when some atomic initiator reaches a target with atomic support.
+  // Adds the Weft atomic and pair_tag request fields (message.hpp point 22); false keeps the
+  // layout and bytes of definitions without atomics.
+  bool atomic = false;
+  unsigned burst_pair_tag_bits = 0;
   // Every physical switch output with two or more candidates, keyed "<req|rsp>/<node>><output>";
   // burst profile only.
   std::map<std::string, ArbiterPlan> arbiters;

@@ -56,6 +56,8 @@ TileLinkUhOutlet::TileLinkUhOutlet(const TileLinkUhOutletProfile &profile)
   l.block_bits = bits;
   BurstProfile shape{b.id_bits, b.packet_len_bits, true, bits};
   shape.exclusive = b.exclusive;
+  shape.atomic = b.atomic;
+  shape.pair_tag_bits = b.pair_tag_bits;
   shape.tag_bits = b.tag_bits;
   shape.user_bits = b.user_bits;
   shape.response_user_bits = b.response_user_bits;
@@ -293,6 +295,8 @@ void TileLinkUhOutlet::packet_response() {
   Fields out;
   BurstProfile shape{b.id_bits, b.packet_len_bits, false, bits};
   shape.exclusive = b.exclusive;
+  shape.atomic = b.atomic;
+  shape.pair_tag_bits = b.pair_tag_bits;
   shape.tag_bits = b.tag_bits;
   shape.response_user_bits = b.response_user_bits;
   shape.data_user_bits_per_byte = b.data_user_bits_per_byte;

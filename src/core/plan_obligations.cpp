@@ -153,6 +153,9 @@ unsigned outlet_engine_bits(const NetworkPlan &plan, const std::string &target,
   outlet.failure_classes = plan.failure_classes;
   outlet.decode_flag = decode_flag(plan);
   outlet.exclusive = plan.exclusive;
+  outlet.atomic = plan.atomic;
+  outlet.pair_tag_bits = plan.burst_pair_tag_bits;
+  outlet.atomic_target = plan.target(target).atomic;
   outlet.result_bits = plan.result_bits();
   outlet.memory_tags = plan.memory_tags;
   outlet.tag_match = plan.tag_match;

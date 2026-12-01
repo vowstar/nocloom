@@ -33,6 +33,8 @@ Result<NodeHardware> lower_log_bank_outlet(const LogBankOutletProfile &p, bool s
   l.block_bits = p.transport_address_bits;
   BurstProfile layout{p.id_bits, p.packet_len_bits, true, p.transport_address_bits};
   layout.exclusive = p.exclusive;
+  layout.atomic = p.atomic;
+  layout.pair_tag_bits = p.pair_tag_bits;
   layout.tag_bits = p.tag_bits;
   layout.user_bits = p.user_bits;
   layout.response_user_bits = p.response_user_bits;

@@ -847,6 +847,46 @@ std::vector<ExclusiveWindow> exclusive_windows(const NetworkPlan &plan, const st
   }
   return out;
 }
+// The atomic windows of one source (axi4_initiator.hpp): every reached routing window of a target
+// with atomic support, bounded by the 32-byte AXI5 container maximum, the target's single-packet
+// limit, Max_Transaction_Bytes, mapping block boundaries and pair limits.
+std::vector<AtomicWindow> atomic_windows(const NetworkPlan &plan, unsigned index) {
+  std::vector<AtomicWindow> out;
+  const auto &source = plan.sources[index];
+  for (const auto &pair : plan.pairs) {
+    if (pair.source != index)
+      continue;
+    const auto &t = plan.targets[pair.target];
+    if (t.atomic == AtomicAccess::None)
+      continue;
+    const std::uint64_t word = endpoint_word(plan, t.name);
+    std::uint64_t target_max =
+        std::min<std::uint64_t>(32, word << t.axi_len_bits.value_or(plan.packet_len_bits));
+    if (t.axi5 && t.axi5->max_transaction_bytes < 4096)
+      target_max = std::min<std::uint64_t>(target_max, t.axi5->max_transaction_bytes);
+    if (pair.max_bytes)
+      target_max = std::min(target_max, pair.max_bytes);
+    for (const auto &m : t.mappings) {
+      const auto flows = reaching_flows(plan, source.name, t.name, m.flow);
+      if (!flows)
+        continue;
+      for (const auto &w : m.routes) {
+        std::uint64_t boundary = std::min<std::uint64_t>(4096, w.size);
+        for (const auto &[block, bnd] : m.boundaries)
+          if (w.base >= block.base && w.base + w.size <= block.base + block.size)
+            boundary = std::min(boundary, bnd);
+        if (pair.boundary_bytes)
+          boundary = std::min(boundary, pair.boundary_bytes);
+        if (t.axi5 && t.axi5->max_transaction_bytes < 4096)
+          boundary = std::min<std::uint64_t>(boundary, t.axi5->max_transaction_bytes);
+        const std::uint64_t max_bytes = std::min(target_max, boundary);
+        out.push_back(
+            {w, max_bytes, boundary, flows == all_flows(source) ? std::uint64_t{0} : flows});
+      }
+    }
+  }
+  return out;
+}
 bool ahb_target(const NetworkPlan &plan, const std::string &target) {
   return plan.target(target).protocol == Protocol::AhbLite;
 }
@@ -961,11 +1001,13 @@ Axi4WidthClampProfile clamp_profile(const NetworkPlan &plan, unsigned index, boo
            endpoint_word(plan, plan.targets[pair.target].name) * 8 < source.engine_bits;
   });
   profile.exclusive = plan.exclusive;
+  profile.atomic = plan.atomic;
   // A mapped source's level rides every piece (message.hpp point 15). Any other source's level
   // is zero from its initiator, and its frame stamps a fixed level, so the clamp omits it.
   profile.level_bits = source.qos.axqos_map.empty() ? 0 : plan.burst_level_bits;
   profile.max_outstanding = source.engine_slots;
   profile.tag_bits = profile.max_outstanding > 1 ? plan.burst_tag_bits : 0;
+  profile.pair_tag_bits = profile.max_outstanding > 1 ? plan.burst_pair_tag_bits : 0;
   profile.packet_depth = source.packets ? 4 : 1;
   profile.read_granule_taken = source.packets && reads_granule_target(plan, index);
   profile.reassembly = clamp_reassembles(plan, index);
@@ -1357,8 +1399,10 @@ Axi4PacketizerProfile packet_profile(const NetworkPlan &plan, unsigned index) {
   profile.write = !source.read_only; // a read-only source has no write face to cut
   profile.level_bits = plan.burst_level_bits;
   profile.exclusive = plan.exclusive;
+  profile.atomic = plan.atomic;
   profile.max_outstanding = source.engine_slots;
   profile.tag_bits = profile.max_outstanding > 1 ? plan.burst_tag_bits : 0;
+  profile.pair_tag_bits = profile.max_outstanding > 1 ? plan.burst_pair_tag_bits : 0;
   // The source moves an admission miss into its miss window (initiator_profile) and hands its own
   // addresses over (address_hints).
   if (const auto &missed = plan.route_index.misses[index];
@@ -1393,7 +1437,9 @@ Axi4UpsizeProfile upsize_profile(const NetworkPlan &plan, unsigned index) {
   profile.decode_packets = plan.failure_classes;
   profile.decode_flag = decode_flag(plan);
   profile.exclusive = plan.exclusive;
+  profile.atomic = plan.atomic;
   profile.tag_bits = plan.burst_tag_bits;
+  profile.pair_tag_bits = plan.burst_pair_tag_bits;
   profile.max_outstanding = plan.targets[index].outstanding;
   profile.arrival = arrival_block(plan, plan.targets[index]);
   profile.joined = joined_target(plan, plan.targets[index]);
@@ -1443,6 +1489,7 @@ unsigned whole_target_id_bits(const NetworkPlan &plan, const TargetPlan &target)
   outlet.max_outstanding = target.outstanding > 1 ? 2 : 1;
   outlet.id_sources = reaching_sources(plan, target.name);
   outlet.exclusive_target = target.exclusive;
+  outlet.atomic_target = target.atomic;
   outlet.flows = target.flows;
   return axi4_outlet_id_bits(outlet);
 }
@@ -1651,6 +1698,14 @@ Axi4InitiatorProfile initiator_profile(const NetworkPlan &plan, unsigned index) 
   profile.user_flags = sp.user_flags;
   profile.axi5_ports = axi5_request_ports(sp.axi5);
   profile.axi5_attributes = plan.axi5_attributes;
+  profile.atomic = plan.atomic;
+  profile.pair_tag_bits = plan.burst_pair_tag_bits;
+  if (profile.axi5_ports.atomic && !profile.lite && !sp.read_only && !sp.write_only) {
+    profile.atomic_windows = atomic_windows(plan, index);
+    if (std::ranges::any_of(profile.atomic_windows,
+                            [](const AtomicWindow &w) { return w.flows != 0; }))
+      profile.flows = sp.id_ranges;
+  }
   if (profile.axi5_ports.read_cmo)
     cmo_windows(plan, index, profile);
   profile.audit_flags = sp.audit_flags;
@@ -1754,6 +1809,8 @@ BurstProfile endpoint_burst(const NetworkPlan &plan) {
   burst.result_bits = plan.result_bits();
   burst.memory_tags = plan.memory_tags;
   burst.tag_match = plan.tag_match;
+  burst.atomic = plan.atomic;
+  burst.pair_tag_bits = plan.burst_pair_tag_bits;
   return burst;
 }
 bool interleaved_target(const NetworkPlan &, const TargetPlan &target) {
@@ -1819,7 +1876,9 @@ static Profile target_fields(Profile profile, const NetworkPlan &plan, const Tar
     profile.timeout_error_on_expiry = tp.timeout->on_expiry == TimeoutAction::Error;
   }
   profile.exclusive = plan.exclusive;
+  profile.atomic = plan.atomic;
   profile.tag_bits = plan.burst_tag_bits;
+  profile.pair_tag_bits = plan.burst_pair_tag_bits;
   profile.user_bits = plan.burst_user_bits;
   profile.response_user_bits = plan.burst_response_user_bits;
   profile.data_user_bits_per_byte = plan.data_user_bits_per_byte;
@@ -1880,6 +1939,8 @@ LogBankOutletProfile log_bank_outlet_profile(const NetworkPlan &plan, unsigned i
   profile.response_user_bits = plan.burst_response_user_bits;
   profile.data_user_bits_per_byte = plan.data_user_bits_per_byte;
   profile.exclusive = plan.exclusive;
+  profile.atomic = plan.atomic;
+  profile.pair_tag_bits = plan.burst_pair_tag_bits;
   profile.result_bits = plan.result_bits();
   profile.memory_tags = plan.memory_tags;
   profile.tag_match = plan.tag_match;
@@ -1941,6 +2002,7 @@ Axi4OutletProfile axi4_outlet_profile(const NetworkPlan &plan, unsigned index) {
         return axi5_request_ports(plan.sources[si].axi5).mmu_always_valid;
       }))
     profile.axi5_ports.mmu_always_valid = true;
+  profile.atomic_target = tp.atomic;
   profile.data_ports = axi5_data_ports(tp.axi5, tp.data_user_bits);
   profile.carry_groups = data_side(plan, tp.axi5, tp.data_user_bits);
   profile.echo = axi5_echo_ports(tp.axi5);
