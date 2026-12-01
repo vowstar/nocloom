@@ -30,6 +30,8 @@ matrix, a two-compiler output comparison and the full parity fault sweeps. It
 also adds the separate read and write path cases with timeouts or clocked
 graphs.
 
+The `ace5_lite_sva_syntax` test checks the ACE5-Lite assertions with slang.
+
 ## Memory reservations
 
 A test that needs much memory sets the CTest property

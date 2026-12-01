@@ -630,6 +630,23 @@ add_test(NAME axi5_atomic_wide_1024
     --mode wide_1024)
 set_tests_properties(axi5_atomic_wide_1024 PROPERTIES TIMEOUT 600
   LABELS "rtl;axi5;focused" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+# Extended ACE5-Lite opcodes: conversions, walking bits across width/CDC, two-part Persist B and
+# interface checks. Fast modes join quick; longer matrices stay in ci.
+foreach(op_mode IN ITEMS opcodes bits_cdc persist check)
+  set(op_labels "rtl;axi5;focused;ci")
+  if(op_mode STREQUAL "persist" OR op_mode STREQUAL "check")
+    set(op_labels "rtl;axi5;focused;quick;ci")
+  endif()
+  add_test(NAME ace5_opcode_${op_mode}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/ace5_opcode_bench.py
+      --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/ace5_opcode_${op_mode}
+      --mode ${op_mode})
+  set_tests_properties(ace5_opcode_${op_mode} PROPERTIES TIMEOUT 180
+    LABELS "${op_labels}" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+endforeach()
+add_test(NAME ace5_lite_sva_syntax
+  COMMAND slang --std 1800-2017 ${CMAKE_CURRENT_SOURCE_DIR}/ace5_lite_properties.sv)
+set_tests_properties(ace5_lite_sva_syntax PROPERTIES TIMEOUT 15 LABELS "formal;focused")
 # The shorthand pairs read tests/shorthand and examples from the source tree.
 target_sources(nocloom_unit PRIVATE unit/shorthand.cpp ${PROJECT_SOURCE_DIR}/cli/diff.cpp)
 target_include_directories(nocloom_unit PRIVATE ${PROJECT_SOURCE_DIR}/cli)
