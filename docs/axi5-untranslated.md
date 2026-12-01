@@ -53,8 +53,9 @@ without `untranslated` gives `NCL_AXI5_UNTRANSLATED`. A `sid_width` above 32 or
 | 3-bit BRESP and RRESP | Absent | Present | Present | Present | Carries TRANSFAULT (`3'b101`) |
 
 Version `v4` without RME and GDI has the `v3` signal set. AxMMUPM requires GDI
-and AxMMUPASUNKNOWN requires RME. `rme`, `gdi` and `unstash_translation` give
-`NCL_AXI5_UNSUPPORTED`.
+and AxMMUPASUNKNOWN requires RME. `rme` and `gdi` give `NCL_AXI5_UNSUPPORTED`.
+See [translation stashing](ace5-lite-opcodes.md#stashtranslation-and-unstashtranslation)
+for `StashTranslation` and `unstash_translation`.
 
 ## Target selection
 

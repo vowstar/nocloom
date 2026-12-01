@@ -67,6 +67,7 @@ range gives `NCL_AXI5_PROPERTIES`.
 | `write_no_snoop_full` | WriteNoSnoopFull_Transaction | Boolean | `false` |
 | `deallocation` | DeAllocation_Transactions | Boolean | `false` |
 | `write_deferrable` | WriteDeferrable_Transaction | Boolean | `false` |
+| `unstash_translation` | UnstashTranslation_Transaction | Boolean | `false` |
 
 `prot: true` excludes `priv_inst` and `pas_width` (Issue L, A4.5.1). See
 [ACE5-Lite](ace5-lite.md), [extended opcodes](ace5-lite-opcodes.md),
@@ -83,7 +84,6 @@ These fields accept only their default value. Other values in the range give
 | `qos_accept` | QoS_Accept | Boolean | `false` |
 | `busy` | Busy_Support | Boolean | `false` |
 | `read_chunking` | Read_Data_Chunking, RCHUNKNUM_WIDTH, RCHUNKSTRB_WIDTH | Boolean | `false` |
-| `unstash_translation` | UnstashTranslation_Transaction | Boolean | `false` |
 | `rme` | RME_Support | Boolean | `false` |
 | `gdi` | GDI_Support | Boolean | `false` |
 | `mec` | MEC_Support, MECID_WIDTH | Boolean | `false` |

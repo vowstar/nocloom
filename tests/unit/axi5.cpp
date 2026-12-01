@@ -137,8 +137,8 @@ TEST_CASE("AXI5 properties outside the supported set are refused", "[axi5]") {
     d.targets[0].axi5 = Axi5Properties{};
     CHECK(has(refused(d), "NCL_AXI5_PROPERTIES", "targets[0].axi5", "protocol: axi5"));
   }
-  CHECK(has(source([](auto &p) { p.unstash_translation = true; }), "NCL_AXI5_UNSUPPORTED",
-            "initiators[0].axi5.unstash_translation", "UnstashTranslation_Transaction"));
+  CHECK(has(source([](auto &p) { p.mec = true; }), "NCL_AXI5_UNSUPPORTED", "initiators[0].axi5.mec",
+            "MEC_Support"));
   CHECK(has(source([](auto &p) { p.interface_check = static_cast<Axi5InterfaceCheck>(99); }),
             "NCL_AXI5_PROPERTIES", "initiators[0].axi5.interface_check"));
   CHECK(has(target([](auto &p) { p.dvm = Axi5Dvm::Receiver; }), "NCL_AXI5_UNSUPPORTED",
@@ -475,7 +475,7 @@ TEST_CASE("Each rejected property of the manual has a diagnostic", "[axi5]") {
                   std::string::npos);
     }));
   }
-  CHECK(rows == 29);
+  CHECK(rows == 28);
   // The property table lists each of the 97 properties of the specification once.
   const auto &table = properties;
   const std::regex any_row(R"(\n\| ([A-Z][A-Za-z_0-9.]+) \| )");
@@ -1242,10 +1242,9 @@ output: {backend: verilog, language: verilog_2001}
     d.targets[1].axi5->mmu_flow = true;
     CHECK(has_code(validate(d), "NCL_AXI5_UNTRANSLATED"));
   }
-  // RME, GDI and UnstashTranslation stay refused with NCL_AXI5_UNSUPPORTED.
-  for (const auto mut : std::array<std::function<void(Axi5Properties &)>, 3>{
-           [](Axi5Properties &p) { p.rme = true; }, [](Axi5Properties &p) { p.gdi = true; },
-           [](Axi5Properties &p) { p.unstash_translation = true; }}) {
+  // RME and GDI stay refused with NCL_AXI5_UNSUPPORTED.
+  for (const auto mut : std::array<std::function<void(Axi5Properties &)>, 2>{
+           [](Axi5Properties &p) { p.rme = true; }, [](Axi5Properties &p) { p.gdi = true; }}) {
     auto d = base_v3;
     mut(*d.initiators[0].axi5);
     CHECK(has_code(validate(d), "NCL_AXI5_UNSUPPORTED"));
@@ -4971,6 +4970,173 @@ TEST_CASE("WriteDeferrable legality, local UNSUPPORTED, DEFER and timeout", "[ax
       } else {
         drive(0, 2, true);
       }
+    }
+  }
+}
+
+TEST_CASE("StashTranslation and UnstashTranslation across initiator and outlet",
+          "[axi5][ace5-lite][untranslated]") {
+  using namespace nocloom;
+  using namespace nocloom::detail;
+
+  SECTION(
+      "Initiator validates v3 AWMMUVALID/stash enables and routes to translation target or OKAY") {
+    for (const bool mmu_supports : {true, false}) {
+      Axi4InitiatorProfile init{"s_trst", 64, 32, 4, 8, true, true, 0};
+      init.start_address = true;
+      init.result_bits = 3;
+      init.bresp_bits = 3;
+      init.rresp_bits = 3;
+      init.transfault = true;
+      init.translation_by_valid = true;
+      init.admitted_windows = std::vector<AddressWindow>{{0x0, 0x10000}};
+      init.axi5_ports.domain = true;
+      init.axi5_ports.write_snoop = true;
+      init.axi5_ports.write_snoop_5 = true;
+      init.axi5_ports.stash_basic = true;
+      init.axi5_ports.stash_full = true;
+      init.axi5_ports.stash_nid = true;
+      init.axi5_ports.unstash_translation = true;
+      init.axi5_ports.mmu_valid = true;
+      init.axi5_ports.mmu_secsid = true;
+      init.axi5_ports.mmu_sid = 8;
+      init.axi5_attributes.mmu_valid = 1;
+      init.axi5_attributes.mmu_secsid = 1;
+      init.axi5_attributes.mmu_sid = 8;
+      init.axi5_attributes.stash_nid = 12;
+      init.axi5_attributes.domain = 2;
+      init.axi5_attributes.snoop = 4;
+      init.user_bits = init.axi5_attributes.bits();
+      init.translation_write_caps = mmu_supports
+                                        ? (write_cap_stash_trans | write_cap_unstash_trans |
+                                           write_cap_shareable | write_cap_line_ok)
+                                        : (write_cap_shareable | write_cap_line_ok);
+      const auto hw = lower_axi4_initiator(init);
+      REQUIRE(hw);
+      Axi5Stepper s(hw.value().ir);
+      s.set("nl_axi_bready", 1);
+      s.set("nl_wreq_ready", 1);
+
+      // 1. StashTranslation (14) & UnstashTranslation (17) with AWMMUVALID=1, un-rounded VA
+      // 0xdead0123: forward dataless to translation target if supported, else local OKAY.
+      for (const auto &[awsnoop, exp_op] :
+           {std::pair{14U, write_op_stash_translation}, {17U, write_op_unstash_translation}}) {
+        s.set("nl_axi_awvalid", 1);
+        s.set("nl_axi_awid", 1);
+        s.set("nl_axi_awaddr", 0xdead0123ULL);
+        s.set("nl_axi_awlen", 0);
+        s.set("nl_axi_awsize", 3);
+        s.set("nl_axi_awburst", 1);
+        s.set("nl_axi_awcache", 0xf);
+        s.set("nl_axi_awdomain", 0);
+        s.set("nl_axi_awsnoop", awsnoop);
+        s.set("nl_axi_awmmuvalid", 1);
+        s.set("nl_axi_awmmusecsid", 1);
+        s.set("nl_axi_awmmusid", 0x5a);
+        s.set("nl_axi_awstashniden", 0);
+        CHECK(s.out("nl_axi_wready") == 0);
+        if (mmu_supports) {
+          CHECK(s.out("nl_wreq_valid") == 1);
+          CHECK(s.out("nl_wreq_start_address") == 0xdead0123ULL);
+          CHECK(s.out("nl_wreq_be") == 0);
+          CHECK(((s.out("nl_wreq_user") >> init.axi5_attributes.snoop_offset()) & 0xfU) == exp_op);
+          s.tick();
+          s.set("nl_axi_awvalid", 0);
+          s.set("nl_wrsp_valid", 1);
+          s.set("nl_wrsp_first", 1);
+          s.set("nl_wrsp_last", 1);
+          s.set("nl_wrsp_result", 0);
+          s.set("nl_wrsp_id", 1);
+          s.tick();
+          s.set("nl_wrsp_valid", 0);
+        } else {
+          CHECK(s.out("nl_wreq_valid") == 0);
+          s.tick();
+          s.set("nl_axi_awvalid", 0);
+        }
+        CHECK(s.out("nl_axi_bvalid") == 1);
+        CHECK(s.out("nl_axi_bresp") == 0);
+        s.tick();
+      }
+
+      // 2. Malformed: AWMMUVALID=0, AWSTASHNIDEN=1, FIXED burst, or AWLOCK=1 -> local SLVERR.
+      for (const auto &[mmu_v, nid_en, burst, lock] :
+           {std::tuple{0U, 0U, 1U, 0U}, std::tuple{1U, 1U, 1U, 0U}, std::tuple{1U, 0U, 0U, 0U},
+            std::tuple{1U, 0U, 1U, 1U}}) {
+        s.set("nl_axi_awvalid", 1);
+        s.set("nl_axi_awid", 2);
+        s.set("nl_axi_awaddr", 0x1000);
+        s.set("nl_axi_awburst", burst);
+        s.set("nl_axi_awlock", lock);
+        s.set("nl_axi_awsnoop", 14);
+        s.set("nl_axi_awmmuvalid", mmu_v);
+        s.set("nl_axi_awstashniden", nid_en);
+        CHECK(s.out("nl_wreq_valid") == 0);
+        s.tick();
+        s.set("nl_axi_awvalid", 0);
+        CHECK(s.out("nl_axi_bvalid") == 1);
+        CHECK(s.out("nl_axi_bresp") == 2);
+        s.tick();
+      }
+    }
+  }
+
+  SECTION("Outlet preserves un-rounded virtual address, emits AWSNOOP 14/17 and AWIDUNQ on 17") {
+    Axi4OutletProfile out{
+        "t_trst", 64, 4, 8, 2, true, std::vector<AddressMapping>{{0x0, 0x10000, 0, {}, 0, 0}}};
+    out.id_sources = {0};
+    out.source_bits = 2;
+    out.address_bits = 32;
+    out.translation_target = true;
+    out.echo.unique = true;
+    out.axi5_ports.domain = true;
+    out.axi5_ports.write_snoop = true;
+    out.axi5_ports.write_snoop_5 = true;
+    out.axi5_ports.stash_basic = true;
+    out.axi5_ports.stash_full = true;
+    out.axi5_ports.unstash_translation = true;
+    out.axi5_ports.mmu_valid = true;
+    out.axi5_ports.mmu_secsid = true;
+    out.axi5_ports.mmu_sid = 8;
+    out.axi5_attributes.mmu_valid = 1;
+    out.axi5_attributes.mmu_secsid = 1;
+    out.axi5_attributes.mmu_sid = 8;
+    out.axi5_attributes.domain = 2;
+    out.axi5_attributes.snoop = 4;
+    out.user_bits = out.axi5_attributes.bits();
+    const auto hw = lower_axi4_outlet(out);
+    REQUIRE(hw);
+
+    for (const auto &[op, exp_snoop, exp_idunq] :
+         {std::tuple{write_op_stash_translation, 14U, 0U},
+          std::tuple{write_op_unstash_translation, 17U, 1U}}) {
+      Axi5Stepper s(hw.value().ir);
+      const std::uint64_t u = (1ULL << out.axi5_attributes.mmu_valid_offset()) |
+                              (1ULL << (out.axi5_attributes.mmu_valid_offset() + 1)) |
+                              (0x5aULL << (out.axi5_attributes.mmu_valid_offset() + 2)) |
+                              (std::uint64_t{op} << out.axi5_attributes.snoop_offset());
+      s.set("nl_wreq_valid", 1);
+      s.set("nl_wreq_write", 1);
+      s.set("nl_wreq_first", 1);
+      s.set("nl_wreq_last", 1);
+      s.set("nl_wreq_address", 0xdead0123ULL);
+      s.set("nl_wreq_start_address", 0xdead0123ULL);
+      s.set("nl_wreq_length", 0);
+      s.set("nl_wreq_size", 0);
+      s.set("nl_wreq_burst", 1);
+      s.set("nl_wreq_cache", 0xf);
+      s.set("nl_wreq_be", 0);
+      s.set("nl_wreq_user", u);
+      s.set("nl_axi_awready", 0);
+      s.set("nl_axi_wready", 1);
+      s.tick();
+      REQUIRE(s.out("nl_axi_awvalid") == 1);
+      CHECK(s.out("nl_axi_awsnoop") == exp_snoop);
+      CHECK(s.out("nl_axi_awidunq") == exp_idunq);
+      CHECK(s.out("nl_axi_awaddr") == 0xdead0123ULL);
+      CHECK(s.out("nl_axi_awmmuvalid") == 1);
+      CHECK(s.out("nl_axi_awmmusid") == 0x5a);
+      CHECK(s.out("nl_axi_wvalid") == 0);
     }
   }
 }

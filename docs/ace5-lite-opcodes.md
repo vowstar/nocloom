@@ -160,3 +160,22 @@ that cuts 64 bytes, drain their W beats. They then return `UNSUPPORTED` (`111`)
 locally with no target access. At a supporting target, `DEFER` (`100`) and
 `UNSUPPORTED` (`111`) pass back on `BRESP`. A target timeout with
 `on_expiry: error` answers SLVERR, not DEFER.
+
+## StashTranslation and UnstashTranslation
+
+`cache_stash: full` with `untranslated` enables `StashTranslation` (`AWSNOOP`
+`01110`). Setting `unstash_translation: true` with `untranslated` and
+`write_snoop_width: 5` enables `UnstashTranslation` (`AWSNOOP` `10001`). Both
+are dataless hints with no W beats, non-FIXED burst and `AWLOCK` low. They
+require `AWMMUVALID` high on `v3` and `v4`. `AWSTASHNID`, `AWSTASHLPID`,
+`AWSTASHNIDEN` and `AWSTASHLPIDEN` must be low when present (Issue L A13.9
+and A13.10).
+
+With `translation_target` set, both hints reach that target with the full
+initiator address and no 64-byte line rounding. For `v1` or `v2` initiators
+without `translation_target`, they route through MMU target windows without
+line rounding and subtract the window local offset. If the selected target does
+not support the hint, the network answers OKAY locally with no target access.
+Targets with `unstash_translation` reject `id_policy: folded` (or `automatic`
+resolving to folded) with `NCL_TARGET_ID_POLICY`. They drive `AWIDUNQ` high on
+`UnstashTranslation` when `unique_id: true` is set.

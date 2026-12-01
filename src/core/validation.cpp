@@ -1219,8 +1219,6 @@ constexpr Axi5Refusal axi5_refusals[] = {
     {"busy", "Busy_Support", [](const Axi5Properties &p) { return p.busy; }},
     {"read_chunking", "Read_Data_Chunking, RCHUNKNUM_WIDTH and RCHUNKSTRB_WIDTH",
      [](const Axi5Properties &p) { return p.read_chunking; }},
-    {"unstash_translation", "UnstashTranslation_Transaction",
-     [](const Axi5Properties &p) { return p.unstash_translation; }},
     {"rme", "RME_Support", [](const Axi5Properties &p) { return p.rme; }},
     {"gdi", "GDI_Support", [](const Axi5Properties &p) { return p.gdi; }},
     {"mec", "MEC_Support and MECID_WIDTH", [](const Axi5Properties &p) { return p.mec; }},
@@ -1337,6 +1335,16 @@ void check_ace5_opcodes(Checks &c, const auto &endpoint, const std::string &fiel
   if (p.write_deferrable)
     check_write_line_op(c, endpoint, field, at, "write_deferrable", wsnoop, line_len_short, true,
                         nullptr);
+  if (p.unstash_translation) {
+    if (p.untranslated == Axi5Untranslated::None)
+      c("NCL_ACE5_LITE_OPCODES", at + ".untranslated", "unstash_translation requires untranslated");
+    if (wsnoop != 5)
+      c("NCL_ACE5_LITE_OPCODES", at + ".write_snoop_width",
+        "unstash_translation requires write_snoop_width: 5");
+    if (endpoint.access == Access::ReadOnly)
+      c("NCL_ACE5_LITE_OPCODES", at + ".unstash_translation",
+        "unstash_translation requires a write channel");
+  }
   if (p.deallocation) {
     const unsigned rsnoop = p.read_snoop_width.value_or(ace || p.cmo_on_read ? 4U : 0U);
     if (!p.shareable.value_or(ace))

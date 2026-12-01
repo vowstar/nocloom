@@ -1613,6 +1613,10 @@ static unsigned target_write_caps(const TargetPlan &target, bool cuts_line) {
     caps |= write_cap_shareable;
   if (a.shareable_cache)
     caps |= write_cap_shareable_cache;
+  if (a.cache_stash == Axi5CacheStash::Full && a.untranslated != Axi5Untranslated::None)
+    caps |= write_cap_stash_trans;
+  if (a.unstash_translation)
+    caps |= write_cap_unstash_trans;
   return caps;
 }
 static void write_op_windows(const NetworkPlan &plan, unsigned index,

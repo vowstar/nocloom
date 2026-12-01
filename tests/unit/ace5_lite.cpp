@@ -705,3 +705,73 @@ TEST_CASE("WriteDeferrable configuration, 3-bit BRESP, ID policy and pair cut", 
     CHECK(has(diags, "NCL_AXI5_ATOMIC_RESPONSES", "targets[0].atomic", "ram"));
   }
 }
+
+TEST_CASE("StashTranslation and UnstashTranslation validation, routing and ID policy",
+          "[ace5-lite][untranslated]") {
+  using namespace nocloom;
+  const std::string tr_yaml = R"(schema_version: 10
+name: ace5_tr_stash
+address_width: 32
+clock_gating: false
+reset_ports: [{name: reset_n}]
+clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n}]
+initiators:
+  - {name: cpu, clock_domain: main, protocol: ace5_lite, data_width: 64, address_width: 32,
+     id_width: 3, len_width: 8, translation_target: mmu,
+     axi5: {write_snoop_width: 5, untranslated: v3, sid_width: 8, cache_stash: full,
+            stash_nid: true, unstash_translation: true}}
+targets:
+  - {name: mmu, clock_domain: main, protocol: ace5_lite, data_width: 64, address_width: 32,
+     id_width: 5, len_width: 8, attributes: amba,
+     axi5: {write_snoop_width: 5, untranslated: v3, sid_width: 8, cache_stash: full,
+            unstash_translation: true, unique_id: true},
+     mappings: [{base: '0x0', size: '0x10000'}]}
+  - {name: ram, clock_domain: main, protocol: ace5_lite, data_width: 64, address_width: 32,
+     id_width: 5, len_width: 8, attributes: amba, mappings: [{base: '0x10000', size: '0x10000'}]}
+transport: {data_width: 64, max_outstanding: 4}
+connectivity: all
+output: {backend: verilog, language: verilog_2001}
+)";
+  const auto base = parsed(tr_yaml);
+  const auto gen = generate(base);
+  REQUIRE(gen);
+  const auto &rtl = artifact(gen.value(), ".v");
+  CHECK(port(rtl, "input wire [4:0] nl_i_cpu_awsnoop,"));
+  CHECK(port(rtl, "output wire [4:0] nl_t_mmu_awsnoop,"));
+  CHECK(port(rtl, "output wire nl_t_mmu_awidunq,"));
+
+  // unstash_translation without untranslated, without write_snoop_width: 5, or on ReadOnly ->
+  // NCL_ACE5_LITE_OPCODES.
+  for (const bool source : {true, false}) {
+    const std::string path = source ? "initiators[0]." : "targets[0].";
+    {
+      auto d = base;
+      auto &p = *(source ? d.initiators[0].axi5 : d.targets[0].axi5);
+      p.untranslated = Axi5Untranslated::None;
+      p.sid_width = 0;
+      if (source)
+        d.initiators[0].translation_target.reset();
+      CHECK(has(refused(d), "NCL_ACE5_LITE_OPCODES", path + "axi5.untranslated", "untranslated"));
+    }
+    {
+      auto d = base;
+      (source ? d.initiators[0].axi5 : d.targets[0].axi5)->write_snoop_width = 4;
+      CHECK(has(refused(d), "NCL_ACE5_LITE_OPCODES", path + "axi5.write_snoop_width",
+                "write_snoop_width: 5"));
+    }
+    {
+      auto d = base;
+      (source ? d.initiators[0].access : d.targets[0].access) = Access::ReadOnly;
+      CHECK(has(refused(d), "NCL_ACE5_LITE_OPCODES", path + "axi5.unstash_translation",
+                "write channel"));
+    }
+  }
+  // Folded target IDs on an unstash_translation target give NCL_TARGET_ID_POLICY.
+  {
+    auto d = base;
+    d.targets[0].axi5->cache_stash = Axi5CacheStash::None;
+    d.targets[0].id_width = 2;
+    d.targets[0].id_policy = TargetIdPolicy::Folded;
+    CHECK(has(refused(d), "NCL_TARGET_ID_POLICY", "targets[0].id_policy", "folded"));
+  }
+}

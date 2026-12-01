@@ -243,6 +243,14 @@ WriteOpRoute write_op_route(logic::Logic &l, const Axi4InitiatorProfile &p, cons
     const auto is_def = shareable::eq_op(l, snoop, write_op_deferrable);
     local_unsup = l.both(is_def, l.inv(has_cap(write_cap_deferrable | write_cap_line_ok)));
   }
+  if (ports.has_stash_translation()) {
+    const auto is_st = shareable::eq_op(l, snoop, write_op_stash_translation);
+    add_local_ok(l.both(is_st, l.inv(has_cap(write_cap_stash_trans))));
+  }
+  if (ports.unstash_translation) {
+    const auto is_ust = shareable::eq_op(l, snoop, write_op_unstash_translation);
+    add_local_ok(l.both(is_ust, l.inv(has_cap(write_cap_unstash_trans))));
+  }
   return {route_ok, local_ok, local_unsup, expand_zero};
 }
 ValueId locked_packet_ok(logic::Logic &l, const Axi4InitiatorProfile &p, const Descriptor &d,
@@ -1719,7 +1727,7 @@ struct InitiatorLowering {
                                            return port;
                                          });
     std::optional<ValueId> is_cmo, is_shared, no_match, tagged_prefetch;
-    shareable_face(ch, f, block, is_cmo, is_shared, no_match, tagged_prefetch);
+    shareable_face(ch, f, block, is_cmo, is_shared, no_match, tagged_prefetch, mmu_valid_port);
     if (p.mte != Axi5Tagging::None) {
       const bool write = ch == "aw";
       const auto raw = axi_input(ch + "tagop", 2);
@@ -1828,7 +1836,7 @@ struct InitiatorLowering {
   // Regular cache line of this face; otherwise it travels as a WriteUniquePtl.
   void shareable_face(const std::string &ch, AddressFace &f, std::optional<ValueId> &block,
                       std::optional<ValueId> &is_cmo, std::optional<ValueId> &is_shared,
-                      std::optional<ValueId> &no_match, std::optional<ValueId> &tagged_prefetch) {
+                      std::optional<ValueId> &no_match, std::optional<ValueId> &tagged_prefetch, std::optional<ValueId> mmu_valid_port) {
     const auto &ports = p.axi5_ports;
     const auto &a = p.axi5_attributes;
     const bool write = ch == "aw";
@@ -1861,7 +1869,7 @@ struct InitiatorLowering {
           a.snoop ? a.snoop : 1U);
       const auto normal = l.b.slice(f.cache, 1, 1);
       const auto reg_line = shareable::cmo_line(l, f.addr, f.len, f.size, f.burst, p.data_bits / 8);
-      std::optional<ValueId> awcmo_nz, any_stash;
+      std::optional<ValueId> awcmo_nz, any_stash, translation_hint;
       if (ports.write_cmo) {
         const auto awcmo = axi_input("awcmo", 2);
         const auto awcmo_ok = ports.persist_cmo ? one : l.eq(l.b.slice(awcmo, 1, 1), 0);
@@ -1998,6 +2006,31 @@ struct InitiatorLowering {
         if (a.snoop > 1)
           write_snoop_op = l.pick(wdef, l.num(a.snoop, write_op_deferrable), write_snoop_op);
       }
+      if (ports.has_stash_translation() || ports.unstash_translation) {
+        const auto mmu_ok = mmu_valid_port ? *mmu_valid_port : one;
+        const auto tr_legal = l.every(std::array{l.inv(f.lock), l.inv(l.eq(f.burst, 0)), mmu_ok});
+        if (ports.has_stash_translation()) {
+          const auto st = l.eq(opcode, write_op_to_awsnoop(write_op_stash_translation));
+          if (ports.stash_nid || ports.stash_lpid)
+            translation_hint = st;
+          f.dataless = l.either(f.dataless, st);
+          is_cmo = is_cmo ? l.either(*is_cmo, st) : st;
+          f.coherent = l.pick(st, tr_legal, *f.coherent);
+          if (a.snoop > 1)
+            write_snoop_op = l.pick(st, l.num(a.snoop, write_op_stash_translation), write_snoop_op);
+        }
+        if (ports.unstash_translation) {
+          const auto ust = l.eq(opcode, write_op_to_awsnoop(write_op_unstash_translation));
+          if (ports.stash_nid || ports.stash_lpid)
+            translation_hint = translation_hint ? l.either(*translation_hint, ust) : ust;
+          f.dataless = l.either(f.dataless, ust);
+          is_cmo = is_cmo ? l.either(*is_cmo, ust) : ust;
+          f.coherent = l.pick(ust, tr_legal, *f.coherent);
+          if (a.snoop > 1)
+            write_snoop_op =
+                l.pick(ust, l.num(a.snoop, write_op_unstash_translation), write_snoop_op);
+        }
+      }
       if (awcmo_nz)
         f.coherent = l.both(*f.coherent, l.inv(*awcmo_nz));
       // IHI 0022 Issue L A8.7.4: stash target enable signals stay low on every non-stash opcode;
@@ -2008,12 +2041,16 @@ struct InitiatorLowering {
           const auto nid = axi_input("awstashnid", 11);
           const auto niden = axi_input("awstashniden", 1);
           f.coherent = l.both(*f.coherent, l.either(stash_ok, l.inv(niden)));
+          if (translation_hint)
+            f.coherent = l.both(*f.coherent, l.either(l.inv(*translation_hint), l.eq(nid, 0)));
           stash_nid_val = l.pick(l.both(stash_ok, niden), l.b.concat(one, nid), l.num(12, 0));
         }
         if (ports.stash_lpid) {
           const auto lpid = axi_input("awstashlpid", 5);
           const auto lpiden = axi_input("awstashlpiden", 1);
           f.coherent = l.both(*f.coherent, l.either(stash_ok, l.inv(lpiden)));
+          if (translation_hint)
+            f.coherent = l.both(*f.coherent, l.either(l.inv(*translation_hint), l.eq(lpid, 0)));
           stash_lpid_val = l.pick(l.both(stash_ok, lpiden), l.b.concat(one, lpid), l.num(6, 0));
         }
       }

@@ -91,6 +91,7 @@ packet splitting and clock domain crossings.
 | WriteNoSnoopFull_Transaction | `write_no_snoop_full` carries WriteNoSnoopFull in NSH and SYS and downgrades to WriteNoSnoop at non-supporting targets or after a cut |
 | DeAllocation_Transactions | `deallocation` carries ReadOnceCleanInvalid and ReadOnceMakeInvalid in SH and downgrades to ReadOnce at non-supporting targets |
 | WriteDeferrable_Transaction | `write_deferrable` carries 5-bit AWSNOOP WriteDeferrable with 3-bit BRESP DEFER and UNSUPPORTED, answering UNSUPPORTED locally when unsupported or cut |
+| UnstashTranslation_Transaction | `unstash_translation` carries dataless 5-bit AWSNOOP UnstashTranslation hints to the translation target or MMU window, or answers OKAY locally |
 
 ## Rejected properties
 
@@ -102,7 +103,6 @@ packet splitting and clock domain crossings.
 | Read_Data_Chunking | Width conversion uses the order of the read transfers. Chunks can arrive in a different order |
 | RCHUNKNUM_WIDTH | The property follows Read_Data_Chunking |
 | RCHUNKSTRB_WIDTH | The property follows Read_Data_Chunking |
-| UnstashTranslation_Transaction | The AWSNOOP transaction carries no write data |
 | RME_Support | The request names more address spaces than the three protection bits hold |
 | GDI_Support | The property needs the 3-bit AxPAS codes |
 | MEC_Support | The network has no field for AxMECID |

@@ -39,6 +39,7 @@ protocols. Only the defaults differ.
 | `invalidate_hint` | `false` | `false` | Requires `write_snoop_width: 5` |
 | `write_no_snoop_full`, `deallocation` | `false` | `false` | See [WriteNoSnoopFull and deallocating reads](ace5-lite-opcodes.md#writenosnoopfull-and-deallocating-reads) |
 | `write_deferrable` | `false` | `false` | Requires `write_snoop_width: 5`. See [WriteDeferrable](ace5-lite-opcodes.md#writedeferrable) |
+| `unstash_translation` | `false` | `false` | Requires `untranslated` and `write_snoop_width: 5`. See [translation stashing](ace5-lite-opcodes.md#stashtranslation-and-unstashtranslation) |
 
 A value that breaks an `ace5_lite` rule gives `NCL_AXI5_PROPERTIES`. On both
 protocols, `write_snoop_width` is 0, 4 or 5 and `read_snoop_width` is 0 or 4.

@@ -712,6 +712,12 @@ struct EngineLowering {
     if (p.axi5_ports.write_deferrable)
       code = l.pick(shareable::eq_op(l, snoop, write_op_deferrable),
                     l.num(bits, write_op_to_awsnoop(write_op_deferrable)), code);
+    if (p.axi5_ports.has_stash_translation())
+      code = l.pick(shareable::eq_op(l, snoop, write_op_stash_translation),
+                    l.num(bits, write_op_to_awsnoop(write_op_stash_translation)), code);
+    if (p.axi5_ports.unstash_translation)
+      code = l.pick(shareable::eq_op(l, snoop, write_op_unstash_translation),
+                    l.num(bits, write_op_to_awsnoop(write_op_unstash_translation)), code);
     return code;
   }
   // ARSNOOP for a read packet: two-bit CMO uses cmo_opcode verbatim; wider read_op fields

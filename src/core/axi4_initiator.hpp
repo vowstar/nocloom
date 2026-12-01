@@ -103,6 +103,8 @@ enum WriteOpCaps : unsigned {
   write_cap_shareable = 1U << 9,
   write_cap_shareable_cache = 1U << 10,
   write_cap_line_ok = 1U << 11,
+  write_cap_stash_trans = 1U << 12,
+  write_cap_unstash_trans = 1U << 13,
 };
 struct WriteOpWindow {
   AddressWindow window;
