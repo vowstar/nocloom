@@ -3,7 +3,6 @@ import argparse
 import hashlib
 import json
 import re
-import shutil
 import subprocess
 import tempfile
 import time
@@ -12,7 +11,7 @@ from pathlib import Path
 from ahb_mixed_axi_bench import write_bench as write_axi_bench
 from ahb_outlet_bench import write_bench
 from cross_hardware_sim import simulate
-from sim_engine import generated_rtl
+from sim_engine import copy_file, generated_rtl
 
 
 def protocol_check(cli, work):
@@ -65,8 +64,8 @@ def main():
     prefix, consumer = work/'installed', work/'consumer'
     run(['cmake', '--install', build, '--prefix', prefix], 'install')
     consumer.mkdir(exist_ok=True)
-    shutil.copyfile(source/'tests/ahb_public_consumer.cpp', consumer/'main.cpp')
-    shutil.copyfile(source/'tests/endpoint_ports.hpp', consumer/'endpoint_ports.hpp')
+    copy_file(source/'tests/ahb_public_consumer.cpp', consumer/'main.cpp')
+    copy_file(source/'tests/endpoint_ports.hpp', consumer/'endpoint_ports.hpp')
     (consumer/'CMakeLists.txt').write_text('cmake_minimum_required(VERSION 3.20)\nproject(consumer LANGUAGES CXX)\nfind_package(nocloom CONFIG REQUIRED)\nadd_executable(consumer main.cpp)\ntarget_link_libraries(consumer PRIVATE nocloom::core)\n')
     run(['cmake', '-S', consumer, '-B', consumer/'build', '-DCMAKE_CXX_COMPILER='+a.compiler, '-DCMAKE_PREFIX_PATH='+str(prefix)], 'configure')
     run(['cmake', '--build', consumer/'build', '-j2'], 'build')
@@ -152,11 +151,11 @@ output: {{backend: verilog, language: verilog_2001}}
                                             rf"\g<1>nl_t_t{target}_hwrite ? 3'd3 : \g<2>;", rtl)
                         assert count == 1
                         (fault/'network.v').write_text(bad)
-                        shutil.copyfile(case/'tb.sv', fault/'tb.sv')
+                        copy_file(case/'tb.sv', fault/'tb.sv')
                         simulation(fault, 'WRITE_SINGLE')
                         restored = dest/f'restored-t{target}-write-burst';restored.mkdir()
                         for name in ('network.v', 'tb.sv'):
-                            shutil.copyfile(case/name, restored/name)
+                            copy_file(case/name, restored/name)
                         simulation(restored, cases=cases)
             if origin == 'cli' and selected == 1:
                 case=dest/'contention';case.mkdir()
@@ -175,9 +174,9 @@ output: {{backend: verilog, language: verilog_2001}}
                     fault = dest/('fault-'+signal);fault.mkdir()
                     bad, count = re.subn(r'(assign nl_t_t0_'+signal+r' = )[^;]+;', r'\g<1>0;', original)
                     assert count == 1
-                    (fault/'network.v').write_text(bad);shutil.copyfile(baseline/'tb.sv', fault/'tb.sv');simulation(fault, expected)
+                    (fault/'network.v').write_text(bad);copy_file(baseline/'tb.sv', fault/'tb.sv');simulation(fault, expected)
                 restored = dest/'restored';restored.mkdir()
-                for f in ['network.v', 'tb.sv']:shutil.copyfile(baseline/f, restored/f)
+                for f in ['network.v', 'tb.sv']:copy_file(baseline/f, restored/f)
                 simulation(restored, cases=cases)
         assert hashes[0] == hashes[1] == hashes[2]
 

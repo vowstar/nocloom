@@ -56,12 +56,14 @@ import hashlib
 import importlib.util
 import json
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
 import traceback
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from sim_engine import copy_tree  # noqa: E402
 
 
 def load(path):
@@ -181,7 +183,7 @@ def run_entry(cli, root, entry, outputs, second_cli=None, tools=None):
                 return row, f"check: {error}"
         for label, change, message in entry.get("mutations", ()):
             copy = work / f"mutation-{label}"
-            shutil.copytree(out, copy)
+            copy_tree(out, copy)
             change(copy)
             changed = [p for p in copy.iterdir() if p.name.endswith(".map.json")]
             try:

@@ -3,7 +3,6 @@ import argparse
 import hashlib
 import json
 import re
-import shutil
 import subprocess
 import tempfile
 import time
@@ -13,7 +12,7 @@ from pathlib import Path
 
 from cross_hardware_sim import simulate
 from graph_clocked_bench import write_bench
-from sim_engine import generated_rtl
+from sim_engine import copy_file, generated_rtl
 
 
 def digest(path):
@@ -59,7 +58,7 @@ def main():
     installed.rename(prefix)
     consumer.mkdir()
     for name in ('graph_clocked_consumer.cpp', 'graph_clocked_definition.hpp', 'graph_example_definition.hpp'):
-        shutil.copyfile(source / 'tests' / name, consumer / name)
+        copy_file(source / 'tests' / name, consumer / name)
     (consumer / 'CMakeLists.txt').write_text(
         'cmake_minimum_required(VERSION 3.20)\nproject(consumer LANGUAGES CXX)\n'
         'find_package(nocloom CONFIG REQUIRED)\nadd_executable(consumer graph_clocked_consumer.cpp)\n'
@@ -269,7 +268,7 @@ def main():
         if case != baseline:
             case.mkdir()
             for f in ('network.v', 'tb.sv'):
-                shutil.copyfile(baseline / f, case / f)
+                copy_file(baseline / f, case / f)
         modified = (case / 'network.v').read_text()
         if name in ('target_address', 'reset_quiet'):
             signal, suffix = ('nl_t_t2_awaddr', " ^ 32'd1") if name == 'target_address' else ('nl_t_t0_awvalid', ' | reset_n')

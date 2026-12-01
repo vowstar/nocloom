@@ -3,7 +3,6 @@ import argparse
 import hashlib
 import json
 import re
-import shutil
 import subprocess
 import tempfile
 import time
@@ -11,7 +10,7 @@ from pathlib import Path
 
 from axi4_master_exchange_bench import write_bench
 from cross_hardware_sim import simulate
-from sim_engine import generated_rtl
+from sim_engine import copy_file, copy_tree, generated_rtl
 
 
 def windows(width, address, heterogeneous=False):
@@ -124,7 +123,7 @@ def check_controls(source, work, width, address, heterogeneous=False, mixed=Fals
         faults += [("protocol", "endpoint protocols"), ("lite_port", "protocol port")]
     for fault, expected in faults:
         directory = work / f"metadata-{width}-{fault}"
-        shutil.copytree(source, directory)
+        copy_tree(source, directory)
         mapping = directory / "nocloom_axi4_public.map.json"
         bundle = directory / "nocloom_axi4_public.bundle.json"
         if fault == "missing_rtl":
@@ -184,7 +183,7 @@ def address_faults(baseline, work, width, address, heterogeneous=False):
     for name, port, expected in variants:
         case = work / f"address-{width}-{name}"
         case.mkdir()
-        shutil.copyfile(baseline / "tb.sv", case / "tb.sv")
+        copy_file(baseline / "tb.sv", case / "tb.sv")
         if name == "translation":
             changed, count = re.subn(r"(assign " + port + r" = )[^;]+;",
                                      r"\g<1>" + str(40 if heterogeneous else address) + "'h10000;", rtl)
@@ -202,7 +201,7 @@ def address_faults(baseline, work, width, address, heterogeneous=False):
     restored = work / f"address-{width}-restored"
     restored.mkdir()
     for name in ("network.v", "tb.sv"):
-        shutil.copyfile(baseline / name, restored / name)
+        copy_file(baseline / name, restored / name)
     rc = simulate(restored, work / "compiled")
     text = (restored / "simulation.log").read_text()
     assert rc == 0 and "AXI4_TARGET_PASS" in text and "ASSERT_FAIL" not in text
@@ -220,7 +219,7 @@ def mixed_faults(baseline, work, width):
     for name, port, expression, expected in faults:
         case = work / f"mixed-{width}-{name}"
         case.mkdir()
-        shutil.copyfile(baseline / "tb.sv", case / "tb.sv")
+        copy_file(baseline / "tb.sv", case / "tb.sv")
         changed, count = re.subn(r"(assign " + port + r" = )([^;]+);",
             lambda m, expression=expression: m[1]+expression.format(expr=m[2])+";", rtl)
         assert count == 1, (name, count)
@@ -234,7 +233,7 @@ def mixed_faults(baseline, work, width):
     restored = work / f"mixed-{width}-restored"
     restored.mkdir()
     for name in ("network.v", "tb.sv"):
-        shutil.copyfile(baseline / name, restored / name)
+        copy_file(baseline / name, restored / name)
     rc = simulate(restored, work / "compiled")
     text = (restored / "simulation.log").read_text()
     assert rc == 0 and "AXI4_TARGET_PASS" in text and "ASSERT_FAIL" not in text
@@ -270,8 +269,8 @@ def main():
     run(["cmake", "--install", build, "--prefix", prefix], "install")
     consumer = work / "consumer"
     consumer.mkdir(exist_ok=True)
-    shutil.copyfile(source / "tests/axi4_public_consumer.cpp", consumer / "main.cpp")
-    shutil.copyfile(source / "tests/endpoint_ports.hpp", consumer / "endpoint_ports.hpp")
+    copy_file(source / "tests/axi4_public_consumer.cpp", consumer / "main.cpp")
+    copy_file(source / "tests/endpoint_ports.hpp", consumer / "endpoint_ports.hpp")
     (consumer / "CMakeLists.txt").write_text('''cmake_minimum_required(VERSION 3.24)
 project(axi4_consumer LANGUAGES CXX)
 find_package(nocloom CONFIG REQUIRED COMPONENTS Core)

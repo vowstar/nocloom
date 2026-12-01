@@ -21,6 +21,7 @@ from collections import Counter
 from pathlib import Path
 
 import audit_suite
+from sim_engine import copy_file
 import suite_adaptive
 import suite_history
 
@@ -611,7 +612,7 @@ def finish_wave(job):
     )
     source = job["engine_dir"] / "ctest/Testing/Temporary/LastTest.log"
     if source.exists():
-        shutil.copyfile(source, job["wave_dir"] / "LastTest.log")
+        copy_file(source, job["wave_dir"] / "LastTest.log")
         with (job["engine_dir"] / "LastTest.log").open("a") as log:
             log.write(source.read_text(errors="replace") + "\n")
     save(job["wave_dir"] / "exit.json", {"ctest_exit": rc})
@@ -1046,7 +1047,7 @@ def run(args):
                 row["telemetry_errors"].append(rejected)
         last = job["engine_dir"] / "ctest/Testing/Temporary/LastTest.log"
         if last.exists() and not (job["engine_dir"] / "LastTest.log").exists():
-            shutil.copyfile(last, job["engine_dir"] / "LastTest.log")
+            copy_file(last, job["engine_dir"] / "LastTest.log")
         results.append(
             {
                 "engine": job["engine"],

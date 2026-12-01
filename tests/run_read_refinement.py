@@ -12,6 +12,7 @@ from pathlib import Path
 
 from assertion_solver import covers, prove, refute, run_all
 from run_netlist_roundtrip import ALLOWED_AXIOMS, LEAN, run
+from sim_engine import copy_file, copy_tree
 
 
 def checked(cmd, cwd=None):
@@ -28,9 +29,9 @@ def prepare_lean(work):
     lean = work / "lean"
     lean.mkdir()
     for name in ("GenericNoC", "NetlistCheck"):
-        shutil.copytree(LEAN / name, lean / name)
+        copy_tree(LEAN / name, lean / name)
     for name in ("lakefile.lean", "lake-manifest.json", "lean-toolchain", "GenericNoC.lean"):
-        shutil.copy2(LEAN / name, lean / name)
+        copy_file(LEAN / name, lean / name, stat=True)
     pinned = (lean / "lean-toolchain").read_text().strip().rsplit(":v", 1)[-1]
     if f"version {pinned}," not in checked(["lean", "--version"], lean):
         raise RuntimeError(f"Expected Lean {pinned}")

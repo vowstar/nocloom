@@ -27,6 +27,8 @@ import sys
 import time
 from pathlib import Path
 
+from sim_engine import copy_file, copy_tree
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 LEAN = ROOT / "formal" / "lean"
@@ -53,9 +55,9 @@ def build_checker(work):
     for name in LEAN_FILES:
         source = LEAN / name
         if source.is_dir():
-            shutil.copytree(source, root / name, dirs_exist_ok=True)
+            copy_tree(source, root / name, dirs_exist_ok=True)
         else:
-            shutil.copy2(source, root / name)
+            copy_file(source, root / name, stat=True)
     for path in sorted((root / "NetlistCheck").rglob("*.lean")):
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             code = line.split("--")[0]

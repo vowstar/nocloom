@@ -26,7 +26,6 @@ the directory named by latest.txt under --work.
 import argparse
 import json
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -35,6 +34,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 import sim_process
 from cross_hardware_sim import simulate
+from sim_engine import copy_file
 from treadle_model import Arbiter, tree_order
 
 POLICIES = ("round_robin", "rotating_priority", "fixed_priority", "fifo")
@@ -449,7 +449,7 @@ def prepare(args, work):
             (folder / "tb.sv").write_text(bench(case, case["seed"]))
             if case["policy"] == "rotating_priority" and case["packet"]:
                 (folder / "worst").mkdir()
-                shutil.copy(folder / "network.v", folder / "worst" / "network.v")
+                copy_file(folder / "network.v", folder / "worst" / "network.v", stat=True)
                 (folder / "worst" / "tb.sv").write_text(
                     bench(case, case["seed"], worst_case(case)))
         else:

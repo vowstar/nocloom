@@ -10,6 +10,7 @@ from pathlib import Path
 
 from run_netlist_roundtrip import LEAN, run
 from run_read_refinement import artifact, checked, check_axioms
+from sim_engine import copy_file, copy_tree
 
 sys.path.insert(0, str(LEAN / "tools"))
 from split_netlist import format_cut, partition, read_netlist
@@ -79,11 +80,11 @@ def main():
     work = Path(tempfile.mkdtemp(prefix="split-", dir=args.work.resolve()))
     lean = work / "lean"
     lean.mkdir()
-    shutil.copytree(LEAN / "NetlistCheck", lean / "NetlistCheck")
+    copy_tree(LEAN / "NetlistCheck", lean / "NetlistCheck")
     (lean / "GenericNoC").mkdir()
-    shutil.copy2(LEAN / "GenericNoC/QueueComposition.lean", lean / "GenericNoC")
+    copy_file(LEAN / "GenericNoC/QueueComposition.lean", lean / "GenericNoC", stat=True)
     for name in ("lakefile.lean", "lake-manifest.json", "lean-toolchain"):
-        shutil.copy2(LEAN / name, lean / name)
+        copy_file(LEAN / name, lean / name, stat=True)
     start = time.monotonic()
     pinned = (lean / "lean-toolchain").read_text().strip().rsplit(":v", 1)[-1]
     if f"version {pinned}," not in checked(["lean", "--version"], lean):

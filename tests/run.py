@@ -6,8 +6,8 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import sim_process
+from sim_engine import copy_file
 from subprocess import TimeoutExpired
 import tempfile
 
@@ -308,7 +308,7 @@ def install():
         lines += ["add_executable(consumer main.cpp)",
                   f"target_link_libraries(consumer PRIVATE nocloom::{'io' if mode == 'io' else 'core'})"]
         (folder / "CMakeLists.txt").write_text("\n".join(lines) + "\n")
-        shutil.copyfile(SOURCE / "tests/basic_example_consumer.cpp", folder / "main.cpp")
+        copy_file(SOURCE / "tests/basic_example_consumer.cpp", folder / "main.cpp")
         if mode == "io":
             with (folder / "CMakeLists.txt").open("a") as stream:
                 stream.write("target_compile_definitions(consumer PRIVATE NOCLOOM_BASIC_IO=1)\n")

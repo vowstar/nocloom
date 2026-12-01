@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import subprocess
 
@@ -58,6 +59,29 @@ def generated_rtl(path):
                                             "nocloom_synchronizer_sync_reset.v",
                                             "_nocloom_parity_keep.v")]
     return path.read_text() + "".join(c.read_text() for c in cells if c.is_file() and c != path)
+
+
+def copy_file(source, target, *, stat=False):
+    """Copy the bytes through this process, into target or into the directory target names, and
+    with stat=True also the mode and times as shutil.copy2 does. shutil.copyfile hands the copy
+    to copy_file_range, and a ZFS pool with block cloning then waits until the pool has written
+    the new source file to disk: seconds on a quiet machine and minutes on a busy one."""
+    target = Path(target)
+    if target.is_dir():
+        target = target / Path(source).name
+    if target.exists() and os.path.samefile(source, target):
+        raise shutil.SameFileError(f"{source} and {target} are the same file")
+    with open(source, "rb") as reader, open(target, "wb") as writer:
+        shutil.copyfileobj(reader, writer)
+    if stat:
+        shutil.copystat(source, target)
+    return target
+
+
+def copy_tree(source, target, **options):
+    """shutil.copytree with the files copied by copy_file, mode and times kept."""
+    return shutil.copytree(source, target, copy_function=lambda a, b: copy_file(a, b, stat=True),
+                           **options)
 
 
 def selection(engine=None):

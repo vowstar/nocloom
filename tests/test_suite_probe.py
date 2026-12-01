@@ -2,7 +2,6 @@
 
 import json
 import os
-import shutil
 import signal
 import subprocess
 import sys
@@ -13,6 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from run_suite import cmake_quote, read_results, save
+from sim_engine import copy_file
 
 HERE = Path(__file__).resolve().parent
 
@@ -277,10 +277,12 @@ time.sleep(600)
             "suite_history.py",
             "suite_adaptive.py",
             "audit_suite.py",
+            "sim_engine.py",
+            "sim_metrics.py",
             "suite_profiles.json",
             "test_suite_runner.py",
         ):
-            shutil.copy2(HERE / name, copied / name)
+            copy_file(HERE / name, copied / name, stat=True)
         probe = copied / "suite_probe.py"
         probe.write_text(
             probe.read_text().replace(

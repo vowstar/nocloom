@@ -18,7 +18,7 @@ import threading
 import tempfile
 import time
 
-from sim_engine import FAILURE, Simulation, selection
+from sim_engine import FAILURE, Simulation, copy_tree, selection
 import sim_metrics
 
 
@@ -220,7 +220,7 @@ def snapshot_launcher(logical, alias):
         return False
     assert alias.parent.resolve() == logical.parent.resolve()
     build = Path(tempfile.mkdtemp(prefix="engine-", dir=record.parent.parent))
-    shutil.copytree(record.parent, build, dirs_exist_ok=True)
+    copy_tree(record.parent, build, dirs_exist_ok=True)
     alias_record = build / "request.json"
     request = json.loads(alias_record.read_text())
     request.update(logical=str(alias.resolve()), build=str(build))

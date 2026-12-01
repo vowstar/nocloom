@@ -20,7 +20,6 @@ import argparse
 import hashlib
 import json
 import random
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -28,7 +27,7 @@ from pathlib import Path
 
 from async_fifo_bench import PASS, inline_synchronizers, instrument, parse, write_bench
 import clock_gate_bench
-from sim_engine import Simulation
+from sim_engine import Simulation, copy_file
 
 
 def formula(n, ta, tb):
@@ -73,7 +72,7 @@ class Designs:
         text = (design["work"] / "simulation.log").read_text(errors="replace")
         design["runs"] += 1
         log = design["work"] / f"run-{design['runs']:03d}-{name}.log"
-        shutil.copyfile(design["work"] / "simulation.log", log)
+        copy_file(design["work"] / "simulation.log", log)
         row = dict(name=name, design=design["work"].name, args=args, options=options,
                    exit=result.returncode, passed=result.returncode == 0 and PASS in text
                    and "ASSERT_FAIL" not in text, log=str(log),

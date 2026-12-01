@@ -107,10 +107,16 @@ def copy_sources(work):
     work.mkdir(parents=True, exist_ok=True)
     for name in SOURCES:
         source = ROOT / name
-        if source.is_dir():
-            shutil.copytree(source, work / name, dirs_exist_ok=True)
-        else:
-            shutil.copy2(source, work / name)
+        for path in sorted(source.rglob("*")) if source.is_dir() else [source]:
+            target = work / name / path.relative_to(source) if source.is_dir() else work / name
+            if path.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            # Copy the bytes here: shutil uses copy_file_range, which waits on ZFS block cloning.
+            with path.open("rb") as reader, target.open("wb") as writer:
+                shutil.copyfileobj(reader, writer)
+            shutil.copystat(path, target)
     return work
 
 

@@ -4,7 +4,6 @@ import copy
 import hashlib
 import json
 import re
-import shutil
 import subprocess
 import tempfile
 import time
@@ -13,7 +12,7 @@ from pathlib import Path
 from apb_burst_outlet_bench import write_bench
 from cross_hardware_sim import simulate
 from endpoint_ports import endpoint_ports
-from sim_engine import generated_rtl
+from sim_engine import copy_file, generated_rtl
 
 
 def configuration(mode):
@@ -90,7 +89,7 @@ def main():
     original.rename(prefix)
     consumer.mkdir()
     for name in ['apb_public_consumer.cpp', 'apb_public_definition.hpp', 'endpoint_ports.hpp']:
-        shutil.copyfile(source/'tests'/name, consumer/name)
+        copy_file(source/'tests'/name, consumer/name)
     (consumer/'CMakeLists.txt').write_text(
         'cmake_minimum_required(VERSION 3.20)\nproject(consumer LANGUAGES CXX)\n'
         'find_package(nocloom CONFIG REQUIRED)\nadd_executable(consumer apb_public_consumer.cpp)\n'
@@ -150,7 +149,7 @@ def main():
         bad, count = re.subn(r'(assign nl_t_t1_'+signal+r' = )([^;]+);', replacement, rtl)
         assert count == 1
         (case/'network.v').write_text(bad)
-        shutil.copyfile(baseline/'tb.sv', case/'tb.sv'); simulation(case, expected)
+        copy_file(baseline/'tb.sv', case/'tb.sv'); simulation(case, expected)
     # Every graph publishes storage obligations, the generated switch of the
     # default mode included. The bench monitors the APB target's owners there.
     assert 'storage' in mapping['network']
@@ -176,7 +175,7 @@ def main():
                              lambda m: m[1]+last[0]+');', rtl, flags=re.M)
         assert count == 1
         (case/'network.v').write_text(bad)
-        shutil.copyfile(baseline/'tb.sv', case/'tb.sv'); simulation(case, 'READ_RELEASE')
+        copy_file(baseline/'tb.sv', case/'tb.sv'); simulation(case, 'READ_RELEASE')
         # The write owner: released at its acquisition (before any write
         # access), or never. Releasing on the response valid alone is
         # equivalent here: the network takes this write response at once.
@@ -192,10 +191,10 @@ def main():
             bad, count = re.subn(pattern, replacement, rtl, flags=re.M)
             assert count == 1
             (case/'network.v').write_text(bad)
-            shutil.copyfile(baseline/'tb.sv', case/'tb.sv'); simulation(case, expected)
+            copy_file(baseline/'tb.sv', case/'tb.sv'); simulation(case, expected)
     restored = work/'restored'; restored.mkdir()
     for name in ['network.v', 'tb.sv']:
-        shutil.copyfile(baseline/name, restored/name)
+        copy_file(baseline/name, restored/name)
     simulation(restored)
     negatives = []
     # 'window' is not word aligned; 'odd_size' is word aligned but not a

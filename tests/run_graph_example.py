@@ -3,7 +3,6 @@ import argparse
 import hashlib
 import json
 import re
-import shutil
 import subprocess
 import tempfile
 import time
@@ -12,7 +11,7 @@ from pathlib import Path
 from cross_hardware_sim import simulate
 from graph_cross_bench import write_bench as cross_bench
 from selective_graph_bench import graph_bench, selective_bench
-from sim_engine import generated_rtl
+from sim_engine import copy_file, generated_rtl
 
 
 def digest(path):
@@ -51,7 +50,7 @@ def main():
     installed.rename(prefix)
     consumer.mkdir()
     for name in ('graph_example_consumer.cpp', 'graph_example_definition.hpp'):
-        shutil.copyfile(source / 'tests' / name, consumer / name)
+        copy_file(source / 'tests' / name, consumer / name)
     (consumer / 'CMakeLists.txt').write_text(
         'cmake_minimum_required(VERSION 3.20)\nproject(consumer LANGUAGES CXX)\n'
         'find_package(nocloom CONFIG REQUIRED)\n'
@@ -157,12 +156,12 @@ def main():
                     rtl, count = re.subn(r'(assign ' + forced[name] + r' = )([^;]+);', r"\g<1>2'd2;", rtl)
                     assert count == 1
                 (fault / 'network.v').write_text(rtl)
-                shutil.copyfile(case / 'tb.sv', fault / 'tb.sv')
+                copy_file(case / 'tb.sv', fault / 'tb.sv')
                 cases.append((fault, expected))
             restored = dest / 'restored'
             restored.mkdir()
             for filename in ('network.v', 'tb.sv'):
-                shutil.copyfile(case / filename, restored / filename)
+                copy_file(case / filename, restored / filename)
                 assert digest(case / filename) == digest(restored / filename)
             cases.append((restored, None))
         for current, expected in cases:
