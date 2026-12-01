@@ -153,4 +153,36 @@ inline void step(logic::Logic &l, const Table &t, ValueId accept, ValueId input_
         l.b.update(state, l.b.select(l.both(push, l.eq(tail, slot)), input.at(field), state));
   }
 }
+// Step with two simultaneous pushes whose tags are guaranteed disjoint whenever both fire
+// (ordinary read tag and atomic pair_tag).
+inline void step_two(logic::Logic &l, const Table &t, ValueId accept0, ValueId input_tag0,
+                     const Fields &input0, ValueId accept1, ValueId input_tag1,
+                     const Fields &input1, ValueId complete, ValueId output_tag) {
+  auto add = [&](ValueId a, ValueId b) {
+    return l.b.binary(
+        Op::Subtract, a,
+        l.b.binary(Op::Subtract, l.b.constant(l.b.ir.values.at(a.index).width, 0), b));
+  };
+  for (unsigned k = 0; k < t.tags; ++k) {
+    const auto push0 = l.both(accept0, l.eq(input_tag0, k));
+    const auto push1 = l.both(accept1, l.eq(input_tag1, k));
+    const auto push = l.either(push0, push1);
+    const auto pop = l.both(complete, l.eq(output_tag, k));
+    const auto one = l.b.constant(t.count_bits, 1);
+    l.b.update(t.count[k],
+               l.b.select(l.both(push, l.inv(pop)), add(t.count[k], one),
+                          l.b.select(l.both(pop, l.inv(push)),
+                                     l.b.binary(Op::Subtract, t.count[k], one), t.count[k])));
+    auto tail = l.bit(0);
+    if (t.depth > 1) {
+      tail = add(t.head[k], l.b.slice(t.count[k], 0, t.pointer_bits));
+      l.b.update(t.head[k],
+                 l.b.select(pop, add(t.head[k], l.b.constant(t.pointer_bits, 1)), t.head[k]));
+    }
+    for (unsigned slot = 0; slot < t.depth; ++slot)
+      for (const auto &[field, state] : t.slots[k][slot])
+        l.b.update(state, l.b.select(l.both(push, l.eq(tail, slot)),
+                                     l.b.select(push1, input1.at(field), input0.at(field)), state));
+  }
+}
 } // namespace nocloom::detail::packet_context

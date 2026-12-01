@@ -28,4 +28,18 @@ inline void step(logic::Logic &l, const Gate &g, ValueId accepted, ValueId seria
                                  l.b.select(l.both(completed, l.inv(accepted)), minus, g.count)));
   l.b.update(g.serial, l.b.select(accepted, serial, l.b.select(completed, l.bit(0), g.serial)));
 }
+// Step with an additional parallel admission (accepted1, always serial == 0) that never coincides
+// with a serial accepted0. Capacity is at least 2 (multi-outstanding).
+inline void step_two(logic::Logic &l, const Gate &g, ValueId accepted0, ValueId serial0,
+                     ValueId accepted1, ValueId completed) {
+  const auto zero = l.b.constant(g.bits, 0);
+  const auto one = l.b.constant(g.bits, 1);
+  const auto two = l.b.constant(g.bits, 2);
+  const auto inc = l.b.select(l.both(accepted0, accepted1), two,
+                              l.b.select(l.either(accepted0, accepted1), one, zero));
+  const auto dec = l.b.select(completed, one, zero);
+  const auto sum = l.b.binary(Op::Subtract, g.count, l.b.binary(Op::Subtract, zero, inc));
+  l.b.update(g.count, l.b.binary(Op::Subtract, sum, dec));
+  l.b.update(g.serial, l.b.select(accepted0, serial0, l.b.select(completed, l.bit(0), g.serial)));
+}
 } // namespace nocloom::detail::serial_class

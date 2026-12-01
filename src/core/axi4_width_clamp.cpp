@@ -1,4 +1,5 @@
 #include "axi4_width_clamp.hpp"
+#include "atomic.hpp"
 #include "burst_faces.hpp"
 #include "byte_groups.hpp"
 #include "decode_packet.hpp"
@@ -64,6 +65,8 @@ struct WidthCutLowering {
     burst.result_bits = p.result_bits;
     burst.memory_tags = p.memory_tags;
     burst.tag_match = p.tag_match;
+    burst.atomic = p.atomic;
+    burst.pair_tag_bits = p.pair_tag_bits;
   }
 
   Logic &l;
@@ -518,6 +521,9 @@ struct WidthCutLowering {
   std::optional<serial_class::Gate> write_gate;
   std::optional<packet_context::Table> write_context;
   std::optional<Handed> write_handed, read_handed;
+  // Atomic read-response context pushed when a data-returning atomic write starts.
+  ValueId w_atomic_r_push{}, w_atomic_r_tag{};
+  Fields w_atomic_r_meta;
 
   // Read-side handles handed from read_issue to read_response.
   Fields ri, rr;
@@ -650,6 +656,19 @@ ValueId WidthCutLowering::admit_write() {
         packet_context::make(l, "w.context", p.max_outstanding, p.packet_depth, write_metadata);
     write_admit = l.both(write_admit, packet_context::room(l, *write_context, up_w.at("tag")));
   }
+  if (p.atomic) {
+    const auto atomic_ret = l.b.slice(up_w.at("atomic"), 0, 1);
+    if (multi) {
+      const auto pair_tag = l.fit(up_w.at("pair_tag"), p.tag_bits);
+      const auto r_admit = l.both(l.both(serial_class::admit(l, *read_gate, zero),
+                                         packet_context::room(l, *read_context, pair_tag)),
+                                  l.inv(l.both(rload, read_class)));
+      write_admit = l.both(write_admit, l.either(l.inv(atomic_ret), r_admit));
+    } else {
+      const auto r_admit = l.both(l.inv(l.either(busy, l.either(queued, answering))), l.inv(rload));
+      write_admit = l.either(l.inv(atomic_ret), r_admit);
+    }
+  }
   return write_admit;
 }
 
@@ -692,7 +711,8 @@ void WidthCutLowering::write_request() {
   // The beat on the up face, its burst's first one admitted. Its view takes the burst's plan
   // from the up face while the burst's first beat has sent nothing, else from the registers.
   const auto fresh = l.inv(mid);
-  const auto admit_first = multi ? l.pick(l.both(fresh, up_w.at("first")), write_admit, one) : one;
+  const auto admit_first =
+      multi || p.atomic ? l.pick(l.both(fresh, up_w.at("first")), write_admit, one) : one;
   const auto entering = io.active(l.both(l.inv(local_b), l.both(up_w.at("valid"), admit_first)));
   const auto start_plan = l.both(fresh, wi.at("first"));
   const auto start_now = l.both(start_plan, entering);
@@ -782,6 +802,39 @@ void WidthCutLowering::write_request() {
   l.bind("w.burst_final_packet", l.both(w_final, burst_last));
   // A burst begins as its first beat sends its first word (or is dropped).
   wbegin = l.both(start_plan, l.either(transfer, accept));
+  if (p.atomic) {
+    const auto atomic_ret = l.b.slice(wi.at("atomic"), 0, 1);
+    w_atomic_r_push = l.both(l.both(wbegin, atomic_ret), l.inv(reject_v));
+    w_atomic_r_tag =
+        p.tag_bits ? (p.pair_tag_bits ? l.fit(wi.at("pair_tag"), p.tag_bits) : l.num(p.tag_bits, 0))
+                   : zero;
+    const auto w_size = write_handed ? write_handed->size : wi.at("size");
+    const auto w_len = write_handed ? write_handed->length : wi.at("length");
+    const auto op4 = l.b.slice(wi.at("atomic"), 2, 4);
+    const auto is_cmp_lo = l.eq(op4, static_cast<unsigned>(AtomicOp::CompareLow));
+    const auto is_cmp_hi = l.eq(op4, static_cast<unsigned>(AtomicOp::CompareHigh));
+    const auto is_cmp = l.either(is_cmp_lo, is_cmp_hi);
+    const auto single_beat = l.eq(w_len, 0);
+    const auto cmp_single = l.both(is_cmp, single_beat);
+    const auto r_size = l.pick(cmp_single, l.minus(w_size, l.num(3, 1)), w_size);
+    const auto r_len = l.pick(
+        is_cmp, l.pick(single_beat, l.num(lb, 0), l.zext(l.b.slice(w_len, 1, lb - 1), lb)), w_len);
+    const auto r_addr = l.pick(l.both(is_cmp_hi, single_beat),
+                               l.either(entering_start, power(r_size, ab)), entering_start);
+    const auto r_mode = l.pick(l.below(wplan.c, r_size), l.num(2, 1), l.num(2, 0));
+    w_atomic_r_meta = {{"mode", r_mode}, {"width", wplan.c}, {"size", r_size}};
+    if (!p.reassembly) {
+      w_atomic_r_meta["length"] = r_len;
+      w_atomic_r_meta["start"] = start_offset(r_addr, wplan.c, r_size);
+      w_atomic_r_meta["fixed"] = zero;
+    }
+    if (wi.contains("tag"))
+      w_atomic_r_meta["tag"] = w_atomic_r_tag;
+    if (wi.contains("id"))
+      w_atomic_r_meta["id"] = wi.at("id");
+    if (wi.contains("source"))
+      w_atomic_r_meta["source"] = wi.at("source");
+  }
   load_plan(wbegin, wplan, wc, wmode, wwrap, wwrap_words, wend, wstart_word);
   // The burst's own fields for a cut or local B.
   for (const auto *name : {"tag", "id", "source", "start_address", "size", "count"})
@@ -1359,9 +1412,11 @@ void WidthCutLowering::read_response() {
   const auto answered =
       l.bind("r.answered", l.either(l.both(own_pop, own_last), l.both(pass_pop, rr.at("last"))));
   const auto piece_answered = l.both(l.either(take, pass_pop), rr.at("last"));
-  piece_count::step(l, rcount,
-                    multi ? l.both(rq_fire, view(read_gate->serial, read_class)) : rq_fire,
-                    multi ? l.both(piece_answered, read_gate->serial) : piece_answered);
+  const auto r_answer_atomic = p.atomic && !multi ? l.state("r.answer_atomic", 1) : zero;
+  piece_count::step(
+      l, rcount, multi ? l.both(rq_fire, view(read_gate->serial, read_class)) : rq_fire,
+      multi ? l.both(piece_answered, read_gate->serial)
+            : (p.atomic ? l.both(piece_answered, l.inv(r_answer_atomic)) : piece_answered));
   // The issue side ends a burst with its last request; a rejected burst
   // ends with its local stream.
   // A burst whose last piece left as it was taken never holds the issue side.
@@ -1375,7 +1430,13 @@ void WidthCutLowering::read_response() {
   const auto local_handoff = multi ? l.both(rload, l.eq(rplan.mode, 2)) : zero;
   const auto take_in = multi ? local_handoff : l.both(rload, free_now);
   const auto take_queued = multi ? handed_now : l.both(queued, free_now);
-  const auto handoff = l.bind("r.handoff", l.either(take_in, take_queued));
+  const auto handoff = l.bind(
+      "r.handoff", p.atomic && !multi ? l.either(l.either(take_in, take_queued), w_atomic_r_push)
+                                      : l.either(take_in, take_queued));
+  if (p.atomic && !multi)
+    l.b.update(r_answer_atomic, l.pick(w_atomic_r_push, one,
+                                       l.pick(l.either(l.either(take_in, take_queued), answered),
+                                              zero, r_answer_atomic)));
   l.b.update(queued, multi ? zero
                            : l.pick(l.both(rload, l.inv(free_now)), one,
                                     l.pick(take_queued, zero, queued)));
@@ -1387,7 +1448,10 @@ void WidthCutLowering::read_response() {
     l.b.update(answering, l.pick(handoff, one, l.pick(answered, zero, answering)));
   auto handed = [&](ValueId from_in, ValueId from_issue, const std::string &field = "") {
     const auto from_response = multi && !field.empty() ? response_metadata.at(field) : from_issue;
-    return l.pick(take_in, from_in, from_response);
+    const auto base = l.pick(take_in, from_in, from_response);
+    return p.atomic && !multi && !field.empty()
+               ? l.pick(w_atomic_r_push, w_atomic_r_meta.at(field), base)
+               : base;
   };
   auto copy = [&](ValueId state, ValueId from_in, ValueId from_issue, const std::string &field) {
     l.b.update(state, l.pick(handoff, handed(from_in, from_issue, field), state));
@@ -1404,9 +1468,16 @@ void WidthCutLowering::read_response() {
     }
   const auto length_in = handed(ri.at("length"), d.at("length"), "length");
   if (multi) {
-    packet_context::step(l, *read_context, rload, ri.at("tag"), read_metadata, answered,
-                         a_v.at("tag"));
-    serial_class::step(l, *read_gate, rload, read_class, answered);
+    if (p.atomic) {
+      packet_context::step_two(l, *read_context, rload, ri.at("tag"), read_metadata,
+                               w_atomic_r_push, w_atomic_r_tag, w_atomic_r_meta, answered,
+                               a_v.at("tag"));
+      serial_class::step_two(l, *read_gate, rload, read_class, w_atomic_r_push, answered);
+    } else {
+      packet_context::step(l, *read_context, rload, ri.at("tag"), read_metadata, answered,
+                           a_v.at("tag"));
+      serial_class::step(l, *read_gate, rload, read_class, answered);
+    }
   }
   // A handover at load replaces the registers; one at a response's arrival starts from the views
   // and steps with the word served at once.
@@ -1609,9 +1680,16 @@ void WidthCutLowering::read_reassembly() {
                           l.pick(l.either(issued_all, reject_done), zero, busy)));
   l.b.update(queued, zero);
   l.b.update(answering, l.pick(local_handoff, one, l.pick(reject_done, zero, answering)));
-  packet_context::step(l, *read_context, rload, ri.at("tag"), read_metadata, completed,
-                       l.pick(rejecting, d.at("tag"), rr.at("tag")));
-  serial_class::step(l, *read_gate, rload, read_class, completed);
+  if (p.atomic) {
+    packet_context::step_two(l, *read_context, rload, ri.at("tag"), read_metadata, w_atomic_r_push,
+                             w_atomic_r_tag, w_atomic_r_meta, completed,
+                             l.pick(rejecting, d.at("tag"), rr.at("tag")));
+    serial_class::step_two(l, *read_gate, rload, read_class, w_atomic_r_push, completed);
+  } else {
+    packet_context::step(l, *read_context, rload, ri.at("tag"), read_metadata, completed,
+                         l.pick(rejecting, d.at("tag"), rr.at("tag")));
+    serial_class::step(l, *read_gate, rload, read_class, completed);
+  }
   const auto reject_size = d.at("size");
   const auto next_reject = l.pick(
       l.eq(d.at("burst"), 0), reject_address,
@@ -1693,7 +1771,9 @@ Result<NodeHardware> lower_axi4_width_cut(const Axi4WidthCutProfile &p) {
   const bool multi = p.max_outstanding > 1;
   if (!valid_name(p.name) || p.id_bits > 16 || (lb < 4 || lb > 10) ||
       p.source_bits > max_source_bits || ab < 32 || ab > 48 || !source_width(p.data_bits) ||
-      (p.down_bits != p.data_bits && p.down_bits != 32) || p.tag_bits > 8 ||
+      (p.down_bits != p.data_bits && p.down_bits != 32) || p.tag_bits > 8 || p.pair_tag_bits > 6 ||
+      (p.pair_tag_bits && !p.atomic) ||
+      (p.atomic && multi && p.pair_tag_bits < unsigned(std::bit_width(p.max_outstanding - 1))) ||
       (p.reassembly && !multi) || p.max_outstanding < 1 || p.max_outstanding > 64 ||
       (p.packet_depth != 1 && p.packet_depth != 4) || (p.result_bits != 2 && p.result_bits != 3) ||
       ((p.write_hints || p.read_hints) && p.packet_depth == 1) ||
@@ -1718,9 +1798,15 @@ Result<NodeHardware> lower_axi4_width_cut(const Axi4WidthCutProfile &p) {
         "behind the packet splitter"));
   Logic l;
   WidthCutLowering engine(l, p);
-  engine.write_request();
-  engine.write_response();
-  engine.read_issue();
+  if (p.atomic) {
+    engine.read_issue();
+    engine.write_request();
+    engine.write_response();
+  } else {
+    engine.write_request();
+    engine.write_response();
+    engine.read_issue();
+  }
   if (p.reassembly)
     engine.read_reassembly();
   else
@@ -1732,7 +1818,8 @@ Result<NodeHardware> lower_axi4_width_clamp(const Axi4WidthClampProfile &p) {
   const unsigned lw = std::bit_width(p.data_bits / 8) - 1;
   if (!valid_name(p.name) || p.id_bits > 16 || (p.packet_len_bits < 4 || p.packet_len_bits > 10) ||
       p.source_bits > max_source_bits || p.address_bits < 32 || p.address_bits > 48 ||
-      (p.result_bits != 2 && p.result_bits != 3) || !source_width(p.data_bits) ||
+      (p.result_bits != 2 && p.result_bits != 3) || p.pair_tag_bits > 6 ||
+      (p.pair_tag_bits && !p.atomic) || !source_width(p.data_bits) ||
       std::ranges::any_of(p.windows, [&](const auto &w) {
         return w.second < 2 || w.second > lw || !w.first.size ||
                w.first.base + w.first.size > (std::uint64_t{1} << p.address_bits);

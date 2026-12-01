@@ -35,6 +35,8 @@ struct UpsizeLowering {
     burst.result_bits = p.result_bits;
     burst.memory_tags = p.memory_tags;
     burst.tag_match = p.tag_match;
+    burst.atomic = p.atomic;
+    burst.pair_tag_bits = p.pair_tag_bits;
     l.block = p.arrival;
     l.block_bits = ab;
   }
@@ -187,12 +189,15 @@ struct UpsizeLowering {
     const auto turned = l.either(base, l.both(stepped, mask_of(span)));
     return l.pick(l.eq(kind, 2), turned, stepped);
   }
-  // Two read descriptors name the same {source, AxID} (the outlet's order key).
+  // Two read descriptors name the same {source, AxID} (the outlet's order key); with atomics the
+  // steering tag also separates reads from atomic pair_tag responses.
   ValueId same_key(const Fields &a, const Fields &b) {
     auto same = l.bit(1);
     for (const auto *name : {"source", "id"})
       if (a.contains(name) && b.contains(name))
         same = l.both(same, l.same(a.at(name), b.at(name)));
+    if (p.atomic && a.contains("tag") && b.contains("tag"))
+      same = l.both(same, l.same(a.at("tag"), b.at("tag")));
     return same;
   }
   ValueId advance(ValueId pointer) {
@@ -225,7 +230,7 @@ struct UpsizeLowering {
   // out of order (done), the gather's slot, its first word taken (started) and the arriving word
   // of the gather's key (match).
   std::vector<ValueId> rused, rdone;
-  ValueId rslot{}, rstarted{}, rmatch{}, rroom{};
+  ValueId rslot{}, rstarted{}, rmatch{}, rroom{}, rany_keyed{};
   ValueId pick_slot(const std::vector<ValueId> &flags, ValueId index) {
     auto value = flags.front();
     for (unsigned k = 1; k < flags.size(); ++k)
@@ -613,10 +618,15 @@ void UpsizeLowering::read_request() {
     rd = l.global(select(rslot));
     const auto any_open = std::accumulate(open.begin(), open.end(), zero,
                                           [&](ValueId a, ValueId c) { return l.either(a, c); });
-    rmatch = l.either(rstarted, same_key(rd, rr));
+    if (p.atomic)
+      rany_keyed = std::accumulate(keyed.begin(), keyed.end(), zero,
+                                   [&](ValueId a, ValueId c) { return l.either(a, c); });
+    rmatch = p.atomic ? l.both(rany_keyed, l.either(rstarted, same_key(rd, rr)))
+                      : l.either(rstarted, same_key(rd, rr));
     const auto reload = l.bind(
-        "r.reload",
-        io.active(l.both(l.both(busy, rr.at("valid")), l.both(l.inv(rstarted), l.inv(rmatch)))));
+        "r.reload", io.active(l.both(l.both(busy, p.atomic ? l.both(rr.at("valid"), rany_keyed)
+                                                           : rr.at("valid")),
+                                     l.both(l.inv(rstarted), l.inv(rmatch)))));
     const auto gather = l.pick(reload, first_from(keyed), first_from(open));
     descriptor = l.global(select(gather));
     l.b.update(qtail, l.pick(accept, advance(qtail), qtail));
@@ -698,7 +708,11 @@ void UpsizeLowering::read_response() {
   if (p.max_outstanding > 1)
     received_last = l.state("r.received_last", 1);
   // With several reads a word arrives for the gather only when it names the gather's key.
-  const auto rvalid_in = p.max_outstanding > 1 ? l.both(rr.at("valid"), rmatch) : rr.at("valid");
+  const auto key_match =
+      p.atomic ? (p.max_outstanding > 1 ? rany_keyed : l.both(busy, same_key(rd, rr))) : one;
+  const auto rvalid_in = p.max_outstanding > 1
+                             ? l.both(rr.at("valid"), rmatch)
+                             : (p.atomic ? l.both(rr.at("valid"), key_match) : rr.at("valid"));
   ValueId arriving = io.active(l.both(l.both(busy, l.inv(rpass)), l.both(l.inv(rfull), rvalid_in)));
   if (received_last)
     arriving = l.both(arriving, l.inv(*received_last));
@@ -708,6 +722,9 @@ void UpsizeLowering::read_response() {
   const auto from_word = l.either(from_held, from_arriving);
   const auto can_emit =
       io.active(l.both(busy, l.both(l.inv(rpass), l.either(from_word, from_saved))));
+  const auto atomic_pass =
+      p.atomic ? io.active(l.both(rr.at("valid"), l.both(l.inv(key_match), l.inv(can_emit))))
+               : zero;
   const auto emit_fire = l.both(can_emit, up_r_ready);
   // A local miss descriptor's one word ends the read at once. The source's entry answers its beats.
   const auto arrived_decode =
@@ -739,8 +756,10 @@ void UpsizeLowering::read_response() {
   // Joined: a word is taken as its last beat here leaves.
   if (p.joined) {
     take = l.both(emit_fire, l.both(from_arriving, leaves_word));
-    l.b.output("nl_hint_word_end", l.either(rpass, l.both(from_arriving, leaves_word)), "hint",
-               "word_end");
+    l.b.output("nl_hint_word_end",
+               l.either(p.atomic ? l.either(rpass, atomic_pass) : rpass,
+                        l.both(from_arriving, leaves_word)),
+               "hint", "word_end");
   }
   if (received_last) {
     take = l.both(take, l.inv(*received_last));
@@ -875,16 +894,21 @@ void UpsizeLowering::read_response() {
     up["granules"] = l.pick(p.decode_packets ? l.either(failed, decoded) : failed, l.num(gbits, 0),
                             l.pick(from_word, word_granules, saved_granules));
   }
-  if (p.response_run_bits)
-    l.b.output("nl_hint_wrap_end",
-               burst_run_end(l, rd, l.pick(rpass, l.fit(rr.at("address"), ab), sa), p.data_bits,
-                             p.response_run_bits),
-               "hint", "wrap_end");
-  up = view_fields(l, up, rr, rpass);
+  if (p.response_run_bits) {
+    auto wrap_end = burst_run_end(l, rd, l.pick(rpass, l.fit(rr.at("address"), ab), sa),
+                                  p.data_bits, p.response_run_bits);
+    if (p.atomic)
+      wrap_end = l.either(atomic_pass, wrap_end);
+    l.b.output("nl_hint_wrap_end", wrap_end, "hint", "wrap_end");
+  }
+  up = view_fields(l, up, rr, p.atomic ? l.either(rpass, atomic_pass) : rpass);
   const auto pass_ready =
       l.both(rpass, p.max_outstanding > 1 ? l.both(up_r_ready, rmatch) : up_r_ready);
-  io.out("down_rrsp", "ready", l.either(take, io.active(l.both(busy, pass_ready))));
-  io.out("up_rrsp", "valid", l.either(can_emit, io.active(l.both(busy, l.both(rpass, rvalid_in)))));
+  const auto down_r_ready_out = l.either(take, io.active(l.both(busy, pass_ready)));
+  const auto up_r_valid_out = l.either(can_emit, io.active(l.both(busy, l.both(rpass, rvalid_in))));
+  io.out("down_rrsp", "ready",
+         p.atomic ? l.either(down_r_ready_out, l.both(atomic_pass, up_r_ready)) : down_r_ready_out);
+  io.out("up_rrsp", "valid", p.atomic ? l.either(up_r_valid_out, atomic_pass) : up_r_valid_out);
   io.fields_out("up_rrsp", up, p.data_bits, false);
 }
 
@@ -953,10 +977,20 @@ void UpsizeLowering::reads_by_key() {
   const auto mode = pick_slot(modes, rslot), offset = pick_slot(offsets, rslot);
   const auto left = pick_slot(lefts, rslot);
   rpass = l.eq(mode, 0);
+  const auto any_keyed = p.atomic
+                             ? std::accumulate(keyed.begin(), keyed.end(), zero,
+                                               [&](ValueId a, ValueId c) { return l.either(a, c); })
+                             : one;
   const auto arriving = io.active(l.both(rr.at("valid"), l.inv(draining)));
-  const auto fanning = l.both(arriving, l.inv(rpass));
+  const auto atomic_pass = p.atomic ? l.both(arriving, l.inv(any_keyed)) : zero;
+  const auto fanning =
+      p.atomic ? l.both(arriving, l.both(any_keyed, l.inv(rpass))) : l.both(arriving, l.inv(rpass));
   const auto emit_fire = l.both(l.either(fanning, io.active(draining)), up_r_ready);
-  const auto pass_pop = l.both(arriving, l.both(rpass, up_r_ready));
+  const auto read_pass_pop = p.atomic
+                                 ? l.both(arriving, l.both(any_keyed, l.both(rpass, up_r_ready)))
+                                 : l.both(arriving, l.both(rpass, up_r_ready));
+  const auto pass_pop =
+      p.atomic ? l.either(read_pass_pop, l.both(atomic_pass, up_r_ready)) : read_pass_pop;
   // A local miss descriptor's one word ends the read at once. The source's entry answers its beats.
   const auto decoded =
       p.decode_packets ? l.both(arriving, decode_packet::marked(l, p.decode_flag, rr.at("result"),
@@ -992,8 +1026,8 @@ void UpsizeLowering::reads_by_key() {
     into.push_back(l.both(accept, l.eq(lowest_free, k)));
     load_fields(l, queue[k], ri, into.back());
   }
-  const auto complete =
-      l.bind("r.complete", l.either(l.both(emit_fire, last_beat), l.both(pass_pop, rr.at("last"))));
+  const auto complete = l.bind(
+      "r.complete", l.either(l.both(emit_fire, last_beat), l.both(read_pass_pop, rr.at("last"))));
   for (unsigned k = 0; k < reads; ++k) {
     const auto mine = l.eq(rslot, k);
     const auto beat = l.both(emit_fire, mine);
@@ -1049,17 +1083,21 @@ void UpsizeLowering::reads_by_key() {
                             l.num(tag_granules_width(bytes, true), 0), from_store("granules"));
   if (p.tag_match)
     up["tag_match"] = l.num(2, tag_match_none);
-  up = view_fields(l, up, rr, l.both(rpass, l.inv(draining)));
-  l.b.output("nl_hint_word_end", l.either(rpass, l.both(fanning, leaves_word)), "hint", "word_end");
+  const auto pass_out = p.atomic ? l.either(rpass, l.inv(any_keyed)) : rpass;
+  up = view_fields(l, up, rr, l.both(pass_out, l.inv(draining)));
+  l.b.output("nl_hint_word_end", l.either(pass_out, l.both(fanning, leaves_word)), "hint",
+             "word_end");
   // The stage waits for the stored word's first beat, as for a word entering a serializer.
   const auto stored_first = l.state("r.drain_first", 1);
   l.b.update(stored_first, l.pick(drain_start, one, l.pick(emit_fire, zero, stored_first)));
   l.b.output("nl_hint_read_stored", stored_first, "hint", "read_stored");
-  if (p.response_run_bits)
-    l.b.output("nl_hint_wrap_end",
-               burst_run_end(l, rd, l.pick(rpass, rr.at("address"), beat_address), p.data_bits,
-                             p.response_run_bits),
-               "hint", "wrap_end");
+  if (p.response_run_bits) {
+    auto wrap_end = burst_run_end(l, rd, l.pick(rpass, rr.at("address"), beat_address), p.data_bits,
+                                  p.response_run_bits);
+    if (p.atomic)
+      wrap_end = l.either(atomic_pass, wrap_end);
+    l.b.output("nl_hint_wrap_end", wrap_end, "hint", "wrap_end");
+  }
   Fields ro = ri;
   const auto request_pass = l.eq(rq.mode, 0);
   ro["length"] = l.pick(request_pass, ri.at("length"), rq.length);
@@ -1103,8 +1141,9 @@ Fields UpsizeLowering::replay_bank(ValueId capture, ValueId release, ValueId all
 Result<NodeHardware> lower_axi4_upsize(const Axi4UpsizeProfile &p) {
   const unsigned ab = p.address_bits;
   if (!valid_name(p.name) || p.id_bits > 16 || (p.packet_len_bits < 4 || p.packet_len_bits > 10) ||
-      p.source_bits > max_source_bits || p.tag_bits > 6 || !p.max_outstanding ||
-      p.max_outstanding > 16 || ab < 32 || ab > 48 ||
+      p.source_bits > max_source_bits || p.tag_bits > 6 || p.pair_tag_bits > 6 ||
+      (p.pair_tag_bits && !p.atomic) || !p.max_outstanding || p.max_outstanding > 16 || ab < 32 ||
+      ab > 48 ||
       (p.arrival.keep && (p.arrival.keep < 12 || p.arrival.keep >= ab ||
                           p.arrival.base % (std::uint64_t{1} << p.arrival.keep))) ||
       (p.data_bits != 32 && p.data_bits != 64 && p.data_bits != 128 && p.data_bits != 256 &&

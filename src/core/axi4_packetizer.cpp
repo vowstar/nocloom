@@ -65,6 +65,8 @@ struct PacketizerLowering {
     burst.result_bits = p.result_bits;
     burst.memory_tags = p.memory_tags;
     burst.tag_match = p.tag_match;
+    burst.atomic = p.atomic;
+    burst.pair_tag_bits = p.pair_tag_bits;
     if (p.split_narrow || exact_any) {
       if (p.write)
         write_lock_hint = l.b.input("nl_hint_write_lock", 1, "hint", "write_lock");
@@ -262,8 +264,8 @@ struct PacketizerLowering {
                   l.both(l.inv(l.b.slice(cache, 1, 1)), l.inv(hint)));
   }
   // Exact packets preserve non-modifiable INCR and ordered WRAP byte ranges at targets with read
-  // side effects. AxLOCK remains clear.
-  ValueId exact_of(const Fields &f, const Key &at, std::optional<ValueId> hint) {
+  // side effects. AxLOCK and atomic requests remain whole.
+  ValueId exact_of(const Fields &f, const Key &at, std::optional<ValueId> hint, bool read = false) {
     if (!exact_any)
       return zero;
     ValueId e;
@@ -279,6 +281,8 @@ struct PacketizerLowering {
       e = l.both(e, l.inv(*hint));
     if (p.exclusive)
       e = l.both(e, l.inv(f.at("lock")));
+    if (p.atomic && !read)
+      e = l.both(e, l.eq(f.at("atomic"), 0));
     return l.both(e, per_window(
                          at, zero, [&](const Axi4PacketWindow &w) { return w.exact ? one : zero; },
                          [](const Axi4PacketWindow &w) { return w.exact; }));
@@ -314,7 +318,8 @@ struct PacketizerLowering {
   // the page to the offset (the next page for an offset past the top).
   Packet packet_of(ValueId start, const Key &at, ValueId size, ValueId burst_kind, ValueId cache,
                    ValueId remaining, std::optional<ValueId> lock, std::optional<ValueId> lock_hint,
-                   ValueId cut, const Container &box, ValueId exact, bool read) {
+                   ValueId cut, const Container &box, ValueId exact, bool read,
+                   std::optional<ValueId> atomic = std::nullopt) {
     constexpr unsigned pw = 13;
     const auto s = widen(start);
     const auto o = l.page_offset(s);
@@ -326,10 +331,12 @@ struct PacketizerLowering {
       return l.plus(l.both(o, l.num(pw, 8191 & ~(unit - 1))), l.num(pw, bytes_));
     };
     const auto offset_mask = l.b.slice(low_mask(size), 0, pw);
-    // An exclusive burst stays one packet, as do FIXED and unsplit WRAP bursts.
+    // An exclusive or atomic burst stays one packet, as do FIXED and unsplit WRAP bursts.
     auto limited = l.either(l.eq(burst_kind, 1), cut);
     if (lock)
       limited = l.both(limited, l.inv(*lock));
+    if (atomic)
+      limited = l.both(limited, l.inv(*atomic));
     // The packet ends at the least of the window end, a split WRAP's container top and the burst's
     // own end, compared side by side. Every end is a multiple of 2^size, so the beats less one are
     // (end - (floor + 2^size)) >> size.
@@ -378,6 +385,8 @@ struct PacketizerLowering {
     auto one_beat = zero;
     if (p.split_narrow) {
       one_beat = split_one(burst_kind, size, cache, *lock_hint);
+      if (atomic)
+        one_beat = l.both(one_beat, l.inv(*atomic));
       end = l.pick(one_beat, next_floor, end);
       first_last = l.either(one_beat, first_last);
     }
@@ -435,7 +444,7 @@ struct PacketizerLowering {
                                (p.translation_window && cuts_exclusive(*p.translation_window)));
     return Packet{l.pick(limited, whole, unlimited),
                   l.pick(split, l.b.slice(words, 0, lb + 1), remaining),
-                  l.pick(lock_can_cut ? split : short_of, end, burst_stop),
+                  l.pick(atomic || lock_can_cut ? split : short_of, end, burst_stop),
                   l.pick(split, l.b.slice(less_one, 0, lb), length_of(remaining)),
                   split,
                   limited,
@@ -484,7 +493,10 @@ struct PacketizerLowering {
     }
     if (ordered_wrap_any)
       fits = l.both(fits, l.inv(ordered_wrap(at)));
-    return l.both(l.both(l.eq(f.at("burst"), 2), l.inv(l.eq(f.at("length"), 0))), fits);
+    auto fold = l.both(l.both(l.eq(f.at("burst"), 2), l.inv(l.eq(f.at("length"), 0))), fits);
+    if (p.atomic && !read)
+      fold = l.both(fold, l.eq(f.at("atomic"), 0));
+    return fold;
   }
   // WRAP cutting: a WRAP that is not folded runs as INCR when it starts at
   // its container base or its container exceeds the WRAP limit of the window
@@ -528,6 +540,8 @@ struct PacketizerLowering {
                l.inv(folds(f, at, read)));
     if (p.exclusive)
       cut = l.both(cut, l.inv(f.at("lock")));
+    if (p.atomic && !read)
+      cut = l.both(cut, l.eq(f.at("atomic"), 0));
     return cut;
   }
   // Reads at a window whose target aligns WRAP reads: a narrow WRAP over more than one packing
@@ -579,7 +593,11 @@ struct PacketizerLowering {
         eligible = l.both(eligible, l.inv(l.both(ordered_wrap(at), short_wrap)));
       }
     }
-    return l.either(folds(f, at, read), l.both(l.either(l.eq(f.at("burst"), 1), cut), eligible));
+    auto packs =
+        l.either(folds(f, at, read), l.both(l.either(l.eq(f.at("burst"), 1), cut), eligible));
+    if (p.atomic && !read)
+      packs = l.both(packs, l.eq(f.at("atomic"), 0));
+    return packs;
   }
   // The size of a folded WRAP's one beat: the smallest, at most the word, covering its container
   // (packed_of). The container's base and last byte (top_of) differ in exactly the bits of its
@@ -665,10 +683,12 @@ struct PacketizerLowering {
                          bool read) {
     const auto beats = l.plus(l.zext(f.at("length"), lb + 1), l.num(lb + 1, 1));
     const auto cut = cut_of(f, at, read);
-    const auto packet =
-        packet_of(start_of(f), at, f.at("size"), f.at("burst"), f.at("cache"), beats,
-                  p.exclusive ? std::optional{f.at("lock")} : std::nullopt, lock_hint, cut,
-                  top_of(start_of(f), container_of(f)), exact_of(f, at, lock_hint), read);
+    const auto atomic =
+        p.atomic && !read ? std::optional{l.inv(l.eq(f.at("atomic"), 0))} : std::nullopt;
+    const auto packet = packet_of(start_of(f), at, f.at("size"), f.at("burst"), f.at("cache"),
+                                  beats, p.exclusive ? std::optional{f.at("lock")} : std::nullopt,
+                                  lock_hint, cut, top_of(start_of(f), container_of(f)),
+                                  exact_of(f, at, lock_hint, read), read, atomic);
     // Splitting, folding and packing several beats need a reassembly context.
     auto packs = packs_of(f, cut, at, read);
     if (read && align_any)
@@ -714,9 +734,10 @@ struct PacketizerLowering {
     w.fold = folds(v, start_key, false);
     w.pack = packs_of(v, w.cut, start_key, false);
     w.box = top_of(w.start, container_of(v));
+    const auto atomic = p.atomic ? std::optional{l.inv(l.eq(v.at("atomic"), 0))} : std::nullopt;
     w.packet = packet_of(w.start, beat_key.at(w.start), v.at("size"), v.at("burst"), v.at("cache"),
                          rem, p.exclusive ? std::optional{v.at("lock")} : std::nullopt,
-                         write_lock_hint, w.cut, w.box, w.exact, false);
+                         write_lock_hint, w.cut, w.box, w.exact, false, atomic);
     w.packed = packed_of(v, w.start, w.packet, w.fold, start_key, w.fold);
     w.fold_size = folded_size(container_of(v));
     // The beat's end as a page offset, and its page.
@@ -1037,6 +1058,8 @@ void PacketizerLowering::write_request() {
   wsplit_now = multi && p.split_narrow
                    ? split_one(wi.at("burst"), wi.at("size"), wi.at("cache"), *write_lock_hint)
                    : zero;
+  if (p.atomic && multi && p.split_narrow)
+    wsplit_now = l.both(wsplit_now, l.eq(wi.at("atomic"), 0));
   const auto admitted =
       l.bind("w.burst_admit", l.either(l.inv(needs), l.both(vacant, l.either(room, wsplit_now))));
   // A later packet of the burst into another group waits for the earlier packets' B (several
@@ -1372,7 +1395,7 @@ void PacketizerLowering::read_request() {
   const auto rexact = exact_any ? l.state("r.exact", 1) : zero;
   auto read_plan = [&](const Fields &v, const Key &start_key) {
     ReadPlan r;
-    r.exact = exact_any ? l.pick(ridle, exact_of(v, start_key, rlock_hint), rexact) : zero;
+    r.exact = exact_any ? l.pick(ridle, exact_of(v, start_key, rlock_hint, true), rexact) : zero;
     r.cut_now = cut_of(v, start_key, true);
     r.wrap_now = wrap_packs(v, r.cut_now, start_key);
     r.pack_now = packs_of(v, r.cut_now, start_key, true);
@@ -1542,7 +1565,8 @@ void PacketizerLowering::read_response() {
     // Exact packets keep the beat's page offset; its low bits are the offset in the word.
     const auto position = exact_any ? l.state(name + ".position", pw) : zero;
     const auto offset = exact_any ? l.b.slice(position, 0, lw) : l.state(name + ".offset", lw);
-    const auto hit = multi ? l.both(r_used[k], l.same(up.at("tag"), c.at("tag"))) : one;
+    const auto hit =
+        multi ? l.both(r_used[k], l.same(up.at("tag"), c.at("tag"))) : (p.atomic ? busy : one);
     const auto here = l.zext(offset, lw + 1), stride = l.pow2(c.at("size"), lw + 1, lw);
     // Without block gathering, preserve the byte bias when advancing the replay mask.
     const auto next = l.plus(exact_any ? l.floor(here, stride) : here, stride);
@@ -1784,9 +1808,10 @@ Result<NodeHardware> lower_axi4_packetizer(const Axi4PacketizerProfile &p) {
   const unsigned ab = p.address_bits;
   const unsigned tag_need = std::bit_width(p.max_outstanding - 1);
   if (!valid_name(p.name) || p.id_bits > 16 || (p.packet_len_bits < 4 || p.packet_len_bits > 10) ||
-      p.source_bits > max_source_bits || p.tag_bits > 6 || p.max_outstanding < 1 ||
-      p.max_outstanding > 64 || (p.max_outstanding > 1 && p.tag_bits < tag_need) || ab < 32 ||
-      ab > 48 || !std::has_single_bit(p.data_bits) || p.data_bits < 32 || p.data_bits > 1024 ||
+      p.source_bits > max_source_bits || p.tag_bits > 6 || p.pair_tag_bits > 6 ||
+      (p.pair_tag_bits && !p.atomic) || p.max_outstanding < 1 || p.max_outstanding > 64 ||
+      (p.max_outstanding > 1 && p.tag_bits < tag_need) || ab < 32 || ab > 48 ||
+      !std::has_single_bit(p.data_bits) || p.data_bits < 32 || p.data_bits > 1024 ||
       (p.result_bits != 2 && p.result_bits != 3) ||
       std::ranges::any_of(p.windows,
                           [&](const auto &w) {
