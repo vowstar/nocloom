@@ -63,6 +63,7 @@ struct Descriptor {
   ValueId echo;                // the response echoes (Axi4InitiatorProfile::echo)
   std::optional<ValueId> atop; // captured AWATOP[5:0] on an atomic write channel
   ValueId dataless;            // dataless write request (no W beats), with has_dataless_write()
+  ValueId persist;             // persistent write CMO (CSP/CSDP), with write_cmo && persist_cmo
 };
 
 // The face inputs of one address channel (AW or AR), in port order.
@@ -77,6 +78,7 @@ struct AddressFace {
   std::optional<ValueId> atop;     // AWATOP[5:0] on an atomic write channel
   std::optional<ValueId> snoop_nonzero; // AWSNOOP != 0 on a write channel with AWSNOOP
   ValueId dataless;                     // Descriptor::dataless
+  ValueId persist;                      // Descriptor::persist
 };
 
 // Admission checks over a captured descriptor. Invalid bursts complete locally with SLVERR.
@@ -121,12 +123,15 @@ ValueId cmo_route_ok(logic::Logic &l, const Axi4InitiatorProfile &p, const Descr
   const auto at = p.user_bits - a.snoop - a.domain - a.cmo;
   const auto opcode = l.b.slice(d.user, at, a.cmo);
   const auto non_shareable = a.domain ? l.eq(l.b.slice(d.user, at + a.cmo, a.domain), 0) : l.bit(1);
-  std::vector<ValueId> routes;
+  std::vector<ValueId> routes, persist_routes;
   for (const auto &w : p.cmo_windows) {
     auto hit = l.within(d.addr, w.window.base, w.window.base + w.window.size);
     if (w.flows)
       hit = l.both(hit, flow_in(l, p.flows, d.id, w.flows));
-    routes.push_back(w.shareable ? hit : l.both(hit, non_shareable));
+    const auto dom_hit = w.shareable ? hit : l.both(hit, non_shareable);
+    routes.push_back(dom_hit);
+    if (p.axi5_ports.persist_cmo && w.persist)
+      persist_routes.push_back(dom_hit);
   }
   auto allowed = l.any(routes);
   if (p.translation_always || p.translation_by_valid) {
@@ -134,6 +139,16 @@ ValueId cmo_route_ok(logic::Logic &l, const Axi4InitiatorProfile &p, const Descr
                               ? (*p.translation_cmo_shareable ? l.bit(1) : non_shareable)
                               : l.bit(0);
     allowed = l.pick(untranslated_request(l, p, d), trans_ok, allowed);
+  }
+  if (p.axi5_ports.persist_cmo && a.cmo > 2) {
+    auto p_allowed = l.any(persist_routes);
+    if (p.translation_always || p.translation_by_valid) {
+      const auto p_trans_ok = p.translation_cmo_shareable && p.translation_cmo_persist
+                                  ? (*p.translation_cmo_shareable ? l.bit(1) : non_shareable)
+                                  : l.bit(0);
+      p_allowed = l.pick(untranslated_request(l, p, d), p_trans_ok, p_allowed);
+    }
+    allowed = l.pick(l.eq(opcode, read_op_clean_shared_persist), p_allowed, allowed);
   }
   const auto not_cmo = a.cmo <= 2 ? l.eq(opcode, 0) : l.inv(shareable::is_read_cmo(l, opcode));
   return l.either(not_cmo, allowed);
@@ -176,17 +191,24 @@ ValueId write_op_route(logic::Logic &l, const Axi4InitiatorProfile &p, const Des
     return l.pick(non_shareable, has_cap(mask), has_cap(mask | write_cap_shareable));
   };
   ValueId route_ok = l.bit(1);
+  const auto persist_cap = [&](unsigned mask) {
+    if (!ports.persist_cmo || !attr.cmo_type)
+      return domain_cap(mask);
+    const auto is_persist =
+        l.b.slice(d.user, p.user_bits - attr.bits() + attr.cmo_type_offset() + 1, 1);
+    return l.pick(is_persist, domain_cap(mask | write_cap_persist), domain_cap(mask));
+  };
   if (ports.write_cmo) {
     const auto is_cmo = shareable::eq_op(l, snoop, write_op_cmo);
     route_ok =
-        l.both(route_ok, l.either(l.inv(is_cmo), domain_cap(write_cap_cmo | write_cap_line_ok)));
+        l.both(route_ok, l.either(l.inv(is_cmo), persist_cap(write_cap_cmo | write_cap_line_ok)));
   }
   if (ports.write_plus_cmo) {
     const auto is_wpcmo = shareable::eq_op(l, snoop, write_op_write_ptl_cmo);
     const auto is_wfcmo = shareable::eq_op(l, snoop, write_op_write_full_cmo);
-    route_ok = l.both(route_ok, l.either(l.inv(is_wpcmo), domain_cap(write_cap_plus_cmo)));
+    route_ok = l.both(route_ok, l.either(l.inv(is_wpcmo), persist_cap(write_cap_plus_cmo)));
     route_ok = l.both(
-        route_ok, l.either(l.inv(is_wfcmo), domain_cap(write_cap_plus_cmo | write_cap_line_ok)));
+        route_ok, l.either(l.inv(is_wfcmo), persist_cap(write_cap_plus_cmo | write_cap_line_ok)));
   }
   (void)a;
   return route_ok;
@@ -862,7 +884,7 @@ struct CapturedDescriptor {
   Descriptor d{};
   // The AxID register of the burst in service (the face value while `pass` holds is in d.id).
   ValueId id_reg{};
-  ValueId addr32{}, tag{}, addr_reg{}, burst_reg{}, echo_reg{}, tag_op_reg{};
+  ValueId addr32{}, tag{}, addr_reg{}, burst_reg{}, echo_reg{}, tag_op_reg{}, persist_reg{};
 };
 CapturedDescriptor capture_descriptor(logic::Logic &l, const Axi4InitiatorProfile &p,
                                       const Tracker &track, const std::string &dir, ValueId fire,
@@ -905,6 +927,8 @@ CapturedDescriptor capture_descriptor(logic::Logic &l, const Axi4InitiatorProfil
       cap.echo_reg = reg;
     if (field == "tag_op")
       cap.tag_op_reg = reg;
+    if (field == "persist")
+      cap.persist_reg = reg;
     l.b.update(reg, l.b.select(fire, value, reg));
     return pass ? l.b.select(*pass, value, reg) : value;
   };
@@ -935,6 +959,8 @@ CapturedDescriptor capture_descriptor(logic::Logic &l, const Axi4InitiatorProfil
     cap.d.atop = capture("atop", atomic_code_bits, *face.atop);
   if (dir == "wr" && p.axi5_ports.has_dataless_write())
     cap.d.dataless = capture("dataless", 1, face.dataless);
+  if (dir == "wr" && p.axi5_ports.write_cmo && p.axi5_ports.persist_cmo)
+    cap.d.persist = capture("persist", 1, face.persist);
   return cap;
 }
 
@@ -1259,7 +1285,7 @@ struct InitiatorLowering {
   // The AXI5 W data side ports and the staged R beat's byte groups (Axi4InitiatorProfile::
   // carry_groups), plus MTE WTAG/WTAGUPDATE and staged R granules.
   std::optional<ValueId> w_wuser, w_wpoison, w_wtrace, r_rsp_groups;
-  std::optional<ValueId> w_wtag, w_wtagupdate, w_b_tagmatch, r_rsp_granules;
+  std::optional<ValueId> w_wtag, w_wtagupdate, w_b_tagmatch, w_b_persist, r_rsp_granules;
   void data_side_inputs() {
     if (p.data_ports.user)
       w_wuser = axi_input("wuser", p.data_ports.user);
@@ -1796,6 +1822,8 @@ struct InitiatorLowering {
           f.coherent = l.pick(wfcmo, wfcmo_legal, *f.coherent);
         }
         cmo_type_val = l.pick(any_cmo, awcmo, l.num(2, 0));
+        if (ports.persist_cmo)
+          f.persist = l.both(any_cmo, l.b.slice(awcmo, 1, 1));
         if (a.snoop > 1) {
           write_snoop_op = l.pick(cmo, l.num(a.snoop, write_op_cmo), write_snoop_op);
           if (ports.write_plus_cmo) {
@@ -1841,9 +1869,10 @@ struct InitiatorLowering {
   // expands the AR envelope using its own data width.
   ValueId read_cmo(AddressFace &f, ValueId opcode, ValueId &domain,
                    std::optional<ValueId> &is_cmo) {
-    const auto code = shareable::cmo_code(l, opcode);
+    const auto code = shareable::cmo_code(l, opcode, p.axi5_ports.persist_cmo);
     const auto supported = l.inv(l.eq(code, 0));
-    const auto maintenance = l.either(supported, l.eq(opcode, 10));
+    const auto maintenance =
+        p.axi5_ports.persist_cmo ? supported : l.either(supported, l.eq(opcode, 10));
     is_cmo = maintenance;
     if (!p.axi5_ports.domain)
       domain = l.pick(maintenance, l.num(2, 0), domain);
@@ -2239,6 +2268,8 @@ void InitiatorLowering::write_issue_setup() {
     w_b_trace = l.state("wr.b_trace", 1);
   if (p.mte == Axi5Tagging::Standard)
     w_b_tagmatch = l.state("wr.b_tagmatch", 2);
+  if (p.axi5_ports.write_cmo && p.axi5_ports.persist_cmo)
+    w_b_persist = l.state("wr.b_persist", 1);
 
   w_idle = l.eq(w_wr_state, 0);
   w_beats = l.eq(w_wr_state, 1);
@@ -2252,6 +2283,8 @@ void InitiatorLowering::write_issue_setup() {
     slot_fields.emplace_back("echo", bits);
   if (p.mte == Axi5Tagging::Standard)
     slot_fields.emplace_back("match", 1);
+  if (p.axi5_ports.write_cmo && p.axi5_ports.persist_cmo)
+    slot_fields.emplace_back("persist", 1);
   w_track = multi ? open_tracker(l, "wr", p.max_outstanding, id_entries, p.id_bits, dest_bits,
                                  slot_fields)
                   : Tracker{};
@@ -2646,12 +2679,21 @@ void InitiatorLowering::write_complete() {
   }
   if (p.axi5_ports.atomic)
     w_lr_load = l.both(w_last_absorb, w_admission.atomic_ret);
+  std::optional<ValueId> wrsp_persist, local_persist;
+  if (w_b_persist) {
+    wrsp_persist =
+        multi ? slot_field(l, w_track, "persist", slot_of(w_wrsp_in, w_track)) : w_cap.persist_reg;
+    local_persist = staged ? w_cap.persist_reg : d.persist;
+  }
   if (staged) {
     l.b.update(w_bresp_reg,
                l.b.select(wrsp_fire, wrsp_mapped, l.b.select(local_fill, local_code, w_bresp_reg)));
     if (w_b_tagmatch)
       l.b.update(*w_b_tagmatch,
                  l.b.select(wrsp_fire, *wrsp_tm, l.b.select(local_fill, *local_tm, *w_b_tagmatch)));
+    if (w_b_persist)
+      l.b.update(*w_b_persist, l.b.select(wrsp_fire, *wrsp_persist,
+                                          l.b.select(local_fill, *local_persist, *w_b_persist)));
     if (w_buser_reg)
       l.b.update(
           *w_buser_reg,
@@ -2678,6 +2720,9 @@ void InitiatorLowering::write_complete() {
     if (w_b_tagmatch)
       l.b.update(*w_b_tagmatch, l.b.select(wrsp_fire, *wrsp_tm,
                                            l.b.select(w_last_absorb, *local_tm, *w_b_tagmatch)));
+    if (w_b_persist)
+      l.b.update(*w_b_persist, l.b.select(wrsp_fire, *wrsp_persist,
+                                          l.b.select(w_last_absorb, *local_persist, *w_b_persist)));
     if (w_buser_reg)
       l.b.update(*w_buser_reg,
                  l.b.select(wrsp_fire, w_wrsp_in.at("user"),
@@ -2695,6 +2740,8 @@ void InitiatorLowering::write_complete() {
       captured["echo"] = w_aw.echo;
     if (p.mte == Axi5Tagging::Standard)
       captured["match"] = l.eq(w_aw.tag_op, tag_op_match);
+    if (w_b_persist)
+      captured["persist"] = w_aw.persist;
     close_tracker(
         l, w_track, w_start, captured, l.bind("wr.push", l.either(w_last_transfer, w_last_absorb)),
         w_issue_tag, {{"poison", push_poison}}, d.id, w_dest.second, p.crossing,
@@ -2768,10 +2815,12 @@ void InitiatorLowering::write_complete() {
   if (staged) {
     axi_output("bvalid", w_bvalid);
     axi_output("bresp", w_bresp_reg);
-    if (w_b_tagmatch) {
+    if (w_b_tagmatch || w_b_persist)
       axi_output("bcomp", one);
+    if (w_b_persist)
+      axi_output("bpersist", *w_b_persist);
+    if (w_b_tagmatch)
       axi_output("btagmatch", *w_b_tagmatch);
-    }
     if (p.id_bits && !p.lite)
       axi_output("bid", w_b_id);
     user_output("buser", w_buser_reg, zero);
@@ -2779,11 +2828,13 @@ void InitiatorLowering::write_complete() {
   } else {
     axi_output("bvalid", w_bvalid);
     axi_output("bresp", l.b.select(w_poisoned, l.b.constant(p.bresp_bits, 2), w_bresp_reg));
-    if (w_b_tagmatch) {
+    if (w_b_tagmatch || w_b_persist)
       axi_output("bcomp", one);
+    if (w_b_persist)
+      axi_output("bpersist", *w_b_persist);
+    if (w_b_tagmatch)
       axi_output("btagmatch", l.b.select(l.both(w_poisoned, l.eq(w_cap.tag_op_reg, tag_op_match)),
                                          l.num(2, 2), *w_b_tagmatch));
-    }
     if (p.id_bits && !p.lite)
       axi_output("bid", d.id);
     user_output("buser", w_buser_reg, zero);

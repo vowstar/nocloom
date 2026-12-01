@@ -87,6 +87,7 @@ struct CmoWindow {
   AddressWindow window;
   std::uint64_t flows = 0; // Zero admits every route class.
   bool shareable = false;
+  bool persist = false;
 };
 // Per-window target support flags for ACE5-Lite write opcodes.
 enum WriteOpCaps : unsigned {
@@ -265,6 +266,7 @@ struct Axi4InitiatorProfile {
   std::optional<ExclusiveWindow> translation_exclusive = std::nullopt;
   std::optional<LockWindow> translation_lock_window = std::nullopt;
   std::optional<bool> translation_cmo_shareable = std::nullopt;
+  bool translation_cmo_persist = false;
   // A burst may cross destination windows (an admitted page shared by targets): an ID is bound to
   // the destination of its last burst's last beat, and a burst issues under it when it starts
   // there.

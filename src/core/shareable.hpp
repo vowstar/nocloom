@@ -66,16 +66,31 @@ inline ValueId cmo_line(logic::Logic &l, ValueId address, ValueId len, ValueId s
   return l.both(line_shape(l, len, size, bytes), l.either(incr, wrap));
 }
 
-// Zero is a data read. The other three values encode ARSNOOP 8, 9 and 13 (A9.7).
-inline ValueId cmo_code(logic::Logic &l, ValueId opcode) {
+// Zero is a data read. Codes 1..3 encode ARSNOOP 8, 9 and 13 (A9.7); with persist, code 4 encodes
+// ARSNOOP 10 (CleanSharedPersist).
+inline ValueId cmo_code(logic::Logic &l, ValueId opcode, bool persist = false) {
   const auto invalid = l.eq(opcode, 13);
-  return l.b.concat(l.either(l.eq(opcode, 9), invalid), l.either(l.eq(opcode, 8), invalid));
+  const auto low =
+      l.b.concat(l.either(l.eq(opcode, 9), invalid), l.either(l.eq(opcode, 8), invalid));
+  if (!persist)
+    return low;
+  const auto csp = l.eq(opcode, 10);
+  return l.b.concat(csp, l.pick(csp, l.num(2, 0), low));
 }
 inline ValueId cmo_opcode(logic::Logic &l, ValueId code) {
-  const auto valid = l.inv(l.eq(code, 0));
-  const auto make_invalid = l.eq(code, 3);
-  const auto invalidate = l.b.slice(code, 1, 1);
-  return l.b.concat(valid, l.b.concat(make_invalid, l.b.concat(l.bit(0), invalidate)));
+  if (l.width(code) <= 2) {
+    const auto valid = l.inv(l.eq(code, 0));
+    const auto make_invalid = l.eq(code, 3);
+    const auto invalidate = l.b.slice(code, 1, 1);
+    return l.b.concat(valid, l.b.concat(make_invalid, l.b.concat(l.bit(0), invalidate)));
+  }
+  const auto low = l.b.slice(code, 0, 2);
+  const auto valid = l.inv(l.eq(low, 0));
+  const auto make_invalid = l.eq(low, 3);
+  const auto invalidate = l.b.slice(low, 1, 1);
+  auto out = l.b.concat(valid, l.b.concat(make_invalid, l.b.concat(l.bit(0), invalidate)));
+  out = l.pick(l.eq(code, 4), l.num(4, 10), out);
+  return out;
 }
 // Whether a request opcode field equals `code`, returning 0 when the field is narrower than `code`.
 inline ValueId eq_op(logic::Logic &l, ValueId field, unsigned code) {

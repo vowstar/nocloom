@@ -471,6 +471,10 @@ constexpr CapabilityRule rules[] = {
          return when(true, at,
                      "A tag-capable target cannot use folded IDs. Widen id_width or use "
                      "id_policy: pooled");
+       if (t.axi5 && axi5_forbids_folded_id(*t.axi5) && folds_target_id(v.plan, v.at))
+         return when(true, at,
+                     "A target with ACE5-Lite persistent, unique or separate ID opcodes cannot "
+                     "use folded IDs. Widen id_width or use id_policy: pooled");
        const auto width = t.id_bits.value_or(0);
        const auto needed = v.plan.route_index.target_id_layouts[v.at].bits();
        if (t.atomic == AtomicAccess::Target && t.protocol == Protocol::Axi4 &&
@@ -654,6 +658,7 @@ const ProtocolCaps &protocol_caps(Protocol protocol) {
   return it == std::end(caps) ? unknown : *it;
 }
 std::span<const CapabilityRule> capability_rules() { return rules; }
+bool axi5_forbids_folded_id(const Axi5Properties &p) { return p.persist_cmo; }
 
 std::vector<Diagnostic> check_capabilities(const Definition &def, const NetworkPlan *planned) {
   static const NetworkPlan unplanned;

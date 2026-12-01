@@ -197,7 +197,6 @@ TEST_CASE("ACE5-Lite constraints and refused coherency properties", "[ace5-lite]
     refuse([](auto &p) { p.dvm = Axi5Dvm::Receiver; }, "dvm", "DVM_Message_Support");
     refuse([](auto &p) { p.coherency_connection = true; }, "coherency_connection",
            "Coherency_Connection_Signals");
-    refuse([](auto &p) { p.persist_cmo = true; }, "persist_cmo", "Persist_CMO");
     refuse([](auto &p) { p.storage_cmo = true; }, "storage_cmo", "Storage_CMO");
     refuse([](auto &p) { p.cache_stash = Axi5CacheStash::Basic; }, "cache_stash",
            "Cache_Stash_Transactions");
@@ -248,11 +247,10 @@ TEST_CASE("Read cache maintenance checks the endpoint configuration", "[ace5-lit
         CHECK(has(refused(d), "NCL_AXI5_UNSUPPORTED", path + "axi5.cache_line_bytes",
                   "other than 64 bytes"));
       }
-      for (const auto &[property, member] : {std::pair{"persist_cmo", &Axi5Properties::persist_cmo},
-                                             {"storage_cmo", &Axi5Properties::storage_cmo}}) {
+      {
         auto d = base;
-        (*(source ? d.initiators[0].axi5 : d.targets[0].axi5)).*member = true;
-        CHECK(has(refused(d), "NCL_AXI5_UNSUPPORTED", path + "axi5." + property));
+        (source ? d.initiators[0].axi5 : d.targets[0].axi5)->storage_cmo = true;
+        CHECK(has(refused(d), "NCL_AXI5_UNSUPPORTED", path + "axi5.storage_cmo"));
       }
     }
   }
@@ -365,4 +363,76 @@ TEST_CASE("Write cache maintenance and write-with-CMO configuration and ports",
   auto bad_attr = parsed(with("axi5", "{write_snoop_width: 4, cmo_on_write: true}"));
   bad_attr.targets[0].attributes = TargetAttributes::zero();
   CHECK(has(refused(bad_attr), "NCL_TARGET_ATTRIBUTES", "targets[0].attributes", "AWCACHE"));
+}
+
+TEST_CASE("Persistent cache maintenance validation, ports, pooled IDs and MTE",
+          "[ace5-lite][cmo]") {
+  using namespace nocloom;
+  // persist_cmo without cmo_on_write or cmo_on_read gives NCL_ACE5_LITE_OPCODES.
+  {
+    auto d = parsed(with("ace5_lite", "{persist_cmo: true}"));
+    CHECK(has(refused(d), "NCL_ACE5_LITE_OPCODES", "initiators[0].axi5.persist_cmo"));
+    CHECK(has(refused(d), "NCL_ACE5_LITE_OPCODES", "targets[0].axi5.persist_cmo"));
+  }
+  // Write persist_cmo adds BCOMP and BPERSIST on single, multi, pooled-ID and MTE designs,
+  // and rejects explicit or automatic folded target IDs.
+  {
+    const auto folded_auto = parsed(with("ace5_lite", "{cmo_on_write: true, write_plus_cmo: true, "
+                                                      "persist_cmo: true}"));
+    // Default 4-bit target ID with two initiators resolves to folded and is refused.
+    CHECK(has(refused(folded_auto), "NCL_TARGET_ID_POLICY", "targets[0].id_policy"));
+    auto d = folded_auto;
+    d.targets[0].id_width = 5;
+    const auto gen = generate(d);
+    REQUIRE(gen);
+    const auto &rtl = artifact(gen.value(), ".v");
+    CHECK(port(rtl, "output wire nl_i_cpu_bcomp,"));
+    CHECK(port(rtl, "output wire nl_i_cpu_bpersist,"));
+    CHECK(port(rtl, "input wire nl_t_ram_bcomp,"));
+    CHECK(port(rtl, "input wire nl_t_ram_bpersist,"));
+    // Explicit id_policy: folded is refused.
+    {
+      auto folded = d;
+      folded.targets[0].id_policy = TargetIdPolicy::Folded;
+      CHECK(has(refused(folded), "NCL_TARGET_ID_POLICY", "targets[0].id_policy"));
+    }
+    // Automatic resolving to folded with multiple outstanding is also refused.
+    {
+      auto narrow = d;
+      narrow.transport->max_outstanding = 4;
+      narrow.targets[0].max_outstanding = 4;
+      narrow.targets[0].id_width = 2;
+      CHECK(has(refused(narrow), "NCL_TARGET_ID_POLICY", "targets[0].id_policy"));
+    }
+    // Multi-outstanding with pooled target IDs.
+    auto pooled = d;
+    pooled.transport->max_outstanding = 4;
+    pooled.targets[0].max_outstanding = 4;
+    pooled.targets[0].id_policy = TargetIdPolicy::Pooled;
+    pooled.targets[0].id_width = 2;
+    CHECK(generate(pooled));
+    // Combined with MTE standard (data_width >= 64 on both endpoints).
+    auto both = d;
+    both.targets[0].data_width = 64;
+    both.targets[0].max_outstanding = 4;
+    both.initiators[0].axi5->mte = Axi5Tagging::Standard;
+    both.targets[0].axi5->mte = Axi5Tagging::Standard;
+    both.transport->max_outstanding = 4;
+    const auto mte_gen = generate(both);
+    REQUIRE(mte_gen);
+    const auto &mte_rtl = artifact(mte_gen.value(), ".v");
+    CHECK(port(mte_rtl, "output wire nl_i_cpu_bcomp,"));
+    CHECK(port(mte_rtl, "output wire nl_i_cpu_bpersist,"));
+    CHECK(port(mte_rtl, "output wire [1:0] nl_i_cpu_btagmatch,"));
+  }
+  // Read persist_cmo needs no BCOMP or BPERSIST ports.
+  {
+    auto d = parsed(with("ace5_lite", "{cmo_on_read: true, persist_cmo: true}"));
+    d.targets[0].id_width = 5;
+    const auto gen = generate(d);
+    REQUIRE(gen);
+    const auto &rtl = artifact(gen.value(), ".v");
+    CHECK_FALSE(port(rtl, "bcomp"));
+    CHECK_FALSE(port(rtl, "bpersist"));
+  }
 }

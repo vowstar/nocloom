@@ -26,19 +26,23 @@ struct IdPool {
   std::vector<ValueId> &wires;
   std::string stem;
   const unsigned capacity, width, key_bits;
-  const bool two_part_b;
+  const bool two_part_b, target_persist;
   IdPool(Logic &logic, std::vector<ValueId> &placeholders, std::string direction,
          const Axi4OutletProfile &profile)
       : l(logic), wires(placeholders), stem(std::move(direction)),
         capacity(profile.max_outstanding), width(profile.pooled_id_bits),
         key_bits(axi4_outlet_id_bits(profile)),
-        two_part_b(profile.two_part_b && !profile.read_only) {}
+        two_part_b(profile.two_part_b && !profile.read_only),
+        target_persist(profile.axi5_ports.write_cmo && profile.axi5_ports.persist_cmo &&
+                       !profile.read_only) {}
   struct Return {
     ValueId valid, transfer, id, last, bcomp, btagmatch;
   };
   Return response_stage(const Fields &pins, const Fields &internal, const std::string &response);
   void connect(const Fields &pins, const Fields &internal, const std::string &address,
-               const std::string &response, bool read);
+               const std::string &response, bool read,
+               std::optional<ValueId> b_complete = std::nullopt,
+               std::optional<ValueId> b_complete_id = std::nullopt);
   ValueId placeholder(unsigned bits) { return wires.emplace_back(l.num(bits, 0)); }
   // The zero is added before the placeholder is rewritten: a new value may move the value list.
   void drive(ValueId into, ValueId value) {
@@ -112,10 +116,12 @@ IdPool::Return IdPool::response_stage(const Fields &pins, const Fields &internal
 }
 
 void IdPool::connect(const Fields &pins, const Fields &internal, const std::string &address,
-                     const std::string &response, bool read) {
+                     const std::string &response, bool read, std::optional<ValueId> b_complete,
+                     std::optional<ValueId> b_complete_id) {
   const auto slots = axi4_target_id_slots(width, capacity);
   const auto index_bits = std::bit_width(slots - 1);
-  const bool two_part_write = !read && two_part_b;
+  const bool persist_write = !read && two_part_b && target_persist;
+  const bool two_part_write = !read && two_part_b && !target_persist;
   const auto count_bits = std::bit_width(two_part_write ? 2 * capacity : capacity);
   const auto key = internal.at(address + "id");
   const auto incoming = response_stage(pins, internal, response);
@@ -157,7 +163,9 @@ void IdPool::connect(const Fields &pins, const Fields &internal, const std::stri
       two_part_write ? l.both(incoming.bcomp, l.inv(l.eq(incoming.btagmatch, 1))) : ValueId{};
   for (unsigned k = 0; k < slots; ++k) {
     const auto add = l.both(take, l.eq(selected, k));
-    const auto sub = l.both(done, owner[k]);
+    const auto sub =
+        persist_write ? l.both(*b_complete, l.both(l.inv(free[k]), l.same(*b_complete_id, keys[k])))
+                      : l.both(done, owner[k]);
     if (two_part_write) {
       const auto delta_add = l.pick(add, l.num(count_bits, 2), l.num(count_bits, 0));
       const auto delta_sub =
@@ -217,7 +225,13 @@ Result<NodeHardware> lower_axi4_target_id_pool(const NodeHardware &outlet,
   component.finish();
   std::vector<std::string> stems;
   if (internal.contains("awid")) {
-    IdPool{l, wires, "w", p}.connect(pins, internal, "aw", "b", false);
+    const auto b_comp = outlet.bindings.contains("w.b_complete")
+                            ? std::optional{component.get(outlet.bindings.at("w.b_complete"))}
+                            : std::nullopt;
+    const auto b_comp_id = outlet.bindings.contains("w.b_complete_id")
+                               ? std::optional{component.get(outlet.bindings.at("w.b_complete_id"))}
+                               : std::nullopt;
+    IdPool{l, wires, "w", p}.connect(pins, internal, "aw", "b", false, b_comp, b_comp_id);
     stems.insert(stems.end(), {"w.id_return.", "w.id_pool"});
   }
   if (internal.contains("arid")) {

@@ -164,7 +164,9 @@ unsigned outlet_engine_bits(const NetworkPlan &plan, const std::string &target,
   outlet.memory_tags = plan.memory_tags;
   outlet.tag_match = plan.tag_match;
   outlet.mte = plan.target(target).axi5 ? plan.target(target).axi5->mte : Axi5Tagging::None;
-  outlet.two_part_b = outlet.mte == Axi5Tagging::Standard && !outlet.read_only;
+  const bool tp_mte_std = outlet.mte == Axi5Tagging::Standard;
+  const bool tp_persist = outlet.axi5_ports.write_cmo && outlet.axi5_ports.persist_cmo;
+  outlet.two_part_b = (tp_mte_std || tp_persist) && !outlet.read_only;
   const bool tp_tf =
       plan.target(target).axi5 && plan.target(target).axi5->untranslated >= Axi5Untranslated::V2;
   outlet.bresp_bits =
@@ -184,8 +186,10 @@ unsigned outlet_engine_bits(const NetworkPlan &plan, const std::string &target,
     const auto physical = *plan.target(target).id_bits;
     outlet.port_id_bits = std::max(1U, plan.route_index.target_id_layouts[index].bits());
     if (direction ? !outlet.write_only : !outlet.read_only) {
-      const auto sidebands = outlet.response_user_port_bits + unsigned(outlet.data_ports.trace) +
-                             (!direction && outlet.two_part_b ? 3U : 0U);
+      const auto sidebands =
+          outlet.response_user_port_bits + unsigned(outlet.data_ports.trace) +
+          (!direction && outlet.two_part_b ? 1U + (tp_mte_std ? 2U : 0U) + (tp_persist ? 1U : 0U)
+                                           : 0U);
       const auto read =
           outlet.data_bits + 1 + outlet.data_ports.user +
           (outlet.data_ports.poison ? (outlet.data_bits / 8 + 7) / 8 : 0) +
@@ -388,6 +392,7 @@ struct Obligations {
       const auto source_mte = sp.axi5 ? sp.axi5->mte : Axi5Tagging::None;
       const bool has_mte = source_mte != Axi5Tagging::None;
       const bool has_match = source_mte == Axi5Tagging::Standard;
+      const bool has_persist = sp.axi5 && sp.axi5->cmo_on_write && sp.axi5->persist_cmo;
       auto source_state = axi4_burst_state_bits(
           plan.burst_id_bits, std::min(8U, plan.packet_len_bits), plan.burst_address_bits,
           sp.engine_bits, sp.engine_slots, plan.exclusive, sp.protocol == Protocol::Axi4Lite,
@@ -402,6 +407,8 @@ struct Obligations {
         source_state.source_engine[0] += sp.engine_slots;
       if (sp.atomics())
         source_state.source_engine[0] += atomic_code_bits;
+      if (has_persist)
+        source_state.source_engine[0] += 1U + (sp.engine_slots > 1 ? sp.engine_slots : 0U);
       // An APB face holds its transfer: no descriptor, beat or count in the engine.
       if (sp.apb)
         source_state.source_engine[0] = source_state.source_engine[1] = 0;
@@ -415,6 +422,8 @@ struct Obligations {
         }
       if (has_match)
         source_state.source_return[0] += 2;
+      if (has_persist)
+        source_state.source_return[0] += 1;
       if (has_mte && plan.memory_tags)
         source_state.source_return[1] += tag_granules_width(sp.engine_bits / 8, true);
       // The staged B's trace bit of an AXI5 face with trace in a network that carries it.

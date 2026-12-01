@@ -167,9 +167,10 @@ using the normal read response mapping. A malformed operation or a line
 with no eligible target returns one SLVERR transfer locally. No target
 receives a read for it.
 
-ARSNOOP `1010` (CleanSharedPersist) is not in the table. An initiator with
-`cmo_on_read` handles it as a malformed operation and returns one SLVERR
-transfer, whatever the ARLEN. It refuses every other nonzero ARSNOOP value
+ARSNOOP `1010` (CleanSharedPersist) requires `persist_cmo: true` in addition to
+`cmo_on_read: true`. Without `persist_cmo`, an initiator with `cmo_on_read`
+handles it as a malformed operation and returns one SLVERR transfer, whatever
+the ARLEN. It refuses every other nonzero ARSNOOP value
 outside the table as a data read. Such a read gets its declared number of
 beats with SLVERR and data 0. An initiator without `cmo_on_read` refuses
 every nonzero ARSNOOP as a data read, including the values in the table.
@@ -179,7 +180,7 @@ every nonzero ARSNOOP as a data read, including the values in the table.
 | Definition | Diagnostic |
 | --- | --- |
 | `dvm`, `coherency_connection` | `NCL_AXI5_UNSUPPORTED` |
-| `persist_cmo`, `storage_cmo` | `NCL_AXI5_UNSUPPORTED` |
+| `storage_cmo` | `NCL_AXI5_UNSUPPORTED` |
 | `cache_stash`, `prefetch`, `write_zero`, `write_deferrable`, `write_no_snoop_full`, `invalidate_hint`, `deallocation`, `shareable_cache` | `NCL_AXI5_UNSUPPORTED` |
 | `protocol: ace5_lite_dvm`, `ace5_lite_acp`, `ace5`, `ace` or `ace_lite` | `NCL_UNSUPPORTED_PROTOCOL` |
 

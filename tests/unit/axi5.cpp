@@ -475,7 +475,7 @@ TEST_CASE("Each rejected property of the manual has a diagnostic", "[axi5]") {
                   std::string::npos);
     }));
   }
-  CHECK(rows == 39);
+  CHECK(rows == 38);
   // The property table lists each of the 97 properties of the specification once.
   const auto &table = properties;
   const std::regex any_row(R"(\n\| ([A-Z][A-Za-z_0-9.]+) \| )");
@@ -3374,6 +3374,397 @@ TEST_CASE("Write cache maintenance and Write*CMO decode, routing, cut and MTE ru
       CHECK(s.out("nl_axi_awvalid") == 1);
       CHECK(s.out("nl_axi_awsnoop") == 10);
       CHECK(s.out("nl_axi_awcmo") == 1);
+    }
+  }
+}
+
+TEST_CASE("Persistent cache maintenance BCOMP/BPERSIST merge, pooled IDs and read CSP",
+          "[axi5][ace5-lite]") {
+  using namespace nocloom;
+  using namespace nocloom::detail;
+
+  SECTION("Initiator tracks BPERSIST per write slot and checks read CSP target support") {
+    for (const unsigned max_out : {1U, 4U}) {
+      Axi4InitiatorProfile init{"s_per", 64, 32, 4, 8, true, true, 0};
+      init.max_outstanding = max_out;
+      if (max_out > 1) {
+        init.tag_bits = 2;
+        init.destinations = {{0x0, 0x10000}, {0x10000, 0x10000}};
+      }
+      init.axi5_ports.domain = true;
+      init.axi5_ports.write_snoop = true;
+      init.axi5_ports.read_snoop = true;
+      init.axi5_ports.read_cmo = true;
+      init.axi5_ports.write_cmo = true;
+      init.axi5_ports.write_plus_cmo = true;
+      init.axi5_ports.persist_cmo = true;
+      init.axi5_attributes.cmo_type = 2;
+      init.axi5_attributes.cmo = 3;
+      init.axi5_attributes.domain = 2;
+      init.axi5_attributes.snoop = 3;
+      init.user_bits = init.axi5_attributes.bits();
+      init.admitted_windows = std::vector<AddressWindow>{{0x0, 0x20000}};
+      init.cmo_windows = {{{0x0, 0x10000}, 0, true, true}, {{0x10000, 0x10000}, 0, true, false}};
+      init.write_op_windows = {
+          {{0x0, 0x10000},
+           0,
+           write_cap_cmo | write_cap_plus_cmo | write_cap_persist | write_cap_shareable |
+               write_cap_line_ok},
+          {{0x10000, 0x10000},
+           0,
+           write_cap_cmo | write_cap_plus_cmo | write_cap_shareable | write_cap_line_ok}};
+      const auto hw = lower_axi4_initiator(init);
+      REQUIRE(hw);
+      Axi5Stepper s(hw.value().ir);
+      s.set("nl_axi_bready", 1);
+      s.set("nl_axi_rready", 1);
+      s.set("nl_wreq_ready", 1);
+      s.set("nl_rreq_ready", 1);
+
+      // 1. Write CMO CSP (AWCMO=2) to supporting target emits BCOMP=1, BPERSIST=1 on completion.
+      s.set("nl_axi_awvalid", 1);
+      s.set("nl_axi_awid", 2);
+      s.set("nl_axi_awaddr", 0x1000);
+      s.set("nl_axi_awlen", 7);
+      s.set("nl_axi_awsize", 3);
+      s.set("nl_axi_awburst", 1);
+      s.set("nl_axi_awcache", 0xf);
+      s.set("nl_axi_awdomain", 1);
+      s.set("nl_axi_awsnoop", 6);
+      s.set("nl_axi_awcmo", 2);
+      CHECK(s.out("nl_wreq_valid") == 1);
+      const auto tag0 = max_out > 1 ? s.out("nl_wreq_tag") : 0ULL;
+      s.tick();
+      s.set("nl_axi_awvalid", 0);
+      s.set("nl_wrsp_valid", 1);
+      s.set("nl_wrsp_first", 1);
+      s.set("nl_wrsp_last", 1);
+      s.set("nl_wrsp_result", 0);
+      s.set("nl_wrsp_id", 2);
+      if (max_out > 1)
+        s.set("nl_wrsp_tag", tag0);
+      s.tick();
+      s.set("nl_wrsp_valid", 0);
+      CHECK(s.out("nl_axi_bvalid") == 1);
+      CHECK(s.out("nl_axi_bresp") == 0);
+      CHECK(s.out("nl_axi_bcomp") == 1);
+      CHECK(s.out("nl_axi_bpersist") == 1);
+      s.tick();
+
+      // 2. Write CMO CSDP (AWCMO=3) to target without persist_cmo (0x10000) -> local SLVERR +
+      // BPERSIST=1.
+      s.set("nl_axi_awvalid", 1);
+      s.set("nl_axi_awid", 3);
+      s.set("nl_axi_awaddr", 0x11000);
+      s.set("nl_axi_awcmo", 3);
+      CHECK(s.out("nl_wreq_valid") == 0);
+      s.tick();
+      s.set("nl_axi_awvalid", 0);
+      if (max_out > 1)
+        s.tick();
+      CHECK(s.out("nl_axi_bvalid") == 1);
+      CHECK(s.out("nl_axi_bresp") == 2);
+      CHECK(s.out("nl_axi_bcomp") == 1);
+      CHECK(s.out("nl_axi_bpersist") == 1);
+      s.tick();
+
+      // 3. Read CleanSharedPersist (ARSNOOP=10): passes to 0x1000, SLVERR to 0x11000.
+      s.set("nl_axi_arvalid", 1);
+      s.set("nl_axi_arid", 1);
+      s.set("nl_axi_araddr", 0x2000);
+      s.set("nl_axi_arlen", 7);
+      s.set("nl_axi_arsize", 3);
+      s.set("nl_axi_arburst", 1);
+      s.set("nl_axi_arcache", 0xf);
+      s.set("nl_axi_ardomain", 1);
+      s.set("nl_axi_arsnoop", 10);
+      CHECK(s.out("nl_rreq_valid") == 1);
+      const auto ruser = s.out("nl_rreq_user");
+      CHECK(((ruser >> init.axi5_attributes.cmo_offset()) & 0x7U) == read_op_clean_shared_persist);
+      const auto rtag = max_out > 1 ? s.out("nl_rreq_tag") : 0ULL;
+      s.tick();
+      s.set("nl_axi_arvalid", 0);
+      s.set("nl_rrsp_valid", 1);
+      s.set("nl_rrsp_first", 1);
+      s.set("nl_rrsp_last", 1);
+      s.set("nl_rrsp_result", 0);
+      s.set("nl_rrsp_id", 1);
+      if (max_out > 1)
+        s.set("nl_rrsp_tag", rtag);
+      s.tick();
+      s.set("nl_rrsp_valid", 0);
+      CHECK(s.out("nl_axi_rvalid") == 1);
+      CHECK(s.out("nl_axi_rlast") == 1);
+      CHECK(s.out("nl_axi_rresp") == 0);
+      s.tick();
+
+      s.set("nl_axi_arvalid", 1);
+      s.set("nl_axi_araddr", 0x12000);
+      CHECK(s.out("nl_rreq_valid") == 0);
+      s.tick();
+      s.set("nl_axi_arvalid", 0);
+      bool got_slverr = false;
+      for (int cyc = 0; cyc < 4; ++cyc) {
+        if (s.out("nl_axi_rvalid") == 1) {
+          CHECK(s.out("nl_axi_rlast") == 1);
+          CHECK(s.out("nl_axi_rresp") == 2);
+          got_slverr = true;
+          break;
+        }
+        s.tick();
+      }
+      CHECK(got_slverr);
+    }
+  }
+
+  SECTION("Outlet merges two-part Persist B in either order (single, multi and pooled IDs)") {
+    for (const auto &[max_out, pooled_bits] :
+         {std::pair{1U, 0U}, std::pair{4U, 0U}, std::pair{4U, 1U}}) {
+      Axi4OutletProfile out{
+          "t_per", 64, 4, 8, 2, true, std::vector<AddressMapping>{{0x0, 0x10000, 0, {}, 0, 0}}};
+      out.max_outstanding = max_out;
+      out.id_sources = {0};
+      out.source_bits = 2;
+      if (max_out > 1)
+        out.tag_bits = 2;
+      out.pooled_id_bits = pooled_bits;
+      out.response_user_bits = 4;
+      out.response_user_port_bits = 4;
+      out.two_part_b = true;
+      out.axi5_ports.domain = true;
+      out.axi5_ports.write_snoop = true;
+      out.axi5_ports.read_snoop = true;
+      out.axi5_ports.read_cmo = true;
+      out.axi5_ports.write_cmo = true;
+      out.axi5_ports.persist_cmo = true;
+      out.axi5_attributes.cmo_type = 2;
+      out.axi5_attributes.cmo = 3;
+      out.axi5_attributes.domain = 2;
+      out.axi5_attributes.snoop = 3;
+      out.user_bits = out.axi5_attributes.bits();
+      const auto hw = lower_axi4_outlet(out);
+      REQUIRE(hw);
+
+      const auto drive_two_part = [&](bool persist_first, unsigned comp_resp, unsigned per_resp,
+                                      unsigned expect_result) {
+        Axi5Stepper s(hw.value().ir);
+        const std::uint64_t u = (2ULL << out.axi5_attributes.cmo_type_offset()) |
+                                (1ULL << out.axi5_attributes.domain_offset()) |
+                                (std::uint64_t{write_op_cmo} << out.axi5_attributes.snoop_offset());
+        s.set("nl_wreq_valid", 1);
+        s.set("nl_wreq_write", 1);
+        s.set("nl_wreq_first", 1);
+        s.set("nl_wreq_last", 1);
+        s.set("nl_wreq_address", 0x1000);
+        s.set("nl_wreq_start_address", 0x1000);
+        s.set("nl_wreq_length", 0);
+        s.set("nl_wreq_size", 0);
+        s.set("nl_wreq_burst", 1);
+        s.set("nl_wreq_cache", 0xf);
+        s.set("nl_wreq_user", u);
+        s.set("nl_wreq_id", 3);
+        s.set("nl_axi_awready", 1);
+        s.set("nl_axi_wready", 1);
+        s.set("nl_wrsp_ready", 1);
+        s.tick();
+        s.set("nl_wreq_valid", 0);
+        REQUIRE(s.out("nl_axi_awvalid") == 1);
+        CHECK(s.out("nl_axi_awsnoop") == 6);
+        CHECK(s.out("nl_axi_awcmo") == 2);
+        const auto awid = s.out("nl_axi_awid");
+        s.tick();
+        // First part must NOT emit wrsp_valid!
+        s.set("nl_axi_bvalid", 1);
+        s.set("nl_axi_bid", awid);
+        s.set("nl_axi_bcomp", persist_first ? 0 : 1);
+        s.set("nl_axi_bpersist", persist_first ? 1 : 0);
+        s.set("nl_axi_bresp", persist_first ? per_resp : comp_resp);
+        s.set("nl_axi_buser", persist_first ? 0x5 : 0xa);
+        for (int cyc = 0; cyc < 4; ++cyc) {
+          CHECK(s.out("nl_wrsp_valid") == 0);
+          const bool took = s.out("nl_axi_bready") == 1;
+          s.tick();
+          if (took)
+            break;
+        }
+        s.set("nl_axi_bvalid", 0);
+        s.tick();
+        CHECK(s.out("nl_wrsp_valid") == 0);
+        // Second part completes and preserves Completion BUSER=0xa and merged result!
+        s.set("nl_axi_bvalid", 1);
+        s.set("nl_axi_bid", awid);
+        s.set("nl_axi_bcomp", persist_first ? 1 : 0);
+        s.set("nl_axi_bpersist", persist_first ? 0 : 1);
+        s.set("nl_axi_bresp", persist_first ? comp_resp : per_resp);
+        s.set("nl_axi_buser", persist_first ? 0xa : 0x5);
+        bool done = false;
+        for (int cyc = 0; cyc < 6; ++cyc) {
+          if (s.out("nl_wrsp_valid") == 1) {
+            CHECK(s.out("nl_wrsp_result") == expect_result);
+            CHECK(s.out("nl_wrsp_user") == 0xa);
+            CHECK(s.out("nl_wrsp_id") == 3);
+            done = true;
+            break;
+          }
+          const bool took = s.out("nl_axi_bready") == 1;
+          s.tick();
+          if (took)
+            s.set("nl_axi_bvalid", 0);
+        }
+        CHECK(done);
+      };
+
+      drive_two_part(false, 0, 0, 0); // Comp first OKAY + Persist OKAY -> OKAY
+      drive_two_part(true, 0, 0, 0);  // Persist first OKAY + Comp OKAY -> OKAY
+      drive_two_part(true, 0, 2, 2);  // Persist first SLVERR + Comp OKAY -> SLVERR
+      drive_two_part(false, 2, 0, 2); // Comp first SLVERR + Persist OKAY -> SLVERR
+    }
+  }
+
+  SECTION("Outlet completes same-ID Persist sequences without deadlock (fields and pooled)") {
+    for (const unsigned pooled_bits : {0U, 2U}) {
+      Axi4OutletProfile out{"t_per_same",
+                            64,
+                            4,
+                            8,
+                            2,
+                            true,
+                            std::vector<AddressMapping>{{0x0, 0x10000, 0, {}, 0, 0}}};
+      out.max_outstanding = 4;
+      out.id_sources = {0};
+      out.source_bits = 2;
+      out.tag_bits = 2;
+      out.pooled_id_bits = pooled_bits;
+      out.response_user_bits = 4;
+      out.response_user_port_bits = 4;
+      out.two_part_b = true;
+      out.axi5_ports.domain = true;
+      out.axi5_ports.write_snoop = true;
+      out.axi5_ports.write_cmo = true;
+      out.axi5_ports.persist_cmo = true;
+      out.axi5_attributes.cmo_type = 2;
+      out.axi5_attributes.domain = 2;
+      out.axi5_attributes.snoop = 3;
+      out.user_bits = out.axi5_attributes.bits();
+      const auto hw = lower_axi4_outlet(out);
+      REQUIRE(hw);
+
+      struct Beat {
+        unsigned comp, persist, resp, user;
+      };
+      struct Expected {
+        unsigned tag, result, user;
+      };
+      // A later Persist CMO of the same target ID waits for the Persist of the earlier one before
+      // its AW goes out (a separate Persist keeps no order). aw_after lists the AWs out after each
+      // beat.
+      const auto run_seq = [&](bool second_persist, const std::vector<Beat> &beats,
+                               const std::vector<Expected> &expect,
+                               const std::vector<std::size_t> &aw_after = {}) {
+        Axi5Stepper s(hw.value().ir);
+        std::vector<unsigned> awids;
+        const auto step = [&] {
+          if (s.out("nl_axi_awvalid") == 1)
+            awids.push_back(static_cast<unsigned>(s.out("nl_axi_awid")));
+          s.tick();
+        };
+        s.set("nl_axi_awready", 1);
+        s.set("nl_axi_wready", 1);
+        s.set("nl_wrsp_ready", 1);
+        const std::uint64_t u_per =
+            (2ULL << out.axi5_attributes.cmo_type_offset()) |
+            (1ULL << out.axi5_attributes.domain_offset()) |
+            (std::uint64_t{write_op_cmo} << out.axi5_attributes.snoop_offset());
+        auto send_req = [&](unsigned tag, bool persist, std::uint64_t addr) {
+          s.set("nl_wreq_valid", 1);
+          s.set("nl_wreq_write", 1);
+          s.set("nl_wreq_first", 1);
+          s.set("nl_wreq_last", 1);
+          s.set("nl_wreq_address", addr);
+          s.set("nl_wreq_start_address", addr);
+          s.set("nl_wreq_length", 0);
+          s.set("nl_wreq_size", persist ? 0 : 3);
+          s.set("nl_wreq_burst", 1);
+          s.set("nl_wreq_cache", 0xf);
+          s.set("nl_wreq_be", persist ? 0 : 0xff);
+          s.set("nl_wreq_user", persist ? u_per : 0ULL);
+          s.set("nl_wreq_id", 5);
+          s.set("nl_wreq_tag", tag);
+          bool took = false;
+          for (int cyc = 0; cyc < 8 && !took; ++cyc) {
+            took = s.out("nl_wreq_ready") == 1;
+            step();
+          }
+          REQUIRE(took);
+          s.set("nl_wreq_valid", 0);
+          for (int cyc = 0; cyc < 8; ++cyc)
+            step();
+        };
+        send_req(0, true, 0x1000);
+        send_req(1, second_persist, 0x1040);
+        REQUIRE_FALSE(awids.empty());
+        const auto awid0 = awids.front();
+        std::vector<Expected> got;
+        auto sample = [&]() {
+          if (s.out("nl_wrsp_valid") == 1)
+            got.push_back({static_cast<unsigned>(s.out("nl_wrsp_tag")),
+                           static_cast<unsigned>(s.out("nl_wrsp_result")),
+                           static_cast<unsigned>(s.out("nl_wrsp_user"))});
+        };
+        for (const auto &b : beats) {
+          s.set("nl_axi_bvalid", 1);
+          s.set("nl_axi_bid", awid0);
+          s.set("nl_axi_bcomp", b.comp);
+          s.set("nl_axi_bpersist", b.persist);
+          s.set("nl_axi_bresp", b.resp);
+          s.set("nl_axi_buser", b.user);
+          bool took = false;
+          for (int cyc = 0; cyc < 10; ++cyc) {
+            sample();
+            if (s.out("nl_axi_bready") == 1) {
+              took = true;
+              step();
+              break;
+            }
+            step();
+          }
+          REQUIRE(took);
+          s.set("nl_axi_bvalid", 0);
+          for (int cyc = 0; cyc < 4; ++cyc) {
+            sample();
+            step();
+          }
+          if (&b - beats.data() < static_cast<std::ptrdiff_t>(aw_after.size()))
+            CHECK(awids.size() == aw_after[static_cast<std::size_t>(&b - beats.data())]);
+        }
+        for (int cyc = 0; cyc < 12 && got.size() < expect.size(); ++cyc) {
+          sample();
+          step();
+        }
+        REQUIRE(awids.size() == 2);
+        REQUIRE(awids[0] == awids[1]);
+        REQUIRE(got.size() == expect.size());
+        for (std::size_t i = 0; i < expect.size(); ++i) {
+          CHECK(got[i].tag == expect[i].tag);
+          CHECK(got[i].result == expect[i].result);
+          CHECK(got[i].user == expect[i].user);
+        }
+      };
+
+      // Comp0(0xa) leaves the second Persist CMO waiting. Persist0 lets its AW out, then
+      // Comp1(0xb, SLVERR) and Persist1.
+      run_seq(true, {{1, 0, 0, 0xa}, {0, 1, 0, 1}, {1, 0, 2, 0xb}, {0, 1, 0, 2}},
+              {{0, 0, 0xa}, {1, 2, 0xb}}, {1, 2, 2, 2});
+      // pp_cc: Persist0(SLVERR), Persist1, Comp0(0xa), Comp1(0xb).
+      run_seq(true, {{0, 1, 2, 1}, {0, 1, 0, 2}, {1, 0, 0, 0xa}, {1, 0, 0, 0xb}},
+              {{0, 2, 0xa}, {1, 0, 0xb}}, {2, 2, 2, 2});
+      // pc_pc: Persist0, Comp0(0xa), Persist1, Comp1(0xb).
+      run_seq(true, {{0, 1, 0, 1}, {1, 0, 0, 0xa}, {0, 1, 0, 2}, {1, 0, 0, 0xb}},
+              {{0, 0, 0xa}, {1, 0, 0xb}});
+      // cn_p: Comp0(0xa), Normal1(0xc, SLVERR) completes behind slot 0 -> deferred until Persist0.
+      run_seq(false, {{1, 0, 0, 0xa}, {1, 0, 2, 0xc}, {0, 1, 0, 1}}, {{0, 0, 0xa}, {1, 2, 0xc}});
+      // pn_c: Persist0, Comp0(0xa), Normal1(0xc).
+      run_seq(false, {{0, 1, 0, 1}, {1, 0, 0, 0xa}, {1, 0, 0, 0xc}}, {{0, 0, 0xa}, {1, 0, 0xc}});
     }
   }
 }

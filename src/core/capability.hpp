@@ -32,6 +32,8 @@ inline bool width_in(std::uint32_t widths, unsigned bits) {
   return std::has_single_bit(bits) && bits >= 8 && bits <= 1024 &&
          (widths >> (std::bit_width(bits) - 4) & 1U);
 }
+// Whether an AXI5 or ACE5-Lite target's enabled opcode properties forbid id_policy: folded.
+bool axi5_forbids_folded_id(const Axi5Properties &p);
 
 // The scopes a rule is evaluated over, each in plan order: the network, the declared domains and
 // crossings, targets in name order (in definition order for a definition rule), connected

@@ -1578,7 +1578,8 @@ static void cmo_windows(const NetworkPlan &plan, unsigned index, Axi4InitiatorPr
         if (base < end)
           profile.cmo_windows.push_back({{base, end - base},
                                          flows == all_flows(source) ? 0 : flows,
-                                         target.axi5->shareable.value_or(false)});
+                                         target.axi5->shareable.value_or(false),
+                                         target.axi5->persist_cmo});
       }
     }
   }
@@ -1831,8 +1832,10 @@ Axi4InitiatorProfile initiator_profile(const NetworkPlan &plan, unsigned index) 
             tw.align_bytes,
             tw.max_bytes < 128 || tw.boundary_bytes < 128 || !profile.translation_exclusive};
       }
-    if (profile.axi5_ports.read_cmo && !tt.write_only && tt.axi5 && tt.axi5->cmo_on_read)
+    if (profile.axi5_ports.read_cmo && !tt.write_only && tt.axi5 && tt.axi5->cmo_on_read) {
       profile.translation_cmo_shareable = tt.axi5->shareable.value_or(false);
+      profile.translation_cmo_persist = tt.axi5->persist_cmo;
+    }
     if (profile.axi5_ports.has_write_op_windows() && !tt.read_only) {
       bool cuts_line = false;
       if (const auto ti = target_position(plan, tt.name))
@@ -2106,7 +2109,9 @@ Axi4OutletProfile axi4_outlet_profile(const NetworkPlan &plan, unsigned index) {
   profile.carry_groups = data_side(plan, tp.axi5, tp.data_user_bits);
   profile.echo = axi5_echo_ports(tp.axi5);
   profile.mte = tp.axi5 ? tp.axi5->mte : Axi5Tagging::None;
-  profile.two_part_b = profile.mte == Axi5Tagging::Standard && !profile.read_only;
+  profile.two_part_b = (profile.mte == Axi5Tagging::Standard ||
+                        (profile.axi5_ports.write_cmo && profile.axi5_ports.persist_cmo)) &&
+                       !profile.read_only;
   profile.region_port = tp.region_port;
   profile.axqos_levels = tp.axqos_levels;
   profile.level_bits = tp.axqos_levels.empty() ? 0 : plan.burst_level_bits;

@@ -35,3 +35,22 @@ no target access.
 
 On a tag-capable initiator, a dataless write CMO needs `AWTAGOP` Invalid.
 `WritePtlCMO` and `WriteFullCMO` reject Match.
+
+## Persistent cache maintenance
+
+Set `persist_cmo: true` with `cmo_on_write: true` to admit `AWCMO` `10`
+(CleanSharedPersist) and `11` (CleanSharedDeepPersist). That adds `BCOMP` and
+`BPERSIST`. Target ports merge separate Completion and Persist beats in any
+legal order and keep errors from either part. Multiple persistent and ordinary
+writes can share one ID.
+
+A separate Persist keeps no order. The network can delay AW for a persistent
+write CMO at the target port. It waits for Persist from each older persistent
+write CMO with the same target ID. The network returns one combined B per
+persistent write CMO to the initiator, with `BCOMP` and `BPERSIST` high.
+Targets with `persist_cmo: true` reject `id_policy: folded` (or `automatic`
+resolving to folded) with `NCL_TARGET_ID_POLICY`.
+
+With `cmo_on_read: true`, `persist_cmo: true` also admits `ARSNOOP` `1010`
+(CleanSharedPersist) on AR to targets that declare both `cmo_on_read: true` and
+`persist_cmo: true`.

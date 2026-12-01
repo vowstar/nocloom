@@ -2888,6 +2888,7 @@ bool axi4_outlet_control(const std::string &name) {
          name == "w.fixed_shown" || name.ends_with(".saved_valid") || name.ends_with(".b_excl") ||
          name.ends_with(".b_ready") || name.ends_with(".expect_match") || name == "w.b_comp_excl" ||
          name.ends_with(".no_clear") || name.ends_with(".line_clear") ||
+         name.ends_with(".expect_persist") ||
          (name.find(".id_pool") != std::string::npos && !name.ends_with(".key")) ||
          name.ends_with(".id_return.full") || name.ends_with(".id_return.spare") ||
          name.ends_with(".atomic_r") || name.ends_with(".atomic_b") ||
@@ -4222,6 +4223,8 @@ private:
         fields.push_back(at + "echo");
       if (states.contains(at + "match"))
         fields.push_back(at + "match");
+      if (states.contains(at + "persist"))
+        fields.push_back(at + "persist");
       if (states.contains(at + "tf"))
         controls.push_back(at + "tf");
       if (states.contains(at + "is_atomic"))
@@ -4307,6 +4310,8 @@ private:
         fields.push_back(dir + ".desc.echo");
       if (!read && states.contains("wr.desc.atop"))
         fields.push_back("wr.desc.atop");
+      if (states.contains(dir + ".desc.persist"))
+        fields.push_back(dir + ".desc.persist");
       add_source_progress(words, side.ep, sp, read);
       plane_words(side.ep.states, dir, words);
       if (read)
@@ -4364,6 +4369,8 @@ private:
           staging.first.push_back("wr.b_trace");
         if (states.contains("wr.b_tagmatch"))
           staging.first.push_back("wr.b_tagmatch");
+        if (states.contains("wr.b_persist"))
+          staging.first.push_back("wr.b_persist");
         if (staged_one)
           staging.second.push_back("wr.b_full");
       } else {

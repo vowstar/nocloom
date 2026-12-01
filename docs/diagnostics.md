@@ -85,7 +85,7 @@ The codes of the C++ tree helper are in
 | `NCL_AXI4_CAPACITY_COMBINATION` | Unsupported capacity combination, including a multi-burst initiator with more than 256 routing windows |
 | `NCL_AXI4_ID_CAPACITY` | Invalid, unused or unsupported ID table configuration |
 | `NCL_AXI4_EXCHANGE_ID_WIDTH` | Target ID cannot hold required flow or exclusive-owner bits |
-| `NCL_TARGET_ID_POLICY` | Unsupported target ID policy or an ID port too narrow for the selected policy |
+| `NCL_TARGET_ID_POLICY` | Unsupported target ID policy or an ID port too narrow for the selected policy. Also reported for `folded` when AXI5 or ACE5-Lite features forbid ID folding |
 | `NCL_AXI4_NARROW_BURSTS` | Expected `merge` or `merge_modifiable`. AXI4-Lite initiators reject this field |
 | `NCL_AXI4_PACKETS` | Invalid pair packet limits or an unsupported initiator for those limits |
 | `NCL_TARGET_ATTRIBUTES` | Missing, unsupported or invalid target attribute mapping |

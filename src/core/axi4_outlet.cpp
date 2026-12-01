@@ -150,10 +150,9 @@ struct WriteSlot {
   // 3-bit response target with MMUFLOW: whether the write is an untranslated PRI request.
   ValueId pri;
   // Two-part write response merge (Axi4OutletProfile::two_part_b): 0 none, 1 Completion seen,
-  // 2 Match Fail seen, 3 Match Pass seen; b_ready holds a completed out-of-order slot waiting for
-  // older writes of the same target ID to drain; expect_match tracks whether the write expects a
-  // Match response; and Completion sidebands saved when Completion arrives before Match.
-  ValueId b_part, b_ready, expect_match, b_user, b_trace, b_excl;
+  // 2 Match Fail or Persist seen, 3 Match Pass seen; Completion sidebands saved when Completion
+  // arrives before Match or Persist; expect_persist/expect_match/b_ready for out-of-order parts.
+  ValueId b_part, b_user, b_trace, b_excl, expect_persist, expect_match, b_ready;
   // Native atomic: returns R data and owns read slot r_slot.
   ValueId atomic_ret, atomic_r_slot;
 };
@@ -210,8 +209,8 @@ struct EngineLowering {
   const bool single_entry;
   // Two-part write response merge active on this target's write channel.
   const bool two_part;
-  // Target port has MTE signals (MTE_Support != None).
-  const bool target_mte;
+  // Target port has MTE signals (MTE_Support != None), standard MTE BTAGMATCH, or Persist BPERSIST.
+  const bool target_mte, target_mte_std, target_persist;
   const std::uint64_t address_space;
   const unsigned index_bits, count_bits, sources;
   const bool network;
@@ -1228,18 +1227,19 @@ struct EngineLowering {
     std::optional<ValueId> tag_match{};
   };
   ValueId write_local_code();
+  ValueId aw_expect_persist();
   void write_respond_several(ValueId bresp, ValueId bid, ValueId bcomp_in, ValueId btm_in,
-                             WriteFace &face);
+                             ValueId bpersist_in, WriteFace &face);
   void write_respond_single(ValueId bresp, ValueId bid, ValueId bcomp_in, ValueId btm_in,
-                            WriteFace &face);
+                            ValueId bpersist_in, WriteFace &face);
   // A B parked behind the response merger (Axi4OutletProfile::merger_hints): its flag, ID,
   // result and optional two-part registers, and the B in hand (the parked one, else the port's).
   struct ParkedB {
     ValueId parked{}, id{}, resp{}, bid{}, bresp{};
-    ValueId comp{}, tagmatch{}, bcomp{}, btagmatch{};
-    std::optional<ValueId> id_reg{}, resp_reg{}, comp_reg{}, tagmatch_reg{};
+    ValueId comp{}, tagmatch{}, persist{}, bcomp{}, btagmatch{}, bpersist{};
+    std::optional<ValueId> id_reg{}, resp_reg{}, comp_reg{}, tagmatch_reg{}, persist_reg{};
   };
-  ParkedB park_b(ValueId bid, ValueId bresp, ValueId bcomp_in, ValueId btm_in);
+  ParkedB park_b(ValueId bid, ValueId bresp, ValueId bcomp_in, ValueId btm_in, ValueId bpersist_in);
   // BREADY and the B taken into the stage (fire), and the B that parks in this cycle (load).
   std::pair<ValueId, ValueId> take_b(const ParkedB &b, ValueId spare, ValueId any_local,
                                      ValueId any_match, ValueId owed);
@@ -1273,7 +1273,11 @@ EngineLowering::EngineLowering(const Axi4OutletProfile &p, unsigned address_bits
     : p(p), address_bits(address_bits), sizes(sizes), depth(p.max_outstanding), several(depth > 1),
       ilv(p.interleave && (several || p.response_direct)), segment(p.interleave),
       single_entry(p.merged && !p.interleave), two_part(p.two_part_b && !p.read_only),
-      target_mte(p.mte != Axi5Tagging::None), address_space(std::uint64_t{1} << address_bits),
+      target_mte(p.mte != Axi5Tagging::None),
+      target_mte_std(p.mte == Axi5Tagging::Standard ||
+                     (p.two_part_b && !(p.axi5_ports.write_cmo && p.axi5_ports.persist_cmo))),
+      target_persist(p.axi5_ports.write_cmo && p.axi5_ports.persist_cmo && !p.read_only),
+      address_space(std::uint64_t{1} << address_bits),
       index_bits(static_cast<unsigned>(std::bit_width(depth - 1))),
       count_bits(static_cast<unsigned>(std::bit_width(depth))),
       sources(
@@ -1382,15 +1386,17 @@ void EngineLowering::write_accept() {
       ws[k].pri = l.state(at + "pri", 1);
     if (two_part) {
       ws[k].b_part = l.state(at + "b_part", 2);
-      ws[k].b_ready = l.state(at + "b_ready", 1);
-      if (p.mte == Axi5Tagging::Standard && p.memory_tags)
-        ws[k].expect_match = l.state(at + "expect_match", 1);
       if (p.response_user_bits && p.response_user_port_bits)
         ws[k].b_user = l.state(at + "b_user", p.response_user_bits);
       if (btrace_carried())
         ws[k].b_trace = l.state(at + "b_trace", 1);
       if (passthrough)
         ws[k].b_excl = l.state(at + "b_excl", 1);
+      ws[k].b_ready = l.state(at + "b_ready", 1);
+      if (target_persist)
+        ws[k].expect_persist = l.state(at + "expect_persist", 1);
+      if (target_mte_std && target_mte && p.memory_tags)
+        ws[k].expect_match = l.state(at + "expect_match", 1);
     }
     if (atomic_native) {
       ws[k].atomic_ret = l.state(at + "atomic_ret", 1);
@@ -1442,22 +1448,31 @@ void EngineLowering::write_accept() {
   wdrop = l.state("w.beat_drop", 1);
   const auto dropping = timeout ? l.either(wdrop, failed) : wdrop;
   aw_shown = wp;
-  // A separate Match response keeps no order (IHI 0022 Issue L A12.2.6), so only one write with
-  // tag Match per target ID may wait for it: a later Match write of that ID holds its AW until the
-  // older write has its Match. Then every separate Match has one write it can belong to.
-  ValueId match_block = zero;
-  const bool holds_match = several && two_part && p.mte == Axi5Tagging::Standard && p.memory_tags;
-  if (holds_match) {
+  // A separate Match or Persist response keeps no order (IHI 0022 Issue L A12.2.6 and A9.8.4), so
+  // only one write per target ID may wait for one: a later write that can take a separate second
+  // part holds its AW until each older such write of the ID has its second part. Then every
+  // separate second part has one write it can belong to.
+  ValueId second_wait = zero;
+  const bool holds_second = several && two_part;
+  if (holds_second) {
     const auto id = target_id_bits ? descriptor_id(aw, 0) : zero;
-    match_block =
-        std::accumulate(ws.begin(), ws.end(), zero, [&](ValueId blocked, const WriteSlot &slot) {
-          return l.either(
-              blocked, l.every(std::array{
-                           slot.valid, slot.expect_match, l.eq(l.b.slice(slot.b_part, 1, 1), 0),
+    for (const auto &slot : ws) {
+      auto expects = zero;
+      if (target_mte_std && target_mte && p.memory_tags)
+        expects = slot.expect_match;
+      if (target_persist)
+        expects = l.either(expects, slot.expect_persist);
+      second_wait = l.either(
+          second_wait, l.every(std::array{
+                           slot.valid, target_persist ? l.inv(slot.b_ready) : one, expects,
+                           l.eq(l.b.slice(slot.b_part, 1, 1), 0),
                            target_id_bits ? l.b.binary(Op::Equal, write_slot_id(slot), id) : one}));
-        });
-    match_block = l.bind("w.match_wait", l.both(l.eq(aw.at("tag_op"), tag_op_match), match_block));
-    aw_shown = l.both(wp, l.inv(match_block));
+    }
+    auto takes_second = aw_expect_persist();
+    if (target_mte_std && target_mte && p.memory_tags)
+      takes_second = l.either(takes_second, l.eq(aw.at("tag_op"), tag_op_match));
+    second_wait = l.bind("w.second_wait", l.both(takes_second, second_wait));
+    aw_shown = l.both(wp, l.inv(second_wait));
   }
   // A beat already shown stays shown.
   const auto w_shown = l.state("w.fixed_shown", 1);
@@ -1474,7 +1489,7 @@ void EngineLowering::write_accept() {
   aw_fire = l.both(active(aw_shown), target_awready);
   // READY releases a pending obligation. Its common path needs no VALID qualifier.
   const auto aw_ready =
-      holds_match ? active(l.both(target_awready, l.inv(match_block))) : active(target_awready);
+      holds_second ? active(l.both(target_awready, l.inv(second_wait))) : active(target_awready);
   const auto aw_owed = l.either(l.inv(wp), timeout ? l.either(aw_ready, failed) : aw_ready);
   // The pool admits a head word once; then its AW and its first beat enter apart, each when it
   // has room: the AW takes the main entry (the AW stage) once it is free or its burst moves on (all
@@ -1695,8 +1710,9 @@ void EngineLowering::write_data() {
 }
 
 EngineLowering::ParkedB EngineLowering::park_b(ValueId bid, ValueId bresp, ValueId bcomp_in,
-                                               ValueId btm_in) {
-  ParkedB b{zero, bid, bresp, bid, bresp, bcomp_in, btm_in, bcomp_in, btm_in};
+                                               ValueId btm_in, ValueId bpersist_in) {
+  ParkedB b{zero,   bid,         bresp,    bid,    bresp,      bcomp_in,
+            btm_in, bpersist_in, bcomp_in, btm_in, bpersist_in};
   if (!p.merger_hints && !ilv)
     return b;
   b.parked = l.state("w.b_parked", 1);
@@ -1709,8 +1725,14 @@ EngineLowering::ParkedB EngineLowering::park_b(ValueId bid, ValueId bresp, Value
   if (two_part) {
     b.comp_reg = l.state("w.b_parked_comp", 1);
     b.comp = l.b.select(b.parked, *b.comp_reg, bcomp_in);
-    b.tagmatch_reg = l.state("w.b_parked_tagmatch", 2);
-    b.tagmatch = l.b.select(b.parked, *b.tagmatch_reg, btm_in);
+    if (target_mte_std) {
+      b.tagmatch_reg = l.state("w.b_parked_tagmatch", 2);
+      b.tagmatch = l.b.select(b.parked, *b.tagmatch_reg, btm_in);
+    }
+    if (target_persist) {
+      b.persist_reg = l.state("w.b_parked_persist", 1);
+      b.persist = l.b.select(b.parked, *b.persist_reg, bpersist_in);
+    }
   }
   return b;
 }
@@ -1759,6 +1781,8 @@ std::pair<ValueId, ValueId> EngineLowering::take_b(const ParkedB &b, ValueId spa
     l.b.update(*b.comp_reg, l.b.select(load, b.bcomp, *b.comp_reg));
   if (b.tagmatch_reg)
     l.b.update(*b.tagmatch_reg, l.b.select(load, b.btagmatch, *b.tagmatch_reg));
+  if (b.persist_reg)
+    l.b.update(*b.persist_reg, l.b.select(load, b.bpersist, *b.persist_reg));
   return {fire, load};
 }
 
@@ -1788,20 +1812,28 @@ ValueId EngineLowering::write_local_code() {
   return network ? l.b.select(excluded, l.b.constant(p.result_bits, 0), code) : code;
 }
 
+ValueId EngineLowering::aw_expect_persist() {
+  if (!target_persist || !aw.contains("cmo_type") || !aw.contains("snoop"))
+    return zero;
+  const auto is_cmo_op = write_is_cmo_op(aw.at("snoop"));
+  return l.both(is_cmo_op, l.b.slice(aw.at("cmo_type"), 1, 1));
+}
+
 void EngineLowering::write_respond() {
   if (ilv)
     join_states();
   const auto bresp = in("axi", "bresp", p.bresp_bits);
   const auto bid = target_id_bits ? id_from_port(in("axi", "bid", target_id_bits)) : zero;
   const auto bcomp_in = two_part ? in("axi", "bcomp", 1) : one;
-  const auto btm_in = two_part ? in("axi", "btagmatch", 2) : zero;
+  const auto btm_in = two_part && target_mte_std ? in("axi", "btagmatch", 2) : zero;
+  const auto bpersist_in = two_part && target_persist ? in("axi", "bpersist", 1) : zero;
   if (p.data_ports.trace)
     btrace_port = in("axi", "btrace", 1);
   WriteFace face{aw, aw.at("address"), {}, zero, zero};
   if (several)
-    write_respond_several(bresp, bid, bcomp_in, btm_in, face);
+    write_respond_several(bresp, bid, bcomp_in, btm_in, bpersist_in, face);
   else
-    write_respond_single(bresp, bid, bcomp_in, btm_in, face);
+    write_respond_single(bresp, bid, bcomp_in, btm_in, bpersist_in, face);
   if (ilv) {
     if (p.separate)
       bypass_write_response();
@@ -1830,7 +1862,7 @@ std::pair<ValueId, ValueId> EngineLowering::unaccepted_tail(ValueId alloc) {
 
 // Several bursts: the write slots, the B match and the response stage.
 void EngineLowering::write_respond_several(ValueId bresp, ValueId bid, ValueId bcomp_in,
-                                           ValueId btm_in, WriteFace &face) {
+                                           ValueId btm_in, ValueId bpersist_in, WriteFace &face) {
   ValueId bpop{};
   // The main burst's error flag including a beat taken in the push cycle.
   const auto bad_now = l.either(bad, l.both(main_beat, beat_error));
@@ -1842,52 +1874,69 @@ void EngineLowering::write_respond_several(ValueId bresp, ValueId bid, ValueId b
   // the same source are done; a local slot completes when its turn comes.
   // A failed target answers every slot locally (in the same order) and matches no B.
   std::vector<ValueId> network_slot, matched, eligible_network, eligible_local, slot_ids, owed;
-  const auto held_b = park_b(bid, bresp, bcomp_in, btm_in);
+  const auto held_b = park_b(bid, bresp, bcomp_in, btm_in, bpersist_in);
   bresp = held_b.resp;
-  const auto is_comp_only = two_part ? l.both(held_b.comp, l.eq(held_b.tagmatch, 1)) : zero;
-  const auto is_match_only = two_part ? l.inv(held_b.comp) : zero;
-  const auto is_combined = two_part ? l.both(held_b.comp, l.inv(l.eq(held_b.tagmatch, 1))) : one;
-  const bool track_match = two_part && p.mte == Axi5Tagging::Standard && p.memory_tags;
-  for (const auto &slot : ws) {
-    const auto turn = l.eq(slot.ahead, 0);
-    const auto local = timeout ? l.either(slot.local, failed) : slot.local;
-    network_slot.push_back(two_part ? l.both(slot.valid, l.both(l.inv(local), l.inv(slot.b_ready)))
-                                    : l.both(slot.valid, l.inv(local)));
-    eligible_network.push_back(l.both(network_slot.back(), turn));
-    if (timeout) {
-      const auto staged = l.both(tail_pending, l.eq(tail_slot, owed.size()));
-      owed.push_back(l.both(eligible_network.back(), l.inv(staged)));
-    }
-    eligible_local.push_back(two_part
-                                 ? l.both(slot.valid, l.both(l.either(local, slot.b_ready), turn))
-                                 : l.both(slot.valid, l.both(local, turn)));
-    slot_ids.push_back(target_id_bits ? write_slot_id(slot) : zero);
-    if (!two_part) {
-      matched.push_back(
-          l.both(eligible_network.back(),
-                 target_id_bits ? l.b.binary(Op::Equal, slot_ids.back(), held_b.id) : one));
-    }
-  }
-  auto field = [&](auto member) {
+  const auto mte_comp_only =
+      two_part && target_mte_std ? l.both(held_b.comp, l.eq(held_b.tagmatch, 1)) : zero;
+  const auto mte_match_only = two_part && target_mte_std ? l.inv(held_b.comp) : zero;
+  const auto mte_combined =
+      two_part
+          ? (target_mte_std ? l.both(held_b.comp, l.inv(l.eq(held_b.tagmatch, 1))) : held_b.comp)
+          : one;
+  // A full MTE slot table can share the index decode across its fields.
+  const bool decoded_slots = two_part && target_mte_std && std::has_single_bit(depth);
+  const auto pick_values = [&](const std::vector<ValueId> &values, ValueId index) {
+    if (!decoded_slots)
+      return pick(l, values, index);
+    const auto none = l.num(l.width(values.front()), 0);
+    std::vector<ValueId> selected;
+    for (unsigned k = 0; k < depth; ++k)
+      selected.push_back(l.pick(l.eq(index, k), values[k], none));
+    return l.any(selected);
+  };
+  const auto pick_slot = [&](auto member, ValueId index) {
     std::vector<ValueId> values;
     std::ranges::transform(ws, std::back_inserter(values),
                            [&](const WriteSlot &s) { return s.*member; });
-    return values;
+    return pick_values(values, index);
   };
-  ValueId any_match_expr{}, b_slot{};
+  for (const auto &slot : ws) {
+    const auto turn = l.eq(slot.ahead, 0);
+    const auto local = timeout ? l.either(slot.local, failed) : slot.local;
+    const auto active_net = two_part ? l.both(l.inv(local), l.inv(slot.b_ready)) : l.inv(local);
+    network_slot.push_back(l.both(slot.valid, active_net));
+    eligible_network.push_back(l.both(network_slot.back(), turn));
+    if (timeout) {
+      const auto staged = l.both(tail_pending, l.eq(tail_slot, owed.size()));
+      owed.push_back(
+          l.both(two_part ? network_slot.back() : eligible_network.back(), l.inv(staged)));
+    }
+    const auto drainable = two_part ? l.either(local, slot.b_ready) : local;
+    eligible_local.push_back(l.both(slot.valid, l.both(drainable, turn)));
+    slot_ids.push_back(target_id_bits ? write_slot_id(slot) : zero);
+    if (!two_part) {
+      auto slot_match =
+          l.both(eligible_network.back(),
+                 target_id_bits ? l.b.binary(Op::Equal, slot_ids.back(), held_b.id) : one);
+      matched.push_back(slot_match);
+    }
+  }
+  ValueId any_match_expr{}, b_slot{}, is_comp_only{}, is_match_only{}, is_combined{}, b_ep{};
   if (two_part) {
-    // IHI 0022 Issue L A12.2.6 allows separate Completion and Match responses for same-ID writes
-    // in any relative order across transactions. Match each incoming beat to the oldest write slot
-    // of its target ID still awaiting that part, then drain completed out-of-order slots in order.
-    const auto oldest_write_slot = [&](const std::vector<ValueId> &cand) {
+    // Persistent two-part B matching (IHI 0022 Issue L A9.8.4): Completion matches the oldest
+    // same-ID slot still awaiting Completion, and Persist (or MTE Match) matches the oldest
+    // same-ID slot still awaiting Persist (or Match). A slot that finishes behind an older same-ID
+    // slot stages its merged response in b_ready until ahead reaches zero.
+    const auto oldest_write_slot =
+        [&](const std::vector<ValueId> &cand) -> std::pair<ValueId, ValueId> {
       struct Node {
-        ValueId hit, idx, age;
+        ValueId hit, idx, ahead;
       };
-      const unsigned idx_w = std::max(1U, index_bits);
+      const unsigned idx_bits = std::max(1U, index_bits);
       std::vector<Node> cur;
       cur.reserve(depth);
       for (unsigned k = 0; k < depth; ++k)
-        cur.push_back({cand[k], l.num(idx_w, k), ws[k].ahead});
+        cur.push_back({cand[k], l.num(idx_bits, k), ws[k].ahead});
       while (cur.size() > 1) {
         std::vector<Node> next;
         next.reserve((cur.size() + 1) / 2);
@@ -1896,51 +1945,92 @@ void EngineLowering::write_respond_several(ValueId bresp, ValueId bid, ValueId b
             next.push_back(cur[i]);
             continue;
           }
-          const auto &a = cur[i];
-          const auto &b = cur[i + 1];
-          const auto pick_b = l.both(b.hit, l.either(l.inv(a.hit), l.below(b.age, a.age)));
-          next.push_back(
-              {l.either(a.hit, b.hit), l.pick(pick_b, b.idx, a.idx), l.pick(pick_b, b.age, a.age)});
+          const auto &a = cur[i], &b = cur[i + 1];
+          const auto take_a = l.both(a.hit, l.either(l.inv(b.hit), l.below(a.ahead, b.ahead)));
+          next.push_back({l.either(a.hit, b.hit), l.pick(take_a, a.idx, b.idx),
+                          l.pick(take_a, a.ahead, b.ahead)});
         }
         cur = std::move(next);
       }
-      return std::pair{cur[0].hit, cur[0].idx};
+      return {cur[0].hit, cur[0].idx};
     };
-    std::vector<ValueId> comp_cand, match_cand;
+    std::vector<ValueId> comp_cand, per_cand, match_cand;
     comp_cand.reserve(depth);
-    match_cand.reserve(depth);
+    per_cand.reserve(depth);
+    if (target_mte_std)
+      match_cand.reserve(depth);
     for (unsigned k = 0; k < depth; ++k) {
       const auto id_hit = l.both(
           network_slot[k], target_id_bits ? l.b.binary(Op::Equal, slot_ids[k], held_b.id) : one);
-      const auto no_match = l.eq(l.b.slice(ws[k].b_part, 1, 1), 0);
+      const auto no_second = l.eq(l.b.slice(ws[k].b_part, 1, 1), 0);
       comp_cand.push_back(l.both(id_hit, l.inv(l.eq(ws[k].b_part, 1))));
-      match_cand.push_back(
-          l.both(id_hit, l.both(track_match ? ws[k].expect_match : one, no_match)));
+      if (target_persist)
+        per_cand.push_back(l.both(id_hit, l.both(ws[k].expect_persist, no_second)));
+      if (target_mte_std) {
+        const auto m_slot = target_mte && p.memory_tags ? ws[k].expect_match
+                            : target_persist            ? l.inv(ws[k].expect_persist)
+                                                        : one;
+        match_cand.push_back(l.both(id_hit, l.both(m_slot, no_second)));
+      }
     }
     const auto [has_comp, comp_idx] = oldest_write_slot(comp_cand);
+    const auto [has_per, per_idx] =
+        target_persist ? oldest_write_slot(per_cand) : std::pair{zero, comp_idx};
     // AW admission leaves at most one outstanding Match per target ID.
     const auto [has_match, match_idx] =
-        track_match
+        target_mte_std && target_mte && p.memory_tags
             ? std::pair{any_of(l, match_cand), first_of(l, match_cand, std::max(1U, index_bits))}
-            : oldest_write_slot(match_cand);
-    const auto comp_em = track_match ? pick(l, field(&WriteSlot::expect_match), comp_idx) : one;
-    const auto comp_part = pick(l, field(&WriteSlot::b_part), comp_idx);
-    const auto is_plain_comb = l.both(held_b.comp, l.eq(held_b.tagmatch, 0));
-    const auto is_mte_comb = l.both(held_b.comp, l.b.slice(held_b.tagmatch, 1, 1));
-    const auto m_comp_only = l.both(is_comp_only, l.both(has_comp, comp_em));
-    const auto m_match_only = l.both(is_match_only, has_match);
-    const auto m_plain_comb = l.both(
-        is_plain_comb,
-        l.every(std::array{has_comp, l.eq(comp_part, 0), track_match ? l.inv(comp_em) : one}));
-    // A combined response follows the Completion order and carries the Match of that same write,
-    // which may be younger than a write still waiting for its separate Match.
-    const auto m_mte_comb =
-        l.both(is_mte_comb,
-               l.every(std::array{has_comp, track_match ? comp_em : one, l.eq(comp_part, 0)}));
-    any_match_expr = l.any(std::array{m_comp_only, m_match_only, m_plain_comb, m_mte_comb});
-    b_slot = l.pick(is_match_only, match_idx, comp_idx);
+        : target_mte_std ? oldest_write_slot(match_cand)
+                         : std::pair{zero, comp_idx};
+    const auto in_per_only = l.both(l.inv(held_b.comp), held_b.persist);
+    const auto in_per_comb = l.both(held_b.comp, held_b.persist);
+    const auto in_mte_only =
+        target_mte_std ? l.both(l.inv(held_b.comp), l.inv(held_b.persist)) : zero;
+    const auto in_mte_comp =
+        target_mte_std
+            ? l.every(std::array{held_b.comp, l.inv(held_b.persist), l.eq(held_b.tagmatch, 1)})
+            : zero;
+    const auto in_mte_comb = target_mte_std ? l.every(std::array{held_b.comp, l.inv(held_b.persist),
+                                                                 l.b.slice(held_b.tagmatch, 1, 1)})
+                                            : zero;
+    const auto in_plain_comp =
+        target_mte_std
+            ? l.every(std::array{held_b.comp, l.inv(held_b.persist), l.eq(held_b.tagmatch, 0)})
+            : l.both(held_b.comp, l.inv(held_b.persist));
+    const auto comp_ep = target_persist ? pick_slot(&WriteSlot::expect_persist, comp_idx) : zero;
+    const auto comp_part = pick_slot(&WriteSlot::b_part, comp_idx);
+    const auto comp_em = target_mte_std && target_mte && p.memory_tags
+                             ? pick_slot(&WriteSlot::expect_match, comp_idx)
+                             : zero;
+    const auto m_per_only = l.both(in_per_only, has_per);
+    // A combined response follows the Completion order: it belongs to the oldest write of its
+    // target ID awaiting Completion, which must expect that second part and have no part yet.
+    const auto m_per_comb =
+        l.both(in_per_comb, l.every(std::array{has_comp, comp_ep, l.eq(comp_part, 0)}));
+    const auto m_plain = l.both(in_plain_comp, l.both(has_comp, l.inv(comp_em)));
+    any_match_expr = l.any(std::array{m_per_only, m_per_comb, m_plain});
+    if (target_mte_std) {
+      const auto m_mte_only = l.both(in_mte_only, has_match);
+      const auto m_mte_comp = l.both(
+          in_mte_comp, l.both(has_comp, target_mte && p.memory_tags ? comp_em : l.inv(comp_ep)));
+      const auto m_mte_comb = l.both(
+          in_mte_comb,
+          l.every(std::array{has_comp, target_mte && p.memory_tags ? comp_em : l.inv(comp_ep),
+                             l.eq(comp_part, 0)}));
+      any_match_expr = l.any(std::array{any_match_expr, m_mte_only, m_mte_comp, m_mte_comb});
+    }
+    b_slot = l.pick(in_per_only, per_idx,
+                    target_mte_std ? l.pick(in_mte_only, match_idx, comp_idx) : comp_idx);
+    b_ep = target_persist ? pick_slot(&WriteSlot::expect_persist, b_slot) : zero;
+    is_comp_only = l.either(l.both(in_plain_comp, b_ep), in_mte_comp);
+    is_match_only = l.either(in_per_only, in_mte_only);
+    is_combined = l.either(in_per_comb, l.either(in_mte_comb, l.both(in_plain_comp, l.inv(b_ep))));
   } else {
     any_match_expr = any_of(l, matched);
+    is_comp_only = mte_comp_only;
+    is_match_only = mte_match_only;
+    is_combined = mte_combined;
+    b_ep = zero;
   }
   // A local slot whose turn has come completes first, and a B completes only the oldest write of
   // its target ID: a B for a burst still in the issue stage, or for no burst at all, waits
@@ -1956,13 +2046,12 @@ void EngineLowering::write_respond_several(ValueId bresp, ValueId bid, ValueId b
   const auto [b_fire, load] = take_b(held_b, bspare, any_local, any_match, b_owed);
   if (!ilv)
     bdone = bpop = l.both(active(bf), in("wrsp", "ready", 1));
-  if (!two_part)
+  if (!(two_part))
     b_slot = first_of(l, matched, std::max(1U, index_bits));
   const auto local_slot = first_of(l, eligible_local, std::max(1U, index_bits));
   const auto local_fire = l.bind("w.local_fire", active(l.both(l.inv(bspare), any_local)));
   const auto freed = l.b.select(local_fire, local_slot, b_slot);
-  // A B can fire only when a local response does not take the slot selection.
-  const auto b_slot_part = two_part ? pick(l, field(&WriteSlot::b_part), freed) : zero;
+  const auto b_slot_part = two_part ? pick_slot(&WriteSlot::b_part, b_slot) : zero;
   const auto b_completes =
       two_part
           ? l.either(is_combined, l.either(l.both(is_comp_only, l.either(l.eq(b_slot_part, 2),
@@ -1971,7 +2060,9 @@ void EngineLowering::write_respond_several(ValueId bresp, ValueId bid, ValueId b
           : one;
   const auto b_complete_fire =
       two_part ? l.bind("w.b_complete", l.both(b_fire, b_completes)) : b_fire;
-  const auto b_slot_turn = two_part ? l.eq(pick(l, field(&WriteSlot::ahead), b_slot), 0) : one;
+  if (two_part && target_id_bits)
+    l.bind("w.b_complete_id", held_b.id);
+  const auto b_slot_turn = two_part ? l.eq(pick_slot(&WriteSlot::ahead, b_slot), 0) : one;
   const auto b_complete_now = two_part ? l.both(b_complete_fire, b_slot_turn) : b_complete_fire;
   const auto b_defer_fire = two_part ? l.both(b_complete_fire, l.inv(b_slot_turn)) : zero;
   const auto b_partial_fire =
@@ -1999,20 +2090,22 @@ void EngineLowering::write_respond_several(ValueId bresp, ValueId bid, ValueId b
   const auto answered = [&](const std::string &name, ValueId value) {
     return l.b.select(releasing, value, w.at(name));
   };
-  const auto freed_b_ready = two_part ? pick(l, field(&WriteSlot::b_ready), freed) : zero;
-  const auto deferred_fire = two_part ? l.both(local_fire, freed_b_ready) : zero;
+  const auto freed_deferred = two_part ? pick_slot(&WriteSlot::b_ready, freed) : zero;
+  const auto deferred_fire = two_part ? l.both(local_fire, freed_deferred) : zero;
   // A silent completion frees its slot without a response; the pool counts it apart from bpop.
-  wsilent = report_only ? l.both(local_fire, l.both(silent, l.inv(freed_b_ready))) : zero;
-  const auto freed_source = pick(l, field(&WriteSlot::source), freed);
-  const auto freed_bad = pick(l, field(&WriteSlot::bad), freed);
-  const auto freed_lock = passthrough || network ? pick(l, field(&WriteSlot::lock), freed) : zero;
-  const auto freed_excluded = network ? pick(l, field(&WriteSlot::excluded), freed) : zero;
+  wsilent = report_only ? (two_part ? l.both(local_fire, l.both(silent, l.inv(freed_deferred)))
+                                    : l.both(local_fire, silent))
+                        : zero;
+  const auto freed_source = pick_slot(&WriteSlot::source, freed);
+  const auto freed_bad = pick_slot(&WriteSlot::bad, freed);
+  const auto freed_lock = passthrough || network ? pick_slot(&WriteSlot::lock, freed) : zero;
+  const auto freed_excluded = network ? pick_slot(&WriteSlot::excluded, freed) : zero;
   const auto freed_pri =
-      tracks_pri() ? std::optional{pick(l, field(&WriteSlot::pri), freed)} : std::nullopt;
+      tracks_pri() ? std::optional{pick_slot(&WriteSlot::pri, freed)} : std::nullopt;
   ValueId freed_atomic_ret = zero, freed_atomic_r_slot = zero;
   if (atomic_native) {
-    freed_atomic_ret = pick(l, field(&WriteSlot::atomic_ret), freed);
-    freed_atomic_r_slot = pick(l, field(&WriteSlot::atomic_r_slot), freed);
+    freed_atomic_ret = pick_slot(&WriteSlot::atomic_ret, freed);
+    freed_atomic_r_slot = pick_slot(&WriteSlot::atomic_r_slot, freed);
     w_silent_atomic_ret = report_only ? l.both(wsilent, freed_atomic_ret) : zero;
     w_silent_r_slot = freed_atomic_r_slot;
   }
@@ -2022,24 +2115,30 @@ void EngineLowering::write_respond_several(ValueId bresp, ValueId bid, ValueId b
                     p.result_bits, freed_pri, false, false, p.axi5_ports.write_deferrable));
   if (network)
     bcode = l.b.select(freed_excluded, l.b.constant(p.result_bits, 0), bcode);
-  const auto freed_code = pick(l, field(&WriteSlot::code), freed);
-  const bool accumulate_errors = two_part && p.result_bits == 2;
+  const bool accumulate_errors = two_part && target_mte_std && p.result_bits == 2;
   const auto prioritize_errors = [&](ValueId errors) {
     const auto miss = l.b.slice(errors, 0, 1);
     return l.b.concat(l.both(l.b.slice(errors, 1, 1), l.inv(miss)), miss);
   };
-  const auto final_bcode =
-      accumulate_errors ? l.either(bcode, freed_code)
-      : two_part        ? merge_write_result(l, bcode, freed_code, l.inv(l.eq(b_slot_part, 0)))
-                        : bcode;
-  const auto save_result = two_part ? l.both(b_fire, l.inv(b_complete_now)) : zero;
-  auto issued_code = write_local_code();
-  if (two_part && p.result_bits == 2)
-    issued_code = l.pick(reject, issued_code, l.num(p.result_bits, result_ok));
+  ValueId final_bcode = bcode, freed_code{};
+  if (two_part && target_mte_std) {
+    freed_code = pick_slot(&WriteSlot::code, freed);
+    final_bcode = accumulate_errors
+                      ? l.either(bcode, freed_code)
+                      : merge_write_result(l, bcode, freed_code, l.inv(l.eq(b_slot_part, 0)));
+  } else {
+    if (two_part) {
+      const auto saved_code = pick_slot(&WriteSlot::code, b_slot);
+      final_bcode =
+          l.pick(b_ep, l.pick(is_combined, bcode, piece_count::merge(l, saved_code, bcode)),
+                 l.b.select(is_match_only, saved_code, bcode));
+    }
+    freed_code = pick_slot(&WriteSlot::code, freed);
+  }
+  const auto freed_local_flag = timeout && two_part ? pick_slot(&WriteSlot::local, freed) : zero;
   const auto local_slot_code =
       timeout && two_part
-          ? l.b.select(l.either(pick(l, field(&WriteSlot::local), freed), freed_b_ready),
-                       freed_code,
+          ? l.b.select(l.either(freed_local_flag, freed_deferred), freed_code,
                        network ? l.b.select(freed_excluded, l.b.constant(p.result_bits, 0),
                                             l.b.constant(p.result_bits, 2))
                                : l.b.constant(p.result_bits, 2))
@@ -2063,12 +2162,13 @@ void EngineLowering::write_respond_several(ValueId bresp, ValueId bid, ValueId b
       l.pick(b_complete_now, final_bcode, l.pick(local_fire, local_slot_code, refused_code));
   const auto bnow = accumulate_errors ? prioritize_errors(selected_code) : selected_code;
   const auto answer_address =
-      l.global(l.b.select(releasing, pick(l, field(&WriteSlot::address), freed), w.at("address")));
+      l.global(l.b.select(releasing, pick_slot(&WriteSlot::address, freed), w.at("address")));
   std::optional<ValueId> b_tag_match;
-  if (two_part && p.tag_match) {
+  if (two_part && target_mte_std && p.tag_match) {
+    const auto freed_part = pick_slot(&WriteSlot::b_part, freed);
     const auto saved = l.either(is_comp_only, deferred_fire);
-    const auto raw_tm = l.pick(saved, b_slot_part, held_b.tagmatch);
-    const auto emits_match = l.either(b_complete_now, deferred_fire);
+    const auto raw_tm = l.pick(saved, freed_part, held_b.tagmatch);
+    const auto emits_match = l.either(l.both(b_complete_now, l.inv(b_ep)), deferred_fire);
     const auto valid = l.both(emits_match, l.b.slice(raw_tm, 1, 1));
     const auto passed = l.b.slice(raw_tm, 0, 1);
     b_tag_match = l.b.concat(l.both(valid, passed), l.both(valid, l.inv(passed)));
@@ -2077,12 +2177,12 @@ void EngineLowering::write_respond_several(ValueId bresp, ValueId bid, ValueId b
   const auto live_bexcl = passthrough ? exclusive_success(l, bresp, freed_bad, freed_lock) : zero;
   const auto final_bexcl =
       passthrough && two_part
-          ? l.b.select(is_match_only, pick(l, field(&WriteSlot::b_excl), b_slot), live_bexcl)
+          ? l.b.select(is_match_only, pick_slot(&WriteSlot::b_excl, b_slot), live_bexcl)
           : live_bexcl;
   const auto emit_bexcl =
       passthrough
           ? (two_part ? l.either(l.both(b_complete_now, final_bexcl),
-                                 l.both(deferred_fire, pick(l, field(&WriteSlot::b_excl), freed)))
+                                 l.both(deferred_fire, pick_slot(&WriteSlot::b_excl, freed)))
                       : l.both(b_complete_fire, final_bexcl))
           : zero;
   if (ilv) {
@@ -2096,28 +2196,28 @@ void EngineLowering::write_respond_several(ValueId bresp, ValueId bid, ValueId b
       live["tag_match"] = *b_tag_match;
     if (const auto user = b_user(held_b, b_fire, load)) {
       live_buser = *user;
-      live["user"] =
-          two_part ? l.b.select(b_complete_now,
-                                l.b.select(is_match_only,
-                                           pick(l, field(&WriteSlot::b_user), b_slot), *user),
-                                l.b.select(deferred_fire, pick(l, field(&WriteSlot::b_user), freed),
-                                           l.b.constant(p.response_user_bits, 0)))
+      const auto live_final =
+          two_part ? l.b.select(is_match_only, pick_slot(&WriteSlot::b_user, b_slot), *user)
                    : *user;
+      const auto idle_user = two_part
+                                 ? l.b.select(deferred_fire, pick_slot(&WriteSlot::b_user, freed),
+                                              l.b.constant(p.response_user_bits, 0))
+                                 : l.b.constant(p.response_user_bits, 0);
+      live["user"] = two_part ? l.b.select(b_complete_now, live_final, idle_user) : *user;
     }
     if (const auto trace = b_trace(held_b, b_fire, load)) {
       live_btrace = *trace;
-      live["trace"] =
-          two_part
-              ? l.b.select(
-                    b_complete_now,
-                    l.b.select(is_match_only, pick(l, field(&WriteSlot::b_trace), b_slot), *trace),
-                    l.b.select(deferred_fire, pick(l, field(&WriteSlot::b_trace), freed), zero))
-              : *trace;
+      const auto live_final =
+          two_part ? l.b.select(is_match_only, pick_slot(&WriteSlot::b_trace, b_slot), *trace)
+                   : *trace;
+      const auto idle_trace =
+          two_part ? l.b.select(deferred_fire, pick_slot(&WriteSlot::b_trace, freed), zero) : zero;
+      live["trace"] = two_part ? l.b.select(b_complete_now, live_final, idle_trace) : *trace;
     }
-    live["size"] = answered("size", pick(l, field(&WriteSlot::size), freed));
+    live["size"] = answered("size", pick_slot(&WriteSlot::size, freed));
     live["source"] = answered("source", freed_source);
     for (const auto &[name, member] : echoed_slot_fields())
-      live[name] = answered(name, pick(l, field(member), freed));
+      live[name] = answered(name, pick_slot(member, freed));
     live["address"] = answer_address;
     if (atomic_native) {
       live["atomic_ret"] = l.both(releasing, freed_atomic_ret);
@@ -2148,34 +2248,35 @@ void EngineLowering::write_respond_several(ValueId bresp, ValueId bid, ValueId b
       face.tag_match = held("w.rsp.tag_match", "w.rsp_spare.tag_match", *b_tag_match);
     if (const auto user = b_user(held_b, b_fire, load)) {
       live_buser = *user;
-      const auto final_user =
-          two_part ? l.b.select(b_complete_now,
-                                l.b.select(is_match_only,
-                                           pick(l, field(&WriteSlot::b_user), b_slot), *user),
-                                l.b.select(deferred_fire, pick(l, field(&WriteSlot::b_user), freed),
-                                           l.b.constant(p.response_user_bits, 0)))
+      const auto live_final =
+          two_part ? l.b.select(is_match_only, pick_slot(&WriteSlot::b_user, b_slot), *user)
                    : *user;
+      const auto idle_user = two_part
+                                 ? l.b.select(deferred_fire, pick_slot(&WriteSlot::b_user, freed),
+                                              l.b.constant(p.response_user_bits, 0))
+                                 : l.b.constant(p.response_user_bits, 0);
+      const auto final_user = two_part ? l.b.select(b_complete_now, live_final, idle_user) : *user;
       bstored_user = held("w.rsp.user", "w.rsp_spare.user", final_user);
     }
     if (const auto trace = b_trace(held_b, b_fire, load)) {
       live_btrace = *trace;
+      const auto live_final =
+          two_part ? l.b.select(is_match_only, pick_slot(&WriteSlot::b_trace, b_slot), *trace)
+                   : *trace;
+      const auto idle_trace =
+          two_part ? l.b.select(deferred_fire, pick_slot(&WriteSlot::b_trace, freed), zero) : zero;
       const auto final_trace =
-          two_part
-              ? l.b.select(
-                    b_complete_now,
-                    l.b.select(is_match_only, pick(l, field(&WriteSlot::b_trace), b_slot), *trace),
-                    l.b.select(deferred_fire, pick(l, field(&WriteSlot::b_trace), freed), zero))
-              : *trace;
+          two_part ? l.b.select(b_complete_now, live_final, idle_trace) : *trace;
       bstored_trace = held("w.rsp.trace", "w.rsp_spare.trace", final_trace);
     }
     face.fields["size"] = held("w.rsp.size", "w.rsp_spare.size",
-                               answered("size", pick(l, field(&WriteSlot::size), freed)));
+                               answered("size", pick_slot(&WriteSlot::size, freed)));
     face.fields["source"] =
         held("w.rsp.source", "w.rsp_spare.source", answered("source", freed_source));
     // The echoed fields of a write in flight (id, tag) that the network carries.
     for (const auto &[name, member] : echoed_slot_fields())
-      face.fields[name] = held("w.rsp." + name, "w.rsp_spare." + name,
-                               answered(name, pick(l, field(member), freed)));
+      face.fields[name] =
+          held("w.rsp." + name, "w.rsp_spare." + name, answered(name, pick_slot(member, freed)));
     face.address = held("w.rsp.address", "w.rsp_spare.address", answer_address);
     if (atomic_native) {
       b_out_atomic_ret =
@@ -2187,11 +2288,11 @@ void EngineLowering::write_respond_several(ValueId bresp, ValueId bid, ValueId b
     l.b.update(owner_gone, releasing);
     l.b.update(gone.at("source"), freed_source);
     if (p.id_bits)
-      l.b.update(gone.at("id"), pick(l, field(&WriteSlot::id), freed));
+      l.b.update(gone.at("id"), pick_slot(&WriteSlot::id, freed));
     l.b.update(gone_lock, freed_lock);
   }
   // Older writes of the pushed burst's target ID still in flight.
-  const auto freed_id = target_id_bits ? pick(l, slot_ids, freed) : zero;
+  const auto freed_id = target_id_bits ? pick_values(slot_ids, freed) : zero;
   auto ahead = l.b.constant(ahead_bits, 0);
   for (unsigned k = 0; k < depth; ++k) {
     const auto freeing = l.both(releasing, l.eq(freed, k));
@@ -2199,23 +2300,44 @@ void EngineLowering::write_respond_several(ValueId bresp, ValueId bid, ValueId b
                        ahead);
   }
   const auto match_part_code =
-      two_part ? l.pick(l.eq(held_b.tagmatch, 3), l.num(2, 3), l.num(2, 2)) : zero;
-  const auto comb_part_code =
-      two_part ? l.pick(l.eq(held_b.tagmatch, 3), l.num(2, 3),
-                        l.pick(l.eq(held_b.tagmatch, 2), l.num(2, 2), l.num(2, 0)))
+      two_part ? (target_mte_std ? l.pick(l.eq(held_b.tagmatch, 3), l.num(2, 3), l.num(2, 2))
+                                 : l.num(2, 2))
                : zero;
+  const auto defer_tm_code =
+      two_part && target_mte_std
+          ? l.pick(l.eq(held_b.tagmatch, 3), l.num(2, 3),
+                   l.pick(l.eq(held_b.tagmatch, 2), l.num(2, 2), l.num(2, 0)))
+          : zero;
+  const auto aw_ep = two_part ? aw_expect_persist() : zero;
+  const auto aw_em = two_part && target_mte_std && target_mte && p.memory_tags
+                         ? l.eq(aw.at("tag_op"), tag_op_match)
+                         : zero;
+  const auto save_result =
+      two_part && target_mte_std ? l.both(b_fire, l.inv(b_complete_now)) : zero;
+  ValueId issued_code{};
+  if (two_part && target_mte_std) {
+    issued_code = write_local_code();
+    if (p.result_bits == 2)
+      issued_code = l.pick(reject, issued_code, l.num(p.result_bits, result_ok));
+  }
   for (unsigned k = 0; k < depth; ++k) {
     const auto write = l.both(push, l.eq(alloc, k));
     const auto freeing = l.both(releasing, l.eq(freed, k));
     const auto behind =
         l.both(l.both(ws[k].valid, l.inv(freeing)), l.both(releasing, same_id(k, freed_id)));
     const auto partial_k = two_part ? l.both(b_partial_fire, l.eq(b_slot, k)) : zero;
-    const auto defer_k = two_part ? l.both(b_defer_fire, l.eq(b_slot, k)) : zero;
     const auto partial_comp_k = two_part ? l.both(partial_k, is_comp_only) : zero;
-    const auto save_comp_k =
-        two_part ? l.both(l.either(partial_k, defer_k), l.inv(is_match_only)) : zero;
-    const auto save_match_k = two_part ? l.both(l.either(partial_k, defer_k), is_match_only) : zero;
-    const auto defer_comb_k = two_part ? l.both(defer_k, is_combined) : zero;
+    const auto partial_match_k = two_part ? l.both(partial_k, is_match_only) : zero;
+    const auto defer_k = two_part ? l.both(b_defer_fire, l.eq(b_slot, k)) : zero;
+    const auto save_code_k =
+        two_part && !target_mte_std
+            ? l.either(partial_comp_k, l.both(partial_match_k, ws[k].expect_persist))
+            : partial_comp_k;
+    const auto save_comp_meta_k =
+        two_part ? l.either(partial_comp_k, l.both(defer_k, l.inv(is_match_only))) : partial_comp_k;
+    const auto second_part_k = two_part && target_persist
+                                   ? l.pick(ws[k].expect_persist, l.num(2, 2), match_part_code)
+                                   : match_part_code;
     l.b.update(ws[k].valid, l.b.select(write, one, l.b.select(freeing, zero, ws[k].valid)));
     l.b.update(ws[k].ahead,
                l.b.select(write, ahead, l.b.select(behind, l.dec(ws[k].ahead), ws[k].ahead)));
@@ -2228,15 +2350,19 @@ void EngineLowering::write_respond_several(ValueId bresp, ValueId bid, ValueId b
       l.b.update(ws[k].*member, l.b.select(write, aw.at(name), ws[k].*member));
     l.b.update(ws[k].address, l.b.select(write, aw.at("address"), ws[k].address));
     l.b.update(ws[k].size, l.b.select(write, aw.at("size"), ws[k].size));
-    const auto save_k = two_part ? l.both(save_result, l.eq(b_slot, k)) : zero;
     auto next_code = ws[k].code;
-    if (two_part) {
+    if (two_part && target_mte_std) {
+      const auto save_k = l.both(save_result, l.eq(b_slot, k));
       // A two-bit slot accumulates the error flags locally, starting at zero for a network write.
       // Apply DECERR precedence when the result leaves the slot.
       next_code = accumulate_errors ? l.either(next_code, l.pick(save_k, bcode, l.num(2, 0)))
                                     : l.b.select(save_k, final_bcode, next_code);
+    } else if (two_part) {
+      next_code = l.b.select(defer_k, final_bcode, l.b.select(save_code_k, bcode, next_code));
     }
-    l.b.update(ws[k].code, l.pick(write, two_part ? issued_code : write_local_code(), next_code));
+    // Plain targets keep the original result construction and storage.
+    const auto initial_code = two_part && target_mte_std ? issued_code : write_local_code();
+    l.b.update(ws[k].code, l.b.select(write, initial_code, next_code));
     if (passthrough || network)
       l.b.update(ws[k].lock, l.b.select(write, aw.at("lock"), ws[k].lock));
     if (network) {
@@ -2256,25 +2382,32 @@ void EngineLowering::write_respond_several(ValueId bresp, ValueId bid, ValueId b
     if (tracks_pri())
       l.b.update(ws[k].pri, l.b.select(write, *pri_desc(aw), ws[k].pri));
     if (two_part) {
-      l.b.update(ws[k].b_part,
-                 l.b.select(write, l.num(2, 0),
-                            l.b.select(partial_comp_k, l.num(2, 1),
-                                       l.b.select(save_match_k, match_part_code,
-                                                  l.b.select(defer_comb_k, comb_part_code,
-                                                             ws[k].b_part)))));
-      l.b.update(ws[k].b_ready,
-                 l.b.select(write, zero,
-                            l.b.select(freeing, zero, l.b.select(defer_k, one, ws[k].b_ready))));
-      if (track_match)
-        l.b.update(ws[k].expect_match,
-                   l.b.select(write, l.eq(aw.at("tag_op"), tag_op_match), ws[k].expect_match));
+      auto next_b_part =
+          l.b.select(write, l.num(2, 0),
+                     l.b.select(partial_comp_k, l.num(2, 1),
+                                l.b.select(partial_match_k, second_part_k, ws[k].b_part)));
+      if (target_mte_std) {
+        const auto mte_part_k = l.pick(is_comp_only, ws[k].b_part, defer_tm_code);
+        const auto defer_part_k =
+            target_persist ? l.pick(ws[k].expect_persist, l.num(2, 0), mte_part_k) : mte_part_k;
+        next_b_part = l.b.select(defer_k, defer_part_k, next_b_part);
+      } else {
+        next_b_part = l.b.select(defer_k, l.num(2, 0), next_b_part);
+      }
+      l.b.update(ws[k].b_part, next_b_part);
       if (live_buser)
-        l.b.update(ws[k].b_user, l.b.select(save_comp_k, *live_buser, ws[k].b_user));
+        l.b.update(ws[k].b_user, l.b.select(save_comp_meta_k, *live_buser, ws[k].b_user));
       if (live_btrace)
-        l.b.update(ws[k].b_trace, l.b.select(save_comp_k, *live_btrace, ws[k].b_trace));
+        l.b.update(ws[k].b_trace, l.b.select(save_comp_meta_k, *live_btrace, ws[k].b_trace));
       if (passthrough)
         l.b.update(ws[k].b_excl,
-                   l.b.select(write, zero, l.b.select(save_comp_k, live_bexcl, ws[k].b_excl)));
+                   l.b.select(write, zero, l.b.select(save_comp_meta_k, live_bexcl, ws[k].b_excl)));
+      l.b.update(ws[k].b_ready, l.b.select(l.either(write, freeing), zero,
+                                           l.b.select(defer_k, one, ws[k].b_ready)));
+      if (target_persist)
+        l.b.update(ws[k].expect_persist, l.b.select(write, aw_ep, ws[k].expect_persist));
+      if (target_mte_std && target_mte && p.memory_tags)
+        l.b.update(ws[k].expect_match, l.b.select(write, aw_em, ws[k].expect_match));
     }
     if (atomic_native) {
       l.b.update(ws[k].atomic_ret,
@@ -2286,7 +2419,7 @@ void EngineLowering::write_respond_several(ValueId bresp, ValueId bid, ValueId b
 
 // One burst: its B or local answer in the response register.
 void EngineLowering::write_respond_single(ValueId bresp, ValueId bid, ValueId bcomp_in,
-                                          ValueId btm_in, WriteFace &face) {
+                                          ValueId btm_in, ValueId bpersist_in, WriteFace &face) {
   ValueId bpop{};
   if (atomic_native) {
     b_out_atomic_ret =
@@ -2332,16 +2465,27 @@ void EngineLowering::write_respond_single(ValueId bresp, ValueId bid, ValueId bc
   const auto local_b = active(l.either(refused, drained));
   const auto bfired_live =
       network ? l.b.select(excluded, l.b.constant(p.result_bits, 0), bcode) : bcode;
-  const auto is_comp_only = two_part ? l.both(bcomp_in, l.eq(btm_in, 1)) : zero;
-  const auto is_match_only = two_part ? l.inv(bcomp_in) : zero;
-  const auto is_combined = two_part ? l.both(bcomp_in, l.inv(l.eq(btm_in, 1))) : one;
+  const auto ep = two_part && target_persist ? aw_expect_persist() : zero;
+  const auto mte_comp_only = two_part && target_mte_std ? l.both(bcomp_in, l.eq(btm_in, 1)) : zero;
+  const auto mte_match_only = two_part && target_mte_std ? l.inv(bcomp_in) : zero;
+  const auto mte_combined =
+      two_part ? (target_mte_std ? l.both(bcomp_in, l.inv(l.eq(btm_in, 1))) : bcomp_in) : one;
+  const auto is_comp_only = two_part && target_persist
+                                ? l.pick(ep, l.both(bcomp_in, l.inv(bpersist_in)), mte_comp_only)
+                                : mte_comp_only;
+  const auto is_match_only = two_part && target_persist
+                                 ? l.pick(ep, l.both(l.inv(bcomp_in), bpersist_in), mte_match_only)
+                                 : mte_match_only;
+  const auto is_combined = two_part && target_persist
+                               ? l.pick(ep, l.both(bcomp_in, bpersist_in), mte_combined)
+                               : mte_combined;
   ValueId b_complete_fire = b_fire;
   ValueId partial_comp = zero;
   ValueId bfired = bfired_live;
   std::optional<ValueId> b_tag_match, saved_excl;
   if (two_part) {
     const auto b_part_reg = l.state("w.b_part", 2);
-    const auto b_comp_code_reg = l.state("w.b_comp_code", p.result_bits);
+    const auto b_code_reg = l.state("w.b_comp_code", p.result_bits);
     const auto b_completes =
         l.either(is_combined,
                  l.either(l.both(is_comp_only, l.either(l.eq(b_part_reg, 2), l.eq(b_part_reg, 3))),
@@ -2350,29 +2494,42 @@ void EngineLowering::write_respond_single(ValueId bresp, ValueId bid, ValueId bc
     const auto b_partial = l.bind("w.b_partial", l.both(b_fire, l.inv(b_completes)));
     partial_comp = l.both(b_partial, l.both(is_comp_only, l.eq(b_part_reg, 0)));
     const auto partial_match = l.both(b_partial, l.both(is_match_only, l.eq(b_part_reg, 0)));
-    const auto match_code = l.pick(l.eq(btm_in, 3), l.num(2, 3), l.num(2, 2));
+    const auto match_code =
+        target_mte_std ? l.pick(l.eq(btm_in, 3), l.num(2, 3), l.num(2, 2)) : l.num(2, 2);
+    const auto second_code = target_persist ? l.pick(ep, l.num(2, 2), match_code) : match_code;
+    const auto save_code =
+        l.either(partial_comp, target_mte_std ? partial_match : l.both(partial_match, ep));
     l.b.update(b_part_reg,
                l.b.select(l.either(head, l.either(b_complete_fire, local_b)), l.num(2, 0),
                           l.b.select(partial_comp, l.num(2, 1),
-                                     l.b.select(partial_match, match_code, b_part_reg))));
-    const auto save_code = l.either(partial_comp, partial_match);
-    l.b.update(b_comp_code_reg, l.b.select(save_code, bfired_live, b_comp_code_reg));
-    bfired = merge_write_result(l, bfired_live, b_comp_code_reg, l.inv(is_combined));
+                                     l.b.select(partial_match, second_code, b_part_reg))));
+    l.b.update(b_code_reg, l.b.select(save_code, bfired_live, b_code_reg));
+    if (target_mte_std) {
+      bfired = merge_write_result(l, bfired_live, b_code_reg, l.inv(is_combined));
+    } else {
+      const auto completion =
+          l.b.select(is_match_only, l.b.select(bfault, l.b.constant(p.result_bits, 2), b_code_reg),
+                     bfired_live);
+      bfired = l.pick(
+          ep, l.pick(is_combined, bfired_live, piece_count::merge(l, b_code_reg, bfired_live)),
+          completion);
+    }
     if (passthrough) {
       const auto live_excl = exclusive_success(l, bresp, bfault, aw.at("lock"));
       const auto excl_reg = l.state("w.b_comp_excl", 1);
       l.b.update(excl_reg, l.b.select(head, zero, l.b.select(partial_comp, live_excl, excl_reg)));
       saved_excl = l.b.select(is_match_only, l.both(l.inv(bfault), excl_reg), live_excl);
     }
-    if (p.tag_match) {
+    if (target_mte_std && p.tag_match) {
       const auto decoded_tm = l.pick(
           bfault, l.num(2, tag_match_fail),
           l.pick(l.eq(btm_in, 3), l.num(2, tag_match_pass),
                  l.pick(l.eq(btm_in, 2), l.num(2, tag_match_fail), l.num(2, tag_match_none))));
       const auto stored_tm =
           l.pick(l.eq(b_part_reg, 3), l.num(2, tag_match_pass), l.num(2, tag_match_fail));
-      b_tag_match = l.pick(b_complete_fire, l.pick(is_comp_only, stored_tm, decoded_tm),
-                           l.num(2, tag_match_none));
+      const auto raw_tm = l.pick(b_complete_fire, l.pick(is_comp_only, stored_tm, decoded_tm),
+                                 l.num(2, tag_match_none));
+      b_tag_match = target_persist ? l.pick(ep, l.num(2, tag_match_none), raw_tm) : raw_tm;
     }
   }
   const auto bpush = l.either(b_complete_fire, local_b);
@@ -4039,7 +4196,9 @@ std::pair<unsigned, unsigned> axi4_outlet_outstanding_bits(const Axi4OutletProfi
       (p.max_outstanding > 1 ? 0 : axi4_outlet_id_bits(p)) + (has_mte && p.memory_tags ? 2U : 0U) +
       atomic_bits;
   const bool two_part = p.two_part_b && !p.read_only;
-  const unsigned tag_match_stage = two_part && p.tag_match ? 2U : 0U;
+  const bool persist = p.axi5_ports.write_cmo && p.axi5_ports.persist_cmo && !p.read_only;
+  const bool mte_std = p.mte == Axi5Tagging::Standard || (two_part && !persist);
+  const unsigned tag_match_stage = two_part && mte_std && p.tag_match ? 2U : 0U;
   const unsigned staging =
       p.result_bits + 3 + p.source_bits + p.id_bits + address + tag_match_stage;
   const unsigned flow_bits = static_cast<unsigned>(std::bit_width(p.flows - 1));
@@ -4072,9 +4231,11 @@ std::pair<unsigned, unsigned> axi4_outlet_outstanding_bits(const Axi4OutletProfi
       btrace += p.max_outstanding;
   }
   // An AXI3 target with several bursts keeps the W entry beat's WID; behind the response merger
-  // the parked B keeps its ID, result and user field (and BCOMP/BTAGMATCH with two-part B).
+  // the parked B keeps its ID, result and user field (and BCOMP/BTAGMATCH/BPERSIST with two-part
+  // B).
+  const unsigned parked_two_part = two_part ? 1U + (mte_std ? 2U : 0U) + (persist ? 1U : 0U) : 0U;
   const unsigned parked = p.merger_hints || joined
-                              ? axi4_outlet_id_bits(p) + p.bresp_bits + user + (two_part ? 3U : 0U)
+                              ? axi4_outlet_id_bits(p) + p.bresp_bits + user + parked_two_part
                               : 0U;
   // Interleave mode with several bursts: the B pipe holds one staged response, and the joined
   // stage keeps a B's size, source, ID, level and optional tag_match (its result, address and

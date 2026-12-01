@@ -1228,7 +1228,6 @@ constexpr Axi5Refusal axi5_refusals[] = {
      [](const Axi5Properties &p) { return p.cache_stash != Axi5CacheStash::None; }},
     {"stash_nid", "STASHNID_Present", [](const Axi5Properties &p) { return p.stash_nid; }},
     {"stash_lpid", "STASHLPID_Present", [](const Axi5Properties &p) { return p.stash_lpid; }},
-    {"persist_cmo", "Persist_CMO", [](const Axi5Properties &p) { return p.persist_cmo; }},
     {"storage_cmo", "Storage_CMO", [](const Axi5Properties &p) { return p.storage_cmo; }},
     {"prefetch", "Prefetch_Transaction", [](const Axi5Properties &p) { return p.prefetch; }},
     {"write_zero", "WriteZero_Transaction", [](const Axi5Properties &p) { return p.write_zero; }},
@@ -1322,6 +1321,9 @@ void check_ace5_opcodes(Checks &c, const auto &endpoint, const std::string &fiel
       static_cast<unsigned>(std::bit_width(detail::shareable::line_length(bytes))) > len_bits;
   if (p.write_plus_cmo && !p.cmo_on_write)
     c("NCL_ACE5_LITE_OPCODES", at + ".write_plus_cmo", "write_plus_cmo requires cmo_on_write");
+  if (p.persist_cmo && !p.cmo_on_write && !p.cmo_on_read)
+    c("NCL_ACE5_LITE_OPCODES", at + ".persist_cmo",
+      "persist_cmo requires cmo_on_write or cmo_on_read");
   if (p.cmo_on_write)
     check_write_line_op(c, endpoint, field, at, "cmo_on_write", wsnoop, line_len_short);
 }
@@ -2366,6 +2368,10 @@ void check_target_id_policy(Checks &c, const Target &t, const std::string &field
   if (t.id_policy == TargetIdPolicy::Folded && detail::axi5_port(t.protocol) && t.axi5 &&
       t.axi5->mte >= Axi5Tagging::Basic && t.axi5->mte <= Axi5Tagging::Standard)
     return reject("A tag-capable target cannot use id_policy: folded");
+  if (t.id_policy == TargetIdPolicy::Folded && detail::axi5_port(t.protocol) && t.axi5 &&
+      detail::axi5_forbids_folded_id(*t.axi5))
+    return reject("A target with ACE5-Lite persistent, unique or separate ID opcodes cannot use "
+                  "id_policy: folded");
   if (t.id_policy == TargetIdPolicy::Fields)
     return;
   if (t.id_policy == TargetIdPolicy::Folded) {
