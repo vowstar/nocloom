@@ -195,6 +195,8 @@ struct OutletBase {
     profile.user_bits = p.user_bits;
     profile.response_user_bits = p.response_user_bits;
     profile.data_user_bits_per_byte = p.data_user_bits_per_byte;
+    profile.memory_tags = p.memory_tags;
+    profile.tag_match = p.tag_match;
     Fields f = l.arrive(l.face(face, burst_request_fields(word_bits, profile, p.source_bits)));
     // A read-only target denies every write word, a write-only one every read word
     // (local_result). The engine sees a denied packet's first fragment one cycle after it
@@ -316,6 +318,8 @@ struct OutletBase {
     l.out(face, "result", p.result_bits > 2 ? l.zext(code, p.result_bits) : code);
     if (p.exclusive)
       l.out(face, "exclusive_okay", exclusive_okay);
+    if (p.tag_match)
+      l.out(face, "tag_match", l.num(2, tag_match_none));
     // The target's response user field, or zero when the response has no value.
     if (p.response_user_bits)
       l.out(face, "user",
@@ -330,6 +334,8 @@ struct OutletBase {
       l.out(face, "data_user",
             d.contains("data_user") ? d.at("data_user")
                                     : l.num(word_bits / 8 * p.data_user_bits_per_byte, 0));
+    if (p.memory_tags)
+      l.out(face, "granules", l.num(tag_granules_width(word_bits / 8, true), 0));
     if (p.tag_bits)
       l.out(face, "tag", d.at("tag"));
     if (p.id_bits)

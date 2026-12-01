@@ -22,6 +22,8 @@ struct LogBankOutletProfile {
   unsigned data_user_bits_per_byte = 0;
   bool exclusive = false;
   unsigned result_bits = 2;
+  bool memory_tags = false;
+  bool tag_match = false;
   unsigned transport_address_bits = 32;
   AddressBlock arrival{};
   // Where a run ends (message.hpp point 18); zero without runs.

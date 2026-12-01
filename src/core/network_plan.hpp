@@ -525,6 +525,10 @@ struct NetworkPlan {
   // Carry three-bit internal response result codes (message.hpp point 8).
   bool extended_result = false;
   unsigned result_bits() const { return extended_result ? 3U : 2U; }
+  // Memory tagging (message.hpp point 21): tag_op and payload granules when some tagged initiator
+  // reaches a tagged target; tag_match when a standard initiator reaches a standard target.
+  bool memory_tags = false;
+  bool tag_match = false;
   // transport.max_outstanding, id_table_entries and transport_word_bytes as written (map only).
   unsigned max_outstanding = 1;
   std::optional<unsigned> id_table_entries;

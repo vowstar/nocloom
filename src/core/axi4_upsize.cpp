@@ -33,6 +33,8 @@ struct UpsizeLowering {
     burst.response_user_bits = p.response_user_bits;
     burst.data_user_bits_per_byte = p.data_user_bits_per_byte;
     burst.result_bits = p.result_bits;
+    burst.memory_tags = p.memory_tags;
+    burst.tag_match = p.tag_match;
     l.block = p.arrival;
     l.block_bits = ab;
   }

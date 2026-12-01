@@ -18,6 +18,10 @@ inline std::optional<unsigned> payload_lane(const std::string &field) {
     if (field.size() > stem.size() && field.starts_with(stem) &&
         field.find_first_not_of("0123456789", stem.size()) == std::string::npos)
       return static_cast<unsigned>(std::stoul(field.substr(stem.size())));
+  if (const std::string stem = "granules";
+      field.size() > stem.size() && field.starts_with(stem) &&
+      field.find_first_not_of("0123456789", stem.size()) == std::string::npos)
+    return static_cast<unsigned>(std::stoul(field.substr(stem.size()))) * 4U;
   return std::nullopt;
 }
 // The parity fields that follow the fragment fields of a word of word_bytes on a link: the

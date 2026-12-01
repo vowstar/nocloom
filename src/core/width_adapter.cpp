@@ -50,6 +50,8 @@ std::vector<std::pair<std::string, unsigned>> control_fields(bool response, unsi
     fields.emplace_back("result", burst ? burst->result_bits : 2);
     if (burst && burst->exclusive)
       fields.emplace_back("exclusive_okay", 1);
+    if (burst && burst->tag_match)
+      fields.emplace_back("tag_match", 2);
     if (burst && burst->response_user_bits)
       fields.emplace_back("user", burst->response_user_bits);
   } else {
@@ -64,6 +66,8 @@ std::vector<std::pair<std::string, unsigned>> control_fields(bool response, unsi
       fields.emplace_back("cache", 4);
       if (burst->exclusive)
         fields.emplace_back("lock", 1);
+      if (burst->memory_tags)
+        fields.emplace_back("tag_op", 2);
       if (burst->user_bits)
         fields.emplace_back("user", burst->user_bits);
       if (burst->record_bits)
@@ -114,7 +118,7 @@ struct Fragment {
   // The byte count, or a run's extent (requests, with `ends` and `wrap_end`) or reach (responses,
   // with `wrap_end`).
   ValueId count{}, ends{}, wrap_end{};
-  std::vector<ValueId> data, be;
+  std::vector<ValueId> data, be, granules;
 };
 // Lane i of the wide word covers bytes [4i, 4i+4) and is used when that offset
 // lies in [address % word_bytes, address % word_bytes + count). The modulo
@@ -216,6 +220,9 @@ Fragment input_fragment(logic::Logic &l, bool response, unsigned source_bits,
     if (!response)
       f.be.push_back(input("be" + std::to_string(i), 4));
   }
+  if (burst && burst->memory_tags)
+    for (unsigned g = 0; g < tag_granule_count(lanes * lane_bytes); ++g)
+      f.granules.push_back(input("granules" + std::to_string(g), tag_granule_bits(response)));
   return f;
 }
 void output_fragment(logic::Logic &l, bool response, const std::string &side, const Fragment &f,
@@ -252,6 +259,9 @@ void output_fragment(logic::Logic &l, bool response, const std::string &side, co
     if (!response)
       output("be" + std::to_string(i), f.be[i]);
   }
+  if (burst && burst->memory_tags)
+    for (std::size_t g = 0; g < f.granules.size(); ++g)
+      output("granules" + std::to_string(g), f.granules[g]);
 }
 std::string module_name(const WidthAdapterPlan &plan, bool serializer) {
   return std::string(plan.parameters.response ? "nocloom_response_" : "nocloom_request_") +
@@ -341,6 +351,9 @@ std::vector<std::pair<std::string, unsigned>> fragment_fields(bool response, uns
     if (!response)
       fields.emplace_back("be" + std::to_string(i), 4);
   }
+  if (burst && burst->memory_tags)
+    for (unsigned g = 0; g < tag_granule_count(word_bytes); ++g)
+      fields.emplace_back("granules" + std::to_string(g), tag_granule_bits(response));
   return fields;
 }
 
@@ -436,6 +449,11 @@ Result<NodeHardware> lower_width_serializer(const WidthAdapterParameters &parame
     narrow.data.push_back(l.b.select(slot_used, data, zero_data));
     if (!plan.parameters.response)
       narrow.be.push_back(l.b.select(slot_used, be, zero_be));
+  }
+  if (plan.parameters.burst && plan.parameters.burst->memory_tags) {
+    const auto gbits = tag_granule_bits(plan.parameters.response);
+    for (unsigned g = 0; g < tag_granule_count(plan.lanes_narrow * lane_bytes); ++g)
+      narrow.granules.push_back(l.num(gbits, 0));
   }
   output_fragment(l, plan.parameters.response, "narrow", narrow, plan.parameters.source_bits,
                   plan.parameters.burst);
@@ -546,6 +564,9 @@ Result<NodeHardware> lower_response_assembler(const WidthAdapterPlan &plan) {
       wide.data.push_back(l.b.select(failed, failed_payload, payload));
     }
   }
+  if (p.burst && p.burst->memory_tags)
+    for (unsigned g = 0; g < tag_granule_count(plan.lanes_wide * lane_bytes); ++g)
+      wide.granules.push_back(l.num(tag_granule_bits(true), 0));
   output_fragment(l, true, "wide", wide, p.source_bits, p.burst);
   l.b.output("nl_narrow_ready", narrow.ready, "narrow", "ready");
   return l.finish(module_name(plan, false));
@@ -685,6 +706,11 @@ Result<NodeHardware> lower_width_deserializer(const WidthAdapterParameters &para
   wide.first = l.b.select(have_low, first_saved, narrow.first);
   wide.last = narrow.last;
   wide.cut = narrow.cut;
+  if (plan.parameters.burst && plan.parameters.burst->memory_tags) {
+    const auto gbits = tag_granule_bits(plan.parameters.response);
+    for (unsigned g = 0; g < tag_granule_count(plan.lanes_wide * lane_bytes); ++g)
+      wide.granules.push_back(l.num(gbits, 0));
+  }
   output_fragment(l, plan.parameters.response, "wide", wide, plan.parameters.source_bits,
                   plan.parameters.burst);
   l.b.output("nl_narrow_ready", narrow.ready, "narrow", "ready");

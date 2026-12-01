@@ -47,7 +47,8 @@ unsigned adapter_payload_bits(const StagePlan &adapter, unsigned source_bits,
   for (const auto &[name, width] :
        fragment_fields(adapter.response, adapter.narrow_bytes, source_bits, burst)) {
     if (name == "error" || name == "first" || name == "last" || name == "cut" || name == "extent" ||
-        name == "ends" || name == "wrap_end" || name.starts_with("data") || name.starts_with("be"))
+        name == "ends" || name == "wrap_end" || name.starts_with("data") ||
+        name.starts_with("be") || name.starts_with("granules"))
       continue;
     control += width;
   }

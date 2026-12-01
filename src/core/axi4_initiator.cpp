@@ -942,6 +942,8 @@ struct InitiatorLowering {
     burst.data_user_bits_per_byte = p.data_user_bits_per_byte;
     burst.level_bits = p.level_bits;
     burst.result_bits = p.result_bits;
+    burst.memory_tags = p.memory_tags;
+    burst.tag_match = p.tag_match;
     // Bound constants double as designated fault-injection anchors.
     l.bind("c.zero", zero);
     l.bind("c.one", one);
@@ -2056,6 +2058,10 @@ void InitiatorLowering::write_complete() {
             : l.num(be_bits * p.data_user_bits_per_byte, 0);
   wrq["be"] = l.b.select(w_admission.unmapped, l.b.constant(be_bits, 0),
                          buffered ? l.b.select(w_beat_full, w_beat_be, w_wstrb) : w_wstrb);
+  if (p.memory_tags) {
+    wrq["tag_op"] = l.num(2, tag_op_none);
+    wrq["granules"] = l.num(tag_granules_width(be_bits, false), 0);
+  }
   l.b.output("nl_wreq_valid", w_wrq_valid, "wreq", "valid");
   for (const auto &[field, width] : burst_request_fields(p.data_bits, burst, p.source_bits))
     l.b.output("nl_wreq_" + field, wrq.at(field), "wreq", field);
@@ -2174,6 +2180,10 @@ void InitiatorLowering::read_issue() {
   if (p.data_user_bits_per_byte)
     rrq["data_user"] = l.num(be_bits * p.data_user_bits_per_byte, 0);
   rrq["be"] = l.b.constant(be_bits, 0);
+  if (p.memory_tags) {
+    rrq["tag_op"] = l.num(2, tag_op_none);
+    rrq["granules"] = l.num(tag_granules_width(be_bits, false), 0);
+  }
   // The descriptor registers load on the same edge that leaves IDLE, so the admission decision is
   // taken in EMIT: a rejected burst moves to ERRSTREAM without ever asserting rrq_valid. A
   // tracked burst leaves EMIT only when its ID is idle or bound to its own destination.

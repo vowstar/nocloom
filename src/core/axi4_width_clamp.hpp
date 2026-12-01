@@ -99,6 +99,9 @@ struct Axi4WidthCutProfile : ComponentProfileBase {
   std::optional<AddressWindow> source_miss;
   // Width of the internal Weft response result field (message.hpp point 8): 2 or 3.
   unsigned result_bits = 2;
+  // Weft memory tagging fields (message.hpp point 21).
+  bool memory_tags = false;
+  bool tag_match = false;
   // Optional width/length/fixed-reject override for untranslated requests routed to a translation
   // target. valid_bit names the mmu_valid bit in `user` for v3/v4; absent applies to every request.
   struct TranslationOverride {
@@ -148,6 +151,8 @@ struct Axi4WidthClampProfile : ComponentProfileBase {
   bool write_hints = false, read_hints = false;
   std::optional<AddressWindow> source_miss;
   unsigned result_bits = 2;
+  bool memory_tags = false;
+  bool tag_match = false;
   std::optional<Axi4WidthCutProfile::TranslationOverride> translation;
 };
 

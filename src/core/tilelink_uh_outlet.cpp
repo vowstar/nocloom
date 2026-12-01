@@ -60,6 +60,8 @@ TileLinkUhOutlet::TileLinkUhOutlet(const TileLinkUhOutletProfile &profile)
   shape.user_bits = b.user_bits;
   shape.response_user_bits = b.response_user_bits;
   shape.data_user_bits_per_byte = b.data_user_bits_per_byte;
+  shape.memory_tags = b.memory_tags;
+  shape.tag_match = b.tag_match;
   w = l.arrive(l.face("wreq", burst_request_fields(b.data_bits, shape, b.source_bits)));
   r = l.arrive(l.face("rreq", burst_request_fields(b.data_bits, shape, b.source_bits)));
   busy = l.state("tl.busy", 1);
@@ -295,6 +297,8 @@ void TileLinkUhOutlet::packet_response() {
   shape.response_user_bits = b.response_user_bits;
   shape.data_user_bits_per_byte = b.data_user_bits_per_byte;
   shape.result_bits = b.result_bits;
+  shape.memory_tags = b.memory_tags;
+  shape.tag_match = b.tag_match;
   for (const auto &[name, width] : burst_response_fields(b.data_bits, shape, b.source_bits))
     out[name] = packet.contains(name) ? packet.at(name) : l.num(width, 0);
   out["address"] = response_address;

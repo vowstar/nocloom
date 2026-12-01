@@ -37,6 +37,8 @@ Result<NodeHardware> lower_log_bank_outlet(const LogBankOutletProfile &p, bool s
   layout.user_bits = p.user_bits;
   layout.response_user_bits = p.response_user_bits;
   layout.data_user_bits_per_byte = p.data_user_bits_per_byte;
+  layout.memory_tags = p.memory_tags;
+  layout.tag_match = p.tag_match;
   const auto w = l.arrive(l.face("wreq", burst_request_fields(bus_bits, layout, p.source_bits)));
   const auto r = l.arrive(l.face("rreq", burst_request_fields(bus_bits, layout, p.source_bits)));
   const auto hint_in = [&](const char *name, unsigned bits) {
@@ -176,6 +178,8 @@ Result<NodeHardware> lower_log_bank_outlet(const LogBankOutletProfile &p, bool s
     l.out(name, "result", p.result_bits > 2 ? l.zext(result, p.result_bits) : result);
     if (p.exclusive)
       l.out(name, "exclusive_okay", l.bit(0));
+    if (p.tag_match)
+      l.out(name, "tag_match", l.num(2, tag_match_none));
     if (p.response_user_bits)
       l.out(name, "user", l.num(p.response_user_bits, 0));
     l.out(name, "count", l.num(burst_count_bits(bus_bits), 4));
@@ -185,6 +189,8 @@ Result<NodeHardware> lower_log_bank_outlet(const LogBankOutletProfile &p, bool s
     l.out(name, "data", data);
     if (p.data_user_bits_per_byte)
       l.out(name, "data_user", l.num(bus_bits / 8 * p.data_user_bits_per_byte, 0));
+    if (p.memory_tags)
+      l.out(name, "granules", l.num(tag_granules_width(bus_bits / 8, true), 0));
     if (p.tag_bits)
       l.out(name, "tag", tag);
     if (p.id_bits)

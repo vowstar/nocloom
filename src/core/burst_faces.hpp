@@ -41,6 +41,12 @@ struct BurstFaces {
       output["data_user"] = l.num(data / 8 * burst.data_user_bits_per_byte, 0);
     if (burst.data_user_bits_per_byte && output.contains("data_user"))
       output["data_user"] = l.fit(output.at("data_user"), data / 8 * burst.data_user_bits_per_byte);
+    if (burst.memory_tags && request && !output.contains("tag_op"))
+      output["tag_op"] = l.num(2, tag_op_none);
+    if (burst.tag_match && !request && !output.contains("tag_match"))
+      output["tag_match"] = l.num(2, tag_match_none);
+    if (burst.memory_tags && !output.contains("granules"))
+      output["granules"] = l.num(tag_granules_width(data / 8, !request), 0);
     l.drive(face, output, fields(data, request));
   }
 };

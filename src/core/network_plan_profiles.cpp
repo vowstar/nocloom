@@ -873,6 +873,8 @@ static Profile burst_fields(const NetworkPlan &plan, const std::string &name) {
   profile.response_user_bits = plan.burst_response_user_bits;
   profile.data_user_bits_per_byte = plan.data_user_bits_per_byte;
   profile.result_bits = plan.result_bits();
+  profile.memory_tags = plan.memory_tags;
+  profile.tag_match = plan.tag_match;
   return profile;
 }
 // Width clamp of one source: every routing window carries its target's width, capped at the source
@@ -1539,6 +1541,8 @@ Axi4InitiatorProfile initiator_profile(const NetworkPlan &plan, unsigned index) 
       std::min(8U, plan.packet_len_bits), true,           true, plan.source_bits};
   profile.packet_len_bits = plan.packet_len_bits;
   profile.result_bits = plan.result_bits();
+  profile.memory_tags = plan.memory_tags;
+  profile.tag_match = plan.tag_match;
   profile.resp_bits = sp.axi5 && sp.axi5->untranslated >= Axi5Untranslated::V2 ? 3U : 2U;
   profile.address_bits = sp.address_bits;
   profile.transport_address_bits = plan.burst_address_bits;
@@ -1747,6 +1751,8 @@ BurstProfile endpoint_burst(const NetworkPlan &plan) {
   burst.record_bits = plan.burst_record_bits;
   burst.audit_bits = plan.burst_audit_bits;
   burst.result_bits = plan.result_bits();
+  burst.memory_tags = plan.memory_tags;
+  burst.tag_match = plan.tag_match;
   return burst;
 }
 bool interleaved_target(const NetworkPlan &, const TargetPlan &target) {
@@ -1822,6 +1828,8 @@ static Profile target_fields(Profile profile, const NetworkPlan &plan, const Tar
   profile.exclusive_target = tp.exclusive;
   profile.arrival = arrival_block(plan, tp);
   profile.result_bits = plan.result_bits();
+  profile.memory_tags = plan.memory_tags;
+  profile.tag_match = plan.tag_match;
   return profile;
 }
 // The shared-bus outlet (APB, AXI4-Lite, AHB) of one target.
@@ -1872,6 +1880,8 @@ LogBankOutletProfile log_bank_outlet_profile(const NetworkPlan &plan, unsigned i
   profile.data_user_bits_per_byte = plan.data_user_bits_per_byte;
   profile.exclusive = plan.exclusive;
   profile.result_bits = plan.result_bits();
+  profile.memory_tags = plan.memory_tags;
+  profile.tag_match = plan.tag_match;
   profile.transport_address_bits = plan.burst_address_bits;
   profile.arrival = arrival_block(plan, tp);
   profile.response_run_bits = plan.response_run_bits();

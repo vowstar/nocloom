@@ -62,6 +62,8 @@ struct WidthCutLowering {
     burst.data_user_bits_per_byte = p.data_user_bits_per_byte;
     burst.level_bits = p.level_bits;
     burst.result_bits = p.result_bits;
+    burst.memory_tags = p.memory_tags;
+    burst.tag_match = p.tag_match;
   }
 
   Logic &l;
@@ -1668,6 +1670,8 @@ Result<NodeHardware> lower_axi4_width_clamp(const Axi4WidthClampProfile &p) {
   cut.source_miss = p.source_miss;
   cut.reassembly = p.reassembly;
   cut.result_bits = p.result_bits;
+  cut.memory_tags = p.memory_tags;
+  cut.tag_match = p.tag_match;
   cut.translation = p.translation;
   return lower_axi4_width_cut(cut);
 }

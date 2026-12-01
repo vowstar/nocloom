@@ -115,6 +115,9 @@ struct BurstOutletProfile {
   unsigned max_outstanding = 1;
   // Width of the internal Weft response result field (message.hpp point 8): 2 or 3.
   unsigned result_bits = 2;
+  // Weft memory tagging fields (message.hpp point 21); non-MTE outlets drop tags and report none.
+  bool memory_tags = false;
+  bool tag_match = false;
 };
 std::optional<Diagnostic> burst_outlet_error(const BurstOutletProfile &profile);
 using AhbOutletProfile = BurstOutletProfile;

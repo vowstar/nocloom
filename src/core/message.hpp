@@ -174,13 +174,14 @@ inline constexpr unsigned max_endpoints = 256, max_source_bits = 9, max_destinat
 //    the target joins the two back into start_address.
 //    Field order of the control bundles, with the response steering tag of
 //    point 12 before id in both directions:
-//      request:  address write protection length size burst cache [lock]
+//      request:  address write protection length size burst cache [lock] [tag_op]
 //                [user] [record] [audit] [start_address | start_offset] [tag] [id] [source]
 //                [path] [level] [target] [upgrade]
-//      response: address result [exclusive_okay] [user] [tag] [id] [source] [path]
+//      response: address result [exclusive_okay] [tag_match] [user] [tag] [id] [source] [path]
 //                [level]
 //    followed by extent ends wrap_end (requests) or reach [wrap_end] (responses, point 18), then
-//    error first last [cut] data [be] (be on requests, cut on responses of point 17).
+//    error first last [cut] data [data_user] [be] [granules] (be on requests, cut on responses of
+//    point 17).
 // 17. Response segments. With BurstProfile::segments the response transport
 //    carries `cut` after last: an AXI4 target whose read data interleaves IDs
 //    (Axi4OutletProfile::interleave) ends a response segment at a fragment
@@ -223,6 +224,13 @@ inline constexpr unsigned max_endpoints = 256, max_source_bits = 9, max_destinat
 //    lane. APB5 and AHB5 ports keep the data user bits of each group.
 //    A write response carries the target's BTRACE in the trace bit of every group, and the
 //    packet splitter and the width clamp OR the trace bits of a burst's packets and pieces.
+// 21. Memory tagging (AXI5 A12.2). With BurstProfile::memory_tags the request control bundle
+//    carries `tag_op` (2 bits, after lock) and both payload directions carry `granules` after
+//    the byte-lane fields: one group per 16-byte granule touched by the fragment's word (at least
+//    one group for words of 16 bytes or less), 5 bits per group on requests ({update, tag[3:0]})
+//    and 4 bits per group on responses (tag[3:0]). With BurstProfile::tag_match the response
+//    control bundle carries `tag_match` (2 bits, after exclusive_okay) using internal codes
+//    {0 none, 1 fail, 2 pass}. Both fields are absent when false.
 //
 // Burst capability of one endpoint. id_bits is the AxID field width (0..16;
 // zero omits the id field and the ID ports entirely). packet_len_bits counts
@@ -277,6 +285,10 @@ struct BurstProfile {
   // Width of the internal response result field (point 8): 2 by default, 3 when a network carries
   // three-bit response codes.
   unsigned result_bits = 2;
+  // Memory tagging fields (point 21): request tag_op and payload granules when memory_tags;
+  // response tag_match when tag_match. False keeps the layout unchanged.
+  bool memory_tags = false;
+  bool tag_match = false;
   bool operator==(const BurstProfile &) const = default;
 };
 
@@ -287,6 +299,27 @@ inline constexpr unsigned result_network_miss = 1;
 inline constexpr unsigned result_target_error = 2;
 inline constexpr unsigned result_decode_mark = 3;
 inline constexpr unsigned result_translation_fault = 4;
+
+// Internal Weft memory tag codes (contract point 21). Distinct from AXI wire encodings.
+inline constexpr unsigned tag_op_none = 0;
+inline constexpr unsigned tag_op_update = 1; // Write Update or Read Fetch
+inline constexpr unsigned tag_op_fetch = 1;
+inline constexpr unsigned tag_op_transfer = 2;
+inline constexpr unsigned tag_op_match = 3;
+
+inline constexpr unsigned tag_match_none = 0;
+inline constexpr unsigned tag_match_fail = 1;
+inline constexpr unsigned tag_match_pass = 2;
+
+// Granule groups carried by a word of word_bytes: one per 16-byte granule, at least one.
+inline constexpr unsigned tag_granule_count(unsigned word_bytes) {
+  return word_bytes <= 16 ? 1U : word_bytes / 16U;
+}
+// Bits of one granule group: request {update, tag[3:0]} (5), response tag[3:0] (4).
+inline constexpr unsigned tag_granule_bits(bool response) { return response ? 4U : 5U; }
+inline constexpr unsigned tag_granules_width(unsigned word_bytes, bool response) {
+  return tag_granule_count(word_bytes) * tag_granule_bits(response);
+}
 
 // Burst packet fragment fields in travel order, handshake aside: control
 // bundle, count, error, first, last, then payload data (and byte enables on

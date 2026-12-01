@@ -63,6 +63,8 @@ struct PacketizerLowering {
     burst.data_user_bits_per_byte = p.data_user_bits_per_byte;
     burst.level_bits = p.level_bits;
     burst.result_bits = p.result_bits;
+    burst.memory_tags = p.memory_tags;
+    burst.tag_match = p.tag_match;
     if (p.split_narrow || exact_any) {
       if (p.write)
         write_lock_hint = l.b.input("nl_hint_write_lock", 1, "hint", "write_lock");

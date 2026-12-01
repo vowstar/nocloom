@@ -20,6 +20,8 @@ burst_request_fields(unsigned data_bits, BurstProfile profile, unsigned source_b
   fields.emplace_back("cache", 4);
   if (profile.exclusive)
     fields.emplace_back("lock", 1);
+  if (profile.memory_tags)
+    fields.emplace_back("tag_op", 2);
   if (profile.user_bits)
     fields.emplace_back("user", profile.user_bits);
   if (profile.record_bits)
@@ -54,6 +56,8 @@ burst_request_fields(unsigned data_bits, BurstProfile profile, unsigned source_b
   if (profile.data_user_bits_per_byte)
     fields.emplace_back("data_user", data_bits / 8 * profile.data_user_bits_per_byte);
   fields.emplace_back("be", data_bits / 8);
+  if (profile.memory_tags)
+    fields.emplace_back("granules", tag_granules_width(data_bits / 8, false));
   return fields;
 }
 
@@ -64,6 +68,8 @@ burst_response_fields(unsigned data_bits, BurstProfile profile, unsigned source_
   fields.emplace_back("result", profile.result_bits);
   if (profile.exclusive)
     fields.emplace_back("exclusive_okay", 1);
+  if (profile.tag_match)
+    fields.emplace_back("tag_match", 2);
   if (profile.response_user_bits)
     fields.emplace_back("user", profile.response_user_bits);
   if (profile.tag_bits)
@@ -83,6 +89,8 @@ burst_response_fields(unsigned data_bits, BurstProfile profile, unsigned source_
   fields.emplace_back("data", data_bits);
   if (profile.data_user_bits_per_byte)
     fields.emplace_back("data_user", data_bits / 8 * profile.data_user_bits_per_byte);
+  if (profile.memory_tags)
+    fields.emplace_back("granules", tag_granules_width(data_bits / 8, true));
   return fields;
 }
 

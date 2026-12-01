@@ -692,6 +692,8 @@ struct EngineLowering {
     out(face, "result", code);
     if (p.exclusive)
       out(face, "exclusive_okay", exclusive_okay);
+    if (p.tag_match)
+      out(face, "tag_match", l.num(2, tag_match_none));
     if (p.response_user_bits)
       out(face, "user", user.value_or(l.b.constant(p.response_user_bits, 0)));
     const auto beat_count = l.pow2(d.at("size"), burst_count_bits(p.data_bits), sizes - 1);
@@ -707,6 +709,8 @@ struct EngineLowering {
     if (p.data_user_bits_per_byte)
       out(face, "data_user",
           data_groups.value_or(l.num(p.data_bits / 8 * p.data_user_bits_per_byte, 0)));
+    if (p.memory_tags)
+      out(face, "granules", l.num(tag_granules_width(p.data_bits / 8, true), 0));
     if (p.tag_bits)
       out(face, "tag", d.at("tag"));
     if (p.id_bits)
@@ -1070,6 +1074,8 @@ EngineLowering::EngineLowering(const Axi4OutletProfile &p, unsigned address_bits
   profile.data_user_bits_per_byte = p.data_user_bits_per_byte;
   profile.level_bits = p.level_bits;
   profile.result_bits = p.result_bits;
+  profile.memory_tags = p.memory_tags;
+  profile.tag_match = p.tag_match;
   l.block = p.arrival;
   l.block_bits = address_bits;
 }

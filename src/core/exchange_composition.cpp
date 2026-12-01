@@ -1156,7 +1156,8 @@ public:
         auto value = in.data[f];
         // A write response keeps its byte groups where they carry BTRACE (message.hpp point 20).
         const bool groups = response && name.starts_with("data_user") && out.plan.byte_groups.trace;
-        const bool lane = (name.starts_with("data") && !groups) || name.starts_with("be");
+        const bool lane = (name.starts_with("data") && !groups) || name.starts_with("be") ||
+                          name.starts_with("granules");
         if (k == unloaded && (lane || name == "first" || name == "last"))
           value = b.constant(width, lane ? 0 : 1);
         else if (name == "write")
@@ -2260,6 +2261,14 @@ public:
                               : b.slice(whole, lane * width, width));
         continue;
       }
+      if (name.starts_with("granules")) {
+        const unsigned group = std::stoul(name.substr(8));
+        auto whole = ep.data[endpoint_field_index(response, "granules")];
+        drive(tr.data[i], width == b.ir.values.at(whole.index).width
+                              ? whole
+                              : b.slice(whole, group * width, width));
+        continue;
+      }
       if (name == "count") {
         // A narrower endpoint occupancy widens to the composition's.
         auto ep_count = ep.data[endpoint_field_index(response, "count")];
@@ -2345,6 +2354,14 @@ public:
         ValueId joined = tr_field(name + "0");
         for (unsigned lane = 1; lane < lanes; ++lane)
           joined = b.concat(tr_field(name + decimal(lane)), joined);
+        drive(ep.data[i], joined);
+        continue;
+      }
+      if (name == "granules") {
+        const unsigned count = tag_granule_count(word_bytes);
+        ValueId joined = tr_field("granules0");
+        for (unsigned g = 1; g < count; ++g)
+          joined = b.concat(tr_field("granules" + decimal(g)), joined);
         drive(ep.data[i], joined);
         continue;
       }
@@ -3385,7 +3402,7 @@ private:
     c.drive(down.ready, c.or_(dropped, c.and_(up.ready, b.select(more, ending, c.not_(packet)))));
     for (unsigned i = 0; i < down.data.size(); ++i)
       if (i != at("first") && i != at("last") && i != at("data") && i != at("error") &&
-          i != at("result"))
+          i != at("result") && (!plan.memory_tags || i != at("granules")))
         c.drive(up.data[i], down.data[i]);
     c.drive(up.data[at("error")], plan_flag ? b.constant(1, 0) : field("error"));
     c.drive(up.data[at("result")],
@@ -3396,6 +3413,12 @@ private:
     c.drive(up.data[at("last")],
             c.and_(field("last"), b.select(more, ending, c.or_(c.not_(packet), c.eq(length, 0)))));
     c.drive(up.data[at("data")], b.select(c.or_(more, packet), b.constant(data_bits, 0), data));
+    if (plan.memory_tags) {
+      const auto g_idx = at("granules");
+      const auto g_bits = b.ir.values.at(down.data[g_idx].index).width;
+      c.drive(up.data[g_idx],
+              b.select(c.or_(more, packet), b.constant(g_bits, 0), down.data[g_idx]));
+    }
   }
   // The write response the conversion (else the splitter) takes from the network: with a splitter
   // it is held while the network entry drops a decode miss packet's beats (release_response).

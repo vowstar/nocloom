@@ -5,6 +5,7 @@
 #include "core/axi4_packetizer.hpp"
 #include "core/axi4_upsize.hpp"
 #include "core/axi4_width_clamp.hpp"
+#include "core/link_parity.hpp"
 #include "core/log_bank_outlet.hpp"
 #include "core/piece_count.hpp"
 #include "core/tilelink_uh_outlet.hpp"
@@ -252,5 +253,204 @@ TEST_CASE("Burst endpoints and converters propagate three-bit response result po
     REQUIRE(des);
     CHECK(port_width(des.value().ir, "nl_narrow_result") == 3);
     CHECK(port_width(des.value().ir, "nl_wide_result") == 3);
+  }
+}
+
+TEST_CASE("Weft memory tagging codes, granule group widths and layout", "[message]") {
+  using namespace nocloom::detail;
+  // Own internal codes are distinct, start at zero for none and fit in two bits.
+  static_assert(tag_op_none == 0);
+  static_assert(tag_op_update != tag_op_none);
+  static_assert(tag_op_transfer != tag_op_none);
+  static_assert(tag_op_match != tag_op_none);
+  static_assert(tag_op_update == tag_op_fetch);
+  static_assert(tag_op_update != tag_op_transfer);
+  static_assert(tag_op_transfer != tag_op_match);
+  static_assert(tag_op_update != tag_op_match);
+  static_assert(tag_op_match < 4);
+
+  static_assert(tag_match_none == 0);
+  static_assert(tag_match_fail != tag_match_none);
+  static_assert(tag_match_pass != tag_match_none);
+  static_assert(tag_match_fail != tag_match_pass);
+  static_assert(tag_match_pass < 4);
+
+  // Granule groups per word size: one group for <= 16 bytes, word_bytes / 16 above.
+  struct Expect {
+    unsigned data_bits;
+    unsigned groups;
+    unsigned req_bits;
+    unsigned rsp_bits;
+  };
+  const Expect table[] = {{32, 1, 5, 4},   {64, 1, 5, 4},    {128, 1, 5, 4},
+                          {256, 2, 10, 8}, {512, 4, 20, 16}, {1024, 8, 40, 32}};
+  const auto find_field = [](const auto &fields, std::string_view name) -> std::optional<unsigned> {
+    const auto it = std::ranges::find(fields, name, &std::pair<std::string, unsigned>::first);
+    return it == fields.end() ? std::nullopt : std::optional{it->second};
+  };
+
+  for (const auto &e : table) {
+    CAPTURE(e.data_bits);
+    const unsigned wb = e.data_bits / 8;
+    CHECK(tag_granule_count(wb) == e.groups);
+    CHECK(tag_granules_width(wb, false) == e.req_bits);
+    CHECK(tag_granules_width(wb, true) == e.rsp_bits);
+
+    BurstProfile off{4, 8, true, 32};
+    CHECK_FALSE(off.memory_tags);
+    CHECK_FALSE(off.tag_match);
+    CHECK_FALSE(find_field(burst_request_fields(e.data_bits, off, 2), "tag_op").has_value());
+    CHECK_FALSE(find_field(burst_request_fields(e.data_bits, off, 2), "granules").has_value());
+    CHECK_FALSE(find_field(burst_response_fields(e.data_bits, off, 2), "tag_match").has_value());
+    CHECK_FALSE(find_field(burst_response_fields(e.data_bits, off, 2), "granules").has_value());
+
+    BurstProfile tags = off;
+    tags.memory_tags = true;
+    CHECK(find_field(burst_request_fields(e.data_bits, tags, 2), "tag_op") == 2U);
+    CHECK(find_field(burst_request_fields(e.data_bits, tags, 2), "granules") == e.req_bits);
+    CHECK_FALSE(find_field(burst_response_fields(e.data_bits, tags, 2), "tag_match").has_value());
+    CHECK(find_field(burst_response_fields(e.data_bits, tags, 2), "granules") == e.rsp_bits);
+
+    BurstProfile matched = tags;
+    matched.tag_match = true;
+    CHECK(find_field(burst_response_fields(e.data_bits, matched, 2), "tag_match") == 2U);
+    CHECK(burst_request_fields(e.data_bits, tags, 2) ==
+          burst_request_fields(e.data_bits, matched, 2));
+
+    const auto frag_req = fragment_fields(false, wb, 2, matched);
+    const auto frag_rsp = fragment_fields(true, wb, 2, matched);
+    CHECK(find_field(frag_req, "tag_op") == 2U);
+    CHECK(find_field(frag_rsp, "tag_match") == 2U);
+    for (unsigned g = 0; g < e.groups; ++g) {
+      const auto gname = "granules" + std::to_string(g);
+      CHECK(find_field(frag_req, gname) == 5U);
+      CHECK(find_field(frag_rsp, gname) == 4U);
+      const auto byte_lane = payload_lane(gname);
+      REQUIRE(byte_lane.has_value());
+      CHECK(*byte_lane == g * 4U);
+      CHECK(*byte_lane < wb / parity_lane_bytes);
+    }
+    CHECK_FALSE(find_field(frag_req, "granules" + std::to_string(e.groups)).has_value());
+  }
+  CHECK_FALSE(payload_lane("tag_op").has_value());
+  CHECK_FALSE(payload_lane("tag_match").has_value());
+}
+
+TEST_CASE("Burst endpoints and converters carry memory tag Weft ports", "[message]") {
+  using namespace nocloom::detail;
+  {
+    Axi4InitiatorProfile init{"s0", 256, 32, 4, 8, true, true, 0};
+    init.memory_tags = true;
+    init.tag_match = true;
+    const auto hw = lower_axi4_initiator(init);
+    REQUIRE(hw);
+    CHECK(port_width(hw.value().ir, "nl_wreq_tag_op") == 2);
+    CHECK(port_width(hw.value().ir, "nl_wreq_granules") == 10);
+    CHECK(port_width(hw.value().ir, "nl_rreq_tag_op") == 2);
+    CHECK(port_width(hw.value().ir, "nl_rreq_granules") == 10);
+    CHECK(port_width(hw.value().ir, "nl_wrsp_tag_match") == 2);
+    CHECK(port_width(hw.value().ir, "nl_wrsp_granules") == 8);
+    CHECK(port_width(hw.value().ir, "nl_rrsp_tag_match") == 2);
+    CHECK(port_width(hw.value().ir, "nl_rrsp_granules") == 8);
+  }
+  {
+    Axi4OutletProfile out{"t0", 256, 4, 8, 2, true};
+    out.memory_tags = true;
+    out.tag_match = true;
+    const auto hw = lower_axi4_outlet(out);
+    REQUIRE(hw);
+    CHECK(port_width(hw.value().ir, "nl_wreq_tag_op") == 2);
+    CHECK(port_width(hw.value().ir, "nl_wreq_granules") == 10);
+    CHECK(port_width(hw.value().ir, "nl_wrsp_tag_match") == 2);
+    CHECK(port_width(hw.value().ir, "nl_rrsp_granules") == 8);
+  }
+  {
+    Axi4WidthClampProfile clamp;
+    clamp.name = "c0";
+    clamp.data_bits = 256;
+    clamp.windows = {{{0, 4096}, 3}};
+    clamp.memory_tags = true;
+    clamp.tag_match = true;
+    const auto hw = lower_axi4_width_clamp(clamp);
+    REQUIRE(hw);
+    CHECK(port_width(hw.value().ir, "nl_down_wreq_tag_op") == 2);
+    CHECK(port_width(hw.value().ir, "nl_down_wreq_granules") == 10);
+    CHECK(port_width(hw.value().ir, "nl_up_wrsp_tag_match") == 2);
+    CHECK(port_width(hw.value().ir, "nl_up_rrsp_granules") == 8);
+  }
+  {
+    Axi4PacketizerProfile pkt;
+    pkt.name = "p0";
+    pkt.data_bits = 128;
+    pkt.windows = {{{0, 4096}, 64, 4096, 16, 64, 16, 0, std::nullopt}};
+    pkt.memory_tags = true;
+    pkt.tag_match = true;
+    const auto hw = lower_axi4_packetizer(pkt);
+    REQUIRE(hw);
+    CHECK(port_width(hw.value().ir, "nl_down_wreq_tag_op") == 2);
+    CHECK(port_width(hw.value().ir, "nl_down_wreq_granules") == 5);
+    CHECK(port_width(hw.value().ir, "nl_up_wrsp_tag_match") == 2);
+    CHECK(port_width(hw.value().ir, "nl_up_rrsp_granules") == 4);
+  }
+  {
+    Axi4UpsizeProfile up;
+    up.name = "u0";
+    up.data_bits = 256;
+    up.memory_tags = true;
+    up.tag_match = true;
+    const auto hw = lower_axi4_upsize(up);
+    REQUIRE(hw);
+    CHECK(port_width(hw.value().ir, "nl_down_wreq_tag_op") == 2);
+    CHECK(port_width(hw.value().ir, "nl_down_wreq_granules") == 10);
+    CHECK(port_width(hw.value().ir, "nl_up_rrsp_granules") == 8);
+  }
+  {
+    ApbBurstOutletProfile apb;
+    apb.name = "a0";
+    apb.memory_tags = true;
+    apb.tag_match = true;
+    const auto hw = lower_apb_burst_outlet(apb);
+    REQUIRE(hw);
+    CHECK(port_width(hw.value().ir, "nl_wrsp_tag_match") == 2);
+    CHECK(port_width(hw.value().ir, "nl_rrsp_granules") == 4);
+  }
+  {
+    LogBankOutletProfile lb;
+    lb.name = "l0";
+    lb.mapping = {0, 1U << lb.window_bits, 0};
+    lb.memory_tags = true;
+    lb.tag_match = true;
+    const auto hw = lower_log_bank_outlet(lb);
+    REQUIRE(hw);
+    CHECK(port_width(hw.value().ir, "nl_wrsp_tag_match") == 2);
+    CHECK(port_width(hw.value().ir, "nl_rrsp_granules") == 4);
+  }
+  {
+    TileLinkUhOutletProfile tl;
+    tl.packet.name = "tl0";
+    tl.packet.memory_tags = true;
+    tl.packet.tag_match = true;
+    const auto hw = lower_tilelink_uh_outlet(tl);
+    REQUIRE(hw);
+    CHECK(port_width(hw.value().ir, "nl_wrsp_tag_match") == 2);
+    CHECK(port_width(hw.value().ir, "nl_rrsp_granules") == 4);
+  }
+  {
+    BurstProfile burst{4, 8, true, 32};
+    burst.memory_tags = true;
+    burst.tag_match = true;
+    const auto ser = lower_width_serializer({32, 16, false, 2, burst});
+    REQUIRE(ser);
+    CHECK(port_width(ser.value().ir, "nl_wide_tag_op") == 2);
+    CHECK(port_width(ser.value().ir, "nl_wide_granules0") == 5);
+    CHECK(port_width(ser.value().ir, "nl_wide_granules1") == 5);
+    CHECK(port_width(ser.value().ir, "nl_narrow_granules0") == 5);
+    const auto des = lower_width_deserializer({32, 16, true, 2, burst});
+    REQUIRE(des);
+    CHECK(port_width(des.value().ir, "nl_narrow_tag_match") == 2);
+    CHECK(port_width(des.value().ir, "nl_wide_tag_match") == 2);
+    CHECK(port_width(des.value().ir, "nl_narrow_granules0") == 4);
+    CHECK(port_width(des.value().ir, "nl_wide_granules0") == 4);
+    CHECK(port_width(des.value().ir, "nl_wide_granules1") == 4);
   }
 }

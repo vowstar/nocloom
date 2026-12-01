@@ -243,6 +243,9 @@ struct Axi4OutletProfile {
   unsigned result_bits = 2;
   // Width of the external AXI BRESP and RRESP ports: 2, or 3 for AXI5 untranslated v2 and up.
   unsigned resp_bits = 2;
+  // Weft memory tagging fields (message.hpp point 21).
+  bool memory_tags = false;
+  bool tag_match = false;
 };
 // AXI ID width at the target port: port_id_bits, else id_bits plus the source
 // index bits when more than one burst is in flight, plus the flow bits.
