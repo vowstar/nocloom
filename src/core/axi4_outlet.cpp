@@ -3764,8 +3764,8 @@ Result<NodeHardware> lower_axi4_outlet(const Axi4OutletProfile &p) {
         error("NCL_AXI4_OUTLET_PROFILE", "pair_tag_bits",
               "Pair tag width requires atomic transport support and at most 6 bits"));
   if (p.atomic_target == AtomicAccess::Target &&
-      (!p.axi5_ports.atomic || p.read_only || p.write_only || p.separate || p.id_route ||
-       p.pooled_id_bits || (p.source_bits && !sources_known)))
+      (!p.axi5_ports.atomic || p.read_only || p.write_only || (p.atomic && p.separate) ||
+       p.id_route || p.pooled_id_bits || (p.source_bits && !sources_known)))
     return Result<NodeHardware>::failure(
         error("NCL_AXI4_OUTLET_PROFILE", "atomic_target",
               "Native atomic targets require AWATOP, read-write access, shared paths, unpooled "

@@ -2669,7 +2669,7 @@ Status plan_composition(NetworkPlan &plan) {
   plan.atomic = std::ranges::any_of(plan.pairs, [&](const PairPlan &pair) {
     const auto &s = plan.sources[pair.source];
     const auto &t = plan.targets[pair.target];
-    return s.axi5 && s.axi5->atomic && t.atomic != AtomicAccess::None;
+    return s.axi5 && s.axi5->atomic.value_or(false) && t.atomic != AtomicAccess::None;
   });
   plan.burst_pair_tag_bits = plan.atomic ? plan.burst_tag_bits : 0U;
   if (plan.per_endpoint) {
@@ -2693,9 +2693,15 @@ Status plan_composition(NetworkPlan &plan) {
   // The default width of a target ID at a target with several bursts in flight or its own exclusive
   // monitor: the widest source ID, the bits to count the sources, at least the flow and owner bits.
   // Ahead of what reads interleaved_target: a target may interleave through the ID given here.
-  for (auto &target : plan.targets)
-    if (target.axi_len_bits && !target.id_bits)
-      target.id_bits = std::max(whole_target_id_bits(plan, target), least_target_id_bits(target));
+  for (unsigned ti = 0; ti < plan.targets.size(); ++ti) {
+    auto &target = plan.targets[ti];
+    if (target.axi_len_bits && !target.id_bits) {
+      unsigned width = std::max(whole_target_id_bits(plan, target), least_target_id_bits(target));
+      if (target.atomic == AtomicAccess::Target)
+        width = std::max(width, plan.route_index.target_id_layouts[ti].bits());
+      target.id_bits = width;
+    }
+  }
   // Targets wider than a source they serve merge its narrow beats.
   for (const auto &target : upsize_targets(plan)) {
     const auto index = plan.target_index(target);
@@ -2830,13 +2836,13 @@ void add_source_progress(Names &words, const Imported &ep, const SourcePlan &sp,
   if (read && ep.states.contains("rr.tf_first"))
     controls.push_back("rr.tf_first");
   if (!read) {
-    for (const auto *name : {"wr.pair_held", "wr.pair_tag", "wr.local_r_active", "wr.local_r_left",
-                             "wr.local_r_id", "wr.local_r_decerr", "wr.local_r_echo"})
+    for (const auto *name : {"wr.pair_held", "wr.pair_tag"})
       if (ep.states.contains(name))
         controls.push_back(name);
   } else {
-    for (const auto *name :
-         {"rr.local_atomic", "rr.atomic_active", "rr.atomic_id", "rr.atomic_echo"})
+    for (const auto *name : {"wr.local_r_active", "wr.local_r_left", "wr.local_r_id",
+                             "wr.local_r_decerr", "wr.local_r_echo", "rr.local_atomic",
+                             "rr.atomic_active", "rr.atomic_id", "rr.atomic_echo"})
       if (ep.states.contains(name))
         controls.push_back(name);
   }

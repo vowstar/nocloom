@@ -142,6 +142,7 @@ uses separate paths, including a network with mixed paths.
 | Error logs and their register window | `error_logging.logs`, `error_logging.registers` |
 | An issue pipe | `initiators[].pipes.issue` |
 | An arrival, dispatch or response pipe of a target | `targets[].pipes` |
+| Atomic transactions reaching an atomic target | `initiators[].axi5.atomic`, `targets[].atomic` |
 
 ## Outputs
 

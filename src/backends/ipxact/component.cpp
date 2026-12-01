@@ -53,6 +53,7 @@ const BusType &bus_type(Protocol protocol, bool initiator) {
   // AMBA 5 AXI5: the AXI4 signals and the AXI5 signals of the public abstraction definition.
   L axi5 = axi;
   axi5.insert(axi5.end(), {{"AWTRACE", 1},
+                           {"AWATOP", 6},
                            {"AWLOOP", 0},
                            {"AWNSAID", 4},
                            {"WPOISON", 0},

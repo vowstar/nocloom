@@ -117,6 +117,11 @@ YAML requires both fields. The C++ `WaitBuffer` has these two rules as its
 defaults. The buffer must hold the whole response of the largest request that
 the component sends.
 
+Before issuing an atomic AW that returns data, reserve the full R payload and
+one B entry together. The buffer accepts either response first. An R or B
+response still in flight keeps its own reservation. An AtomicStore requires
+one B entry.
+
 While responses wait in the buffer, the component continues to present and
 complete transfers on `waits_for` without an undeclared wait.
 

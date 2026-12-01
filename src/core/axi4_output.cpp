@@ -348,8 +348,9 @@ public:
           &MapWriter::target_attributes, &MapWriter::user_flags, &MapWriter::packets,
           &MapWriter::error_responses, &MapWriter::routing, &MapWriter::width_conversion,
           &MapWriter::ingress, &MapWriter::target_contracts, &MapWriter::target_options,
-          &MapWriter::exclusive_access, &MapWriter::outstanding, &MapWriter::target_id_record,
-          &MapWriter::error_encoding, &MapWriter::wishbone_fields, &MapWriter::tilelink})
+          &MapWriter::exclusive_access, &MapWriter::atomic_transactions, &MapWriter::outstanding,
+          &MapWriter::target_id_record, &MapWriter::error_encoding, &MapWriter::wishbone_fields,
+          &MapWriter::tilelink})
       (this->*stage)();
     if (h.plan.clocked())
       clock_record();
@@ -1693,6 +1694,32 @@ private:
           "exclusive_target_targets_else_rejected";
     for (const auto &t : p.targets)
       if (t.exclusive.mode == ExclusiveAccess::Target && t.outstanding < 2 && t.id_bits)
+        definition["target_id_bits"][t.name] = *t.id_bits;
+  }
+  // Atomic transaction support: listed only when some endpoint enables atomics.
+  void atomic_transactions() {
+    const auto has_source = [](const SourcePlan &s) {
+      return s.axi5 && s.axi5->atomic.value_or(false);
+    };
+    const auto has_target = [](const TargetPlan &t) { return t.atomic != AtomicAccess::None; };
+    if (!p.atomic && !any(p.sources, has_source) && !any(p.targets, has_target))
+      return;
+    if (any(p.sources, has_source)) {
+      Json list = Json::array();
+      for (const auto &s : p.sources)
+        if (has_source(s))
+          list.push_back(s.name);
+      definition["atomic_initiators"] = std::move(list);
+    }
+    if (any(p.targets, has_target))
+      definition["atomic_targets"] = by_name(p.targets, [&](const TargetPlan &t) {
+        return !has_target(t)                     ? std::nullopt
+               : t.atomic == AtomicAccess::Target ? std::optional{Json{{"mode", "target"}}}
+                                                  : std::optional{Json{{"mode", "network"}}};
+      });
+    contract()["atomic"] = "per_target_see_atomic_targets_other_targets_SLVERR_without_access";
+    for (const auto &t : p.targets)
+      if (t.atomic == AtomicAccess::Target && t.outstanding < 2 && t.id_bits)
         definition["target_id_bits"][t.name] = *t.id_bits;
   }
   // Multiple outstanding bursts: listed only when some source or target

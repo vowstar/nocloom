@@ -36,9 +36,9 @@ selection mappings. Target logs observe 32-bit APB4, AXI4, AXI5 and ACE5-Lite
 targets. Observed APB4 targets allow one packet in flight and reject
 back-to-back mode. AXI4, AXI5 and ACE5-Lite targets can allow several packets.
 Observed targets reject multiple target flows, one-direction access, timeouts,
-endpoint pipes, exclusive support and upsizing. Their initiators use 32-bit
-APB4, AXI4, AXI5 or ACE5-Lite with one route class and no explicit default
-target.
+endpoint pipes, exclusive support, atomic support and upsizing. Their
+initiators use 32-bit APB4, AXI4, AXI5 or ACE5-Lite with one route class and
+no explicit default target.
 
 With user flags and no whole record, both target and reaching initiators must
 use AXI4, AXI5 or ACE5-Lite. With a whole record, target and initiator protocol

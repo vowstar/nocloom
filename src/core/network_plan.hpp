@@ -818,7 +818,8 @@ bool axi5_port(std::optional<Protocol> protocol);
 // The AXI5 properties of an axi5 or ace5_lite endpoint with the defaults of its protocol for the
 // shareable fields; none for another protocol.
 std::optional<Axi5Properties> axi5_properties(std::optional<Protocol> protocol,
-                                              const std::optional<Axi5Properties> &properties);
+                                              const std::optional<Axi5Properties> &properties,
+                                              bool default_atomic = false);
 // Whether an AXI5 endpoint has data side ports (data user, poison or trace) in a network with byte
 // groups: its burst components then move each group with its data byte.
 bool data_side(const NetworkPlan &plan, const std::optional<Axi5Properties> &axi5,

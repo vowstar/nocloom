@@ -137,8 +137,8 @@ TEST_CASE("AXI5 properties outside the supported set are refused", "[axi5]") {
     d.targets[0].axi5 = Axi5Properties{};
     CHECK(has(refused(d), "NCL_AXI5_PROPERTIES", "targets[0].axi5", "protocol: axi5"));
   }
-  CHECK(has(source([](auto &p) { p.atomic = true; }), "NCL_AXI5_UNSUPPORTED",
-            "initiators[0].axi5.atomic", "Atomic_Transactions"));
+  CHECK(has(source([](auto &p) { p.unstash_translation = true; }), "NCL_AXI5_UNSUPPORTED",
+            "initiators[0].axi5.unstash_translation", "UnstashTranslation_Transaction"));
   CHECK(has(source([](auto &p) { p.interface_check = static_cast<Axi5InterfaceCheck>(99); }),
             "NCL_AXI5_PROPERTIES", "initiators[0].axi5.interface_check"));
   CHECK(has(target([](auto &p) { p.dvm = Axi5Dvm::Receiver; }), "NCL_AXI5_UNSUPPORTED",
@@ -475,7 +475,7 @@ TEST_CASE("Each rejected property of the manual has a diagnostic", "[axi5]") {
                   std::string::npos);
     }));
   }
-  CHECK(rows == 43);
+  CHECK(rows == 42);
   // The property table lists each of the 97 properties of the specification once.
   const auto &table = properties;
   const std::regex any_row(R"(\n\| ([A-Z][A-Za-z_0-9.]+) \| )");
@@ -2276,5 +2276,214 @@ TEST_CASE("AXI5 MTE validation, level compatibility and end-to-end generation", 
       d.targets[0].axi5->cmo_on_read = true;
       CHECK(generate(d));
     }
+  }
+}
+
+TEST_CASE("AXI5 atomic transactions validate all rules and generate native ports", "[axi5]") {
+  using namespace nocloom;
+  const auto base = parsed(with("axi5"));
+
+  // YAML target.atomic parsing rejects unknown values with NCL_TARGET_ATOMIC.
+  {
+    const std::string bad = swapped(with("axi5"), "name: ram,", "name: ram, atomic: maybe,");
+    const auto p = config::parse(bad, "bad_atomic.yaml");
+    REQUIRE_FALSE(p);
+    CHECK(has(p.diagnostics(), "NCL_TARGET_ATOMIC", "targets[0].atomic"));
+  }
+
+  // Initiator axi5.atomic requires read_write access.
+  for (const auto acc : {Access::ReadOnly, Access::WriteOnly}) {
+    auto d = base;
+    d.initiators[0].access = acc;
+    d.initiators[0].axi5.emplace().atomic = true;
+    CHECK(has(refused(d), "NCL_AXI5_PROPERTIES", "initiators[0].axi5.atomic"));
+  }
+
+  // Target axi5.atomic must agree with target.atomic.
+  {
+    auto d = base;
+    d.targets[0].axi5.emplace().atomic = true;
+    CHECK(has(refused(d), "NCL_AXI5_PROPERTIES", "targets[0].axi5.atomic"));
+  }
+  {
+    auto d = base;
+    d.targets[0].atomic = AtomicAccess::Target;
+    d.targets[0].axi5.emplace().atomic = false;
+    CHECK(has(refused(d), "NCL_AXI5_PROPERTIES", "targets[0].axi5.atomic"));
+  }
+
+  // atomic: target requires axi5 or ace5_lite, and read_write access.
+  {
+    auto d = parsed(with("axi4"));
+    d.targets[0].atomic = AtomicAccess::Target;
+    CHECK(has(refused(d), "NCL_TARGET_ATOMIC", "targets[0].atomic"));
+  }
+  {
+    auto d = base;
+    d.targets[1].atomic = AtomicAccess::Target;
+    CHECK(has(refused(d), "NCL_TARGET_ATOMIC", "targets[1].atomic"));
+  }
+  for (const auto acc : {Access::ReadOnly, Access::WriteOnly}) {
+    auto d = base;
+    d.targets[0].atomic = AtomicAccess::Target;
+    d.targets[0].access = acc;
+    CHECK(has(refused(d), "NCL_TARGET_ATOMIC", "targets[0].atomic"));
+  }
+
+  // atomic: network is rejected on non-full-AXI and before engine enablement.
+  {
+    auto d = base;
+    d.targets[1].atomic = AtomicAccess::Network;
+    CHECK(has(refused(d), "NCL_TARGET_ATOMIC", "targets[1].atomic"));
+    d = base;
+    d.targets[0].atomic = AtomicAccess::Network;
+    CHECK(has(refused(d), "NCL_TARGET_ATOMIC", "targets[0].atomic"));
+  }
+
+  // Atomic transactions are not supported in one network with memory tagging or with
+  // untranslated v2 to v4. Untranslated v1 keeps two-bit responses and is not refused.
+  {
+    auto d = base;
+    d.initiators[0].axi5.emplace().atomic = true;
+    d.targets[0].atomic = AtomicAccess::Target;
+    d.targets[0].axi5.emplace().mte = Axi5Tagging::Standard;
+    const auto tags = refused(d);
+    CHECK(has(tags, "NCL_AXI5_ATOMIC_TAGS", "initiators[0].axi5.atomic", "ram"));
+    CHECK(has(tags, "NCL_AXI5_ATOMIC_TAGS", "targets[0].atomic", "ram"));
+  }
+  for (const auto version : {Axi5Untranslated::V2, Axi5Untranslated::V3, Axi5Untranslated::V4}) {
+    auto d = base;
+    d.initiators[0].axi5.emplace().atomic = true;
+    d.initiators[1].axi5.emplace().untranslated = version;
+    CHECK(has(refused(d), "NCL_AXI5_ATOMIC_UNTRANSLATED", "initiators[0].axi5.atomic", "dma"));
+  }
+  {
+    auto d = base;
+    d.initiators[0].axi5.emplace().atomic = true;
+    d.initiators[1].axi5.emplace().untranslated = Axi5Untranslated::V1;
+    const auto r = generate(d);
+    CHECK_FALSE(std::ranges::any_of(r.diagnostics(), [](const Diagnostic &x) {
+      return x.code == "NCL_AXI5_ATOMIC_UNTRANSLATED";
+    }));
+  }
+  // Native atomic target rejects folded, pooled, and narrowing automatic target IDs.
+  {
+    auto d = base;
+    d.initiators[0].axi5.emplace().atomic = true;
+    d.targets[0].atomic = AtomicAccess::Target;
+    d.targets[0].id_policy = TargetIdPolicy::Folded;
+    CHECK(has(refused(d), "NCL_TARGET_ID_POLICY", "targets[0].id_policy"));
+    d.targets[0].id_policy = TargetIdPolicy::Pooled;
+    d.targets[0].max_outstanding = 4;
+    d.targets[0].id_width = 4;
+    CHECK(has(refused(d), "NCL_TARGET_ID_POLICY", "targets[0].id_policy"));
+    d.targets[0].id_policy = TargetIdPolicy::Automatic;
+    d.targets[0].id_width = 2;
+    CHECK(has(refused(d), "NCL_TARGET_ID_POLICY", "targets[0].id_policy"));
+  }
+
+  // Separate read and write paths reject atomic initiators reaching an atomic target.
+  {
+    auto d = base;
+    d.initiators[0].axi5.emplace().atomic = true;
+    d.targets[0].atomic = AtomicAccess::Target;
+    d.read_write = ReadWritePaths::Separate;
+    CHECK(has(refused(d), "NCL_READ_WRITE_PATHS", "initiators[0].axi5.atomic"));
+  }
+
+  // Observed target of an error log rejects atomic support.
+  {
+    const char *yaml = R"(
+schema_version: 10
+name: logged_atomic
+address_width: 32
+reset_ports: [{name: reset_n}]
+test_ports: [{name: test}]
+clock_domains: [{name: main, clock_port: clk, reset_port: reset_n, test_port: test}]
+initiators:
+  - {name: cpu, clock_domain: main, protocol: axi5, data_width: 32, id_width: 4, len_width: 4,
+     axi5: {atomic: true}}
+  - {name: cfg, clock_domain: main, protocol: apb4, data_width: 32}
+targets:
+  - {name: mem, clock_domain: main, protocol: axi5, data_width: 32, attributes: amba,
+     atomic: target, mappings: [{base: "0x00000000", size: "0x1000"}]}
+error_logging:
+  registers: {name: log_regs, base: "0x10000000", size: "0x1000", clock_domain: main}
+  logs:
+    - {name: err, watch: [mem], loggers: [{}]}
+connectivity:
+  cpu: [mem]
+  cfg: [log_regs]
+output: {backend: verilog, language: verilog_2001}
+)";
+    const auto d = parsed(yaml);
+    CHECK(has(refused(d), "NCL_UNSUPPORTED_TOPOLOGY", "error_logging.mem"));
+  }
+
+  // Target with atomic: target and no atomic initiator is allowed and exposes AWATOP.
+  {
+    auto d = base;
+    d.targets[0].atomic = AtomicAccess::Target;
+    GenerationOptions options;
+    options.ipxact = true;
+    const auto out = generate(d, options);
+    REQUIRE(out);
+    const auto &rtl = artifact(out.value(), ".v");
+    CHECK(rtl.find("nl_t_ram_awatop") != std::string::npos);
+    CHECK(rtl.find("nl_i_cpu_awatop") == std::string::npos);
+    CHECK(artifact(out.value(), ".xml").find("AWATOP") != std::string::npos);
+    const auto &map = artifact(out.value(), ".map.json");
+    CHECK(map.find("atomic_targets") != std::string::npos);
+  }
+
+  // Atomic initiator with atomic: none target is allowed (local SLVERR, AWATOP only on initiator).
+  {
+    auto d = base;
+    d.initiators[0].axi5.emplace().atomic = true;
+    const auto out = generate(d);
+    REQUIRE(out);
+    const auto &rtl = artifact(out.value(), ".v");
+    CHECK(rtl.find("nl_i_cpu_awatop") != std::string::npos);
+    CHECK(rtl.find("nl_t_ram_awatop") == std::string::npos);
+    const auto &map = artifact(out.value(), ".map.json");
+    CHECK(map.find("atomic_initiators") != std::string::npos);
+  }
+
+  // End-to-end native AXI5 and ACE5-Lite generation with YAML atomic: target and omitted id_width.
+  for (const char *proto : {"axi5", "ace5_lite"}) {
+    const std::string yaml = std::string(R"(
+schema_version: 10
+name: native_atomic_)") + proto +
+                             R"(
+address_width: 32
+reset_ports: [{name: reset_n}]
+test_ports: [{name: test}]
+clock_domains: [{name: main, clock_port: clk, reset_port: reset_n, test_port: test}]
+initiators:
+  - {name: cpu0, clock_domain: main, protocol: )" +
+                             proto + R"(, data_width: 32, id_width: 4, len_width: 4,
+     max_outstanding: 4, axi5: {atomic: true}}
+  - {name: cpu1, clock_domain: main, protocol: )" +
+                             proto + R"(, data_width: 64, id_width: 4, len_width: 4,
+     max_outstanding: 4, axi5: {atomic: true}}
+targets:
+  - {name: mem, clock_domain: main, protocol: )" +
+                             proto + R"(, data_width: 64, attributes: amba,
+     max_outstanding: 4, atomic: target, mappings: [{base: "0x00000000", size: "0x10000"}]}
+  - {name: regs, clock_domain: main, protocol: apb4, data_width: 32, attributes: amba,
+     mappings: [{base: "0x10000000", size: "0x1000"}]}
+connectivity: all
+output: {backend: verilog, language: verilog_2001}
+)";
+    const auto d = parsed(yaml);
+    const auto out = generate(d);
+    REQUIRE(out);
+    const auto &rtl = artifact(out.value(), std::string("native_atomic_") + proto + ".v");
+    CHECK(rtl.find("nl_i_cpu0_awatop") != std::string::npos);
+    CHECK(rtl.find("nl_i_cpu1_awatop") != std::string::npos);
+    CHECK(rtl.find("nl_t_mem_awatop") != std::string::npos);
+    const auto &map = artifact(out.value(), ".map.json");
+    CHECK(map.find("atomic_initiators") != std::string::npos);
+    CHECK(map.find("atomic_targets") != std::string::npos);
   }
 }

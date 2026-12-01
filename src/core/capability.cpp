@@ -471,13 +471,17 @@ constexpr CapabilityRule rules[] = {
          return when(true, at,
                      "A tag-capable target cannot use folded IDs. Widen id_width or use "
                      "id_policy: pooled");
+       const auto width = t.id_bits.value_or(0);
+       const auto needed = v.plan.route_index.target_id_layouts[v.at].bits();
+       if (t.atomic == AtomicAccess::Target && (folds_target_id(v.plan, v.at) || width < needed))
+         return when(true, at,
+                     "A native atomic target cannot fold or truncate target IDs (needs " +
+                         std::to_string(needed) + " bits)");
        if (t.id_policy != TargetIdPolicy::Folded && t.id_policy != TargetIdPolicy::Fields)
          return std::optional<Finding>{};
-       const auto width = t.id_bits.value_or(0);
        if (t.id_policy == TargetIdPolicy::Folded)
          return when(width <= t.flow_bits(), at,
                      "Folded IDs need at least one bit above the target flow");
-       const auto needed = v.plan.route_index.target_id_layouts[v.at].bits();
        return when(width < needed, at,
                    "The selected ID fields need " + std::to_string(needed) + " bits");
      }},

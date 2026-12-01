@@ -490,13 +490,16 @@ struct Axi5Properties {
   // value of the protocol: false and 0 on axi5, true and 4 on ace5_lite.
   std::optional<bool> shareable = std::nullopt;
   std::optional<unsigned> write_snoop_width = std::nullopt, read_snoop_width = std::nullopt;
+  // Atomic transactions (AWATOP, IHI 0022 A6.4). Absent defaults to false on an initiator and
+  // follows Target::atomic == AtomicAccess::Target on a target.
+  std::optional<bool> atomic = std::nullopt;
   unsigned cache_line_bytes = 64;
   // Constraints that the validator checks.
   bool consistent_decerr = false, regular_only = false, wrap_line_only = false;
   bool no_fixed_bursts = false, device_normal_independence = false;
   unsigned max_transaction_bytes = 4096;
   // Other interface properties.
-  bool wakeup = false, qos_accept = false, busy = false, read_chunking = false, atomic = false;
+  bool wakeup = false, qos_accept = false, busy = false, read_chunking = false;
   Axi5Tagging mte = Axi5Tagging::None;
   // Odd parity on the physical AXI5 port. Data covers only WDATA and RDATA.
   Axi5InterfaceCheck interface_check = Axi5InterfaceCheck::None;
@@ -741,6 +744,10 @@ struct Target {
   // AXI4 or AXI3) or AHB5 target. A target with exclusive access needs at least one reaching
   // read-write full AXI source or AHB5 source with ahb5.exclusive set.
   std::optional<ExclusiveAccess> exclusive = std::nullopt;
+  // Atomic transaction support (AXI5 A6.4); absent means AtomicAccess::None.
+  // Target needs a read-write axi5 or ace5_lite target without folded or pooled target IDs.
+  // Network needs a read-write full AXI target.
+  std::optional<AtomicAccess> atomic = std::nullopt;
   // Network monitors only. Absent uses ExclusiveMonitorOptions defaults.
   std::optional<ExclusiveMonitorOptions> exclusive_monitor = std::nullopt;
   // Distinct transport.user_flags naming the owner. The first name in lexical order is its low bit.
@@ -1120,12 +1127,14 @@ struct EndpointChannel {
 // A buffer of whole responses in the component, with the two rules that the component keeps.
 // It takes the wait off an initiator's response: the initiator's request waits in its place.
 enum class BufferAdmission {
-  // A request starts on the initiator only with room reserved for its whole response.
+  // Reserve the whole response before issuing the request. An atomic AW that returns data
+  // requires room for all R bytes and one B entry at the same time.
   ReserveBeforeRequest
 };
 enum class BufferRelease {
   // Free reserved room only after the whole response arrives and the network takes
   // the corresponding transfer on waits_for.
+  // An R or B response still in flight keeps its own reservation.
   AfterAwaitedTransfer
 };
 struct WaitBuffer {

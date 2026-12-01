@@ -130,14 +130,15 @@ Axi5RequestPorts axi5_request_ports(const std::optional<Axi5Properties> &propert
     ports.mmu_always_valid =
         p.untranslated == Axi5Untranslated::V1 || p.untranslated == Axi5Untranslated::V2;
   }
-  ports.atomic = p.atomic;
+  ports.atomic = p.atomic.value_or(false);
   return ports;
 }
 bool axi5_port(std::optional<Protocol> protocol) {
   return protocol == Protocol::Axi5 || protocol == Protocol::Ace5Lite;
 }
 std::optional<Axi5Properties> axi5_properties(std::optional<Protocol> protocol,
-                                              const std::optional<Axi5Properties> &properties) {
+                                              const std::optional<Axi5Properties> &properties,
+                                              bool default_atomic) {
   if (!axi5_port(protocol))
     return std::nullopt;
   auto out = properties.value_or(Axi5Properties{});
@@ -145,6 +146,7 @@ std::optional<Axi5Properties> axi5_properties(std::optional<Protocol> protocol,
   out.shareable = out.shareable.value_or(ace);
   out.write_snoop_width = out.write_snoop_width.value_or(ace ? 4 : 0);
   out.read_snoop_width = out.read_snoop_width.value_or(ace || out.cmo_on_read ? 4 : 0);
+  out.atomic = out.atomic.value_or(default_atomic);
   return out;
 }
 bool data_side(const NetworkPlan &plan, const std::optional<Axi5Properties> &axi5,
@@ -661,7 +663,8 @@ void target_engine(TargetPlan &x, const Target &t) {
     x.tl_max_transfer_bytes = t.max_transfer_bytes.value_or(64);
   }
   x.axi3 = t.protocol == Protocol::Axi3;
-  x.axi5 = axi5_properties(t.protocol, t.axi5);
+  x.atomic = t.atomic.value_or(AtomicAccess::None);
+  x.axi5 = axi5_properties(t.protocol, t.axi5, x.atomic == AtomicAccess::Target);
   x.protocol = full_axi(t.protocol) ? Protocol::Axi4 : t.protocol.value_or(Protocol::Axi4);
   x.protocol = target_engine_protocol(x.protocol);
   if (x.wishbone_packet_outlet())
@@ -672,9 +675,11 @@ void target_engine(TargetPlan &x, const Target &t) {
   x.hnonsec = t.ahb5.value_or(Ahb5Properties{}).hnonsec;
   if (x.ahb5 || (t.protocol == Protocol::TlUl && !x.tilelink_packet_outlet()))
     x.protocol = Protocol::AhbLite;
-  // Absent id_width: the default ID width for several bursts or a target monitor.
+  // Absent id_width: the default ID width for several bursts, a target exclusive monitor, or
+  // native atomic transactions.
   if (x.protocol == Protocol::Axi4) {
-    if (t.id_width || (t.max_outstanding.value_or(1) < 2 && t.exclusive != ExclusiveAccess::Target))
+    if (t.id_width || (t.max_outstanding.value_or(1) < 2 &&
+                       t.exclusive != ExclusiveAccess::Target && x.atomic != AtomicAccess::Target))
       x.id_bits = t.id_width.value_or(4);
     x.axi_len_bits = t.len_width.value_or(4);
   }

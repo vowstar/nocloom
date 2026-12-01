@@ -77,6 +77,7 @@ packet splitting and clock domain crossings.
 | Untranslated_Transactions | `untranslated` selects `v1`, `v2`, `v3` or `v4`. Initiators with `translation_target` route untranslated requests directly with full addresses. `v1` and `v2` initiators without `translation_target` decode through MMU target windows. See [untranslated transactions](axi5-untranslated.md) |
 | MMUFLOW_Present | `mmu_flow` gives AxMMUATST on `v1` and AxMMUFLOW on `v2` through `v4`. The network maps `v1` AxMMUATST to Stall or ATST, rejects `v2` flows to `v1`, and gates target TRANSFAULT on PRI (`11`) |
 | MTE_Support | `mte` selects `basic`, `simplified` or `standard`. The network carries tag operations and 16-byte granule groups, merges two-part target write responses and emits combined responses at `standard` initiators. See [memory tagging](axi5-mte.md) |
+| Atomic_Transactions | Initiator `axi5.atomic` admits AWATOP requests. Target `atomic` selects `none` (local SLVERR) or `target` (native AWATOP) |
 
 ## Rejected properties
 
@@ -88,7 +89,6 @@ packet splitting and clock domain crossings.
 | Read_Data_Chunking | Width conversion uses the order of the read transfers. Chunks can arrive in a different order |
 | RCHUNKNUM_WIDTH | The property follows Read_Data_Chunking |
 | RCHUNKSTRB_WIDTH | The property follows Read_Data_Chunking |
-| Atomic_Transactions | Some atomic transactions return read data and a write response for one request |
 | UnstashTranslation_Transaction | The AWSNOOP transaction carries no write data |
 | RME_Support | The request names more address spaces than the three protection bits hold |
 | GDI_Support | The property needs the 3-bit AxPAS codes |

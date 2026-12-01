@@ -106,7 +106,6 @@ Axi5Properties axi5_properties(Reader &r, const YAML::Node &node, const std::str
       {"qos_accept", &P::qos_accept},
       {"busy", &P::busy},
       {"read_chunking", &P::read_chunking},
-      {"atomic", &P::atomic},
       {"mmu_flow", &P::mmu_flow},
       {"unstash_translation", &P::unstash_translation},
       {"rme", &P::rme},
@@ -140,8 +139,9 @@ Axi5Properties axi5_properties(Reader &r, const YAML::Node &node, const std::str
       {"write_snoop_width", &P::write_snoop_width},
       {"read_snoop_width", &P::read_snoop_width}};
   static const std::vector<std::string_view> keys = [] {
-    std::vector<std::string_view> all{"mpam",        "mte", "interface_check", "untranslated",
-                                      "cache_stash", "dvm", "flow_control",    "shareable"};
+    std::vector<std::string_view> all{"mpam",         "mte",         "interface_check",
+                                      "untranslated", "cache_stash", "dvm",
+                                      "flow_control", "shareable",   "atomic"};
     for (const auto &[key, member] : flags)
       all.emplace_back(key);
     for (const auto &[key, member] : numbers)
@@ -163,6 +163,8 @@ Axi5Properties axi5_properties(Reader &r, const YAML::Node &node, const std::str
       out.*member = r.integer(node[key], path + "." + key);
   if (node["shareable"])
     out.shareable = r.boolean(node["shareable"], path + ".shareable");
+  if (node["atomic"])
+    out.atomic = r.boolean(node["atomic"], path + ".atomic");
   axi5_choice<Axi5Mpam>(r, node, path, {"mpam", &P::mpam, {"none", "partid_9", "partid_12"}}, out);
   axi5_choice<Axi5Tagging>(r, node, path,
                            {"mte", &P::mte, {"none", "basic", "simplified", "standard"}}, out);
@@ -1608,6 +1610,19 @@ Result<ParsedDefinition> parse(std::string_view text, std::string_view source_la
           d.targets.back().exclusive = ExclusiveAccess::Target;
         else
           r.fail("NCL_TARGET_EXCLUSIVE", path + ".exclusive", "Expected none, network or target",
+                 value.Mark());
+      }
+      if (node["atomic"]) {
+        const auto value = r.field(node, "atomic", path + ".atomic");
+        const auto name = r.string(value, path + ".atomic");
+        if (name == "none")
+          d.targets.back().atomic = AtomicAccess::None;
+        else if (name == "network")
+          d.targets.back().atomic = AtomicAccess::Network;
+        else if (name == "target")
+          d.targets.back().atomic = AtomicAccess::Target;
+        else
+          r.fail("NCL_TARGET_ATOMIC", path + ".atomic", "Expected none, network or target",
                  value.Mark());
       }
       if (node["exclusive_owner_flags"]) {

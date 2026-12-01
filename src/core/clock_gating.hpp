@@ -109,9 +109,11 @@ inline ValueId at_rest(Builder &b, const std::map<std::string, ValueId> &states,
 // beat) rests; an initiator with one burst per direction rests in its response wait (state 2).
 // A target with a timer rests only with nothing pending, and never once it has failed.
 inline constexpr std::string_view initiator_rest =
-    "wr.state:5 wr.beat_full wr.b_full rr.state:5 rr.rsp_full ahb.phase ahb.err ahb.end";
+    "wr.state:5 wr.beat_full wr.b_full wr.local_r_active rr.state:5 rr.rsp_full ahb.phase ahb.err "
+    "ahb.end";
 inline constexpr std::string_view initiator_multi_rest =
-    "wr.state wr.beat_full wr.b_full wr.next.valid rr.state rr.rsp_full rr.offered rr.next.valid";
+    "wr.state wr.beat_full wr.b_full wr.next.valid wr.local_r_active rr.state rr.rsp_full "
+    "rr.offered rr.next.valid";
 inline constexpr std::string_view packetizer_rest = "r.pending r.word_full w.miss_ahead";
 inline constexpr std::string_view width_cut_rest = "w.local_response r.busy r.queued r.answering";
 inline constexpr std::string_view upsize_rest =

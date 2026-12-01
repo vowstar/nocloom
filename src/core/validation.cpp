@@ -1219,7 +1219,6 @@ constexpr Axi5Refusal axi5_refusals[] = {
     {"busy", "Busy_Support", [](const Axi5Properties &p) { return p.busy; }},
     {"read_chunking", "Read_Data_Chunking, RCHUNKNUM_WIDTH and RCHUNKSTRB_WIDTH",
      [](const Axi5Properties &p) { return p.read_chunking; }},
-    {"atomic", "Atomic_Transactions", [](const Axi5Properties &p) { return p.atomic; }},
     {"unstash_translation", "UnstashTranslation_Transaction",
      [](const Axi5Properties &p) { return p.unstash_translation; }},
     {"rme", "RME_Support", [](const Axi5Properties &p) { return p.rme; }},
@@ -1634,6 +1633,11 @@ void check_initiator_face(Checks &c, const Initiator &initiator, const std::stri
   check_ahb5(c, initiator.protocol, initiator.ahb5, field, true);
   check_axi5(c, initiator.protocol, initiator.axi5, field, true);
   check_read_cmo(c, initiator, field);
+  if (detail::axi5_port(initiator.protocol) && initiator.axi5 &&
+      initiator.axi5->atomic.value_or(false) &&
+      initiator.access.value_or(Access::ReadWrite) != Access::ReadWrite)
+    c("NCL_AXI5_PROPERTIES", field + ".axi5.atomic",
+      "Atomic transactions require a read-write initiator (AW, W, R and B)");
   if (initiator.protocol) {
     if (*initiator.protocol == Protocol::Apb2)
       c("NCL_UNSUPPORTED_PROTOCOL", field + ".protocol",
@@ -2120,6 +2124,73 @@ void check_target_exclusive(Checks &c, const Target &t, const std::string &field
     }
   }
 }
+// Atomic transaction support of a target (AXI5 A6.4).
+void check_target_atomic(Checks &c, const Target &t, const std::string &field) {
+  const auto mode = t.atomic.value_or(AtomicAccess::None);
+  if (detail::axi5_port(t.protocol) && t.axi5 && t.axi5->atomic) {
+    const bool want = mode == AtomicAccess::Target;
+    if (*t.axi5->atomic != want)
+      c("NCL_AXI5_PROPERTIES", field + ".axi5.atomic",
+        want ? "Target axi5.atomic cannot be false when target atomic is target"
+             : "Target axi5.atomic can be true only when target atomic is target");
+  }
+  if (!t.atomic)
+    return;
+  const auto at = field + ".atomic";
+  if (mode != AtomicAccess::None && mode != AtomicAccess::Network && mode != AtomicAccess::Target)
+    c("NCL_TARGET_ATOMIC", at, "Expected none, network or target");
+  else if (mode == AtomicAccess::None)
+    ;
+  else if (mode == AtomicAccess::Target && !detail::axi5_port(t.protocol))
+    c("NCL_TARGET_ATOMIC", at, "atomic: target requires an axi5 or ace5_lite target");
+  else if (mode == AtomicAccess::Network && !full_axi(t.protocol))
+    c("NCL_TARGET_ATOMIC", at, "atomic: network requires a full AXI target");
+  else if (t.access == Access::ReadOnly || t.access == Access::WriteOnly)
+    c("NCL_TARGET_ATOMIC", at,
+      "A read-only or write-only target cannot support atomic transactions");
+  else if (mode == AtomicAccess::Network)
+    c("NCL_TARGET_ATOMIC", at, "atomic: network is not enabled yet");
+}
+// Atomic transactions are not supported in a network that also carries memory tags or
+// untranslated v2 to v4 responses: those burst fields and response codes are not verified
+// together. Each atomic endpoint gets one diagnostic per missing combination.
+void check_atomic_combinations(Checks &c) {
+  const auto &d = c.d;
+  std::vector<std::pair<std::string, std::string>> atomic; // field and endpoint name
+  for (std::size_t i = 0; i < d.initiators.size(); ++i) {
+    const auto &s = d.initiators[i];
+    if (detail::axi5_port(s.protocol) && s.axi5 && s.axi5->atomic.value_or(false))
+      atomic.emplace_back("initiators[" + std::to_string(i) + "].axi5.atomic", s.name);
+  }
+  for (std::size_t k = 0; k < d.targets.size(); ++k)
+    if (d.targets[k].atomic.value_or(AtomicAccess::None) != AtomicAccess::None)
+      atomic.emplace_back("targets[" + std::to_string(k) + "].atomic", d.targets[k].name);
+  if (atomic.empty())
+    return;
+  std::optional<std::string> tagged, untranslated;
+  const auto look = [&](const auto &endpoint) {
+    if (!detail::axi5_port(endpoint.protocol) || !endpoint.axi5)
+      return;
+    if (!tagged && endpoint.axi5->mte != Axi5Tagging::None)
+      tagged = endpoint.name;
+    if (!untranslated && endpoint.axi5->untranslated >= Axi5Untranslated::V2)
+      untranslated = endpoint.name;
+  };
+  for (const auto &s : d.initiators)
+    look(s);
+  for (const auto &t : d.targets)
+    look(t);
+  for (const auto &[field, name] : atomic) {
+    if (tagged)
+      c("NCL_AXI5_ATOMIC_TAGS", field,
+        "Atomic transactions of " + name + " are not supported in a network with memory tagging (" +
+            *tagged + ")");
+    if (untranslated)
+      c("NCL_AXI5_ATOMIC_UNTRANSLATED", field,
+        "Atomic transactions of " + name +
+            " are not supported in a network with untranslated v2 to v4 (" + *untranslated + ")");
+  }
+}
 // Target mappings as (begin, field, end).
 // One mapping of a target: inside the address space, whole pages or a power-of-two sub-page
 // aligned to its size, its local interval within the local address port.
@@ -2178,7 +2249,8 @@ void check_target_place(Checks &c, const Target &t, const std::string &field,
 // The shapes a read interleave size was verified on (Target read interleaving options).
 bool interleave_size_target(const Target &t) {
   return t.len_width == 8U && t.access != Access::WriteOnly && t.flows == 1 && !t.exclusive &&
-         !t.timeout && t.pipes == TargetPipes{} && !t.response_user_width && !t.data_user_width &&
+         t.atomic.value_or(AtomicAccess::None) == AtomicAccess::None && !t.timeout &&
+         t.pipes == TargetPipes{} && !t.response_user_width && !t.data_user_width &&
          t.user.empty() && !t.read_side_effects.value_or(false) && t.mappings.size() == 1;
 }
 bool interleave_size_network(const Definition &d, const Target &t) {
@@ -2256,10 +2328,17 @@ void check_target_id_policy(Checks &c, const Target &t, const std::string &field
   if (t.id_policy == TargetIdPolicy::Folded && detail::axi5_port(t.protocol) && t.axi5 &&
       t.axi5->mte >= Axi5Tagging::Basic && t.axi5->mte <= Axi5Tagging::Standard)
     return reject("A tag-capable target cannot use id_policy: folded");
-  if (t.id_policy == TargetIdPolicy::Fields || t.id_policy == TargetIdPolicy::Folded)
+  if (t.id_policy == TargetIdPolicy::Fields)
     return;
+  if (t.id_policy == TargetIdPolicy::Folded) {
+    if (t.atomic == AtomicAccess::Target)
+      reject("A native atomic target does not support folded target IDs");
+    return;
+  }
   if (t.id_policy != TargetIdPolicy::Pooled)
     return reject("Unknown target ID policy");
+  if (t.atomic == AtomicAccess::Target)
+    return reject("A native atomic target does not support pooled target IDs");
   if (!axi4_port(t.protocol) || t.flows != 1 || t.timeout ||
       t.exclusive.value_or(ExclusiveAccess::None) != ExclusiveAccess::None)
     return reject("Pooled IDs need an AXI4, AXI5 or ACE5-Lite target with one flow and without "
@@ -2306,6 +2385,7 @@ void check_targets(Checks &c) {
     check_target_attributes(c, t, field);
     check_target_options(c, t, field);
     check_target_exclusive(c, t, field);
+    check_target_atomic(c, t, field);
     check_target_place(c, t, field, names);
     check_target_paths(c, t, field);
     check_target_id_policy(c, t, field);
@@ -2731,6 +2811,12 @@ void check_read_write(Checks &c) {
       reject(at + ".qos", "Scheduling, a shaper or a marker");
     if (s.pipes.issue)
       reject(at + ".pipes.issue", "An issue pipe");
+    if (detail::axi5_port(s.protocol) && s.axi5 && s.axi5->atomic.value_or(false) &&
+        std::ranges::any_of(d.targets, [&](const Target &t) {
+          return t.atomic.value_or(AtomicAccess::None) != AtomicAccess::None &&
+                 connects(d, s.name, t.name);
+        }))
+      reject(at + ".axi5.atomic", "Atomic transactions");
   }
   for (std::size_t i = 0; i < d.targets.size(); ++i) {
     const auto &t = d.targets[i];
@@ -2783,6 +2869,7 @@ Result<PlanData> plan_definition(const Definition &d, const ValidationOptions &l
   check_modes(c);
   check_targets(c);
   check_axi5_pairs(c);
+  check_atomic_combinations(c);
   check_user_flags(c);
   check_link_timing(c);
   check_external_components(c);
