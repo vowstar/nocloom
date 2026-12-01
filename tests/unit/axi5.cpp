@@ -475,7 +475,7 @@ TEST_CASE("Each rejected property of the manual has a diagnostic", "[axi5]") {
                   std::string::npos);
     }));
   }
-  CHECK(rows == 35);
+  CHECK(rows == 32);
   // The property table lists each of the 97 properties of the specification once.
   const auto &table = properties;
   const std::regex any_row(R"(\n\| ([A-Z][A-Za-z_0-9.]+) \| )");
@@ -4051,6 +4051,351 @@ TEST_CASE("Cache stash transactions across initiator, outlet and conversions",
         send_op(write_op_stash_once_shared, 0, 0, 1, 0x555, 1, 0x0a, 12U, true);
         send_op(write_op_stash_once_unique, 0, 0, 0, 0x777, 1, 0x0b, 13U, true);
       }
+    }
+  }
+}
+
+TEST_CASE("Prefetch, WriteZero and InvalidateHint across initiator and outlet",
+          "[axi5][ace5-lite]") {
+  using namespace nocloom;
+  using namespace nocloom::detail;
+
+  SECTION("Initiator handles Prefetch, InvalidateHint local OKAY and WriteZero expansion") {
+    for (const unsigned max_out : {1U, 4U}) {
+      Axi4InitiatorProfile init{"s_pwi", 64, 32, 4, 8, true, true, 0};
+      init.start_address = true;
+      init.max_outstanding = max_out;
+      init.result_bits = 3;
+      init.rresp_bits = 3;
+      init.extended_read_ok = true;
+      init.admitted_windows = std::vector<AddressWindow>{{0x0, 0x10000}, {0x10000, 0x10000}};
+      if (max_out > 1) {
+        init.tag_bits = 2;
+        init.destinations = {{0x0, 0x10000}, {0x10000, 0x10000}};
+      }
+      init.axi5_ports.domain = true;
+      init.axi5_ports.write_snoop = true;
+      init.axi5_ports.write_snoop_5 = true;
+      init.axi5_ports.prefetch = true;
+      init.axi5_ports.write_zero = true;
+      init.axi5_ports.invalidate_hint = true;
+      init.axi5_ports.stash_basic = true;
+      init.axi5_ports.stash_full = true;
+      init.axi5_ports.stash_nid = true;
+      init.axi5_attributes.stash_nid = 12;
+      init.axi5_attributes.domain = 2;
+      init.axi5_attributes.snoop = 4;
+      init.user_bits = init.axi5_attributes.bits();
+      init.write_op_windows = {{{0x0, 0x10000},
+                                0,
+                                write_cap_prefetch | write_cap_write_zero |
+                                    write_cap_invalidate_hint | write_cap_shareable |
+                                    write_cap_line_ok},
+                               {{0x10000, 0x10000}, 0, write_cap_shareable | write_cap_line_ok}};
+      const auto hw = lower_axi4_initiator(init);
+      REQUIRE(hw);
+      Axi5Stepper s(hw.value().ir);
+      s.set("nl_axi_bready", 1);
+      s.set("nl_axi_rready", 1);
+      s.set("nl_wreq_ready", 1);
+      s.set("nl_rreq_ready", 1);
+
+      // 1. Prefetch (15) to supporting target (0x1000) forwards dataless; to 0x11000 gives OKAY.
+      s.set("nl_axi_awvalid", 1);
+      s.set("nl_axi_awid", 1);
+      s.set("nl_axi_awaddr", 0x1000);
+      s.set("nl_axi_awlen", 7);
+      s.set("nl_axi_awsize", 3);
+      s.set("nl_axi_awburst", 1);
+      s.set("nl_axi_awcache", 0xf);
+      s.set("nl_axi_awdomain", 1);
+      s.set("nl_axi_awsnoop", 15);
+      s.set("nl_axi_awstashniden", 0);
+      CHECK(s.out("nl_wreq_valid") == 1);
+      CHECK(s.out("nl_wreq_length") == 0);
+      CHECK(s.out("nl_wreq_be") == 0);
+      CHECK(((s.out("nl_wreq_user") >> init.axi5_attributes.snoop_offset()) & 0xfU) ==
+            write_op_prefetch);
+      const auto tag0 = max_out > 1 ? s.out("nl_wreq_tag") : 0ULL;
+      s.tick();
+      s.set("nl_axi_awvalid", 0);
+      s.set("nl_wrsp_valid", 1);
+      s.set("nl_wrsp_first", 1);
+      s.set("nl_wrsp_last", 1);
+      s.set("nl_wrsp_result", 0);
+      s.set("nl_wrsp_id", 1);
+      if (max_out > 1)
+        s.set("nl_wrsp_tag", tag0);
+      s.tick();
+      s.set("nl_wrsp_valid", 0);
+      CHECK(s.out("nl_axi_bvalid") == 1);
+      CHECK(s.out("nl_axi_bresp") == 0);
+      s.tick();
+
+      // Prefetch to non-supporting target (0x11000) -> local OKAY, no wreq.
+      s.set("nl_axi_awvalid", 1);
+      s.set("nl_axi_awid", 2);
+      s.set("nl_axi_awaddr", 0x11000);
+      s.set("nl_axi_awsnoop", 15);
+      CHECK(s.out("nl_wreq_valid") == 0);
+      s.tick();
+      s.set("nl_axi_awvalid", 0);
+      if (max_out > 1)
+        s.tick();
+      CHECK(s.out("nl_axi_bvalid") == 1);
+      CHECK(s.out("nl_axi_bresp") == 0);
+      s.tick();
+
+      // Prefetch with AWSTASHNIDEN=1 -> local SLVERR (A8.7.4 checked after all opcodes).
+      s.set("nl_axi_awvalid", 1);
+      s.set("nl_axi_awid", 3);
+      s.set("nl_axi_awaddr", 0x1000);
+      s.set("nl_axi_awsnoop", 15);
+      s.set("nl_axi_awstashniden", 1);
+      CHECK(s.out("nl_wreq_valid") == 0);
+      s.tick();
+      s.set("nl_axi_awvalid", 0);
+      s.set("nl_axi_awstashniden", 0);
+      if (max_out > 1)
+        s.tick();
+      CHECK(s.out("nl_axi_bvalid") == 1);
+      CHECK(s.out("nl_axi_bresp") == 2);
+      s.tick();
+
+      // 2. InvalidateHint (18): Normal Cacheable INCR passes to 0x2000; WRAP or NC -> SLVERR.
+      s.set("nl_axi_awvalid", 1);
+      s.set("nl_axi_awid", 4);
+      s.set("nl_axi_awaddr", 0x2000);
+      s.set("nl_axi_awsnoop", 18);
+      s.set("nl_axi_awcache", 0xf);
+      s.set("nl_axi_awburst", 1);
+      CHECK(s.out("nl_wreq_valid") == 1);
+      CHECK(((s.out("nl_wreq_user") >> init.axi5_attributes.snoop_offset()) & 0xfU) ==
+            write_op_invalidate_hint);
+      const auto tag_ih = max_out > 1 ? s.out("nl_wreq_tag") : 0ULL;
+      s.tick();
+      s.set("nl_axi_awvalid", 0);
+      s.set("nl_wrsp_valid", 1);
+      s.set("nl_wrsp_id", 4);
+      if (max_out > 1)
+        s.set("nl_wrsp_tag", tag_ih);
+      s.tick();
+      s.set("nl_wrsp_valid", 0);
+      CHECK(s.out("nl_axi_bvalid") == 1);
+      CHECK(s.out("nl_axi_bresp") == 0);
+      s.tick();
+
+      // InvalidateHint at non-supporting target (0x12000) -> local OKAY.
+      s.set("nl_axi_awvalid", 1);
+      s.set("nl_axi_awid", 5);
+      s.set("nl_axi_awaddr", 0x12000);
+      CHECK(s.out("nl_wreq_valid") == 0);
+      s.tick();
+      s.set("nl_axi_awvalid", 0);
+      if (max_out > 1)
+        s.tick();
+      CHECK(s.out("nl_axi_bvalid") == 1);
+      CHECK(s.out("nl_axi_bresp") == 0);
+      s.tick();
+
+      // InvalidateHint with Normal Non-cacheable (AWCACHE=0x2) -> local SLVERR.
+      s.set("nl_axi_awvalid", 1);
+      s.set("nl_axi_awid", 6);
+      s.set("nl_axi_awaddr", 0x2000);
+      s.set("nl_axi_awcache", 0x2);
+      CHECK(s.out("nl_wreq_valid") == 0);
+      s.tick();
+      s.set("nl_axi_awvalid", 0);
+      s.set("nl_axi_awcache", 0xf);
+      if (max_out > 1)
+        s.tick();
+      CHECK(s.out("nl_axi_bvalid") == 1);
+      CHECK(s.out("nl_axi_bresp") == 2);
+      s.tick();
+
+      // 3. WriteZero (7) to supporting target (0x3000), including Device + SYS (A11.1).
+      for (const auto &[awcache, awdomain, awid] :
+           {std::tuple{0xfU, 1U, 7U}, std::tuple{0x0U, 3U, 9U}}) {
+        s.set("nl_axi_awvalid", 1);
+        s.set("nl_axi_awid", awid);
+        s.set("nl_axi_awaddr", 0x3000);
+        s.set("nl_axi_awsnoop", 7);
+        s.set("nl_axi_awcache", awcache);
+        s.set("nl_axi_awdomain", awdomain);
+        CHECK(s.out("nl_wreq_valid") == 1);
+        CHECK(s.out("nl_wreq_length") == 0);
+        CHECK(s.out("nl_wreq_be") == 0);
+        CHECK(((s.out("nl_wreq_user") >> init.axi5_attributes.snoop_offset()) & 0xfU) ==
+              write_op_write_zero);
+        const auto tag_wz0 = max_out > 1 ? s.out("nl_wreq_tag") : 0ULL;
+        s.tick();
+        s.set("nl_axi_awvalid", 0);
+        s.set("nl_wrsp_valid", 1);
+        s.set("nl_wrsp_id", awid);
+        if (max_out > 1)
+          s.set("nl_wrsp_tag", tag_wz0);
+        s.tick();
+        s.set("nl_wrsp_valid", 0);
+        CHECK(s.out("nl_axi_bvalid") == 1);
+        CHECK(s.out("nl_axi_bresp") == 0);
+        s.tick();
+      }
+
+      // 4. WriteZero (7) at non-supporting target (0x13000): SH WRAP -> WriteUniqueFull;
+      // Device + SYS INCR -> WriteNoSnoop (plain), both expanding to 8 zero INCR beats.
+      for (const auto &[awcache, awdomain, awburst, awaddr, awid, exp_snoop] :
+           {std::tuple{0xfU, 1U, 2U, 0x13010U, 8U, write_op_unique_full},
+            std::tuple{0x0U, 3U, 1U, 0x13000U, 10U, write_op_plain}}) {
+        s.set("nl_axi_awvalid", 1);
+        s.set("nl_axi_awid", awid);
+        s.set("nl_axi_awaddr", awaddr);
+        s.set("nl_axi_awburst", awburst);
+        s.set("nl_axi_awsnoop", 7);
+        s.set("nl_axi_awcache", awcache);
+        s.set("nl_axi_awdomain", awdomain);
+        std::uint64_t tag_wz1 = 0;
+        for (unsigned beat = 0; beat < 8; ++beat) {
+          REQUIRE(s.out("nl_wreq_valid") == 1);
+          CHECK(s.out("nl_axi_wready") == 0);
+          CHECK(s.out("nl_wreq_first") == (beat == 0 ? 1ULL : 0ULL));
+          CHECK(s.out("nl_wreq_last") == (beat == 7 ? 1ULL : 0ULL));
+          CHECK(s.out("nl_wreq_address") == 0x13000ULL + beat * 8ULL);
+          CHECK(s.out("nl_wreq_start_address") == 0x13000ULL);
+          CHECK(s.out("nl_wreq_length") == 7ULL);
+          CHECK(s.out("nl_wreq_size") == 3ULL);
+          CHECK(s.out("nl_wreq_burst") == 1ULL);
+          CHECK(s.out("nl_wreq_data") == 0ULL);
+          CHECK(s.out("nl_wreq_be") == 0xffULL);
+          CHECK(((s.out("nl_wreq_user") >> init.axi5_attributes.snoop_offset()) & 0xfU) ==
+                exp_snoop);
+          if (beat == 0 && max_out > 1)
+            tag_wz1 = s.out("nl_wreq_tag");
+          s.tick();
+          s.set("nl_axi_awvalid", 0);
+        }
+        CHECK(s.out("nl_wreq_valid") == 0);
+        s.set("nl_wrsp_valid", 1);
+        s.set("nl_wrsp_id", awid);
+        if (max_out > 1)
+          s.set("nl_wrsp_tag", tag_wz1);
+        s.tick();
+        s.set("nl_wrsp_valid", 0);
+        CHECK(s.out("nl_axi_bvalid") == 1);
+        CHECK(s.out("nl_axi_bresp") == 0);
+        s.tick();
+      }
+
+      // 5. RRESP PREFETCHED (result_prefetched = 5) maps to 3'b100 on prefetch initiator.
+      s.set("nl_axi_arvalid", 1);
+      s.set("nl_axi_arid", 2);
+      s.set("nl_axi_araddr", 0x1000);
+      s.set("nl_axi_arlen", 0);
+      s.set("nl_axi_arsize", 3);
+      s.set("nl_axi_arburst", 1);
+      s.set("nl_axi_arcache", 0xf);
+      s.set("nl_axi_ardomain", 1);
+      const auto rtag = max_out > 1 ? s.out("nl_rreq_tag") : 0ULL;
+      s.tick();
+      s.set("nl_axi_arvalid", 0);
+      s.set("nl_rrsp_valid", 1);
+      s.set("nl_rrsp_first", 1);
+      s.set("nl_rrsp_last", 1);
+      s.set("nl_rrsp_result", result_prefetched);
+      s.set("nl_rrsp_id", 2);
+      s.set("nl_rrsp_data", 0xdeadbeefcafebabeULL);
+      if (max_out > 1)
+        s.set("nl_rrsp_tag", rtag);
+      s.tick();
+      s.set("nl_rrsp_valid", 0);
+      CHECK(s.out("nl_axi_rvalid") == 1);
+      CHECK(s.out("nl_axi_rresp") == 4);
+      CHECK(s.out("nl_axi_rdata") == 0xdeadbeefcafebabeULL);
+      s.tick();
+    }
+  }
+
+  SECTION("Outlet emits Prefetch, WriteZero, InvalidateHint with AWIDUNQ=1 and PREFETCHED RRESP") {
+    Axi4OutletProfile out{
+        "t_pwi", 64, 4, 8, 2, true, std::vector<AddressMapping>{{0x0, 0x10000, 0, {}, 0, 0}}};
+    out.id_sources = {0};
+    out.source_bits = 2;
+    out.result_bits = 3;
+    out.rresp_bits = 3;
+    out.extended_read_ok = true;
+    out.echo.unique = true;
+    out.axi5_ports.domain = true;
+    out.axi5_ports.write_snoop = true;
+    out.axi5_ports.write_snoop_5 = true;
+    out.axi5_ports.prefetch = true;
+    out.axi5_ports.write_zero = true;
+    out.axi5_ports.invalidate_hint = true;
+    out.axi5_attributes.domain = 2;
+    out.axi5_attributes.snoop = 4;
+    out.user_bits = out.axi5_attributes.bits();
+    const auto hw = lower_axi4_outlet(out);
+    REQUIRE(hw);
+
+    for (const auto &[op, exp_snoop, exp_idunq, dataless] :
+         {std::tuple{write_op_plain, 0U, 0U, false}, std::tuple{write_op_prefetch, 15U, 1U, true},
+          std::tuple{write_op_write_zero, 7U, 1U, true},
+          std::tuple{write_op_invalidate_hint, 18U, 1U, true}}) {
+      Axi5Stepper s(hw.value().ir);
+      const std::uint64_t u = (1ULL << out.axi5_attributes.domain_offset()) |
+                              (std::uint64_t{op} << out.axi5_attributes.snoop_offset());
+      s.set("nl_wreq_valid", 1);
+      s.set("nl_wreq_write", 1);
+      s.set("nl_wreq_first", 1);
+      s.set("nl_wreq_last", 1);
+      s.set("nl_wreq_address", 0x1020);
+      s.set("nl_wreq_start_address", 0x1020);
+      s.set("nl_wreq_length", 0);
+      s.set("nl_wreq_size", dataless ? 0 : 3);
+      s.set("nl_wreq_burst", 1);
+      s.set("nl_wreq_cache", 0xf);
+      s.set("nl_wreq_be", dataless ? 0 : 0xff);
+      s.set("nl_wreq_user", u);
+      s.set("nl_axi_awready", 0);
+      s.set("nl_axi_wready", 1);
+      s.tick();
+      s.set("nl_wreq_valid", 0);
+      REQUIRE(s.out("nl_axi_awvalid") == 1);
+      CHECK(s.out("nl_axi_awsnoop") == exp_snoop);
+      CHECK(s.out("nl_axi_awidunq") == exp_idunq);
+      if (dataless) {
+        CHECK(s.out("nl_axi_awaddr") == 0x1000);
+        CHECK(s.out("nl_axi_awlen") == 7);
+        CHECK(s.out("nl_axi_awsize") == 3);
+        CHECK(s.out("nl_axi_wvalid") == 0);
+      }
+    }
+    // Target RRESP PREFETCHED (3'b100) becomes internal result_prefetched (5) with data intact.
+    {
+      Axi5Stepper s(hw.value().ir);
+      s.set("nl_rreq_valid", 1);
+      s.set("nl_rreq_first", 1);
+      s.set("nl_rreq_last", 1);
+      s.set("nl_rreq_address", 0x1000);
+      s.set("nl_rreq_start_address", 0x1000);
+      s.set("nl_rreq_length", 0);
+      s.set("nl_rreq_size", 3);
+      s.set("nl_rreq_burst", 1);
+      s.set("nl_rreq_cache", 0xf);
+      s.set("nl_axi_arready", 1);
+      s.set("nl_rrsp_ready", 1);
+      s.tick();
+      s.set("nl_rreq_valid", 0);
+      const auto arid = s.out("nl_axi_arid");
+      s.tick();
+      s.set("nl_axi_rvalid", 1);
+      s.set("nl_axi_rid", arid);
+      s.set("nl_axi_rdata", 0x0123456789abcdefULL);
+      s.set("nl_axi_rresp", 4);
+      s.set("nl_axi_rlast", 1);
+      s.tick();
+      s.set("nl_axi_rvalid", 0);
+      CHECK(s.out("nl_rrsp_valid") == 1);
+      CHECK(s.out("nl_rrsp_result") == result_prefetched);
+      CHECK(s.out("nl_rrsp_data") == 0x0123456789abcdefULL);
     }
   }
 }

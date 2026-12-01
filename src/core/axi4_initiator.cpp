@@ -93,6 +93,8 @@ struct Admission {
   // Optional local write completions answering OKAY (0) or UNSUPPORTED (7) instead of SLVERR.
   std::optional<ValueId> local_ok{};
   std::optional<ValueId> local_unsupported{};
+  // WriteZero targeting a non-supporting subordinate expands into a full 64-byte zero write.
+  std::optional<ValueId> expand_zero{};
   // Outside every admission window (with a miss window): the request fields of a burst that leaves
   // follow it without waiting for the other checks, since a burst failing them sends nothing.
   ValueId unmapped{};
@@ -159,17 +161,18 @@ ValueId cmo_route_ok(logic::Logic &l, const Axi4InitiatorProfile &p, const Descr
 // at a non-supporting target.
 struct WriteOpRoute {
   ValueId route_ok;
-  std::optional<ValueId> local_ok, local_unsup;
+  std::optional<ValueId> local_ok, local_unsup, expand_zero;
 };
 WriteOpRoute write_op_route(logic::Logic &l, const Axi4InitiatorProfile &p, const Descriptor &d) {
   const auto &ports = p.axi5_ports;
   const auto &attr = p.axi5_attributes;
   if (!attr.snoop)
-    return {l.bit(1), {}, {}};
+    return {l.bit(1), {}, {}, {}};
   const auto snoop = l.b.slice(d.user, p.user_bits - attr.snoop, attr.snoop);
-  const auto non_shareable =
-      attr.domain ? l.eq(l.b.slice(d.user, p.user_bits - attr.snoop - attr.domain, attr.domain), 0)
-                  : l.bit(1);
+  const auto is_shared =
+      attr.domain ? shareable::shareable(
+                        l, l.b.slice(d.user, p.user_bits - attr.snoop - attr.domain, attr.domain))
+                  : l.bit(0);
   std::vector<ValueId> hits;
   hits.reserve(p.write_op_windows.size());
   for (const auto &w : p.write_op_windows) {
@@ -191,10 +194,10 @@ WriteOpRoute write_op_route(logic::Logic &l, const Axi4InitiatorProfile &p, cons
     return allowed;
   };
   const auto domain_cap = [&](unsigned mask) {
-    return l.pick(non_shareable, has_cap(mask), has_cap(mask | write_cap_shareable));
+    return l.pick(is_shared, has_cap(mask | write_cap_shareable), has_cap(mask));
   };
   ValueId route_ok = l.bit(1);
-  std::optional<ValueId> local_ok, local_unsup;
+  std::optional<ValueId> local_ok, local_unsup, expand_zero;
   const auto add_local_ok = [&](ValueId cond) {
     local_ok = local_ok ? l.either(*local_ok, cond) : cond;
   };
@@ -223,7 +226,20 @@ WriteOpRoute write_op_route(logic::Logic &l, const Axi4InitiatorProfile &p, cons
     add_local_ok(
         l.both(is_stash_once, l.inv(domain_cap(write_cap_stash_basic | write_cap_line_ok))));
   }
-  return {route_ok, local_ok, local_unsup};
+  if (ports.prefetch) {
+    const auto is_pf = shareable::eq_op(l, snoop, write_op_prefetch);
+    add_local_ok(l.both(is_pf, l.inv(domain_cap(write_cap_prefetch | write_cap_line_ok))));
+  }
+  if (ports.invalidate_hint) {
+    const auto is_ih = shareable::eq_op(l, snoop, write_op_invalidate_hint);
+    add_local_ok(l.both(is_ih, l.inv(domain_cap(write_cap_invalidate_hint | write_cap_line_ok))));
+  }
+  if (ports.write_zero) {
+    const auto is_wz = shareable::eq_op(l, snoop, write_op_write_zero);
+    route_ok = l.both(route_ok, l.either(l.inv(is_wz), has_cap(write_cap_line_ok)));
+    expand_zero = l.both(is_wz, l.inv(domain_cap(write_cap_write_zero | write_cap_line_ok)));
+  }
+  return {route_ok, local_ok, local_unsup, expand_zero};
 }
 ValueId locked_packet_ok(logic::Logic &l, const Axi4InitiatorProfile &p, const Descriptor &d,
                          const Admission &a, unsigned transport_address_bits,
@@ -601,6 +617,8 @@ Admission check_admission(logic::Logic &l, const Axi4InitiatorProfile &p, const 
     admitted = l.both(admitted, l.inv(*a.local_unsupported));
   }
   a.admitted = l.bind(prefix + ".admitted", admitted);
+  if (w_route && w_route->expand_zero)
+    a.expand_zero = l.bind(prefix + ".expand_zero", l.both(a.admitted, *w_route->expand_zero));
   auto sent_val = p.miss_window
                       ? (d.atop ? l.b.select(a.atomic_is, a.admitted, ordinary_legal) : legal)
                       : a.admitted;
@@ -1475,8 +1493,10 @@ struct InitiatorLowering {
   ValueId w_absorbed{}, w_last_absorb{}, w_wready{};
   ValueId w_issuing_pre{}, w_admits{}, w_offered{};
   std::pair<ValueId, ValueId> w_dest{};
+  // Effective write shape shared across atomic container reshape and WriteZero expansion.
+  ValueId w_eff_burst{}, w_eff_start{}, w_eff_len{}, w_eff_size{}, w_ez_active{};
   // AXI5 atomic write-side handles (present when p.axi5_ports.atomic).
-  ValueId w_eff_burst{}, w_eff_start{}, w_exp_r_len{}, w_atomic_r_echo{};
+  ValueId w_exp_r_len{}, w_atomic_r_echo{};
   ValueId w_pair_held{}, w_pair_tag_reg{};
   ValueId w_wants_pair{}, w_atomic_pair_alloc{}, w_atomic_block_ar{};
   ValueId w_lr_active{}, w_lr_left{}, w_lr_id{}, w_lr_decerr{}, w_lr_echo{};
@@ -1694,18 +1714,26 @@ struct InitiatorLowering {
                                              mmu_valid_port = port;
                                            return port;
                                          });
-    std::optional<ValueId> is_cmo, is_shared, no_match;
-    shareable_face(ch, f, block, is_cmo, is_shared, no_match);
+    std::optional<ValueId> is_cmo, is_shared, no_match, tagged_prefetch;
+    shareable_face(ch, f, block, is_cmo, is_shared, no_match, tagged_prefetch);
     if (p.mte != Axi5Tagging::None) {
       const bool write = ch == "aw";
       const auto raw = axi_input(ch + "tagop", 2);
-      f.tag_op =
-          write
-              ? l.pick(l.eq(raw, 1), l.num(2, tag_op_transfer),
-                       l.pick(l.eq(raw, 2), l.num(2, tag_op_update),
-                              l.pick(l.eq(raw, 3), l.num(2, tag_op_match), l.num(2, tag_op_none))))
-              : l.pick(l.eq(raw, 1), l.num(2, tag_op_transfer),
-                       l.pick(l.eq(raw, 3), l.num(2, tag_op_fetch), l.num(2, tag_op_none)));
+      if (tagged_prefetch && p.mte == Axi5Tagging::Simplified) {
+        // The transport swaps the two write tag bits. Keep the admitted Transfer on the
+        // dataless request with the same descriptor encoding as on a data write.
+        static_assert(tag_op_none == 0 && tag_op_transfer == 2 && tag_op_update == 1 &&
+                      tag_op_match == 3);
+        f.tag_op = l.b.concat(l.b.slice(raw, 0, 1), l.b.slice(raw, 1, 1));
+      } else {
+        f.tag_op =
+            write ? l.pick(
+                        l.eq(raw, 1), l.num(2, tag_op_transfer),
+                        l.pick(l.eq(raw, 2), l.num(2, tag_op_update),
+                               l.pick(l.eq(raw, 3), l.num(2, tag_op_match), l.num(2, tag_op_none))))
+                  : l.pick(l.eq(raw, 1), l.num(2, tag_op_transfer),
+                           l.pick(l.eq(raw, 3), l.num(2, tag_op_fetch), l.num(2, tag_op_none)));
+      }
       const auto tagged = l.inv(l.eq(raw, 0));
       const auto mmu_high = p.axi5_ports.mmu_always_valid ? one
                             : mmu_valid_port              ? *mmu_valid_port
@@ -1714,12 +1742,12 @@ struct InitiatorLowering {
       // AxCACHE[1:0] == 0b11.
       const auto wb_cache =
           l.both(l.inv(l.eq(l.b.slice(f.cache, 2, 2), 0)), l.eq(l.b.slice(f.cache, 0, 2), 3));
-      auto tag_bad = l.both(tagged, l.any(std::array{mmu_high, l.eq(f.burst, 0), l.inv(wb_cache)}));
+      const auto data_bad = l.any(std::array{mmu_high, l.eq(f.burst, 0), l.inv(wb_cache)});
+      const auto transport_bad = l.both(tagged, data_bad);
+      auto tag_bad = transport_bad;
       if (write) {
-        // IHI 0022 Issue L Table A12.13: basic and simplified forbid Transfer and Match on every
-        // admitted write opcode; WriteUnique* forbids Transfer and Match at every level; Match is
-        // forbidden on exclusive writes (note 2) and Write*CMO; dataless write ops forbid tagged
-        // operations.
+        // IHI 0022 Issue L Table A12.13: WriteUnique* forbids Transfer and Match. Match is
+        // forbidden on exclusive writes (note 2) and Write*CMO.
         if (p.mte != Axi5Tagging::Standard)
           tag_bad = l.either(tag_bad, l.either(l.eq(raw, 1), l.eq(raw, 3)));
         if (is_shared)
@@ -1729,6 +1757,17 @@ struct InitiatorLowering {
           tag_bad = l.either(tag_bad, l.both(tagged, *is_cmo));
         if (no_match)
           tag_bad = l.either(tag_bad, l.both(l.eq(raw, 3), *no_match));
+        if (tagged_prefetch && p.mte == Axi5Tagging::Simplified) {
+          // With Simplified, the low bit is only legal on Prefetch Transfer. The high bit
+          // requires a data write that can carry Update. Prefetch is included in is_cmo.
+          const auto low_bad = l.both(l.b.slice(raw, 0, 1), l.inv(*tagged_prefetch));
+          const auto high_bad = l.both(l.b.slice(raw, 1, 1), l.either(*is_cmo, data_bad));
+          tag_bad = l.either(low_bad, high_bad);
+        }
+        // A12.2.9: Prefetch Transfer requests tags in the prefetched line but transports no tag
+        // data on W. The address channel checks the shape and attributes as for any Prefetch.
+        if (tagged_prefetch && p.mte == Axi5Tagging::Standard)
+          tag_bad = l.both(tag_bad, l.inv(l.both(*tagged_prefetch, l.eq(raw, 1))));
       } else {
         // IHI 0022 Issue L Table A12.10: ARTAGOP 0b10 is reserved, and Fetch must be cache line
         // sized and Regular. Table A12.11: basic forbids Fetch, shareable ReadOnce forbids Fetch
@@ -1785,7 +1824,7 @@ struct InitiatorLowering {
   // Regular cache line of this face; otherwise it travels as a WriteUniquePtl.
   void shareable_face(const std::string &ch, AddressFace &f, std::optional<ValueId> &block,
                       std::optional<ValueId> &is_cmo, std::optional<ValueId> &is_shared,
-                      std::optional<ValueId> &no_match) {
+                      std::optional<ValueId> &no_match, std::optional<ValueId> &tagged_prefetch) {
     const auto &ports = p.axi5_ports;
     const auto &a = p.axi5_attributes;
     const bool write = ch == "aw";
@@ -1886,6 +1925,46 @@ struct InitiatorLowering {
           write_snoop_op = l.pick(sos, l.num(a.snoop, write_op_stash_once_shared), write_snoop_op);
           write_snoop_op = l.pick(sou, l.num(a.snoop, write_op_stash_once_unique), write_snoop_op);
         }
+      }
+      if (ports.prefetch) {
+        const auto pf = l.eq(opcode, write_op_to_awsnoop(write_op_prefetch));
+        f.dataless = l.either(f.dataless, pf);
+        is_cmo = is_cmo ? l.either(*is_cmo, pf) : pf;
+        if (p.mte == Axi5Tagging::Simplified || p.mte == Axi5Tagging::Standard)
+          tagged_prefetch = pf;
+        if (!ports.domain)
+          domain = l.pick(pf, l.num(2, 0), domain);
+        const auto pf_legal =
+            l.every(std::array{l.inv(l.eq(domain, 3)), l.inv(f.lock), normal, reg_line});
+        f.coherent = l.pick(pf, pf_legal, *f.coherent);
+        if (a.snoop > 1)
+          write_snoop_op = l.pick(pf, l.num(a.snoop, write_op_prefetch), write_snoop_op);
+      }
+      if (ports.write_zero) {
+        // IHI 0022 Issue L A11.1 places no AWCACHE restriction on WriteZero (Device or Normal in
+        // NSH, SH or SYS).
+        const auto wz = l.eq(opcode, write_op_to_awsnoop(write_op_write_zero));
+        f.dataless = l.either(f.dataless, wz);
+        is_cmo = is_cmo ? l.either(*is_cmo, wz) : wz;
+        const auto wz_legal = l.both(l.inv(f.lock), reg_line);
+        f.coherent = l.pick(wz, wz_legal, *f.coherent);
+        if (a.snoop > 1)
+          write_snoop_op = l.pick(wz, l.num(a.snoop, write_op_write_zero), write_snoop_op);
+      }
+      if (ports.invalidate_hint) {
+        const auto ih = l.eq(opcode, write_op_to_awsnoop(write_op_invalidate_hint));
+        f.dataless = l.either(f.dataless, ih);
+        is_cmo = is_cmo ? l.either(*is_cmo, ih) : ih;
+        if (!ports.domain)
+          domain = l.pick(ih, l.num(2, 0), domain);
+        const auto cacheable = l.both(normal, l.inv(l.eq(l.b.slice(f.cache, 2, 2), 0)));
+        const auto incr_line = l.both(
+            l.eq(f.burst, 1), shareable::source_line(l, f.addr, f.len, f.size, p.data_bits / 8));
+        const auto ih_legal =
+            l.every(std::array{l.inv(l.eq(domain, 3)), l.inv(f.lock), cacheable, incr_line});
+        f.coherent = l.pick(ih, ih_legal, *f.coherent);
+        if (a.snoop > 1)
+          write_snoop_op = l.pick(ih, l.num(a.snoop, write_op_invalidate_hint), write_snoop_op);
       }
       if (awcmo_nz)
         f.coherent = l.both(*f.coherent, l.inv(*awcmo_nz));
@@ -2395,11 +2474,41 @@ void InitiatorLowering::write_issue_setup() {
   w_cap.d.addr = planed(w_plane, w_cap.d.addr, w_cap.d);
   const auto &d = w_cap.d;
   w_admission = check_admission(l, p, d, "wr");
-  w_eff_burst = p.axi5_ports.atomic ? l.b.select(w_admission.atomic_is, l.b.constant(2, 1), d.burst)
-                                    : d.burst;
-  w_eff_start = p.axi5_ports.atomic
-                    ? l.b.select(w_admission.atomic_is, w_admission.atomic_base, d.addr)
-                    : d.addr;
+  // Resolve effective burst shape once: atomic container reshape takes priority, then WriteZero
+  // expansion to a 64-byte aligned zero write, otherwise the original descriptor fields.
+  auto load_addr = w_cap.addr32;
+  auto load_size = w_aw.size;
+  w_load_len = w_aw.len;
+  w_eff_len = d.len;
+  w_eff_size = d.size;
+  auto eff_wrap_addr = d.addr;
+  if (w_admission.expand_zero) {
+    w_ez_active = p.axi5_ports.atomic
+                      ? l.both(l.inv(w_admission.atomic_is), *w_admission.expand_zero)
+                      : *w_admission.expand_zero;
+    const auto line_len = l.num(p.axi_len_bits, shareable::line_length(be_bits));
+    const auto line_sz = l.num(3, shareable::line_size(be_bits));
+    load_addr = l.pick(w_ez_active, shareable::line_base(l, load_addr), load_addr);
+    load_size = l.pick(w_ez_active, line_sz, load_size);
+    w_load_len = l.pick(w_ez_active, line_len, w_load_len);
+    eff_wrap_addr = l.pick(w_ez_active, shareable::line_base(l, d.addr), d.addr);
+    w_eff_len = l.pick(w_ez_active, line_len, d.len);
+    w_eff_size = l.pick(w_ez_active, line_sz, d.size);
+    const auto ez_burst = l.pick(w_ez_active, l.num(2, 1), d.burst);
+    w_eff_burst = p.axi5_ports.atomic
+                      ? l.b.select(w_admission.atomic_is, l.b.constant(2, 1), ez_burst)
+                      : ez_burst;
+    w_eff_start = p.axi5_ports.atomic
+                      ? l.b.select(w_admission.atomic_is, w_admission.atomic_base, eff_wrap_addr)
+                      : eff_wrap_addr;
+  } else {
+    w_eff_burst = p.axi5_ports.atomic
+                      ? l.b.select(w_admission.atomic_is, l.b.constant(2, 1), d.burst)
+                      : d.burst;
+    w_eff_start = p.axi5_ports.atomic
+                      ? l.b.select(w_admission.atomic_is, w_admission.atomic_base, d.addr)
+                      : d.addr;
+  }
   if (p.axi5_ports.atomic) {
     // Expected R transfer count minus 1 (IHI 0022 Issue L, A6.4.7).
     const auto cmp_len =
@@ -2422,10 +2531,6 @@ void InitiatorLowering::write_issue_setup() {
         w_pair_tag_reg = l.state("wr.pair_tag", w_track.tag_bits);
     }
   }
-  // A burst enters service from the AW face.
-  const auto load_addr = w_cap.addr32;
-  const auto load_size = w_aw.size;
-  w_load_len = w_aw.len;
   // The slot of the burst in issue: one taken by an AW passing straight through, else its own.
   w_issue_tag = multi ? l.b.select(fresh, w_track.alloc, w_cap.tag) : w_cap.tag;
 
@@ -2436,13 +2541,13 @@ void InitiatorLowering::write_issue_setup() {
   w_beat_address = p.apb ? w_aligned_input : l.b.select(fresh, w_aligned_input, w_beat_addr);
   if (p.axi5_ports.atomic) {
     // An atomic container image always starts at the container base and advances as aligned INCR.
-    const auto atomic_first = l.both(w_admission.atomic_is, l.same(w_remaining, d.len));
+    const auto atomic_first = l.both(w_admission.atomic_is, l.same(w_remaining, w_eff_len));
     const auto atomic_base_unplaned =
         l.both(w_cap.addr_reg,
                l.b.unary(Op::BitNot, w_admission.atomic_total_mask, transport_address_bits));
     w_beat_address = l.b.select(atomic_first, atomic_base_unplaned, w_beat_address);
   }
-  auto incr_next = l.bind("wr.addr_incr", next_write_address(w_beat_address, d.size));
+  auto incr_next = l.bind("wr.addr_incr", next_write_address(w_beat_address, w_eff_size));
   // WRAP region = (len+1) * 2^size for len in {1,3,7,15}: 16 constants by length class and size.
   std::array<ValueId, 4> region_masks;
   for (unsigned cls = 0; cls < 4; ++cls) {
@@ -2450,15 +2555,15 @@ void InitiatorLowering::write_issue_setup() {
     std::array<std::uint64_t, 8> masks{};
     for (unsigned s = 0; s < 8; ++s)
       masks[s] = (std::uint64_t{1} << (log2_beats + std::min(s, largest_size))) - 1;
-    region_masks[cls] = select_size(l, d.size, masks, transport_address_bits);
+    region_masks[cls] = select_size(l, w_eff_size, masks, transport_address_bits);
   }
   auto wrap_mask = region_masks[3];
   const std::array<std::uint64_t, 4> wrap_lens{1, 3, 7, 15};
   for (unsigned cls = 3; cls-- > 0;)
-    wrap_mask = l.b.select(l.eq(d.len, wrap_lens[cls]), region_masks[cls], wrap_mask);
+    wrap_mask = l.b.select(l.eq(w_eff_len, wrap_lens[cls]), region_masks[cls], wrap_mask);
   wrap_mask = l.bind("wr.wrap_mask", wrap_mask);
   auto wrap_nmask = l.b.unary(Op::BitNot, wrap_mask, transport_address_bits);
-  auto wrap_base = l.bind("wr.wrap_base", l.b.binary(Op::BitAnd, d.addr, wrap_nmask));
+  auto wrap_base = l.bind("wr.wrap_base", l.b.binary(Op::BitAnd, eff_wrap_addr, wrap_nmask));
   auto wrap_turn = l.bind("wr.wrap_turn", l.eq(l.b.binary(Op::BitAnd, incr_next, wrap_mask), 0));
   auto wrap_next = l.b.select(wrap_turn, wrap_base, incr_next);
   auto addr_next_mode =
@@ -2469,7 +2574,7 @@ void InitiatorLowering::write_issue_setup() {
   // The packet fields derive from the descriptor counters, never WLAST; fresh means first beat.
   w_left = l.bind("wr.left", l.b.select(fresh, w_load_len, w_remaining));
   w_frag_last = l.bind("wr.frag_last", l.eq(w_left, 0));
-  w_frag_first = l.bind("wr.frag_first", l.either(fresh, l.same(w_remaining, d.len)));
+  w_frag_first = l.bind("wr.frag_first", l.either(fresh, l.same(w_remaining, w_eff_len)));
   // A tracked burst issues only when its ID is idle or bound to its own destination; until then
   // neither W nor the request packet moves.
   const bool has_dataless = p.axi5_ports.has_dataless_write();
@@ -2570,7 +2675,7 @@ void InitiatorLowering::write_issue_finish() {
     l.b.output("nl_hint_write_start", w_eff_start, "hint", "write_start");
     l.b.output("nl_hint_write_address", planed(w_plane, w_beat_address, d), "hint",
                "write_address");
-    l.b.output("nl_hint_write_length", l.fit(d.len, p.packet_bits()), "hint", "write_length");
+    l.b.output("nl_hint_write_length", l.fit(w_eff_len, p.packet_bits()), "hint", "write_length");
   }
   // A write commits its plane when the network takes its first fragment or, completing locally,
   // its first beat is taken (a Lite beat may wait in its buffer before its AW).
@@ -2825,19 +2930,41 @@ void InitiatorLowering::write_complete() {
   // Fragment fields in contract order (message.hpp): the descriptor is replicated on every
   // fragment; first/last derive from the beat position.
   std::map<std::string, ValueId> wrq;
+  Descriptor d_out = d;
+  if (w_admission.expand_zero) {
+    d_out.addr = w_eff_start;
+    d_out.len = w_eff_len;
+    d_out.size = w_eff_size;
+    d_out.burst = w_eff_burst;
+    const auto &attr = p.axi5_attributes;
+    if (attr.snoop) {
+      const auto dom = attr.domain
+                           ? l.b.slice(d.user, p.user_bits - attr.snoop - attr.domain, attr.domain)
+                           : shareable::default_domain(l, d.cache);
+      const auto sh = shareable::shareable(l, dom);
+      const auto new_snoop =
+          l.pick(sh, l.num(attr.snoop, write_op_unique_full), l.num(attr.snoop, write_op_plain));
+      const auto ez_user =
+          p.user_bits > attr.snoop
+              ? l.b.concat(new_snoop, l.b.slice(d.user, 0, p.user_bits - attr.snoop))
+              : new_snoop;
+      d_out.user = l.pick(w_ez_active, ez_user, d.user);
+    }
+  }
   // A decode miss sends its last beat alone (with address hints every beat), no strobes, as error.
   const auto beat_address = planed(w_plane, w_beat_address, d);
   wrq["address"] = missed(l, p, w_admission.unmapped, beat_address, beat_address);
   request_descriptor_fields(
-      l, p, wrq, d, w_admission, one,
-      p.address_hints ? d.len
-                      : l.b.select(w_admission.unmapped, l.b.constant(p.axi_len_bits, 0), d.len),
+      l, p, wrq, d_out, w_admission, one,
+      p.address_hints
+          ? d_out.len
+          : l.b.select(w_admission.unmapped, l.b.constant(p.axi_len_bits, 0), d_out.len),
       multi ? std::optional{w_issue_tag} : std::nullopt,
       p.axi5_ports.atomic ? std::optional{w_admission.atomic_code} : std::nullopt,
       sends_atomic() && multi ? std::optional{l.b.select(w_admission.atomic_ret, w_pair_tag_reg,
                                                          l.b.constant(r_track.tag_bits, 0))}
                               : std::nullopt);
-  if (p.axi5_ports.atomic) {
+  if (p.axi5_ports.atomic && !w_admission.expand_zero) {
     wrq["burst"] = w_eff_burst;
     if (p.start_address)
       wrq["start_address"] = missed(l, p, w_admission.unmapped, w_eff_start, w_eff_start);
@@ -2863,9 +2990,22 @@ void InitiatorLowering::write_complete() {
         p.data_user_port_bits
             ? groups::regroup(l, face_wuser, be_bits, p.byte_groups.user, p.data_user_bits_per_byte)
             : l.num(be_bits * p.data_user_bits_per_byte, 0);
-  wrq["be"] = l.b.select(
+  auto be_val = l.b.select(
       has_dataless ? l.either(w_admission.unmapped, d.dataless) : w_admission.unmapped,
       l.b.constant(be_bits, 0), buffered ? l.b.select(w_beat_full, w_beat_be, w_wstrb) : w_wstrb);
+  if (w_admission.expand_zero) {
+    ValueId ez_be{};
+    if (be_bits <= 64) {
+      ez_be = l.b.unary(Op::BitNot, l.num(be_bits, 0), be_bits);
+    } else {
+      const auto ones64 = l.b.unary(Op::BitNot, l.num(64, 0), 64);
+      const auto zeros64 = l.num(64, 0);
+      ez_be =
+          l.pick(l.b.slice(d.addr, 6, 1), l.b.concat(ones64, zeros64), l.b.concat(zeros64, ones64));
+    }
+    be_val = l.pick(w_ez_active, ez_be, be_val);
+  }
+  wrq["be"] = be_val;
   if (p.memory_tags) {
     wrq["tag_op"] = p.mte != Axi5Tagging::None ? d.tag_op : l.num(2, tag_op_none);
     wrq["granules"] =

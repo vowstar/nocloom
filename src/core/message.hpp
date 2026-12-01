@@ -81,9 +81,9 @@ inline constexpr unsigned max_endpoints = 256, max_source_bits = 9, max_destinat
 //    request fragments have error == 0. On response fragments, error == 1
 //    maps to SLVERR at the AXI face unless the result already says DECERR.
 // 8. result uses the internal codes {0 success, 1 network_miss,
-//    2 target_error} in two bits by default, or {0..2, 4 translation_fault}
-//    in three bits when BurstProfile::result_bits is 3 (5..7 are reserved for
-//    extended response codes; 3 marks a local miss descriptor, point 19).
+//    2 target_error} in two bits by default. See the result constants below
+//    for the three-bit codes by channel. Code 3 marks a local miss descriptor
+//    (point 19).
 //    The AXI face maps them: success -> OKAY (EXOKAY with exclusive_okay,
 //    see 11), network_miss -> DECERR, translation_fault -> TRANSFAULT on a
 //    three-bit response port (SLVERR otherwise). See the constants below

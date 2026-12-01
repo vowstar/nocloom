@@ -96,6 +96,7 @@ The codes of the C++ tree helper are in
 | `NCL_TARGET_EXCLUSIVE` | Invalid exclusive mode, owner flags, monitors or reaching initiators, or an AHB5 target HMASTER too narrow for its owner flags |
 | `NCL_AXI5_ATOMIC_TAGS` | Atomic transactions in a network that also has an endpoint with memory tagging. The combination is not supported |
 | `NCL_AXI5_ATOMIC_UNTRANSLATED` | Atomic transactions in a network that also has an endpoint with untranslated `v2`, `v3` or `v4`. The combination is not supported |
+| `NCL_AXI5_ATOMIC_RESPONSES` | Atomic transactions in a network that also enables three-bit ACE5-Lite response properties (`prefetch`, `write_deferrable` or `shareable_cache`). The combination is not supported |
 | `NCL_TARGET_ATOMIC` | Invalid atomic mode, unsupported target protocol or one-direction target with atomic support |
 | `NCL_TARGET_READ_INTERLEAVE` | Read interleaving options or their network profile are unsupported |
 | `NCL_UNSUPPORTED_TOPOLOGY` | Initiator or target count outside 1 to 256. Clock domain count outside 1 to 64 in a clocked graph, or other than 1 without one. An unsupported error-log shape or revision value |

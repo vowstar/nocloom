@@ -1225,14 +1225,10 @@ constexpr Axi5Refusal axi5_refusals[] = {
     {"gdi", "GDI_Support", [](const Axi5Properties &p) { return p.gdi; }},
     {"mec", "MEC_Support and MECID_WIDTH", [](const Axi5Properties &p) { return p.mec; }},
     {"storage_cmo", "Storage_CMO", [](const Axi5Properties &p) { return p.storage_cmo; }},
-    {"prefetch", "Prefetch_Transaction", [](const Axi5Properties &p) { return p.prefetch; }},
-    {"write_zero", "WriteZero_Transaction", [](const Axi5Properties &p) { return p.write_zero; }},
     {"write_deferrable", "WriteDeferrable_Transaction",
      [](const Axi5Properties &p) { return p.write_deferrable; }},
     {"write_no_snoop_full", "WriteNoSnoopFull_Transaction",
      [](const Axi5Properties &p) { return p.write_no_snoop_full; }},
-    {"invalidate_hint", "InvalidateHint_Transaction",
-     [](const Axi5Properties &p) { return p.invalidate_hint; }},
     {"deallocation", "DeAllocation_Transactions",
      [](const Axi5Properties &p) { return p.deallocation; }},
     {"shareable_cache", "Shareable_Cache_Support",
@@ -1247,8 +1243,6 @@ constexpr Axi5Refusal axi5_refusals[] = {
      [](const Axi5Properties &p) { return p.flow_control != Axi5FlowControl::Ready; }},
     {"act", "ACT_Support, ACT_R_WIDTH and ACT_W_WIDTH",
      [](const Axi5Properties &p) { return p.act; }},
-    {"write_snoop_width", "AWSNOOP_WIDTH of 5 bits, which only refused opcodes need",
-     [](const Axi5Properties &p) { return p.write_snoop_width == 5U; }},
     {"cache_line_bytes", "Cache_Line_Size other than 64 bytes",
      [](const Axi5Properties &p) { return p.cache_line_bytes != 64; }},
     {"pas_width", "PAS_WIDTH above 1, which needs RME_Support or GDI_Support",
@@ -1263,8 +1257,9 @@ void check_ace5_lite(Checks &c, const Axi5Properties &p, const std::string &at, 
         {"priv_inst", p.priv_inst, "ACE5-Lite has no AxPRIV or AxINST: priv_inst is false"},
         {"pas_width", p.pas_width != 0, "ACE5-Lite has no AxPAS: pas_width is 0"},
         {"prot", !initiator && !p.prot, "An ace5_lite target port drives AxPROT: prot is true"},
-        {"write_snoop_width", initiator && p.write_snoop_width.value_or(4) != 4,
-         "An ace5_lite initiator port takes AWSNOOP: write_snoop_width is 4"},
+        {"write_snoop_width",
+         initiator && p.write_snoop_width.value_or(4) != 4 && p.write_snoop_width.value_or(4) != 5,
+         "An ace5_lite initiator port takes AWSNOOP: write_snoop_width is 4 or 5"},
         {"read_snoop_width", initiator && p.read_snoop_width.value_or(4) != 4,
          "An ace5_lite initiator port takes ARSNOOP: read_snoop_width is 4"}})
     if (bad)
@@ -1290,13 +1285,15 @@ void check_read_cmo(Checks &c, const auto &endpoint, const std::string &field) {
 }
 void check_write_line_op(Checks &c, const auto &endpoint, const std::string &field,
                          const std::string &at, const char *name, unsigned wsnoop,
-                         bool line_len_short, bool need_cache = true) {
-  if (wsnoop != 4 && wsnoop != 5)
+                         bool line_len_short, bool need_5bit = false,
+                         const char *cache_reason = "Normal memory") {
+  if (need_5bit ? wsnoop != 5 : (wsnoop != 4 && wsnoop != 5))
     c("NCL_ACE5_LITE_OPCODES", at + ".write_snoop_width",
-      std::string(name) + " requires an AWSNOOP port");
-  if (need_cache && !endpoint.axi5->cache)
+      std::string(name) +
+          (need_5bit ? " requires write_snoop_width: 5" : " requires an AWSNOOP port"));
+  if (cache_reason && !endpoint.axi5->cache)
     c("NCL_ACE5_LITE_OPCODES", at + ".cache",
-      std::string(name) + " requires AWCACHE for Normal memory");
+      std::string(name) + " requires AWCACHE for " + cache_reason);
   if (endpoint.access == Access::ReadOnly)
     c("NCL_ACE5_LITE_OPCODES", at + "." + name, std::string(name) + " requires a write channel");
   if (line_len_short)
@@ -1327,10 +1324,20 @@ void check_ace5_opcodes(Checks &c, const auto &endpoint, const std::string &fiel
   if (p.cache_stash != Axi5CacheStash::None) {
     if (!p.shareable.value_or(ace))
       c("NCL_ACE5_LITE_OPCODES", at + ".shareable", "cache_stash requires shareable: true");
-    check_write_line_op(c, endpoint, field, at, "cache_stash", wsnoop, line_len_short);
+    check_write_line_op(c, endpoint, field, at, "cache_stash", wsnoop, line_len_short, false,
+                        "Modifiable memory");
   }
   if (p.cmo_on_write)
     check_write_line_op(c, endpoint, field, at, "cmo_on_write", wsnoop, line_len_short);
+  if (p.prefetch)
+    check_write_line_op(c, endpoint, field, at, "prefetch", wsnoop, line_len_short, false,
+                        "Modifiable memory");
+  if (p.write_zero)
+    check_write_line_op(c, endpoint, field, at, "write_zero", wsnoop, line_len_short, false,
+                        nullptr);
+  if (p.invalidate_hint)
+    check_write_line_op(c, endpoint, field, at, "invalidate_hint", wsnoop, line_len_short, true,
+                        "Normal Cacheable memory");
 }
 // The axi5 object of an endpoint (docs/axi5.md). Field checks that span connected pairs are in
 // check_axi5_pairs.
@@ -2001,10 +2008,12 @@ void check_target_attributes(Checks &c, const Target &t, const std::string &fiel
   if (!ports.domain && ports.read_cmo && cache_port && t.attributes->read_cache != amba.read_cache)
     c("NCL_TARGET_ATTRIBUTES", field + ".attributes",
       "A target with cmo_on_read needs the amba ARCACHE mapping to keep the memory type");
-  if (!ports.domain && ports.write_cmo && cache_port &&
-      t.attributes->write_cache != amba.write_cache)
+  if (!ports.domain &&
+      (ports.write_cmo || ports.prefetch || ports.write_zero || ports.invalidate_hint) &&
+      cache_port && t.attributes->write_cache != amba.write_cache)
     c("NCL_TARGET_ATTRIBUTES", field + ".attributes",
-      "A target with cmo_on_write needs the amba AWCACHE mapping to keep the memory type");
+      "A target with write cache maintenance or line-hint opcodes needs the amba AWCACHE mapping "
+      "to keep the memory type");
   if (!caps.attributes)
     c("NCL_TARGET_ATTRIBUTES", field + ".attributes",
       protocol == Protocol::Wishbone ? "Wishbone targets have no protection or cache signals"
@@ -2212,7 +2221,7 @@ void check_atomic_combinations(Checks &c) {
       atomic.emplace_back("targets[" + std::to_string(k) + "].atomic", d.targets[k].name);
   if (atomic.empty())
     return;
-  std::optional<std::string> tagged, untranslated;
+  std::optional<std::string> tagged, untranslated, extended_resp;
   const auto look = [&](const auto &endpoint) {
     if (!detail::axi5_port(endpoint.protocol) || !endpoint.axi5)
       return;
@@ -2220,6 +2229,8 @@ void check_atomic_combinations(Checks &c) {
       tagged = endpoint.name;
     if (!untranslated && endpoint.axi5->untranslated >= Axi5Untranslated::V2)
       untranslated = endpoint.name;
+    if (!extended_resp && endpoint.axi5->prefetch)
+      extended_resp = endpoint.name;
   };
   for (const auto &s : d.initiators)
     look(s);
@@ -2234,6 +2245,11 @@ void check_atomic_combinations(Checks &c) {
       c("NCL_AXI5_ATOMIC_UNTRANSLATED", field,
         "Atomic transactions of " + name +
             " are not supported in a network with untranslated v2 to v4 (" + *untranslated + ")");
+    if (extended_resp)
+      c("NCL_AXI5_ATOMIC_RESPONSES", field,
+        "Atomic transactions of " + name +
+            " are not supported in a network with three-bit ACE5-Lite responses (" +
+            *extended_resp + ")");
   }
 }
 // Target mappings as (begin, field, end).

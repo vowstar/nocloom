@@ -28,8 +28,9 @@ Targets with `atomic: target` or `atomic: network` require `access: read_write`.
 Invalid modes, unsupported protocols and other `access` values give
 `NCL_TARGET_ATOMIC`. An explicit `targets[].axi5.atomic` that disagrees with
 `atomic: target` gives `NCL_AXI5_PROPERTIES`. A network with atomic transactions
-cannot have memory tagging (`NCL_AXI5_ATOMIC_TAGS`) or untranslated `v2` to `v4`
-(`NCL_AXI5_ATOMIC_UNTRANSLATED`).
+cannot have memory tagging (`NCL_AXI5_ATOMIC_TAGS`), untranslated `v2` to `v4`
+(`NCL_AXI5_ATOMIC_UNTRANSLATED`) or three-bit ACE5-Lite response properties
+(`NCL_AXI5_ATOMIC_RESPONSES`).
 
 See [axi5_atomic.yaml](../examples/axi5_atomic.yaml) for a complete definition
 with `target` and `network` atomic modes.

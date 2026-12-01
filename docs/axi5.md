@@ -39,7 +39,7 @@ range gives `NCL_AXI5_PROPERTIES`.
 | `pas_width` | PAS_WIDTH | 0 or 1. 2 and 3 are unsupported | 0 |
 | `cache` | CACHE_Present | Boolean | `true` |
 | `shareable` | Shareable_Transactions | Boolean | `false`, `true` on `ace5_lite` |
-| `write_snoop_width` | AWSNOOP_WIDTH | 0 or 4. 5 is unsupported | 0, 4 on `ace5_lite` |
+| `write_snoop_width` | AWSNOOP_WIDTH | 0, 4 or 5 | 0, 4 on `ace5_lite` |
 | `read_snoop_width` | ARSNOOP_WIDTH | 0 or 4 | 4 on `ace5_lite` or with `cmo_on_read`. Otherwise 0 |
 | `consistent_decerr` | Consistent_DECERR | Boolean | `false` |
 | `max_transaction_bytes` | Max_Transaction_Bytes | Power of two from 64 to 4096 | 4096 |
@@ -61,6 +61,9 @@ range gives `NCL_AXI5_PROPERTIES`.
 | `cache_stash` | Cache_Stash_Transactions | `none`, `basic`, `full` | `none` |
 | `stash_nid` | STASHNID_Present | Boolean | `false` |
 | `stash_lpid` | STASHLPID_Present | Boolean | `false` |
+| `prefetch` | Prefetch_Transaction | Boolean | `false` |
+| `write_zero` | WriteZero_Transaction | Boolean | `false` |
+| `invalidate_hint` | InvalidateHint_Transaction | Boolean | `false` |
 
 `prot: true` excludes `priv_inst` and `pas_width` (Issue L, A4.5.1). See
 [ACE5-Lite](ace5-lite.md), [extended opcodes](ace5-lite-opcodes.md),
@@ -82,11 +85,8 @@ These fields accept only their default value. Other values in the range give
 | `gdi` | GDI_Support | Boolean | `false` |
 | `mec` | MEC_Support, MECID_WIDTH | Boolean | `false` |
 | `storage_cmo` | Storage_CMO | Boolean | `false` |
-| `prefetch` | Prefetch_Transaction | Boolean | `false` |
-| `write_zero` | WriteZero_Transaction | Boolean | `false` |
 | `write_deferrable` | WriteDeferrable_Transaction | Boolean | `false` |
 | `write_no_snoop_full` | WriteNoSnoopFull_Transaction | Boolean | `false` |
-| `invalidate_hint` | InvalidateHint_Transaction | Boolean | `false` |
 | `deallocation` | DeAllocation_Transactions | Boolean | `false` |
 | `shareable_cache` | Shareable_Cache_Support | Boolean | `false` |
 | `dvm` | DVM_Message_Support, DVM_v8, DVM_v8.1, DVM_v8.4, DVM_v9.2 | `none`, `receiver` | `none` |

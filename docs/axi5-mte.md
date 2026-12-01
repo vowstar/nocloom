@@ -35,13 +35,17 @@ Any other value gives `NCL_AXI5_PROPERTIES`.
 | --- | --- | --- | --- |
 | `none` | None | None | None |
 | `basic` | AWTAGOP, ARTAGOP, WTAG, WTAGUPDATE, RTAG | Invalid, Transfer | Invalid, Update |
-| `simplified` | Same as `basic` | Invalid, Transfer, Fetch (ReadNoSnoop) | Invalid, Update |
-| `standard` | Same plus BTAGMATCH and BCOMP | Invalid, Transfer, Fetch (ReadNoSnoop) | Invalid, Transfer (WriteNoSnoop), Update, Match (non-exclusive WriteNoSnoop) |
+| `simplified` | Same as `basic` | Invalid, Transfer, Fetch (ReadNoSnoop) | Invalid, Update, Transfer (Prefetch) |
+| `standard` | Same plus BTAGMATCH and BCOMP | Invalid, Transfer, Fetch (ReadNoSnoop) | Invalid, Transfer (WriteNoSnoop or Prefetch), Update, Match (non-exclusive WriteNoSnoop) |
 
 WTAG and RTAG have 4 bits for each 16 bytes of data, at least 4 bits.
 WTAGUPDATE has 1 bit for each tag nibble. A 64-bit or 128-bit port has 4-bit
 WTAG and RTAG and 1-bit WTAGUPDATE. A 256-bit port has 8-bit WTAG and RTAG and
 2-bit WTAGUPDATE.
+
+Prefetch Transfer asks the target to prefetch tags if it can. It uses AW and
+B with no W transfers. See Issue L A8.6 and A12.2.9 and the
+[Prefetch rules](ace5-lite-opcodes.md#prefetch-writezero-and-invalidatehint).
 
 ## Endpoint compatibility
 
@@ -63,6 +67,7 @@ A12.2.7).
 | Request to a target without tags | Network action |
 | --- | --- |
 | Data write Transfer or Update | Writes data normally and drops tags. Returns the target BRESP |
+| Prefetch Transfer | Sends Prefetch on AW if the target supports it. Otherwise answers OKAY locally |
 | Write Match | Writes data normally. Returns combined B with BTAGMATCH Fail (`2'b10`) |
 | Read Transfer or Fetch | Reads data normally. Returns RTAG zero |
 
@@ -120,7 +125,7 @@ target.
 | Read Fetch on a `basic` initiator or on shareable ReadOnce | Issue L, Table A12.11 |
 | Tagged read cache maintenance operation | Issue L, Table A12.11 |
 | Write Match on a `basic` or `simplified` initiator | Issue L, Table A12.13 |
-| Write Transfer on a `basic` or `simplified` initiator (for all supported write opcodes) | Issue L, Table A12.13 |
+| Write Transfer on a `basic` or `simplified` initiator except on Simplified Prefetch | Issue L, Table A12.13 |
 | Shareable WriteUniquePtl or WriteUniqueFull with Transfer or Match | Issue L, Table A12.13 |
 | Write Match with AWLOCK high (exclusive) | Issue L, Table A12.13 |
 
@@ -136,7 +141,7 @@ The network does not check the rules below, so the manager must satisfy them.
 
 | Feature | Behavior |
 | --- | --- |
-| `unique_id: true` | A tag-capable target drives AWIDUNQ and ARIDUNQ high for tagged requests and low for Invalid. Initiator BIDUNQ and RIDUNQ echo the request value |
+| `unique_id: true` | A tag-capable target drives AxIDUNQ high for tagged requests. Prefetch and [other extended opcodes](ace5-lite-opcodes.md) can require AWIDUNQ high with Invalid. Initiator BIDUNQ and RIDUNQ echo the request value |
 | Decode miss | Returns DECERR with BTAGMATCH Fail for Match writes and zero RTAG for reads |
 | Target timeout, `on_expiry: error` | Returns SLVERR with BTAGMATCH Fail for Match writes and zero RTAG for reads |
 | Error log | Target logs observe 32-bit targets only ([error logging](error-logging.md#supported-networks)) and do not observe tag-capable targets. Link parity logs work on 32-bit networks with tag-capable endpoints |

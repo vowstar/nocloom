@@ -695,6 +695,15 @@ struct EngineLowering {
                            l.num(bits, write_op_to_awsnoop(write_op_unique_ptl_stash))),
                     code);
     }
+    if (p.axi5_ports.prefetch)
+      code = l.pick(shareable::eq_op(l, snoop, write_op_prefetch),
+                    l.num(bits, write_op_to_awsnoop(write_op_prefetch)), code);
+    if (p.axi5_ports.write_zero)
+      code = l.pick(shareable::eq_op(l, snoop, write_op_write_zero),
+                    l.num(bits, write_op_to_awsnoop(write_op_write_zero)), code);
+    if (p.axi5_ports.invalidate_hint)
+      code = l.pick(shareable::eq_op(l, snoop, write_op_invalidate_hint),
+                    l.num(bits, write_op_to_awsnoop(write_op_invalidate_hint)), code);
     return code;
   }
   Fields address_signals(const std::string &prefix, const Fields &d, std::optional<ValueId> held) {
@@ -834,6 +843,8 @@ struct EngineLowering {
         domain = l.pick(l.eq(d.at("cmo"), 0), domain, l.num(2, 0));
       if (prefix == "aw" && d.contains("snoop") && !p.axi5_attributes.domain) {
         auto nsh_op = has_dataless_write() ? write_is_dataless(d.at("snoop"), false) : zero;
+        if (has_dataless_write() && ports.write_zero)
+          nsh_op = l.both(nsh_op, l.inv(shareable::eq_op(l, d.at("snoop"), write_op_write_zero)));
         if (ports.write_plus_cmo)
           nsh_op = l.either(nsh_op,
                             l.either(shareable::eq_op(l, d.at("snoop"), write_op_write_ptl_cmo),
@@ -906,10 +917,27 @@ struct EngineLowering {
       }
       out("axi", prefix + "tagop", freeze("tagop", axtagop));
     }
-    if (p.echo.unique)
-      out("axi", prefix + "idunq",
-          target_mte && p.memory_tags ? freeze("idunq", l.inv(l.eq(d.at("tag_op"), tag_op_none)))
-                                      : zero);
+    if (p.echo.unique) {
+      const bool mte_idunq = target_mte && p.memory_tags;
+      const bool aw_unique_op = prefix == "aw" && d.contains("snoop") &&
+                                (ports.prefetch || ports.write_zero || ports.invalidate_hint ||
+                                 ports.write_deferrable || ports.unstash_translation);
+      ValueId idunq = mte_idunq ? l.inv(l.eq(d.at("tag_op"), tag_op_none)) : zero;
+      if (aw_unique_op) {
+        const auto snoop = d.at("snoop");
+        if (ports.prefetch)
+          idunq = l.either(idunq, shareable::eq_op(l, snoop, write_op_prefetch));
+        if (ports.write_zero)
+          idunq = l.either(idunq, shareable::eq_op(l, snoop, write_op_write_zero));
+        if (ports.invalidate_hint)
+          idunq = l.either(idunq, shareable::eq_op(l, snoop, write_op_invalidate_hint));
+        if (ports.write_deferrable)
+          idunq = l.either(idunq, shareable::eq_op(l, snoop, write_op_deferrable));
+        if (ports.unstash_translation)
+          idunq = l.either(idunq, shareable::eq_op(l, snoop, write_op_unstash_translation));
+      }
+      out("axi", prefix + "idunq", mte_idunq || aw_unique_op ? freeze("idunq", idunq) : zero);
+    }
     if (const auto loop = p.echo.loop(prefix == "aw"))
       out("axi", prefix + "loop", l.num(loop, 0));
     const auto lock = passthrough ? d.at("lock") : zero;

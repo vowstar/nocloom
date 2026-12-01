@@ -4,7 +4,8 @@ AXI5 and ACE5-Lite endpoints support untranslated transactions (IHI 0022
 Issue L, chapter A13) through `axi5.untranslated`. Setting `untranslated` to
 `v1`, `v2`, `v3` or `v4` adds MMU request ports and, for `v2` through `v4`,
 three-bit BRESP and RRESP ports. Without `untranslated` (default `none`), an
-endpoint generates no MMU ports and keeps two-bit responses.
+endpoint generates no MMU ports and keeps two-bit responses unless an
+[ACE5-Lite extended opcode](ace5-lite-opcodes.md) widens them.
 
 ```yaml
 initiators:
@@ -106,10 +107,12 @@ narrow target widths give `NCL_AXI5_UNTRANSLATED`.
 
 ## Response codes
 
-The network carries three-bit internal response codes only when a `v2` through
-`v4` initiator with `mmu_flow: true` connects to a `v2` through `v4` target
-with `mmu_flow: true`. Other networks keep two-bit internal responses, while
-`v2` through `v4` endpoints still expose three-bit BRESP and RRESP ports.
+Untranslated traffic widens internal responses to three bits when a `v2` through
+`v4` initiator with `mmu_flow: true` reaches a matching target. Three-bit
+ACE5-Lite response properties also widen internal responses to three bits (see
+[ACE5-Lite extended opcodes](ace5-lite-opcodes.md)). Other networks keep two-bit
+internal responses, while `v2` through `v4` endpoints still expose three-bit
+BRESP and RRESP ports.
 Issue L, A13.6.4, allows TRANSFAULT (`3'b101`) only for untranslated requests
 with PRI flow (AxMMUFLOW `11`). If a target returns TRANSFAULT to a non-PRI or
 physical request, or when no PRI pair exists, the network converts it to SLVERR

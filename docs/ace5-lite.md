@@ -24,7 +24,7 @@ protocols. Only the defaults differ.
 | Field | `axi5` default | `ace5_lite` default | `ace5_lite` rule |
 | --- | --- | --- | --- |
 | `shareable` | `false` | `true` | Only `true` |
-| `write_snoop_width` | 0 | 4 | 4 on an initiator. 0 or 4 on a target |
+| `write_snoop_width` | 0 | 4 | 4 or 5 on an initiator. 0, 4 or 5 on a target |
 | `read_snoop_width` | 0 | 4 | 4 on an initiator. 0 or 4 on a target |
 | `priv_inst` | `false` | `false` | Only `false` |
 | `pas_width` | 0 | 0 | Only 0 |
@@ -35,25 +35,28 @@ protocols. Only the defaults differ.
 | `persist_cmo` | `false` | `false` | Requires `cmo_on_write: true` or `cmo_on_read: true`. See [persistent cache maintenance](ace5-lite-opcodes.md#persistent-cache-maintenance) |
 | `cache_stash` | `none` | `none` | `none`, `basic` or `full`. See [cache stashing](ace5-lite-opcodes.md#cache-stashing) |
 | `stash_nid`, `stash_lpid` | `false` | `false` | Require `cache_stash: full` |
+| `prefetch`, `write_zero` | `false` | `false` | See [Prefetch, WriteZero and InvalidateHint](ace5-lite-opcodes.md#prefetch-writezero-and-invalidatehint) |
+| `invalidate_hint` | `false` | `false` | Requires `write_snoop_width: 5` |
 
 A value that breaks an `ace5_lite` rule gives `NCL_AXI5_PROPERTIES`. On both
-protocols, `write_snoop_width` and `read_snoop_width` are 0 or 4.
-`write_snoop_width: 5` and `cache_line_bytes` other than 64 give
-`NCL_AXI5_UNSUPPORTED`. The other fields of the `axi5` object have the same
-values and rules as on `axi5`. See [data side ports](axi5.md#data-side)
-and [transaction byte limits](axi5.md#constraints).
+protocols, `write_snoop_width` is 0, 4 or 5 and `read_snoop_width` is 0 or 4.
+`cache_line_bytes` other than 64 gives `NCL_AXI5_UNSUPPORTED`. The other fields
+of the `axi5` object have the same values and rules as on `axi5`. See
+[data side ports](axi5.md#data-side) and
+[transaction byte limits](axi5.md#constraints).
 
 ## Ports
 
 | Field | Initiator ports | Target ports |
 | --- | --- | --- |
 | `shareable: true` | AWDOMAIN and ARDOMAIN inputs, 2 bits | AWDOMAIN and ARDOMAIN outputs, 2 bits |
-| `write_snoop_width: 4` | AWSNOOP input, 4 bits | AWSNOOP output, 4 bits |
+| `write_snoop_width: 4` or `5` | AWSNOOP input, 4 or 5 bits | AWSNOOP output, 4 or 5 bits |
 | `read_snoop_width: 4` | ARSNOOP input, 4 bits | ARSNOOP output, 4 bits |
 | `cmo_on_write: true` | AWCMO input, 2 bits | AWCMO output, 2 bits |
 | `cmo_on_write` and `persist_cmo` | BCOMP, BPERSIST outputs | BCOMP, BPERSIST inputs |
 | `stash_nid: true` | AWSTASHNID (11), AWSTASHNIDEN inputs | AWSTASHNID (11), AWSTASHNIDEN outputs |
 | `stash_lpid: true` | AWSTASHLPID (5), AWSTASHLPIDEN inputs | AWSTASHLPID (5), AWSTASHLPIDEN outputs |
+| `prefetch: true` | RRESP widened to 3 bits | RRESP widened to 3 bits |
 
 No interface has AxBAR ports. Issue L has no barrier transactions.
 
@@ -190,7 +193,7 @@ every nonzero ARSNOOP as a data read, including the values in the table.
 | --- | --- |
 | `dvm`, `coherency_connection` | `NCL_AXI5_UNSUPPORTED` |
 | `storage_cmo` | `NCL_AXI5_UNSUPPORTED` |
-| `prefetch`, `write_zero`, `write_deferrable`, `write_no_snoop_full`, `invalidate_hint`, `deallocation`, `shareable_cache` | `NCL_AXI5_UNSUPPORTED` |
+| `write_deferrable`, `write_no_snoop_full`, `deallocation`, `shareable_cache` | `NCL_AXI5_UNSUPPORTED` |
 | `protocol: ace5_lite_dvm`, `ace5_lite_acp`, `ace5`, `ace` or `ace_lite` | `NCL_UNSUPPORTED_PROTOCOL` |
 
 Configuration errors for an endpoint with `cmo_on_read` give

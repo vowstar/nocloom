@@ -83,3 +83,40 @@ Targets with `cache_stash` reject `id_policy: folded` (or `automatic` resolving
 to folded) with `NCL_TARGET_ID_POLICY`. Dataless stash requests clear no
 exclusive reservations in the network monitor, though `StashOnceUnique` can
 invalidate a cached copy downstream (Issue L A8.7.1).
+
+## Prefetch, WriteZero and InvalidateHint
+
+| Key | AWSNOOP | Domain | Shape | Target without the opcode |
+| --- | --- | --- | --- | --- |
+| `prefetch` | `01111` | NSH, SH | One Regular 64-byte line, Modifiable, no W | Local OKAY, no target access |
+| `write_zero` | `00111` | NSH, SH, SYS | One Regular 64-byte line, Device or Normal, no W | Full 64-byte zero write with all strobes set |
+| `invalidate_hint` | `10010` | NSH, SH | One Regular 64-byte INCR line, Normal Cacheable, no W | Local OKAY, no target access |
+
+All three require `AWLOCK` low, a write channel and enough `AWLEN` bits for a
+64-byte line. `WriteZero` and `InvalidateHint` require `AWTAGOP` Invalid.
+
+Prefetch also accepts Transfer with `mte: simplified` or `mte: standard`.
+A supporting target with tags sees Transfer in `AWTAGOP`, with no W beats.
+A supporting target without tag ports receives the Prefetch on AW.
+
+`prefetch` and `invalidate_hint` also require `AWCACHE`. `write_zero` places
+no `AWCACHE` restriction (Issue L A11.1). `invalidate_hint` requires
+`write_snoop_width: 5`.
+Non-shareable targets enabling these properties with `AWCACHE` require the AMBA
+`AWCACHE` mapping (`NCL_TARGET_ATTRIBUTES`).
+
+Targets with any of these three properties reject `id_policy: folded` (or
+`automatic` resolving to folded) with `NCL_TARGET_ID_POLICY`. When
+`unique_id: true` is set, those targets drive `AWIDUNQ` high on these opcodes.
+
+`prefetch: true` widens `RRESP` to 3 bits to carry `PREFETCHED` (`100`). When
+narrow read beats merge into a wider beat, `OKAY` overrides `PREFETCHED`.
+`PREFETCHED` survives only when every contributing beat is `PREFETCHED`.
+Initiators without `prefetch` see `OKAY` instead.
+
+A `WriteZero` to a target without `write_zero` expands into a 64-byte aligned
+INCR write of zeros with full byte strobes. For an SH `WriteZero` at a target
+with `AWSNOOP`, the expanded write uses `WriteUniqueFull`, or `WriteUniquePtl`
+after a cut. Both dataless and expanded `WriteZero` clear overlapping exclusive
+reservations across the 64-byte line. `Prefetch` and `InvalidateHint` clear no
+reservations.

@@ -47,7 +47,7 @@ packet splitting and clock domain crossings.
 | WLAST_Present | WLAST is always present. An initiator checks it against the burst length |
 | RLAST_Present | RLAST is always present. The network uses it to find the end of a read |
 | BRESP_WIDTH | 2 bits by default, 3 bits when `untranslated` is `v2` through `v4` to carry TRANSFAULT |
-| RRESP_WIDTH | 2 bits by default, 3 bits when `untranslated` is `v2` through `v4` to carry TRANSFAULT |
+| RRESP_WIDTH | 2 bits by default, 3 bits when `untranslated` is `v2` through `v4` or `prefetch` is enabled |
 | Check_Type | [Interface checks](axi5-interface-checks.md) generate and check odd parity at each enabled port |
 | PROT_Present | `prot` selects the AxPROT ports. The three protection bits go with each packet |
 | INSTPRIV_Present | `priv_inst` selects the AxPRIV and AxINST ports. They map to protection bits 0 and 2 |
@@ -61,7 +61,7 @@ packet splitting and clock domain crossings.
 | Regular_Transactions_Only | An initiator can have any value. A target must have `false`, because packet splitting changes the shape of a burst |
 | Wrap_CLS_Modifiable | An initiator can have any value. A target must have `false`, because the network does not limit WRAP bursts to cache lines |
 | Fixed_Burst_Disable | An initiator can have any value. A target must have `false`, because an AXI target receives FIXED bursts |
-| Unique_ID_Support | An initiator stores AWIDUNQ and ARIDUNQ and returns them on BIDUNQ and RIDUNQ. A tag-capable target drives AWIDUNQ and ARIDUNQ high on tagged requests and zero otherwise. Other targets drive them zero. See [response echoes](axi5.md#response-echoes) |
+| Unique_ID_Support | An initiator stores AWIDUNQ and ARIDUNQ and returns them on BIDUNQ and RIDUNQ. A target drives AWIDUNQ and ARIDUNQ high on tagged requests and AWIDUNQ high on unique-ID ACE5-Lite opcodes, and zero otherwise. See [response echoes](axi5.md#response-echoes) |
 | Loopback_Signals | An initiator stores AWLOOP and ARLOOP and returns them on BLOOP and RLOOP. A target sees AWLOOP and ARLOOP zero |
 | LOOP_W_WIDTH | `write_loop_width` sets the width of AWLOOP and BLOOP, 0 to 8 bits |
 | LOOP_R_WIDTH | `read_loop_width` sets the width of ARLOOP and RLOOP, 0 to 8 bits |
@@ -70,7 +70,7 @@ packet splitting and clock domain crossings.
 | Multi_Copy_Atomicity | The property has no field. The network has no cache, and each address reaches one target |
 | Read_Interleaving_Disabled | The property has no field in the `axi5` object. A target sets `read_interleaving_disabled`. An initiator port can interleave the read data of different IDs |
 | Shareable_Transactions | `shareable` selects the AxDOMAIN ports. AxDOMAIN goes with each packet. An initiator admits only the transactions of the [legal set](ace5-lite.md#legal-transactions) |
-| AWSNOOP_WIDTH | 0 or 4. The network carries a WriteUniqueFull while it stays one cache line, and gives other opcodes SLVERR. 5 bits only serve rejected opcodes |
+| AWSNOOP_WIDTH | 0, 4 or 5. The network carries WriteUniqueFull and the enabled extended write opcodes, and gives unlisted opcodes SLVERR |
 | ARSNOOP_WIDTH | 0 or 4. The network admits `0000` and the enabled read cache maintenance opcodes |
 | Cache_Line_Size | Only 64 bytes. The network checks WriteUniqueFull and read cache maintenance against this size |
 | CMO_On_Read | `cmo_on_read` enables CleanShared, CleanInvalid and MakeInvalid. The network checks the shape of each request, selects the target and sends it a whole-line INCR request. See [read cache maintenance](ace5-lite.md#read-cache-maintenance) |
@@ -85,6 +85,9 @@ packet splitting and clock domain crossings.
 | Cache_Stash_Transactions | `cache_stash` selects `basic` or `full`, carrying WriteUniquePtlStash, WriteUniqueFullStash, StashOnceShared and StashOnceUnique with target conversions. See [cache stashing](ace5-lite-opcodes.md#cache-stashing) |
 | STASHNID_Present | `stash_nid` adds AWSTASHNID and AWSTASHNIDEN with `cache_stash: full` |
 | STASHLPID_Present | `stash_lpid` adds AWSTASHLPID and AWSTASHLPIDEN with `cache_stash: full` |
+| Prefetch_Transaction | `prefetch` enables dataless Prefetch on AW and 3-bit RRESP PREFETCHED, with local OKAY at non-supporting targets |
+| WriteZero_Transaction | `write_zero` enables dataless WriteZero on AW and expands it to a 64-byte zero write for targets without `write_zero` |
+| InvalidateHint_Transaction | `invalidate_hint` enables 5-bit AWSNOOP InvalidateHint, with local OKAY at non-supporting targets |
 
 ## Rejected properties
 
@@ -102,11 +105,8 @@ packet splitting and clock domain crossings.
 | MEC_Support | The network has no field for AxMECID |
 | MECID_WIDTH | The property follows MEC_Support |
 | Storage_CMO | The property adds a cache maintenance operation to the point of physical storage |
-| Prefetch_Transaction | A Prefetch request has no data transfer |
-| WriteZero_Transaction | The write must be one full cache line. Packet splitting can break that shape |
 | WriteDeferrable_Transaction | The transaction needs the DEFER response code and the 5-bit AWSNOOP |
 | WriteNoSnoopFull_Transaction | The write must be one full cache line. Packet splitting can break that shape |
-| InvalidateHint_Transaction | The transaction needs the 5-bit AWSNOOP |
 | DeAllocation_Transactions | The legal transaction set has no deallocating read |
 | Shareable_Cache_Support | The network does not carry the coherent 3-bit read response codes |
 | DVM_Message_Support | The messages use the AC and CR channels. The network has no such channels |
