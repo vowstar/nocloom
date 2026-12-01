@@ -1,4 +1,5 @@
 #include "axi4_outlet.hpp"
+#include "atomic.hpp"
 #include "attribute_map.hpp"
 #include "axi5_attributes.hpp"
 #include "beat_stage.hpp"
@@ -140,6 +141,8 @@ struct WriteSlot {
   // older writes of the same target ID to drain; expect_match tracks whether the write expects a
   // Match response; and Completion sidebands saved when Completion arrives before Match.
   ValueId b_part, b_ready, expect_match, b_user, b_trace, b_excl;
+  // Native atomic: returns R data and owns read slot r_slot.
+  ValueId atomic_ret, atomic_r_slot;
 };
 
 // The AXI5 attributes that a target's ports read (axi5_ports.hpp), in their order: a descriptor
@@ -202,6 +205,7 @@ struct EngineLowering {
   // Several bursts in flight and target mode answer a request of a source outside id_sources
   // locally.
   const bool indexed;
+  const bool atomic_native;
   const unsigned target_id_bits, flow_bits, timeout;
   const ValueId zero, one;
   // Any channel can fail the target until common reset. With on_expiry: report the
@@ -546,6 +550,33 @@ struct EngineLowering {
     if (used.snoop)
       f["snoop"] = l.b.slice(f.at("user"), at + all.domain, all.snoop);
   }
+  // Half the container bytes of an atomic request: ((len[3:0] + 1) << size) >> 1 (values 1..16).
+  ValueId atomic_half(const Fields &d) {
+    const auto beats = l.plus(l.zext(l.fit(d.at("length"), 4), 6), l.num(6, 1));
+    const auto total = l.shl(beats, d.at("size"), std::min(sizes - 1, 5U));
+    return l.b.slice(total, 1, 5);
+  }
+  // Map internal 6-bit Weft atomic code back to AXI5 AWATOP[5:0].
+  ValueId code_to_awatop_value(ValueId code) {
+    const auto op4 = l.b.slice(code, 2, 4);
+    const auto be = l.b.slice(code, 1, 1);
+    const auto ret = l.b.slice(code, 0, 1);
+    const auto cls = l.b.select(ret, l.num(2, 2), l.num(2, 1));
+    std::vector<ValueId> arms;
+    arms.reserve(16);
+    for (unsigned op = 0; op < 16; ++op) {
+      const auto kind = static_cast<AtomicOp>(op);
+      if (const auto sub = atomic_op_to_awatop_subop(kind))
+        arms.push_back(l.b.concat(l.b.concat(cls, be), l.num(3, *sub)));
+      else if (kind == AtomicOp::Swap)
+        arms.push_back(l.num(atomic_code_bits, 0x30U));
+      else if (kind == AtomicOp::CompareLow || kind == AtomicOp::CompareHigh)
+        arms.push_back(l.num(atomic_code_bits, 0x31U));
+      else
+        arms.push_back(l.num(atomic_code_bits, 0));
+    }
+    return l.by_index(op4, arms);
+  }
   // The four AxSNOOP bits of a packet on a target that takes the snoop field: WriteUniqueFull only
   // when the packet, as it leaves, still holds the whole cache line, else zero (WriteUniquePtl in
   // the Shareable domain). The shape comes from the port values.
@@ -555,7 +586,10 @@ struct EngineLowering {
     // A packet of a line keeps its alignment (a mapping is whole pages or a naturally aligned
     // sub-page), so a packet split from the line fails on its length.
     const auto full = shareable::line_shape(l, sent.at("len"), sent.at("size"), p.data_bits / 8);
-    return l.b.concat(l.num(3, 0), l.both(d.at("snoop"), full));
+    auto enable = l.both(d.at("snoop"), full);
+    if (atomic_native)
+      enable = l.both(enable, l.eq(d.at("atomic"), 0));
+    return l.b.concat(l.num(3, 0), enable);
   }
   Fields address_signals(const std::string &prefix, const Fields &d, std::optional<ValueId> held) {
     const auto &ports = p.axi5_ports;
@@ -590,6 +624,14 @@ struct EngineLowering {
         } else {
           value = mapping_decode::local(l, value, address_bits, p.mappings);
         }
+      }
+      if (atomic_native && prefix == "aw") {
+        const auto is_cmp_hi =
+            l.eq(l.b.slice(d.at("atomic"), 2, 4), static_cast<unsigned>(AtomicOp::CompareHigh));
+        if (field == "address")
+          value = l.pick(is_cmp_hi, l.either(value, l.zext(atomic_half(d), l.width(value))), value);
+        else if (field == "burst")
+          value = l.pick(is_cmp_hi, l.num(2, 2), value);
       }
       if (d.contains("cmo")) {
         const unsigned bytes = p.data_bits / 8;
@@ -686,6 +728,11 @@ struct EngineLowering {
                                               : l.num(4, 0);
       out("axi", prefix + "snoop",
           prefix == "aw" || d.contains("cmo") ? freeze("snoop", opcode) : opcode);
+    }
+    if (prefix == "aw" && ports.atomic) {
+      const auto awatop =
+          atomic_native ? code_to_awatop_value(d.at("atomic")) : l.num(atomic_code_bits, 0);
+      out("axi", "awatop", freeze("atop", awatop));
     }
     // The network keeps its own echoes, so a target sees AxLOOP zero. With MTE, AxIDUNQ is 1 for
     // tagged operations and 0 for Invalid (IHI 0022 Issue L A12.2.4).
@@ -1020,6 +1067,14 @@ struct EngineLowering {
   // entries' ages order them, age[i][j] (i < j) set while entry i is older than entry j.
   ValueId ralloc{};
   std::vector<std::vector<ValueId>> age;
+  // Native atomic tracking: per read-slot open-R / open-B flags, main-entry R slot, B-stage R
+  // slot, silent B release, and atomic write-to-read descriptor.
+  std::vector<ValueId> r_atomic_r, r_atomic_b, r_free;
+  ValueId r_atomic_issued{}, head_atomic_r{}, head_atomic_reject{}, aw_atomic_r_slot{};
+  ValueId b_out_atomic_ret{}, b_out_r_slot{}, w_silent_atomic_ret{}, w_silent_r_slot{};
+  ValueId w_tail_pending{}, w_tail_slot{};
+  ValueId pair_b_rel{}, pair_r_rel{}, r_any_atomic_pop{}, r_any_atomic_sil{};
+  Fields w_as_r;
   ValueId oldest_of(const std::vector<ValueId> &set);
   ValueId beat_address(const Fields &d, ValueId index);
   void join_states();
@@ -1057,6 +1112,8 @@ struct EngineLowering {
                                      ValueId any_match, ValueId owed);
   std::pair<ValueId, ValueId> unaccepted_tail(ValueId alloc);
   void watchdog(ValueId rready, ValueId target_rvalid, ValueId receiving, ValueId r_owed);
+  ValueId atomic_w_unaccepted(unsigned k);
+  void update_atomic_pairs(ValueId r_pop_evt, ValueId r_sil_evt);
   // The BUSER of a B taken (fire), a parked one's from its register; none without the port.
   std::optional<ValueId> b_user(const ParkedB &b, ValueId fire, ValueId load);
   std::optional<ValueId> b_trace(const ParkedB &b, ValueId fire, ValueId load);
@@ -1090,7 +1147,10 @@ EngineLowering::EngineLowering(const Axi4OutletProfile &p, unsigned address_bits
           static_cast<unsigned>(p.id_route ? p.id_route->sources.size() : p.id_key.sources.size())),
       network(p.exclusive_target.mode == ExclusiveAccess::Network),
       passthrough(p.exclusive_target.mode == ExclusiveAccess::Target),
-      owned(passthrough && !p.exclusive_target.id_flags.empty()), indexed(several || passthrough),
+      owned(passthrough && !p.exclusive_target.id_flags.empty()),
+      indexed(several || passthrough ||
+              (p.atomic && p.atomic_target == AtomicAccess::Target && p.source_bits != 0)),
+      atomic_native(p.atomic && p.atomic_target == AtomicAccess::Target),
       target_id_bits(axi4_outlet_id_bits(p)),
       flow_bits(static_cast<unsigned>(std::bit_width(p.flows - 1))), timeout(p.timeout_cycles),
       zero(l.bind("c.zero", l.bit(0))), one(l.bind("c.one", l.bit(1))),
@@ -1121,6 +1181,8 @@ EngineLowering::EngineLowering(const Axi4OutletProfile &p, unsigned address_bits
   profile.result_bits = p.result_bits;
   profile.memory_tags = p.memory_tags;
   profile.tag_match = p.tag_match;
+  profile.atomic = p.atomic;
+  profile.pair_tag_bits = p.pair_tag_bits;
   l.block = p.arrival;
   l.block_bits = address_bits;
 }
@@ -1128,6 +1190,23 @@ EngineLowering::EngineLowering(const Axi4OutletProfile &p, unsigned address_bits
 void EngineLowering::write_accept() {
   // ---------------- writes ----------------
   w = request("wreq");
+  if (atomic_native) {
+    for (unsigned k = 0; k < depth; ++k) {
+      const auto at = "r.slot" + std::to_string(k) + ".";
+      r_atomic_r.push_back(l.state(at + "atomic_r", 1));
+      r_atomic_b.push_back(l.state(at + "atomic_b", 1));
+    }
+    if (several) {
+      for (unsigned k = 0; k < depth; ++k) {
+        rvalid.push_back(l.state("r.slot" + std::to_string(k) + ".valid", 1));
+        r_free.push_back(l.both(l.inv(rvalid.back()), l.inv(r_atomic_b[k])));
+      }
+      ralloc = first_of(l, r_free, std::max(1U, index_bits));
+    } else {
+      ralloc = zero;
+      r_atomic_issued = l.state("r.atomic_issued", 1);
+    }
+  }
   wb = l.state("w.busy", 1);
   wf = l.state("w.full", 1);
   wd = l.state("w.done", 1);
@@ -1176,6 +1255,10 @@ void EngineLowering::write_accept() {
       if (passthrough)
         ws[k].b_excl = l.state(at + "b_excl", 1);
     }
+    if (atomic_native) {
+      ws[k].atomic_ret = l.state(at + "atomic_ret", 1);
+      ws[k].atomic_r_slot = l.state(at + "atomic_r_slot", std::max(1U, index_bits));
+    }
   }
   std::ranges::transform(ws, std::back_inserter(free_slot),
                          [&](const WriteSlot &slot) { return l.inv(slot.valid); });
@@ -1210,6 +1293,8 @@ void EngineLowering::write_accept() {
   }
   if (p.tag_bits)
     descriptor.emplace_back("tag");
+  if (atomic_native)
+    descriptor.emplace_back("atomic");
   for (const auto &name : descriptor)
     aw[name] = l.state_like("w.descriptor." + name, w.at(name));
   // A packet head enters only below the pool capacity (which leaves a slot: every in-flight write
@@ -1331,6 +1416,11 @@ void EngineLowering::write_accept() {
              : zero;
   for (const auto &name : descriptor)
     entry_field(aw.at(name), w.at(name));
+  if (atomic_native) {
+    head_atomic_r = l.both(head, l.b.slice(w.at("atomic"), 0, 1));
+    if (several)
+      aw_atomic_r_slot = l.latch("w.atomic_r_slot", ralloc, head);
+  }
 }
 
 void EngineLowering::write_reject() {
@@ -1357,6 +1447,8 @@ void EngineLowering::write_reject() {
   head_missed = l.either(wmiss, w.at("error"));
   if (write_timer)
     wreject = l.either(wreject, failed);
+  if (atomic_native)
+    head_atomic_reject = wreject;
   missed_w = zero;
   if (windowed) {
     missed_w = l.state("w.miss", 1);
@@ -1601,6 +1693,8 @@ void EngineLowering::write_respond_several(ValueId bresp, ValueId bid, ValueId b
   const auto bad_now = l.either(bad, l.both(main_beat, beat_error));
   const auto alloc = first_of(l, free_slot, std::max(1U, index_bits));
   const auto [tail_pending, tail_slot] = timeout ? unaccepted_tail(alloc) : std::pair{zero, zero};
+  w_tail_pending = tail_pending;
+  w_tail_slot = tail_slot;
   // Responses: a B selects the slot of its target ID whose older writes of
   // the same source are done; a local slot completes when its turn comes.
   // A failed target answers every slot locally (in the same order) and matches no B.
@@ -1750,7 +1844,9 @@ void EngineLowering::write_respond_several(ValueId bresp, ValueId bid, ValueId b
   auto older = zero;
   for (unsigned k = 0; k < depth; ++k)
     older = l.either(older, l.both(ws[k].valid, same_id(k, head_id)));
-  const auto refusable = timeout ? l.both(head_reject, l.inv(failed)) : head_reject;
+  auto refusable = timeout ? l.both(head_reject, l.inv(failed)) : head_reject;
+  if (atomic_native)
+    refusable = l.both(refusable, l.inv(l.b.slice(w.at("atomic"), 0, 1)));
   const auto refused =
       l.bind("w.refused",
              active(l.both(
@@ -1770,6 +1866,13 @@ void EngineLowering::write_respond_several(ValueId bresp, ValueId bid, ValueId b
   const auto freed_excluded = network ? pick(l, field(&WriteSlot::excluded), freed) : zero;
   const auto freed_pri =
       tracks_pri() ? std::optional{pick(l, field(&WriteSlot::pri), freed)} : std::nullopt;
+  ValueId freed_atomic_ret = zero, freed_atomic_r_slot = zero;
+  if (atomic_native) {
+    freed_atomic_ret = pick(l, field(&WriteSlot::atomic_ret), freed);
+    freed_atomic_r_slot = pick(l, field(&WriteSlot::atomic_r_slot), freed);
+    w_silent_atomic_ret = report_only ? l.both(wsilent, freed_atomic_ret) : zero;
+    w_silent_r_slot = freed_atomic_r_slot;
+  }
   auto bcode = l.bind("w.result", result(l, bresp, freed_bad,
                                          passthrough ? std::optional{freed_lock} : std::nullopt,
                                          p.result_bits, freed_pri));
@@ -1872,6 +1975,10 @@ void EngineLowering::write_respond_several(ValueId bresp, ValueId bid, ValueId b
     for (const auto &[name, member] : echoed_slot_fields())
       live[name] = answered(name, pick(l, field(member), freed));
     live["address"] = answer_address;
+    if (atomic_native) {
+      live["atomic_ret"] = l.both(releasing, freed_atomic_ret);
+      live["atomic_r_slot"] = freed_atomic_r_slot;
+    }
     boffer = {bspare, bpush, live};
     if (p.response_direct)
       boffer.wait = refused;
@@ -1926,6 +2033,11 @@ void EngineLowering::write_respond_several(ValueId bresp, ValueId bid, ValueId b
       face.fields[name] = held("w.rsp." + name, "w.rsp_spare." + name,
                                answered(name, pick(l, field(member), freed)));
     face.address = held("w.rsp.address", "w.rsp_spare.address", answer_address);
+    if (atomic_native) {
+      b_out_atomic_ret =
+          held("w.rsp.atomic_ret", "w.rsp_spare.atomic_ret", l.both(releasing, freed_atomic_ret));
+      b_out_r_slot = held("w.rsp.atomic_r_slot", "w.rsp_spare.atomic_r_slot", freed_atomic_r_slot);
+    }
   }
   if (owned) {
     l.b.update(owner_gone, releasing);
@@ -2013,6 +2125,11 @@ void EngineLowering::write_respond_several(ValueId bresp, ValueId bid, ValueId b
         l.b.update(ws[k].b_excl,
                    l.b.select(write, zero, l.b.select(save_comp_k, live_bexcl, ws[k].b_excl)));
     }
+    if (atomic_native) {
+      l.b.update(ws[k].atomic_ret,
+                 l.b.select(write, l.b.slice(aw.at("atomic"), 0, 1), ws[k].atomic_ret));
+      l.b.update(ws[k].atomic_r_slot, l.b.select(write, aw_atomic_r_slot, ws[k].atomic_r_slot));
+    }
   }
 }
 
@@ -2020,6 +2137,11 @@ void EngineLowering::write_respond_several(ValueId bresp, ValueId bid, ValueId b
 void EngineLowering::write_respond_single(ValueId bresp, ValueId bid, ValueId bcomp_in,
                                           ValueId btm_in, WriteFace &face) {
   ValueId bpop{};
+  if (atomic_native) {
+    b_out_atomic_ret =
+        l.pick(head, l.b.slice(w.at("atomic"), 0, 1), l.b.slice(aw.at("atomic"), 0, 1));
+    b_out_r_slot = zero;
+  }
   // One burst: BREADY waits until AW is accepted and every beat has left the stage, and takes any
   // B (another BID answers SLVERR); a rejected burst answers locally with its last drained beat.
   // A failed target drains the burst in flight locally and keeps BREADY high: a late B is
@@ -2211,10 +2333,49 @@ void EngineLowering::read_accept() {
   if (target_id_bits && !several)
     r["target_id"] = descriptor_id(r, 1);
   axi5_field(r, 1);
-  // The write descriptor keeps AWSNOOP and the read descriptor keeps the CMO opcode.
+  // The write descriptor keeps AWSNOOP and AWATOP and the read descriptor keeps the CMO opcode.
   std::erase(descriptor, std::string("snoop"));
+  if (atomic_native)
+    std::erase(descriptor, std::string("atomic"));
   if (r.contains("cmo"))
     descriptor.emplace_back("cmo");
+  if (atomic_native) {
+    const auto op4 = l.b.slice(w.at("atomic"), 2, 4);
+    const auto is_cmp_lo = l.eq(op4, static_cast<unsigned>(AtomicOp::CompareLow));
+    const auto is_cmp_hi = l.eq(op4, static_cast<unsigned>(AtomicOp::CompareHigh));
+    const auto is_cmp = l.either(is_cmp_lo, is_cmp_hi);
+    const auto single_beat = l.eq(w.at("length"), 0);
+    const auto r_size =
+        l.pick(l.both(is_cmp, single_beat), l.minus(w.at("size"), l.num(3, 1)), w.at("size"));
+    const auto r_len = l.pick(
+        is_cmp,
+        l.pick(single_beat, l.num(p.packet_len_bits, 0),
+               l.zext(l.b.slice(w.at("length"), 1, p.packet_len_bits - 1), p.packet_len_bits)),
+        w.at("length"));
+    const auto r_addr =
+        l.pick(is_cmp_hi, l.either(w.at("address"), l.zext(atomic_half(w), address_bits)),
+               w.at("address"));
+    for (const auto &name : descriptor) {
+      if (name == "address" || name == "start_address")
+        w_as_r[name] = r_addr;
+      else if (name == "length")
+        w_as_r[name] = r_len;
+      else if (name == "size")
+        w_as_r[name] = r_size;
+      else if (name == "burst")
+        w_as_r[name] = l.num(2, 1);
+      else if (name == "source")
+        w_as_r[name] = l.either(w.at("source"), l.num(p.source_bits, 1));
+      else if (name == "lock")
+        w_as_r[name] = zero;
+      else if (name == "cmo")
+        w_as_r[name] = l.num(l.width(r.at("cmo")), 0);
+      else if (name == "tag")
+        w_as_r[name] = p.pair_tag_bits ? l.fit(w.at("pair_tag"), p.tag_bits) : l.num(p.tag_bits, 0);
+      else
+        w_as_r[name] = w.at(name);
+    }
+  }
   rs.resize(depth);
   for (unsigned k = 0; k < depth; ++k) {
     const auto at = "r.slot" + std::to_string(k) + ".";
@@ -2225,7 +2386,7 @@ void EngineLowering::read_accept() {
   }
   count = l.state("r.count", count_bits);
   pending = l.state("r.unissued", count_bits);
-  qtail = ilv && several ? zero : l.state("r.tail", std::max(1U, index_bits));
+  qtail = (ilv || atomic_native) && several ? zero : l.state("r.tail", std::max(1U, index_bits));
   qissue = l.state("r.issue", std::max(1U, index_bits));
   // In interleave mode r.full is the joined stage's, and with several bursts each entry counts
   // its own beats.
@@ -2255,7 +2416,8 @@ void EngineLowering::read_accept() {
   if (several) {
     for (unsigned k = 0; k < depth; ++k) {
       const auto at = "r.slot" + std::to_string(k) + ".";
-      rvalid.push_back(l.state(at + "valid", 1));
+      if (!atomic_native)
+        rvalid.push_back(l.state(at + "valid", 1));
       rissued.push_back(l.state(at + "issued", 1));
       rdone.push_back(l.state(at + "received", 1));
     }
@@ -2266,13 +2428,20 @@ void EngineLowering::read_accept() {
     // In the refill arm, pending == 1 already supplies the issue qualification.
     const auto ar_room =
         l.b.select(l.eq(pending, 0), one, l.both(l.eq(pending, 1), issue_ready_now()));
-    auto room = ilv ? ar_room : l.both(l.both(read_ok, l.inv(pick(l, rvalid, qtail))), ar_room);
-    if (ilv) {
-      // Interleave mode: reads complete in any order, so a read takes the lowest free entry.
-      std::vector<ValueId> free;
-      std::ranges::transform(rvalid, std::back_inserter(free), [&](ValueId v) { return l.inv(v); });
-      ralloc = first_of(l, free, std::max(1U, index_bits));
-      room = l.both(room, l.both(read_ok, any_of(l, free)));
+    auto room = ilv || atomic_native
+                    ? ar_room
+                    : l.both(l.both(read_ok, l.inv(pick(l, rvalid, qtail))), ar_room);
+    if (ilv || atomic_native) {
+      // Interleave or native atomic mode: reads complete in any order, taking the lowest free slot.
+      if (!atomic_native) {
+        std::vector<ValueId> free;
+        std::ranges::transform(rvalid, std::back_inserter(free),
+                               [&](ValueId v) { return l.inv(v); });
+        ralloc = first_of(l, free, std::max(1U, index_bits));
+        room = l.both(room, l.both(read_ok, any_of(l, free)));
+      } else {
+        room = l.both(room, l.both(read_ok, any_of(l, r_free)));
+      }
       age.resize(depth);
       for (unsigned i = 0; i < depth; ++i)
         for (unsigned j = 0; j < depth; ++j)
@@ -2297,6 +2466,11 @@ void EngineLowering::read_accept() {
     recv_miss = pick(l, misses, qrecv);
     // A failed target answers every beat left locally.
     recv_rejecting = timeout ? l.either(recv_reject, failed) : recv_reject;
+  }
+  if (atomic_native) {
+    const auto atomic_offer =
+        l.both(l.both(w.at("valid"), l.inv(collecting)), l.b.slice(w.at("atomic"), 0, 1));
+    rr_ready = l.both(rr_ready, l.inv(atomic_offer));
   }
   rr_ready = l.bind("r.ready", rr_ready);
   out("rreq", "ready", rr_ready);
@@ -2420,15 +2594,57 @@ void EngineLowering::count_block_word(ValueId entering, ValueId last) {
                     block_count));
 }
 
+ValueId EngineLowering::atomic_w_unaccepted(unsigned k) {
+  if (!several)
+    return l.both(r_atomic_r[0], l.both(wb, l.either(wp, l.either(l.inv(wd), wf))));
+  const auto in_main =
+      l.both(wb, l.both(l.b.slice(aw.at("atomic"), 0, 1),
+                        l.both(l.eq(aw_atomic_r_slot, k), l.either(wp, l.either(l.inv(wd), wf)))));
+  std::vector<ValueId> slot_r;
+  slot_r.reserve(depth);
+  std::ranges::transform(ws, std::back_inserter(slot_r), &WriteSlot::atomic_r_slot);
+  const auto in_tail = l.both(w_tail_pending, l.eq(pick(l, slot_r, w_tail_slot), k));
+  return l.both(r_atomic_r[k], l.either(in_main, in_tail));
+}
+
+void EngineLowering::update_atomic_pairs(ValueId r_pop_evt, ValueId r_sil_evt) {
+  pair_b_rel = zero;
+  pair_r_rel = zero;
+  r_any_atomic_pop = zero;
+  r_any_atomic_sil = zero;
+  for (unsigned k = 0; k < depth; ++k) {
+    const auto atomic_into = l.both(head_atomic_r, several ? l.eq(ralloc, k) : one);
+    const auto r_pop_k = l.both(r_atomic_r[k], l.both(r_pop_evt, several ? l.eq(rout, k) : one));
+    const auto r_sil_k = l.both(r_atomic_r[k], l.both(r_sil_evt, several ? l.eq(rsel, k) : one));
+    const auto r_evt = l.either(r_pop_k, r_sil_k);
+    const auto b_pop_k = several ? l.both(l.both(bdone, b_out_atomic_ret), l.eq(b_out_r_slot, k))
+                                 : l.both(bdone, b_out_atomic_ret);
+    const auto b_sil_k =
+        several && report_only ? l.both(w_silent_atomic_ret, l.eq(w_silent_r_slot, k)) : zero;
+    const auto b_evt_raw = l.either(b_pop_k, b_sil_k);
+    const auto b_evt = l.both(r_atomic_b[k], b_evt_raw);
+    l.b.update(r_atomic_r[k], l.b.select(atomic_into, one, l.b.select(r_evt, zero, r_atomic_r[k])));
+    l.b.update(r_atomic_b[k],
+               l.b.select(atomic_into, l.inv(b_evt_raw), l.b.select(b_evt, zero, r_atomic_b[k])));
+    pair_b_rel = l.either(pair_b_rel, l.both(b_evt, l.either(l.inv(r_atomic_r[k]), r_evt)));
+    pair_r_rel = l.either(pair_r_rel, l.both(r_evt, l.inv(r_atomic_b[k])));
+    r_any_atomic_pop = l.either(r_any_atomic_pop, r_pop_k);
+    r_any_atomic_sil = l.either(r_any_atomic_sil, r_sil_k);
+  }
+}
+
 void EngineLowering::watchdog(ValueId rready, ValueId target_rvalid, ValueId receiving,
                               ValueId r_owed) {
   if (!timeout)
     return;
-  const auto owed = several ? r_owed : l.both(receiving, l.inv(recv_rejecting));
+  auto owed = several ? r_owed : l.both(receiving, l.inv(recv_rejecting));
+  if (atomic_native && !several)
+    owed = l.both(owed, l.inv(atomic_w_unaccepted(0)));
   const auto aw_wait = l.both(active(aw_shown), l.inv(aw_fire));
   const auto w_wait = l.both(wvalid, l.inv(w_fire));
   const auto ar_wait = l.both(active(arvalid), l.inv(ar_fire));
-  const auto r_wait = l.both(rready, l.inv(target_rvalid));
+  const auto r_wait = atomic_native ? l.both(l.both(rready, owed), l.inv(target_rvalid))
+                                    : l.both(rready, l.inv(target_rvalid));
   const auto r_blocked = l.both(l.both(owed, target_rvalid), l.inv(rready));
   // A target can share its response path and hold off requests until its offered
   // response is accepted. A handshake on an open channel ends only its own wait.
@@ -2441,24 +2657,31 @@ EngineLowering::ReadSelection EngineLowering::select_read_burst(ValueId rid) {
   // Receive a whole burst from the oldest matching entry or report SLVERR on the fallback.
   // A local entry waits for all older entries.
   const unsigned width = std::max(1U, index_bits);
-  std::vector<ValueId> waiting, from_target, matching, rejecting, id_matches;
+  std::vector<ValueId> waiting, from_target, owed_target, matching, rejecting, id_matches;
   for (unsigned k = 0; k < depth; ++k) {
     const auto open = l.both(rvalid[k], l.inv(rdone[k]));
     const auto passed = l.both(skip, l.eq(qissue, k));
     rejecting.push_back(timeout ? l.either(rejects[k], failed) : rejects[k]);
-    waiting.push_back(l.both(open, l.either(rissued[k], passed)));
+    auto ready_wait = l.either(rissued[k], passed);
+    if (atomic_native && timeout)
+      ready_wait = l.either(ready_wait, l.both(r_atomic_r[k], failed));
+    waiting.push_back(l.both(open, ready_wait));
     from_target.push_back(l.both(l.both(open, rissued[k]), l.inv(rejecting.back())));
+    if (atomic_native && timeout)
+      owed_target.push_back(l.both(from_target.back(), l.inv(atomic_w_unaccepted(k))));
     const auto match = target_id_bits ? l.b.binary(Op::Equal, descriptor_id(rs[k], 1), rid) : one;
     matching.push_back(target_id_bits ? l.both(from_target.back(), match) : from_target.back());
     id_matches.push_back(match);
   }
   const auto busy = l.inv(l.eq(rk, 0));
-  const auto oldest = first_from(l, waiting, qtail, width);
+  const auto oldest = atomic_native ? oldest_of(waiting) : first_from(l, waiting, qtail, width);
   rlocal = l.bind("r.local", l.b.select(busy, pick(l, rejecting, rcur),
                                         l.both(any_of(l, waiting), pick(l, rejecting, oldest))));
   const auto any_match = any_of(l, matching);
-  const auto by_id = l.b.select(any_match, first_from(l, matching, qtail, width),
-                                first_from(l, from_target, qtail, width));
+  const auto by_id = atomic_native
+                         ? l.b.select(any_match, oldest_of(matching), oldest_of(from_target))
+                         : l.b.select(any_match, first_from(l, matching, qtail, width),
+                                      first_from(l, from_target, qtail, width));
   // A selected network entry already matched, except the fallback or a burst in progress.
   std::optional<ValueId> received_id_match;
   if (!p.id_route && target_id_bits > flow_bits)
@@ -2468,8 +2691,8 @@ EngineLowering::ReadSelection EngineLowering::select_read_burst(ValueId rid) {
   recv_miss = pick(l, misses, rsel);
   recv_rejecting = rlocal;
   const auto receiving = l.either(busy, any_of(l, waiting));
-  const auto r_owed = any_of(l, from_target);
-  const auto target_ready = l.either(busy, r_owed);
+  const auto r_owed = atomic_native && timeout ? any_of(l, owed_target) : any_of(l, from_target);
+  const auto target_ready = l.either(busy, any_of(l, from_target));
   return {receiving, target_ready, r_owed, received_id_match};
 }
 
@@ -2484,11 +2707,21 @@ void EngineLowering::read_receive() {
   // beats, while the stage's spare entry is free (behind a merge: while its one entry is free or
   // leaves in this cycle).
   const auto rid = target_id_bits ? id_from_port(in("axi", "rid", target_id_bits)) : zero;
-  const auto [receiving, target_ready, r_owed, received_id_match] =
-      several ? select_read_burst(rid)
-              : ReadSelection{l.both(l.inv(l.b.binary(Op::Equal, count, received)),
-                                     l.either(l.eq(pending, 0), skip)),
-                              one, zero, std::nullopt};
+  ReadSelection sel{};
+  if (several) {
+    sel = select_read_burst(rid);
+  } else {
+    auto recv_ok =
+        l.both(l.inv(l.b.binary(Op::Equal, count, received)), l.either(l.eq(pending, 0), skip));
+    if (atomic_native)
+      recv_ok = l.both(recv_ok,
+                       l.either(l.inv(r_atomic_r[0]), l.either(r_atomic_issued, recv_rejecting)));
+    sel = {recv_ok, one, zero, std::nullopt};
+  }
+  const auto receiving = sel.receiving;
+  const auto target_ready = sel.target_ready;
+  const auto r_owed = sel.r_owed;
+  const auto received_id_match = sel.id_match;
   if (!segment) {
     rpop = l.both(active(rf), l.both(in("rrsp", "ready", 1), l.inv(zero)));
   }
@@ -2679,32 +2912,64 @@ void EngineLowering::read_update() {
                       l.b.constant(l.b.ir.values.at(pointer.index).width, 0), l.inc(pointer));
   };
   for (unsigned k = 0; k < depth; ++k) {
-    const auto write = l.both(take_r, l.eq(qtail, k));
-    for (const auto &name : descriptor)
-      l.b.update(rs[k].at(name), l.b.select(write, r.at(name), rs[k].at(name)));
-    l.b.update(rejects[k], l.b.select(write, rreject, rejects[k]));
-    l.b.update(misses[k], l.b.select(write, l.either(rmiss, r.at("error")), misses[k]));
+    if (atomic_native) {
+      const auto read_write = l.both(take_r, several ? l.eq(ralloc, k) : l.eq(qtail, k));
+      const auto atomic_write = l.both(head_atomic_r, several ? l.eq(ralloc, k) : one);
+      for (const auto &name : descriptor)
+        l.b.update(rs[k].at(name), l.b.select(atomic_write, w_as_r.at(name),
+                                              l.b.select(read_write, r.at(name), rs[k].at(name))));
+      l.b.update(rejects[k], l.b.select(atomic_write, head_atomic_reject,
+                                        l.b.select(read_write, rreject, rejects[k])));
+      l.b.update(misses[k],
+                 l.b.select(atomic_write, head_missed,
+                            l.b.select(read_write, l.either(rmiss, r.at("error")), misses[k])));
+    } else {
+      const auto write = l.both(take_r, l.eq(qtail, k));
+      for (const auto &name : descriptor)
+        l.b.update(rs[k].at(name), l.b.select(write, r.at(name), rs[k].at(name)));
+      l.b.update(rejects[k], l.b.select(write, rreject, rejects[k]));
+      l.b.update(misses[k], l.b.select(write, l.either(rmiss, r.at("error")), misses[k]));
+    }
   }
-  l.b.update(qtail, l.b.select(take_r, advance_pointer(qtail), qtail));
-  l.b.update(qissue, l.b.select(issued, advance_pointer(qissue), qissue));
+  if (several && atomic_native) {
+    l.b.update(qissue, l.b.select(take_r, ralloc, qissue));
+    for (unsigned i = 0; i < depth; ++i)
+      for (unsigned j = i + 1; j < depth; ++j) {
+        const auto write_i = l.both(l.either(take_r, head_atomic_r), l.eq(ralloc, i));
+        const auto write_j = l.both(l.either(take_r, head_atomic_r), l.eq(ralloc, j));
+        l.b.update(age[i][j], l.b.select(write_j, one, l.b.select(write_i, zero, age[i][j])));
+      }
+  } else {
+    l.b.update(qtail, l.b.select(take_r, advance_pointer(qtail), qtail));
+    l.b.update(qissue, l.b.select(issued, advance_pointer(qissue), qissue));
+  }
   const auto bump = [&](ValueId reg, ValueId up, ValueId down) {
     l.b.update(reg, l.b.select(l.both(up, l.inv(down)), l.inc(reg),
                                l.b.select(l.both(down, l.inv(up)), l.dec(reg), reg)));
   };
-  bump(count, take_r, pop);
+  bump(count, atomic_native ? l.either(take_r, head_atomic_r) : take_r, pop);
   bump(pending, take_r, issued);
   if (several) {
     // An entry frees as its last staged beat leaves, or as a silent burst completes.
     const auto popped = l.both(rpop, stored_last);
     const auto silent_done = report_only ? l.both(complete, silent) : zero;
     for (unsigned k = 0; k < depth; ++k) {
-      const auto write = l.both(take_r, l.eq(qtail, k));
+      const auto read_write = l.both(take_r, atomic_native ? l.eq(ralloc, k) : l.eq(qtail, k));
+      const auto atomic_write = atomic_native ? l.both(head_atomic_r, l.eq(ralloc, k)) : zero;
+      const auto write = atomic_native ? l.either(read_write, atomic_write) : read_write;
       const auto freed =
           l.either(l.both(popped, l.eq(rout, k)), l.both(silent_done, l.eq(rsel, k)));
       l.b.update(rvalid[k], l.b.select(write, one, l.b.select(freed, zero, rvalid[k])));
-      l.b.update(
-          rissued[k],
-          l.b.select(write, zero, l.b.select(l.both(issued, l.eq(qissue, k)), one, rissued[k])));
+      auto now_issued = l.both(issued, l.eq(qissue, k));
+      if (atomic_native)
+        now_issued =
+            l.either(now_issued, l.both(aw_fire, l.both(wb, l.both(l.b.slice(aw.at("atomic"), 0, 1),
+                                                                   l.eq(aw_atomic_r_slot, k)))));
+      l.b.update(rissued[k],
+                 atomic_native ? l.b.select(atomic_write, head_atomic_reject,
+                                            l.b.select(read_write, zero,
+                                                       l.b.select(now_issued, one, rissued[k])))
+                               : l.b.select(write, zero, l.b.select(now_issued, one, rissued[k])));
       l.b.update(rdone[k], l.b.select(write, zero,
                                       l.b.select(l.both(complete, l.eq(rsel, k)), one, rdone[k])));
     }
@@ -2713,7 +2978,12 @@ void EngineLowering::read_update() {
     l.b.update(qhead, l.b.select(pop, advance_pointer(qhead), qhead));
     l.b.update(qrecv, l.b.select(complete, advance_pointer(qrecv), qrecv));
     bump(received, complete, pop);
+    if (atomic_native)
+      l.b.update(r_atomic_issued, l.b.select(head_atomic_r, head_atomic_reject,
+                                             l.b.select(aw_fire, one, r_atomic_issued)));
   }
+  if (atomic_native)
+    update_atomic_pairs(l.both(rpop, stored_last), report_only ? l.both(complete, silent) : zero);
   l.b.update(
       rk, l.b.select(rpush, l.b.select(rlast, l.b.constant(p.packet_len_bits, 0), l.inc(rk)), rk));
   l.b.update(ra, l.b.select(rpush, advance(l, current, recv, sizes), ra));
@@ -2800,17 +3070,22 @@ ValueId EngineLowering::beat_address(const Fields &d, ValueId index) {
 // beats. A rejected read streams its local beats, from its first to its last, once every older
 // read is received (also in the cycle it is passed over). Beats enter the R pipe.
 void EngineLowering::read_receive_joined() {
-  ValueId receiving{}, target_ready = one, beat_now{};
+  ValueId receiving{}, target_ready = one, beat_now{}, r_owed = zero;
   const auto rid = target_id_bits ? id_from_port(in("axi", "rid", target_id_bits)) : zero;
   std::optional<ValueId> received_id_match;
   if (several) {
-    std::vector<ValueId> waiting, from_target, matching, rejecting;
+    std::vector<ValueId> waiting, from_target, owed_target, matching, rejecting;
     for (unsigned k = 0; k < depth; ++k) {
       const auto open = l.both(rvalid[k], l.inv(rdone[k]));
       const auto passed = l.both(skip, l.eq(qissue, k));
       rejecting.push_back(timeout ? l.either(rejects[k], failed) : rejects[k]);
-      waiting.push_back(l.both(open, l.either(rissued[k], passed)));
+      auto ready_wait = l.either(rissued[k], passed);
+      if (atomic_native && timeout)
+        ready_wait = l.either(ready_wait, l.both(r_atomic_r[k], failed));
+      waiting.push_back(l.both(open, ready_wait));
       from_target.push_back(l.both(l.both(open, rissued[k]), l.inv(rejecting.back())));
+      if (atomic_native && timeout)
+        owed_target.push_back(l.both(from_target.back(), l.inv(atomic_w_unaccepted(k))));
       matching.push_back(
           target_id_bits
               ? l.both(from_target.back(), l.b.binary(Op::Equal, descriptor_id(rs[k], 1), rid))
@@ -2833,10 +3108,15 @@ void EngineLowering::read_receive_joined() {
     recv_rejecting = rlocal;
     receiving = l.either(streaming, any_of(l, waiting));
     target_ready = any_of(l, from_target);
+    r_owed = atomic_native && timeout ? any_of(l, owed_target) : target_ready;
     beat_now = pick(l, rbeat, rsel);
   } else {
-    receiving =
+    const auto single_receiving =
         l.both(l.inv(l.b.binary(Op::Equal, count, received)), l.either(l.eq(pending, 0), skip));
+    receiving = atomic_native
+                    ? l.both(single_receiving, l.either(l.inv(r_atomic_r[0]),
+                                                        l.either(r_atomic_issued, recv_rejecting)))
+                    : single_receiving;
     beat_now = rk;
   }
   purging = zero;
@@ -2865,7 +3145,7 @@ void EngineLowering::read_receive_joined() {
   if (target_id_bits)
     rid_bad = l.inv(received_id_match ? *received_id_match
                                       : l.b.binary(Op::Equal, rid, descriptor_id(recv, 1)));
-  watchdog(rready, rvalid_input, receiving, target_ready);
+  watchdog(rready, rvalid_input, receiving, several ? r_owed : target_ready);
   const auto rresp = in("axi", "rresp", p.resp_bits);
   const auto rfault = l.either(recv_rejecting, l.either(rid_bad, rlast_bad));
   auto rcode =
@@ -3192,6 +3472,10 @@ void EngineLowering::join_responses() {
     for (const auto &name : {"size", "source", "id", "tag", "level"})
       if (bq.word.contains(name))
         wfields[name] = stage_of(std::string("w.rsp.") + name, bq.word.at(name), b_taken);
+    if (atomic_native) {
+      b_out_atomic_ret = stage_of("w.rsp.atomic_ret", bq.word.at("atomic_ret"), b_taken);
+      b_out_r_slot = stage_of("w.rsp.atomic_r_slot", bq.word.at("atomic_r_slot"), b_taken);
+    }
   }
   auto face_code = code, face_data = data, face_first = first, face_address = address;
   local_error_face(front, face_code, face_data, face_first, face_address);
@@ -3229,15 +3513,32 @@ void EngineLowering::read_update_joined() {
     return l.b.select(l.eq(pointer, depth - 1),
                       l.b.constant(l.b.ir.values.at(pointer.index).width, 0), l.inc(pointer));
   };
-  const auto taken_into = [&](unsigned k) {
+  const auto read_into = [&](unsigned k) {
     return l.both(take_r, several ? l.eq(ralloc, k) : l.eq(qtail, k));
   };
+  const auto atomic_into = [&](unsigned k) {
+    return atomic_native ? l.both(head_atomic_r, several ? l.eq(ralloc, k) : one) : zero;
+  };
+  const auto taken_into = [&](unsigned k) {
+    return atomic_native ? l.either(read_into(k), atomic_into(k)) : read_into(k);
+  };
   for (unsigned k = 0; k < depth; ++k) {
-    const auto write = taken_into(k);
-    for (const auto &name : descriptor)
-      l.b.update(rs[k].at(name), l.b.select(write, r.at(name), rs[k].at(name)));
-    l.b.update(rejects[k], l.b.select(write, rreject, rejects[k]));
-    l.b.update(misses[k], l.b.select(write, l.either(rmiss, r.at("error")), misses[k]));
+    if (atomic_native) {
+      const auto rw = read_into(k), aw_in = atomic_into(k);
+      for (const auto &name : descriptor)
+        l.b.update(rs[k].at(name),
+                   l.b.select(aw_in, w_as_r.at(name), l.b.select(rw, r.at(name), rs[k].at(name))));
+      l.b.update(rejects[k],
+                 l.b.select(aw_in, head_atomic_reject, l.b.select(rw, rreject, rejects[k])));
+      l.b.update(misses[k], l.b.select(aw_in, head_missed,
+                                       l.b.select(rw, l.either(rmiss, r.at("error")), misses[k])));
+    } else {
+      const auto write = taken_into(k);
+      for (const auto &name : descriptor)
+        l.b.update(rs[k].at(name), l.b.select(write, r.at(name), rs[k].at(name)));
+      l.b.update(rejects[k], l.b.select(write, rreject, rejects[k]));
+      l.b.update(misses[k], l.b.select(write, l.either(rmiss, r.at("error")), misses[k]));
+    }
   }
   if (several) {
     // The read taken now waits for its AR in the entry it took, younger than every other.
@@ -3254,7 +3555,7 @@ void EngineLowering::read_update_joined() {
     l.b.update(reg, l.b.select(l.both(up, l.inv(down)), l.inc(reg),
                                l.b.select(l.both(down, l.inv(up)), l.dec(reg), reg)));
   };
-  bump(count, take_r, pop);
+  bump(count, atomic_native ? l.either(take_r, head_atomic_r) : take_r, pop);
   bump(pending, take_r, issued);
   if (several) {
     // An entry frees as its last word leaves the joined stage, or as a silent burst completes.
@@ -3265,9 +3566,16 @@ void EngineLowering::read_update_joined() {
       const auto here = l.eq(rsel, k);
       const auto freed = l.either(l.both(popped, l.eq(rout, k)), l.both(silent_done, here));
       l.b.update(rvalid[k], l.b.select(write, one, l.b.select(freed, zero, rvalid[k])));
-      l.b.update(
-          rissued[k],
-          l.b.select(write, zero, l.b.select(l.both(issued, l.eq(qissue, k)), one, rissued[k])));
+      auto now_issued = l.both(issued, l.eq(qissue, k));
+      if (atomic_native)
+        now_issued =
+            l.either(now_issued, l.both(aw_fire, l.both(wb, l.both(l.b.slice(aw.at("atomic"), 0, 1),
+                                                                   l.eq(aw_atomic_r_slot, k)))));
+      l.b.update(rissued[k],
+                 atomic_native ? l.b.select(atomic_into(k), head_atomic_reject,
+                                            l.b.select(read_into(k), zero,
+                                                       l.b.select(now_issued, one, rissued[k])))
+                               : l.b.select(write, zero, l.b.select(now_issued, one, rissued[k])));
       l.b.update(rdone[k],
                  l.b.select(write, zero, l.b.select(l.both(complete, here), one, rdone[k])));
       l.b.update(rbeat[k],
@@ -3286,7 +3594,12 @@ void EngineLowering::read_update_joined() {
         rk,
         l.b.select(rpush, l.b.select(rlast, l.b.constant(p.packet_len_bits, 0), l.inc(rk)), rk));
     l.b.update(ra, l.b.select(rpush, advance(l, current, recv, sizes), ra));
+    if (atomic_native)
+      l.b.update(r_atomic_issued, l.b.select(head_atomic_r, head_atomic_reject,
+                                             l.b.select(aw_fire, one, r_atomic_issued)));
   }
+  if (atomic_native)
+    update_atomic_pairs(l.both(rpop, jlast), report_only ? l.both(complete, silent) : zero);
 }
 
 void EngineLowering::build() {
@@ -3323,6 +3636,32 @@ void EngineLowering::count_pool() {
                    l.fit(l.b.input("nl_hint_read_admit", 1, "hint", "read_admit"), pool_bits))
           : l.plus(l.fit(admit, pool_bits), l.fit(take_r, pool_bits));
   auto popped = pop, answered = bdone;
+  if (atomic_native) {
+    const auto r_pop_evt = l.both(rpop, ilv ? jlast : stored_last);
+    const auto r_sil_evt = report_only ? l.both(complete, silent) : zero;
+    const bool uses_read_tail = (several && p.merged) || (!several && p.merged && segment);
+    auto r_plain = uses_read_tail ? l.both(l.b.input("nl_hint_read_tail", 1, "hint", "read_tail"),
+                                           l.inv(r_any_atomic_pop))
+                                  : l.both(r_pop_evt, l.inv(r_any_atomic_pop));
+    if (report_only)
+      r_plain = l.either(r_plain, l.both(r_sil_evt, l.inv(r_any_atomic_sil)));
+    const auto r_rel = l.either(r_plain, pair_r_rel);
+    const auto w_rel = l.either(l.both(bdone, l.inv(b_out_atomic_ret)), pair_b_rel);
+    if (several) {
+      l.b.update(read_release, r_rel);
+      l.b.update(write_release, w_rel);
+      popped = read_release;
+      answered = write_release;
+    } else {
+      popped = r_rel;
+      answered = w_rel;
+    }
+    auto pool_out = l.plus(l.fit(answered, pool_bits), l.fit(popped, pool_bits));
+    if (several && report_only)
+      pool_out = l.plus(pool_out, l.fit(l.both(wsilent, l.inv(w_silent_atomic_ret)), pool_bits));
+    l.b.update(pool, l.minus(l.plus(pool, pool_in), pool_out));
+    return;
+  }
   if (several) {
     // Behind a target merge a read's entry returns after the merge's last word of it left (the
     // hint input read_tail), as a wider target's last response word leaves in narrower words.
@@ -3420,6 +3759,17 @@ Result<NodeHardware> lower_axi4_outlet(const Axi4OutletProfile &p) {
         "Exclusive support needs the Weft exclusive fields and a read-write target; a network "
         "monitor needs 1..16 reservations and a power-of-two granule of 1..128 bytes; target "
         "mode needs the indices of the reaching sources"));
+  if (p.pair_tag_bits > 6 || (p.pair_tag_bits && !p.atomic))
+    return Result<NodeHardware>::failure(
+        error("NCL_AXI4_OUTLET_PROFILE", "pair_tag_bits",
+              "Pair tag width requires atomic transport support and at most 6 bits"));
+  if (p.atomic_target == AtomicAccess::Target &&
+      (!p.axi5_ports.atomic || p.read_only || p.write_only || p.separate || p.id_route ||
+       p.pooled_id_bits || (p.source_bits && !sources_known)))
+    return Result<NodeHardware>::failure(
+        error("NCL_AXI4_OUTLET_PROFILE", "atomic_target",
+              "Native atomic targets require AWATOP, read-write access, shared paths, unpooled "
+              "unfolded target IDs and known source indices"));
   if (p.max_outstanding == 0 ||
       (p.max_outstanding != 1 && (p.max_outstanding > 16 || !sources_known)))
     return Result<NodeHardware>::failure(
@@ -3460,12 +3810,15 @@ std::pair<unsigned, unsigned> axi4_outlet_outstanding_bits(const Axi4OutletProfi
       has_mte && p.memory_tags ? tag_granules_width(p.data_bits / 8, false) : 0U;
   const unsigned r_granules =
       has_mte && p.memory_tags ? tag_granules_width(p.data_bits / 8, true) : 0U;
+  const unsigned atomic_bits =
+      p.atomic && p.atomic_target == AtomicAccess::Target ? atomic_code_bits : 0U;
   const unsigned descriptor =
       address * (p.start_address ? 2 : 1) + p.packet_len_bits + 12 + p.id_bits + p.source_bits +
       (p.user.empty() && !(owned && p.max_outstanding > 1) ? 0 : p.user_bits) +
       axi5_target_fields(p).bits() - axi5_target_fields(p).cmo + p.level_bits +
       (!p.ahb5_domain_sources.empty() && !p.axi5_attributes.domain ? 2U : 0U) +
-      (p.max_outstanding > 1 ? 0 : axi4_outlet_id_bits(p)) + (has_mte && p.memory_tags ? 2U : 0U);
+      (p.max_outstanding > 1 ? 0 : axi4_outlet_id_bits(p)) + (has_mte && p.memory_tags ? 2U : 0U) +
+      atomic_bits;
   const bool two_part = p.two_part_b && !p.read_only;
   const unsigned tag_match_stage = two_part && p.tag_match ? 2U : 0U;
   const unsigned staging =
@@ -3538,7 +3891,7 @@ std::pair<unsigned, unsigned> axi4_outlet_outstanding_bits(const Axi4OutletProfi
   const unsigned beats = (p.response_direct || (p.merged && !p.interleave) ? 1 : 2) *
                          (p.result_bits + p.data_bits + groups + r_granules + address + user);
   const auto axi5 = axi5_target_fields(p);
-  const unsigned read_descriptor = descriptor - axi5.snoop + axi5.cmo;
+  const unsigned read_descriptor = descriptor - axi5.snoop + axi5.cmo - atomic_bits;
   const unsigned read = (joined ? p.max_outstanding * (read_descriptor + user) + beats
                                 : p.max_outstanding * read_descriptor + address + beats + user) +
                         align;

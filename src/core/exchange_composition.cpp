@@ -1857,16 +1857,31 @@ public:
     b.update(phase, b.select(read, reading, writing));
     return sink;
   }
-  // A joined outlet offers at most one response face. Both faces see the network's ready.
-  Channel joined_responses(const std::array<Channel, 2> &faces, bool read_first = false) {
+  // Joined outlets can share ready when only one face is offered.
+  Channel joined_responses(const std::array<Channel, 2> &faces, bool read_first,
+                           std::optional<ValueId> read_owner = std::nullopt,
+                           std::optional<ValueId> cut = std::nullopt) {
     const auto &[w, r] = faces;
     const auto sink = like(w);
-    drive(sink.valid, or_(w.valid, r.valid));
+    // With two pending faces, B goes first at a packet boundary. A selected read keeps
+    // the path through stalls and gaps until its last fragment or segment end transfers.
+    const auto write = read_owner ? and_(w.valid, not_(*read_owner)) : w.valid;
+    const auto read = read_owner ? not_(write) : r.valid;
+    drive(sink.valid, or_(write, r.valid));
     for (std::size_t f = 0; f < sink.data.size(); ++f)
-      drive(sink.data[f], b.select(r.valid, r.data[f], w.data[f]));
-    drive(r.ready, sink.ready);
+      drive(sink.data[f], b.select(read, r.data[f], w.data[f]));
+    drive(r.ready, read_owner ? and_(read, sink.ready) : sink.ready);
     // Behind a merge with several reads a stored word's beats may leave while the outlet shows a B.
-    drive(w.ready, read_first ? and_(sink.ready, not_(r.valid)) : sink.ready);
+    drive(w.ready, read_owner   ? and_(write, sink.ready)
+                   : read_first ? and_(sink.ready, not_(read))
+                                : sink.ready);
+    if (read_owner) {
+      auto end = r.data[endpoint_field_index(true, "last")];
+      if (cut)
+        end = or_(end, *cut);
+      const auto pending = and_(read, or_(*read_owner, r.valid));
+      b.update(*read_owner, and_(pending, not_(and_(transfer(r), end))));
+    }
     return sink;
   }
   struct ImportedEndpoint {
@@ -2866,7 +2881,10 @@ bool axi4_outlet_control(const std::string &name) {
          name == "w.fixed_shown" || name.ends_with(".saved_valid") || name.ends_with(".b_excl") ||
          name.ends_with(".b_ready") || name.ends_with(".expect_match") || name == "w.b_comp_excl" ||
          (name.find(".id_pool") != std::string::npos && !name.ends_with(".key")) ||
-         name.ends_with(".id_return.full") || name.ends_with(".id_return.spare");
+         name.ends_with(".id_return.full") || name.ends_with(".id_return.spare") ||
+         name.ends_with(".atomic_r") || name.ends_with(".atomic_b") ||
+         name.ends_with(".atomic_ret") || name.ends_with(".atomic_r_slot") ||
+         name == "r.atomic_issued";
 }
 
 // A full AXI4 or AXI3 source with one burst in flight and no width conversion holds a request at
@@ -5328,12 +5346,22 @@ private:
     if (!t.shared_bus && tp.protocol == Protocol::Axi4 && tp.outstanding > 1 && !tp.write_only &&
         !joined)
       t.picked.emplace();
+    // A single-slot native AXI atomic can fill the outlet's separate B and R entries together.
+    // Arbitrate on the shared path and leave the unselected entry pending.
+    const bool atomic_pair = joined && tp.protocol == Protocol::Axi4 && tp.outstanding == 1 &&
+                             tp.atomic == AtomicAccess::Target;
+    auto segment = atomic_pair ? response_segment(t) : std::nullopt;
+    std::optional<ValueId> read_owner;
+    if (atomic_pair)
+      read_owner = t.merger.emplace_back(b.state(1, c.clock, c.reset));
     const auto rejoined =
-        joined ? c.joined_responses({t.wrsp, t.rrsp}, t.upsize && tp.outstanding > 1)
+        joined ? c.joined_responses({t.wrsp, t.rrsp}, t.upsize && tp.outstanding > 1, read_owner,
+                                    segment)
                : c.rejoin_responses({t.wrsp, t.rrsp}, c.endpoint_field_index(true, "first"),
                                     c.endpoint_field_index(true, "last"), t.merger,
                                     t.picked ? &*t.picked : nullptr);
-    const auto segment = joined ? response_segment(t) : std::nullopt;
+    if (joined && !atomic_pair)
+      segment = response_segment(t);
     if (plan.response_runs)
       t.wrap_end = c.wire(1);
     // The feedback word holds the blocked output and the level of an offered response.

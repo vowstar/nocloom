@@ -1,4 +1,5 @@
 #include "core/axi4_outlet.hpp"
+#include "core/atomic.hpp"
 #include "core/ir_cone.hpp"
 #include "core/message.hpp"
 #include <algorithm>
@@ -6,9 +7,11 @@
 #include <functional>
 #include <map>
 #include <set>
+#include <vector>
 
 using namespace nocloom::detail;
 using nocloom::AddressWindow;
+using nocloom::AtomicAccess;
 using nocloom::ExclusiveAccess;
 
 namespace {
@@ -704,5 +707,611 @@ TEST_CASE("Two-part write responses merge in either order with exact storage acc
       run_seq(false, true, {{0, 2, 0, 1}, {1, 0, 0, 0xc}, {1, 1, 0, 0xb}},
               {{0, 0, tag_match_none, 0xc}, {1, 0, tag_match_fail, 0xb}});
     }
+  }
+}
+
+namespace {
+
+struct OutletIrSim {
+  const HardwareIR &ir;
+  std::map<std::string, std::size_t> in_index;
+  std::map<std::string, std::size_t> out_value;
+  std::map<std::size_t, std::uint64_t> states;
+  std::map<std::size_t, std::uint64_t> inputs;
+
+  explicit OutletIrSim(const HardwareIR &hardware) : ir(hardware) {
+    for (std::size_t i = 0; i < ir.ports.size(); ++i)
+      if (ir.ports[i].input) {
+        in_index[ir.ports[i].name] = i;
+        inputs[i] = 0;
+      }
+    for (const auto &d : ir.drivers)
+      out_value[ir.ports.at(d.port.index).name] = d.value.index;
+    for (std::size_t i = 0; i < ir.states.size(); ++i)
+      states[i] = ir.states[i].reset ? ir.states[i].reset->value : 0;
+    set("nl_reset_n", 1);
+  }
+  bool has_in(const std::string &port) const { return in_index.contains(port); }
+  bool has_out(const std::string &port) const { return out_value.contains(port); }
+  void set(const std::string &port, std::uint64_t value) { inputs[in_index.at(port)] = value; }
+  std::uint64_t get(const std::string &port) const {
+    return evaluate_cone(ir, out_value.at(port), states, inputs).value();
+  }
+  void tick() {
+    std::map<std::size_t, std::uint64_t> next;
+    for (std::size_t i = 0; i < ir.states.size(); ++i)
+      next[i] = evaluate_cone(ir, ir.states[i].next.index, states, inputs).value();
+    states = std::move(next);
+  }
+};
+
+struct AwBeat {
+  std::uint64_t id, addr, len, size, burst, atop;
+};
+struct WBeat {
+  std::uint64_t data, strb, last;
+};
+struct ArBeat {
+  std::uint64_t id, addr, len, size, burst;
+};
+struct WrspBeat {
+  std::uint64_t source, id, tag, result, exclusive;
+};
+struct RrspBeat {
+  std::uint64_t source, id, tag, addr, count, data, first, last, result, exclusive;
+};
+
+struct OutletHarness {
+  OutletIrSim sim;
+  std::vector<AwBeat> aws;
+  std::vector<WBeat> ws;
+  std::vector<ArBeat> ars;
+  std::vector<WrspBeat> wrsps;
+  std::vector<RrspBeat> rrsps;
+
+  explicit OutletHarness(const HardwareIR &ir) : sim(ir) {
+    sim.set("nl_axi_awready", 1);
+    sim.set("nl_axi_wready", 1);
+    sim.set("nl_axi_arready", 1);
+    sim.set("nl_wrsp_ready", 1);
+    sim.set("nl_rrsp_ready", 1);
+  }
+
+  void clear() {
+    aws.clear();
+    ws.clear();
+    ars.clear();
+    wrsps.clear();
+    rrsps.clear();
+  }
+
+  void step() {
+    if (sim.get("nl_axi_awvalid") && sim.inputs.at(sim.in_index.at("nl_axi_awready"))) {
+      aws.push_back({sim.has_out("nl_axi_awid") ? sim.get("nl_axi_awid") : 0,
+                     sim.get("nl_axi_awaddr"), sim.get("nl_axi_awlen"), sim.get("nl_axi_awsize"),
+                     sim.get("nl_axi_awburst"),
+                     sim.has_out("nl_axi_awatop") ? sim.get("nl_axi_awatop") : 0});
+    }
+    if (sim.get("nl_axi_wvalid") && sim.inputs.at(sim.in_index.at("nl_axi_wready"))) {
+      ws.push_back({sim.get("nl_axi_wdata"), sim.get("nl_axi_wstrb"), sim.get("nl_axi_wlast")});
+    }
+    if (sim.get("nl_axi_arvalid") && sim.inputs.at(sim.in_index.at("nl_axi_arready"))) {
+      ars.push_back({sim.has_out("nl_axi_arid") ? sim.get("nl_axi_arid") : 0,
+                     sim.get("nl_axi_araddr"), sim.get("nl_axi_arlen"), sim.get("nl_axi_arsize"),
+                     sim.get("nl_axi_arburst")});
+    }
+    if (sim.get("nl_wrsp_valid") && sim.inputs.at(sim.in_index.at("nl_wrsp_ready"))) {
+      wrsps.push_back(
+          {sim.has_out("nl_wrsp_source") ? sim.get("nl_wrsp_source") : 0,
+           sim.has_out("nl_wrsp_id") ? sim.get("nl_wrsp_id") : 0,
+           sim.has_out("nl_wrsp_tag") ? sim.get("nl_wrsp_tag") : 0, sim.get("nl_wrsp_result"),
+           sim.has_out("nl_wrsp_exclusive_okay") ? sim.get("nl_wrsp_exclusive_okay") : 0});
+    }
+    if (sim.get("nl_rrsp_valid") && sim.inputs.at(sim.in_index.at("nl_rrsp_ready"))) {
+      rrsps.push_back(
+          {sim.has_out("nl_rrsp_source") ? sim.get("nl_rrsp_source") : 0,
+           sim.has_out("nl_rrsp_id") ? sim.get("nl_rrsp_id") : 0,
+           sim.has_out("nl_rrsp_tag") ? sim.get("nl_rrsp_tag") : 0, sim.get("nl_rrsp_address"),
+           sim.get("nl_rrsp_count"), sim.get("nl_rrsp_data"), sim.get("nl_rrsp_first"),
+           sim.get("nl_rrsp_last"), sim.get("nl_rrsp_result"),
+           sim.has_out("nl_rrsp_exclusive_okay") ? sim.get("nl_rrsp_exclusive_okay") : 0});
+    }
+    sim.tick();
+  }
+
+  void send_wreq(std::uint64_t addr, std::uint64_t len, std::uint64_t size, std::uint64_t atomic,
+                 std::uint64_t source, std::uint64_t id, std::uint64_t tag, std::uint64_t pair_tag,
+                 const std::vector<std::uint64_t> &datas, std::uint64_t strb,
+                 std::uint64_t lock = 0) {
+    const std::uint64_t stride = std::uint64_t{1} << size;
+    for (std::size_t k = 0; k < datas.size(); ++k) {
+      sim.set("nl_wreq_valid", 1);
+      sim.set("nl_wreq_write", 1);
+      sim.set("nl_wreq_address", addr + k * stride);
+      sim.set("nl_wreq_length", len);
+      sim.set("nl_wreq_size", size);
+      sim.set("nl_wreq_burst", 1);
+      sim.set("nl_wreq_cache", 0);
+      sim.set("nl_wreq_protection", 0);
+      sim.set("nl_wreq_count", stride);
+      sim.set("nl_wreq_error", 0);
+      if (sim.has_in("nl_wreq_source"))
+        sim.set("nl_wreq_source", source);
+      if (sim.has_in("nl_wreq_id"))
+        sim.set("nl_wreq_id", id);
+      if (sim.has_in("nl_wreq_tag"))
+        sim.set("nl_wreq_tag", tag);
+      if (sim.has_in("nl_wreq_atomic"))
+        sim.set("nl_wreq_atomic", atomic);
+      if (sim.has_in("nl_wreq_pair_tag"))
+        sim.set("nl_wreq_pair_tag", pair_tag);
+      if (sim.has_in("nl_wreq_lock"))
+        sim.set("nl_wreq_lock", lock);
+      sim.set("nl_wreq_data", datas[k]);
+      sim.set("nl_wreq_be", strb);
+      sim.set("nl_wreq_first", k == 0 ? 1 : 0);
+      sim.set("nl_wreq_last", k + 1 == datas.size() ? 1 : 0);
+      bool accepted = false;
+      for (int cyc = 0; cyc < 30; ++cyc) {
+        const bool ready = sim.get("nl_wreq_ready") != 0;
+        step();
+        if (ready) {
+          accepted = true;
+          break;
+        }
+      }
+      REQUIRE(accepted);
+    }
+    sim.set("nl_wreq_valid", 0);
+  }
+
+  void send_rreq(std::uint64_t addr, std::uint64_t len, std::uint64_t size, std::uint64_t source,
+                 std::uint64_t id, std::uint64_t tag, std::uint64_t lock = 0) {
+    sim.set("nl_rreq_valid", 1);
+    sim.set("nl_rreq_write", 0);
+    sim.set("nl_rreq_address", addr);
+    sim.set("nl_rreq_length", len);
+    sim.set("nl_rreq_size", size);
+    sim.set("nl_rreq_burst", 1);
+    sim.set("nl_rreq_cache", 0);
+    sim.set("nl_rreq_protection", 0);
+    sim.set("nl_rreq_count", std::uint64_t{1} << size);
+    sim.set("nl_rreq_error", 0);
+    if (sim.has_in("nl_rreq_source"))
+      sim.set("nl_rreq_source", source);
+    if (sim.has_in("nl_rreq_id"))
+      sim.set("nl_rreq_id", id);
+    if (sim.has_in("nl_rreq_tag"))
+      sim.set("nl_rreq_tag", tag);
+    if (sim.has_in("nl_rreq_atomic"))
+      sim.set("nl_rreq_atomic", 0);
+    if (sim.has_in("nl_rreq_pair_tag"))
+      sim.set("nl_rreq_pair_tag", 0);
+    if (sim.has_in("nl_rreq_lock"))
+      sim.set("nl_rreq_lock", lock);
+    sim.set("nl_rreq_first", 1);
+    sim.set("nl_rreq_last", 1);
+    bool accepted = false;
+    for (int cyc = 0; cyc < 30; ++cyc) {
+      const bool ready = sim.get("nl_rreq_ready") != 0;
+      step();
+      if (ready) {
+        accepted = true;
+        break;
+      }
+    }
+    REQUIRE(accepted);
+    sim.set("nl_rreq_valid", 0);
+  }
+
+  void drive_b(std::uint64_t bid, std::uint64_t bresp = 0) {
+    sim.set("nl_axi_bvalid", 1);
+    if (sim.has_in("nl_axi_bid"))
+      sim.set("nl_axi_bid", bid);
+    sim.set("nl_axi_bresp", bresp);
+    bool accepted = false;
+    for (int cyc = 0; cyc < 30; ++cyc) {
+      const bool ready = sim.get("nl_axi_bready") != 0;
+      step();
+      if (ready) {
+        accepted = true;
+        break;
+      }
+    }
+    REQUIRE(accepted);
+    sim.set("nl_axi_bvalid", 0);
+  }
+
+  void drive_r(std::uint64_t rid, const std::vector<std::uint64_t> &datas,
+               std::uint64_t rresp = 0) {
+    for (std::size_t k = 0; k < datas.size(); ++k) {
+      sim.set("nl_axi_rvalid", 1);
+      if (sim.has_in("nl_axi_rid"))
+        sim.set("nl_axi_rid", rid);
+      sim.set("nl_axi_rdata", datas[k]);
+      sim.set("nl_axi_rresp", rresp);
+      sim.set("nl_axi_rlast", k + 1 == datas.size() ? 1 : 0);
+      bool accepted = false;
+      for (int cyc = 0; cyc < 30; ++cyc) {
+        const bool ready = sim.get("nl_axi_rready") != 0;
+        step();
+        if (ready) {
+          accepted = true;
+          break;
+        }
+      }
+      REQUIRE(accepted);
+    }
+    sim.set("nl_axi_rvalid", 0);
+  }
+};
+
+Axi4OutletProfile native_atomic_profile(unsigned data_bits, unsigned max_outstanding,
+                                        bool interleave) {
+  Axi4OutletProfile p;
+  p.name = "unit_atomic";
+  p.data_bits = data_bits;
+  p.id_bits = 4;
+  p.packet_len_bits = 8;
+  p.source_bits = 2;
+  p.tag_bits = 3;
+  p.atomic = true;
+  p.pair_tag_bits = 3;
+  p.atomic_target = AtomicAccess::Target;
+  p.axi5_ports.atomic = true;
+  p.max_outstanding = max_outstanding;
+  p.interleave = interleave;
+  p.id_sources = {0, 1};
+  p.id_key.index_bits = 1;
+  p.id_key.sources = {{{0}, {}}, {{1}, {}}};
+  return p;
+}
+
+} // namespace
+
+TEST_CASE("Native atomic outlet validates profile and isolates faces", "[axi4-outlet]") {
+  // Reject invalid pair_tag_bits and unsupported target combinations.
+  {
+    auto p = native_atomic_profile(32, 1, false);
+    p.pair_tag_bits = 7;
+    CHECK_FALSE(lower_axi4_outlet(p));
+    p.pair_tag_bits = 2;
+    p.atomic = false;
+    CHECK_FALSE(lower_axi4_outlet(p));
+  }
+  {
+    auto p = native_atomic_profile(32, 1, false);
+    p.axi5_ports.atomic = false;
+    CHECK_FALSE(lower_axi4_outlet(p));
+    p.axi5_ports.atomic = true;
+    p.read_only = true;
+    CHECK_FALSE(lower_axi4_outlet(p));
+    p.read_only = false;
+    p.write_only = true;
+    CHECK_FALSE(lower_axi4_outlet(p));
+    p.write_only = false;
+    p.separate = true;
+    CHECK_FALSE(lower_axi4_outlet(p));
+    p.separate = false;
+    p.pooled_id_bits = 3;
+    CHECK_FALSE(lower_axi4_outlet(p));
+    p.pooled_id_bits = 0;
+    p.id_sources.clear();
+    CHECK_FALSE(lower_axi4_outlet(p));
+  }
+  // An AXI5 target with AWATOP port but no reaching atomic initiator drives AWATOP zero.
+  {
+    Axi4OutletProfile p{"unit_zero_atop", 32, 4, 8, 0};
+    p.axi5_ports.atomic = true;
+    const auto h = lower_axi4_outlet(p);
+    REQUIRE(h);
+    REQUIRE(verify(h.value().ir));
+    OutletIrSim sim(h.value().ir);
+    REQUIRE(sim.has_out("nl_axi_awatop"));
+    CHECK(sim.get("nl_axi_awatop") == 0);
+  }
+  // Face isolation holds across 32, 64 and 1024-bit native atomic targets.
+  for (unsigned width : {32U, 64U, 1024U})
+    for (unsigned outstanding : {1U, 4U})
+      for (bool ilv : {false, true}) {
+        const auto p = native_atomic_profile(width, outstanding, ilv);
+        const auto h = lower_axi4_outlet(p);
+        REQUIRE(h);
+        const auto &ir = h.value().ir;
+        REQUIRE(verify(ir));
+        CHECK(emit_verilog(ir) == emit_verilog(lower_axi4_outlet(p).value().ir));
+        std::map<std::string, std::string> face;
+        for (const auto &port : ir.ports)
+          face[port.name] = port.endpoint;
+        for (const auto &driver : ir.drivers) {
+          const auto &port = ir.ports.at(driver.port.index);
+          const auto inputs = cone_inputs(ir, driver.value.index);
+          if (port.endpoint == "axi")
+            for (const auto &in : inputs)
+              CHECK_FALSE(network_face(face.at(in)));
+          if (port.name == "nl_axi_rready")
+            CHECK(inputs == std::set<std::string>{"nl_reset_n"});
+        }
+      }
+}
+
+TEST_CASE("Native atomic outlet handles Store, Load, Swap and Compare", "[axi4-outlet]") {
+  for (unsigned outstanding : {1U, 4U})
+    for (bool ilv : {false, true}) {
+      INFO("outstanding=" << outstanding << " ilv=" << ilv);
+      const auto p = native_atomic_profile(32, outstanding, ilv);
+      const auto h = lower_axi4_outlet(p);
+      REQUIRE(h);
+      OutletHarness dut(h.value().ir);
+
+      // 1. AtomicStore (ADD LE -> AWATOP 0x10, UMAX BE -> AWATOP 0x1E): B only, 0 R.
+      dut.send_wreq(0x1000, 0, 2, atomic_code(AtomicOp::Add, false, false), 0, 3, 1, 0,
+                    {0x00000007}, 0xF);
+      for (int i = 0; i < 4; ++i)
+        dut.step();
+      REQUIRE(dut.aws.size() == 1);
+      CHECK(dut.aws[0].addr == 0x1000);
+      CHECK(dut.aws[0].burst == 1);
+      CHECK(dut.aws[0].atop == 0x10);
+      REQUIRE(dut.ws.size() == 1);
+      CHECK(dut.ws[0].data == 0x00000007);
+      CHECK(dut.ws[0].last == 1);
+      dut.drive_b(dut.aws[0].id, 0);
+      for (int i = 0; i < 4; ++i)
+        dut.step();
+      REQUIRE(dut.wrsps.size() == 1);
+      CHECK(dut.wrsps[0].result == 0);
+      CHECK(dut.wrsps[0].id == 3);
+      CHECK(dut.wrsps[0].tag == 1);
+      CHECK(dut.rrsps.empty());
+
+      dut.clear();
+      dut.send_wreq(0x1010, 0, 2, atomic_code(AtomicOp::Umax, true, false), 2, 4, 2, 0,
+                    {0x00000009}, 0xF);
+      for (int i = 0; i < 4; ++i)
+        dut.step();
+      REQUIRE(dut.aws.size() == 1);
+      CHECK(dut.aws[0].atop == 0x1E);
+      dut.drive_b(dut.aws[0].id, 0);
+      for (int i = 0; i < 4; ++i)
+        dut.step();
+      REQUIRE(dut.wrsps.size() == 1);
+      CHECK(dut.rrsps.empty());
+
+      // 2. AtomicLoad 8B (2x32b beats, SMIN BE -> AWATOP 0x2D): R before B.
+      dut.clear();
+      dut.send_wreq(0x1020, 1, 2, atomic_code(AtomicOp::Smin, true, true), 2, 5, 1, 3,
+                    {0x11111111, 0x22222222}, 0xF);
+      for (int i = 0; i < 5; ++i)
+        dut.step();
+      REQUIRE(dut.aws.size() == 1);
+      CHECK(dut.aws[0].addr == 0x1020);
+      CHECK(dut.aws[0].len == 1);
+      CHECK(dut.aws[0].size == 2);
+      CHECK(dut.aws[0].burst == 1);
+      CHECK(dut.aws[0].atop == 0x2D);
+      REQUIRE(dut.ws.size() == 2);
+      dut.drive_r(dut.aws[0].id, {0xAAAA1111, 0xBBBB2222});
+      for (int i = 0; i < 5; ++i)
+        dut.step();
+      REQUIRE(dut.rrsps.size() == 2);
+      CHECK(dut.rrsps[0].source == 3);
+      CHECK(dut.rrsps[0].id == 5);
+      CHECK(dut.rrsps[0].tag == 3);
+      CHECK(dut.rrsps[0].addr == 0x1020);
+      CHECK(dut.rrsps[0].data == 0xAAAA1111);
+      CHECK(dut.rrsps[0].first == 1);
+      CHECK(dut.rrsps[0].last == 0);
+      CHECK(dut.rrsps[1].addr == 0x1024);
+      CHECK(dut.rrsps[1].data == 0xBBBB2222);
+      CHECK(dut.rrsps[1].first == 0);
+      CHECK(dut.rrsps[1].last == 1);
+      // Pool must remain occupied while B is still pending at capacity 1.
+      if (outstanding == 1)
+        CHECK(dut.sim.get("nl_wreq_ready") == 0);
+      dut.drive_b(dut.aws[0].id, 0);
+      for (int i = 0; i < 4; ++i)
+        dut.step();
+      REQUIRE(dut.wrsps.size() == 1);
+      CHECK(dut.wrsps[0].source == 2);
+      CHECK(dut.wrsps[0].id == 5);
+      CHECK(dut.wrsps[0].tag == 1);
+      CHECK(dut.sim.get("nl_wreq_ready") == 1);
+
+      // 3. AtomicSwap 4B (AWATOP 0x30): B before R.
+      dut.clear();
+      dut.send_wreq(0x1040, 0, 2, atomic_code(AtomicOp::Swap, false, true), 0, 6, 2, 5,
+                    {0xDEADBEEF}, 0xF);
+      for (int i = 0; i < 4; ++i)
+        dut.step();
+      REQUIRE(dut.aws.size() == 1);
+      CHECK(dut.aws[0].atop == 0x30);
+      dut.drive_b(dut.aws[0].id, 0);
+      for (int i = 0; i < 4; ++i)
+        dut.step();
+      REQUIRE(dut.wrsps.size() == 1);
+      CHECK(dut.wrsps[0].id == 6);
+      CHECK(dut.wrsps[0].tag == 2);
+      if (outstanding == 1)
+        CHECK(dut.sim.get("nl_wreq_ready") == 0);
+      dut.drive_r(dut.aws[0].id, {0xCAFEBABE});
+      for (int i = 0; i < 4; ++i)
+        dut.step();
+      REQUIRE(dut.rrsps.size() == 1);
+      CHECK(dut.rrsps[0].source == 1);
+      CHECK(dut.rrsps[0].id == 6);
+      CHECK(dut.rrsps[0].tag == 5);
+      CHECK(dut.rrsps[0].data == 0xCAFEBABE);
+      CHECK(dut.sim.get("nl_wreq_ready") == 1);
+
+      // 4. AtomicCompare upper half, multi-beat (16B container -> 4 W beats, WRAP from base+8,
+      // 2 R beats at base+8 and base+12).
+      dut.clear();
+      dut.send_wreq(0x2000, 3, 2, atomic_code(AtomicOp::CompareHigh, false, true), 0, 9, 3, 4,
+                    {0x10, 0x20, 0x30, 0x40}, 0xF);
+      for (int i = 0; i < 6; ++i)
+        dut.step();
+      REQUIRE(dut.aws.size() == 1);
+      CHECK(dut.aws[0].addr == 0x2008);
+      CHECK(dut.aws[0].burst == 2);
+      CHECK(dut.aws[0].len == 3);
+      CHECK(dut.aws[0].size == 2);
+      CHECK(dut.aws[0].atop == 0x31);
+      REQUIRE(dut.ws.size() == 4);
+      dut.drive_r(dut.aws[0].id, {0x55550001, 0x55550002});
+      dut.drive_b(dut.aws[0].id, 0);
+      for (int i = 0; i < 5; ++i)
+        dut.step();
+      REQUIRE(dut.rrsps.size() == 2);
+      CHECK(dut.rrsps[0].addr == 0x2008);
+      CHECK(dut.rrsps[0].data == 0x55550001);
+      CHECK(dut.rrsps[0].tag == 4);
+      CHECK(dut.rrsps[1].addr == 0x200C);
+      CHECK(dut.rrsps[1].data == 0x55550002);
+      REQUIRE(dut.wrsps.size() == 1);
+    }
+
+  // 5. 64-bit native target single-beat upper-half Compare (8B container, WRAP from base+4,
+  // 1 R beat of 4 bytes at base+4).
+  {
+    const auto p = native_atomic_profile(64, 4, true);
+    const auto h = lower_axi4_outlet(p);
+    REQUIRE(h);
+    OutletHarness dut(h.value().ir);
+    dut.send_wreq(0x3000, 0, 3, atomic_code(AtomicOp::CompareHigh, false, true), 0, 2, 1, 6,
+                  {0x2222222211111111ULL}, 0xFF);
+    for (int i = 0; i < 4; ++i)
+      dut.step();
+    REQUIRE(dut.aws.size() == 1);
+    CHECK(dut.aws[0].addr == 0x3004);
+    CHECK(dut.aws[0].burst == 2);
+    CHECK(dut.aws[0].len == 0);
+    CHECK(dut.aws[0].size == 3);
+    CHECK(dut.aws[0].atop == 0x31);
+    dut.drive_r(dut.aws[0].id, {0xABCDEF0100000000ULL});
+    dut.drive_b(dut.aws[0].id, 0);
+    for (int i = 0; i < 4; ++i)
+      dut.step();
+    REQUIRE(dut.rrsps.size() == 1);
+    CHECK(dut.rrsps[0].addr == 0x3004);
+    CHECK(dut.rrsps[0].count == 4);
+    CHECK(dut.rrsps[0].tag == 6);
+    CHECK(dut.rrsps[0].first == 1);
+    CHECK(dut.rrsps[0].last == 1);
+    REQUIRE(dut.wrsps.size() == 1);
+  }
+}
+
+TEST_CASE("Native atomic outlet routes concurrent reads, timeout and network monitor",
+          "[axi4-outlet]") {
+  // Concurrent ordinary AR + AtomicLoad + AtomicSwap with out-of-order R and B.
+  for (bool ilv : {false, true}) {
+    const auto p = native_atomic_profile(32, 4, ilv);
+    const auto h = lower_axi4_outlet(p);
+    REQUIRE(h);
+    OutletHarness dut(h.value().ir);
+
+    dut.send_rreq(0x4000, 0, 2, 1, 1, 1);
+    dut.send_wreq(0x4010, 0, 2, atomic_code(AtomicOp::Add, false, true), 0, 2, 2, 6, {0x01}, 0xF);
+    dut.send_wreq(0x4020, 0, 2, atomic_code(AtomicOp::Swap, false, true), 2, 3, 3, 7, {0x02}, 0xF);
+    for (int i = 0; i < 6; ++i)
+      dut.step();
+    REQUIRE(dut.ars.size() == 1);
+    CHECK(dut.ars[0].addr == 0x4000);
+    CHECK(dut.ars[0].len == 0);
+    CHECK(dut.ars[0].burst == 1);
+    REQUIRE(dut.aws.size() == 2);
+    const auto ar_id = dut.ars[0].id;
+    const auto load_id = dut.aws[0].id;
+    const auto swap_id = dut.aws[1].id;
+    REQUIRE(ar_id != load_id);
+    REQUIRE(load_id != swap_id);
+    REQUIRE(ar_id != swap_id);
+
+    // Return R in reverse order: Swap, ordinary Read, Load.
+    dut.drive_r(swap_id, {0x33333333});
+    dut.drive_r(ar_id, {0x11111111});
+    dut.drive_r(load_id, {0x22222222});
+    dut.drive_b(swap_id, 0);
+    dut.drive_b(load_id, 0);
+    for (int i = 0; i < 6; ++i)
+      dut.step();
+    REQUIRE(dut.rrsps.size() == 3);
+    CHECK(dut.rrsps[0].id == 3);
+    CHECK(dut.rrsps[0].tag == 7);
+    CHECK(dut.rrsps[0].data == 0x33333333);
+    CHECK(dut.rrsps[1].id == 1);
+    CHECK(dut.rrsps[1].tag == 1);
+    CHECK(dut.rrsps[1].data == 0x11111111);
+    CHECK(dut.rrsps[2].id == 2);
+    CHECK(dut.rrsps[2].tag == 6);
+    CHECK(dut.rrsps[2].data == 0x22222222);
+    REQUIRE(dut.wrsps.size() == 2);
+  }
+
+  // Target timeout (on_expiry: error) produces SLVERR on both B and R.
+  {
+    auto p = native_atomic_profile(32, 4, true);
+    p.timeout_cycles = 16;
+    p.timeout_error_on_expiry = true;
+    const auto h = lower_axi4_outlet(p);
+    REQUIRE(h);
+    OutletHarness dut(h.value().ir);
+    dut.send_wreq(0x5000, 1, 2, atomic_code(AtomicOp::Add, false, true), 0, 4, 1, 5, {0x1, 0x2},
+                  0xF);
+    for (int i = 0; i < 40; ++i)
+      dut.step();
+    REQUIRE(dut.wrsps.size() == 1);
+    CHECK(dut.wrsps[0].result == 2);
+    REQUIRE(dut.rrsps.size() == 2);
+    CHECK(dut.rrsps[0].result == 2);
+    CHECK(dut.rrsps[1].result == 2);
+    CHECK(dut.rrsps[0].tag == 5);
+  }
+
+  // Network exclusive monitor clears an overlapping reservation on a native atomic.
+  {
+    auto p = native_atomic_profile(32, 4, false);
+    p.exclusive = true;
+    p.exclusive_target = {ExclusiveAccess::Network, 4, 4};
+    const auto h = lower_axi4_outlet(p);
+    REQUIRE(h);
+    OutletHarness dut(h.value().ir);
+
+    // 1. Exclusive read reserves 0x6000.
+    dut.send_rreq(0x6000, 0, 2, 1, 1, 0, 1);
+    for (int i = 0; i < 4; ++i)
+      dut.step();
+    REQUIRE(dut.ars.size() == 1);
+    dut.drive_r(dut.ars[0].id, {0x12345678});
+    for (int i = 0; i < 4; ++i)
+      dut.step();
+    REQUIRE(dut.rrsps.size() == 1);
+    CHECK(dut.rrsps[0].exclusive == 1);
+
+    // 2. Native AtomicStore from another source at 0x6000 clears the reservation.
+    dut.clear();
+    dut.send_wreq(0x6000, 0, 2, atomic_code(AtomicOp::Add, false, false), 2, 2, 0, 0, {0x1}, 0xF);
+    for (int i = 0; i < 4; ++i)
+      dut.step();
+    REQUIRE(dut.aws.size() == 1);
+    dut.drive_b(dut.aws[0].id, 0);
+    for (int i = 0; i < 4; ++i)
+      dut.step();
+    REQUIRE(dut.wrsps.size() == 1);
+
+    // 3. Exclusive write from source 0 fails (zero WSTRB and exclusive_okay == 0).
+    dut.clear();
+    dut.send_wreq(0x6000, 0, 2, 0, 0, 1, 0, 0, {0x99999999}, 0xF, 1);
+    for (int i = 0; i < 4; ++i)
+      dut.step();
+    REQUIRE(dut.aws.size() == 1);
+    REQUIRE(dut.ws.size() == 1);
+    CHECK(dut.ws[0].strb == 0);
+    dut.drive_b(dut.aws[0].id, 0);
+    for (int i = 0; i < 4; ++i)
+      dut.step();
+    REQUIRE(dut.wrsps.size() == 1);
+    CHECK(dut.wrsps[0].exclusive == 0);
   }
 }
