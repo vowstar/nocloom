@@ -467,6 +467,10 @@ constexpr CapabilityRule rules[] = {
          return when(true, at,
                      "A translation target cannot use folded IDs. Widen id_width or use "
                      "id_policy: pooled");
+       if (t.axi5 && t.axi5->mte != Axi5Tagging::None && folds_target_id(v.plan, v.at))
+         return when(true, at,
+                     "A tag-capable target cannot use folded IDs. Widen id_width or use "
+                     "id_policy: pooled");
        if (t.id_policy != TargetIdPolicy::Folded && t.id_policy != TargetIdPolicy::Fields)
          return std::optional<Finding>{};
        const auto width = t.id_bits.value_or(0);
@@ -497,6 +501,36 @@ constexpr CapabilityRule rules[] = {
                    "Target " + target + " window is smaller than the " +
                        std::to_string(limits.bytes) + "-byte packet alignment word of source " +
                        source);
+     }},
+    {"pair.axi5_tags_packets", "NCL_AXI5_TAGS", Scope::Pair, Stage::Plan,
+     [](const RuleView &v) -> std::optional<Finding> {
+       const auto &p = v.plan;
+       const auto &pair = p.pairs[v.at];
+       const auto &s = p.sources[pair.source];
+       const auto &t = p.targets[pair.target];
+       if (!t.axi5 || t.axi5->mte == Axi5Tagging::None)
+         return std::nullopt;
+       if (pair.max_bytes && pair.max_bytes < 64)
+         return Finding{pair.limit_field, "A pair with tag-capable target " + t.name +
+                                              " requires packet max_bytes of at least 64"};
+       if (pair.boundary_bytes && pair.boundary_bytes < 64)
+         return Finding{pair.limit_field, "A pair with tag-capable target " + t.name +
+                                              " requires packet boundary_bytes of at least 64"};
+       const auto limits = pair_limits(p, pair);
+       if (limits.error.empty() && (limits.max_bytes < 64 || limits.boundary_bytes < 64))
+         return Finding{target_field(v.def, t.name, "mappings"),
+                        "Tag-capable target " + t.name +
+                            " requires packet limit, boundary and mappings of at least 64 bytes"};
+       for (const auto &m : t.mappings) {
+         if (!reaching_flows(p, s.name, t.name, m.flow))
+           continue;
+         for (const auto &r : m.routes)
+           if (r.size < 64 || (r.base & 63) != 0 || (r.size & 63) != 0)
+             return Finding{target_field(v.def, t.name, "mappings"),
+                            "Every reachable window of tag-capable target " + t.name +
+                                " must be at least 64 bytes and 64-byte aligned"};
+       }
+       return std::nullopt;
      }},
     {"clock.domain_owner", "NCL_EXCHANGE_CLOCK_ASSIGNMENT", Scope::Network, Stage::Plan,
      [](const RuleView &v) {

@@ -53,14 +53,15 @@ range gives `NCL_AXI5_PROPERTIES`.
 | `sid_width` | SID_WIDTH | 0 to 32 | 0 |
 | `ssid_width` | SSID_WIDTH | 0 to 20 | 0 |
 | `mmu_flow` | MMUFLOW_Present | Boolean | `false` |
+| `mte` | MTE_Support | `none`, `basic`, `simplified`, `standard` | `none` |
 
 `prot: true` excludes `priv_inst` and `pas_width` (Issue L, A4.5.1).
 `shareable`, `write_snoop_width` and `read_snoop_width` add the AxDOMAIN and
 AxSNOOP ports of [shareable transactions](ace5-lite.md).
 `cmo_on_read` enables [read cache maintenance](ace5-lite.md#read-cache-maintenance).
-See [interface checks](axi5-interface-checks.md) for the check groups and
-error output. See [untranslated transactions](axi5-untranslated.md) for MMU
-signals, initiator `translation_target` and TRANSFAULT.
+See [interface checks](axi5-interface-checks.md) for check groups,
+[untranslated transactions](axi5-untranslated.md) for MMU signals and TRANSFAULT,
+and [memory tagging](axi5-mte.md) for MTE levels, ports and rules.
 
 These fields accept only their default value. Other values in the range give
 `NCL_AXI5_UNSUPPORTED`.
@@ -72,7 +73,6 @@ These fields accept only their default value. Other values in the range give
 | `qos_accept` | QoS_Accept | Boolean | `false` |
 | `busy` | Busy_Support | Boolean | `false` |
 | `read_chunking` | Read_Data_Chunking, RCHUNKNUM_WIDTH, RCHUNKSTRB_WIDTH | Boolean | `false` |
-| `mte` | MTE_Support | `none`, `basic`, `simplified`, `standard` | `none` |
 | `atomic` | Atomic_Transactions | Boolean | `false` |
 | `unstash_translation` | UnstashTranslation_Transaction | Boolean | `false` |
 | `rme` | RME_Support | Boolean | `false` |
@@ -136,12 +136,14 @@ initiator. An `attributes` mapping of a signal that the target omits gives
 
 ## Data side
 
-[Data user bits and poison](axi5-data.md) describes WUSER, RUSER and the
-poison bits.
+[Data user bits, poison and memory tags](axi5-data.md) describes WUSER, RUSER,
+poison bits and tag granule groups.
 
-AXI5 and ACE5-Lite endpoints with poison or trace ports are 32, 64 or 128
-bits wide. The same widths apply to AXI5 data user ports. Other widths give
-`NCL_AXI5_DATA_WIDTH`. ACE5-Lite has no data user ports.
+AXI5 and ACE5-Lite endpoints with poison or trace ports are 32, 64 or 128 bits
+wide, as are AXI5 data user ports (other widths give `NCL_AXI5_DATA_WIDTH`).
+ACE5-Lite has no data user ports. Endpoints with [memory tagging](axi5-mte.md)
+are 64, 128 or 256 bits wide (`NCL_AXI5_TAGS` below 64, `NCL_AXI5_DATA_WIDTH`
+above 256).
 
 ## Trace
 
@@ -182,10 +184,9 @@ Each request in flight keeps its own values. Several requests can be in flight.
 Their responses can return in any order that the AXI ordering rules allow.
 
 An `axi5` target with these fields has the same ports. The network drives
-AWIDUNQ, ARIDUNQ, AWLOOP and ARLOOP zero and does not read BIDUNQ, RIDUNQ,
-BLOOP and RLOOP. A target ID can join requests of several initiators, so the
-unique ID indicator of one initiator does not hold at the target. The network
-does not use AWIDUNQ and ARIDUNQ for ordering.
+AWLOOP and ARLOOP zero and does not read BIDUNQ, RIDUNQ, BLOOP and RLOOP.
+AWIDUNQ and ARIDUNQ are 1 for tagged requests at a tag-capable target and 0
+otherwise. The network does not use AWIDUNQ and ARIDUNQ for ordering.
 
 ## Target AxREGION and AxQOS
 

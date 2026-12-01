@@ -449,11 +449,11 @@ TEST_CASE("Each rejected property of the manual has a diagnostic", "[axi5]") {
     INFO(property);
     REQUIRE(field != declared.end());
     static const std::map<std::string, std::string> values{
-        {"mpam", "partid_9"},       {"subsystem_id_width", "1"}, {"write_loop_width", "1"},
-        {"read_loop_width", "1"},   {"pas_width", "2"},          {"mte", "basic"},
-        {"cache_stash", "basic"},   {"dvm", "receiver"},         {"flow_control", "credited"},
-        {"write_snoop_width", "4"}, {"read_snoop_width", "4"},   {"cache_line_bytes", "128"},
-        {"prot", "false"},          {"cache", "false"}};
+        {"mpam", "partid_9"},      {"subsystem_id_width", "1"},  {"write_loop_width", "1"},
+        {"read_loop_width", "1"},  {"pas_width", "2"},           {"cache_stash", "basic"},
+        {"dvm", "receiver"},       {"flow_control", "credited"}, {"write_snoop_width", "4"},
+        {"read_snoop_width", "4"}, {"cache_line_bytes", "128"},  {"prot", "false"},
+        {"cache", "false"}};
     auto key = field->first;
     // PAS_WIDTH of one bit needs prot: false.
     std::string object = "{" + key + ": " +
@@ -475,7 +475,7 @@ TEST_CASE("Each rejected property of the manual has a diagnostic", "[axi5]") {
                   std::string::npos);
     }));
   }
-  CHECK(rows == 44);
+  CHECK(rows == 43);
   // The property table lists each of the 97 properties of the specification once.
   const auto &table = properties;
   const std::regex any_row(R"(\n\| ([A-Z][A-Za-z_0-9.]+) \| )");
@@ -2020,6 +2020,261 @@ TEST_CASE("AXI5 MTE initiator and target ports, local rules and AxIDUNQ", "[axi5
       CHECK(s.out("nl_rrsp_valid") == 1);
       CHECK(s.out("nl_rrsp_granules") == 0xc3);
       s.tick();
+    }
+  }
+}
+
+TEST_CASE("AXI5 MTE validation, level compatibility and end-to-end generation", "[axi5]") {
+  using namespace nocloom;
+  const auto mte_yaml = [](const std::string &src_mte, const std::string &tgt_mte,
+                           unsigned src_w = 64, unsigned tgt_w = 64,
+                           const std::string &extra_src = "", const std::string &extra_tgt = "") {
+    return "schema_version: 10\nname: axi5_mte_test\naddress_width: 32\nclock_gating: false\n"
+           "reset_ports: [{name: reset_n}]\n"
+           "clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n}]\n"
+           "initiators:\n"
+           "  - {name: cpu, clock_domain: main, protocol: axi5, data_width: " +
+           std::to_string(src_w) + ", id_width: 4, len_width: 8, axi5: {mte: " + src_mte +
+           extra_src +
+           "}}\n"
+           "targets:\n"
+           "  - {name: ram, clock_domain: main, protocol: axi5, data_width: " +
+           std::to_string(tgt_w) +
+           ", id_width: 6, len_width: 8, attributes: amba, "
+           "mappings: [{base: '0x0', size: '0x10000'}], axi5: {mte: " +
+           tgt_mte + extra_tgt +
+           "}}\n"
+           "connectivity: all\n"
+           "output: {backend: verilog, language: verilog_2001}\n";
+  };
+
+  SECTION("YAML enum parsing and range checks") {
+    for (const auto *level : {"none", "basic", "simplified", "standard"}) {
+      const auto p = config::parse(mte_yaml(level, level), "mte.yaml");
+      REQUIRE(p);
+      REQUIRE(validate(p.value().definition));
+    }
+    const auto bad_yaml = config::parse(mte_yaml("full", "standard"), "mte_bad.yaml");
+    REQUIRE_FALSE(bad_yaml);
+    CHECK(has(bad_yaml.diagnostics(), "NCL_AXI5_PROPERTIES", "initiators[0].axi5.mte"));
+
+    auto bad_enum = parsed(mte_yaml("standard", "standard"));
+    bad_enum.initiators[0].axi5->mte = static_cast<Axi5Tagging>(9);
+    CHECK(has(refused(bad_enum), "NCL_AXI5_PROPERTIES", "initiators[0].axi5.mte"));
+  }
+
+  SECTION("Width, cache, untranslated and cache_line_bytes diagnostics") {
+    for (const bool on_src : {true, false}) {
+      const std::string path = on_src ? "initiators[0]." : "targets[0].";
+      {
+        auto d = parsed(mte_yaml("standard", "standard"));
+        (on_src ? d.initiators[0].data_width : d.targets[0].data_width) = 32;
+        CHECK(has(refused(d), "NCL_AXI5_TAGS", path + "data_width"));
+      }
+      for (const unsigned wide : {512U, 1024U}) {
+        auto d = parsed(mte_yaml("standard", "standard"));
+        (on_src ? d.initiators[0].data_width : d.targets[0].data_width) = wide;
+        CHECK(has(refused(d), "NCL_AXI5_DATA_WIDTH", path + "data_width"));
+      }
+      {
+        auto d = parsed(mte_yaml("standard", "standard"));
+        (on_src ? d.initiators[0].axi5 : d.targets[0].axi5)->cache = false;
+        CHECK(has(refused(d), "NCL_AXI5_TAGS", path + "axi5.cache"));
+      }
+      for (const auto ver : {Axi5Untranslated::V1, Axi5Untranslated::V2}) {
+        auto d = parsed(mte_yaml("standard", "standard"));
+        (on_src ? d.initiators[0].axi5 : d.targets[0].axi5)->untranslated = ver;
+        CHECK(has(refused(d), "NCL_AXI5_TAGS", path + "axi5.mte"));
+      }
+      {
+        auto d = parsed(mte_yaml("standard", "standard"));
+        (on_src ? d.initiators[0].axi5 : d.targets[0].axi5)->cache_line_bytes = 128;
+        CHECK(has(refused(d), "NCL_AXI5_UNSUPPORTED", path + "axi5.cache_line_bytes"));
+      }
+    }
+    // Untranslated v3 and v4 are allowed with MTE.
+    for (const auto ver : {Axi5Untranslated::V3, Axi5Untranslated::V4}) {
+      auto d = parsed(mte_yaml("standard", "standard"));
+      d.initiators[0].axi5->untranslated = ver;
+      d.initiators[0].translation_target = "ram";
+      d.targets[0].axi5->untranslated = ver;
+      CHECK(generate(d));
+    }
+  }
+
+  SECTION("Level compatibility matrix and non-MTE targets") {
+    const std::array<std::pair<const char *, Axi5Tagging>, 4> levels{{
+        {"none", Axi5Tagging::None},
+        {"basic", Axi5Tagging::Basic},
+        {"simplified", Axi5Tagging::Simplified},
+        {"standard", Axi5Tagging::Standard},
+    }};
+    for (const auto &[sname, slvl] : levels)
+      for (const auto &[tname, tlvl] : levels) {
+        const auto d = parsed(mte_yaml(sname, tname));
+        const bool bad = slvl != Axi5Tagging::None && tlvl != Axi5Tagging::None && slvl > tlvl;
+        INFO(std::string(sname) + " -> " + tname);
+        if (bad)
+          CHECK(has(refused(d), "NCL_AXI5_TAGS", "targets[0].axi5.mte"));
+        else
+          CHECK(validate(d));
+      }
+    // Standard initiator reaching AXI4 and APB4 targets (with packet splitting allowed).
+    auto mixed = parsed(mte_yaml("standard", "standard"));
+    Target axi4;
+    axi4.name = "dma";
+    axi4.clock_domain = "main";
+    axi4.protocol = Protocol::Axi4;
+    axi4.data_width = 32;
+    axi4.id_width = 6;
+    axi4.len_width = 8;
+    axi4.attributes = TargetAttributes::amba();
+    axi4.mappings = {AddressMapping{0x10000, 0x1000, 0x0, {}, 0, 0}};
+    Target apb;
+    apb.name = "uart";
+    apb.clock_domain = "main";
+    apb.protocol = Protocol::Apb4;
+    apb.data_width = 32;
+    apb.attributes = TargetAttributes::amba();
+    apb.mappings = {AddressMapping{0x20000, 0x1000, 0x0, {}, 0, 0}};
+    mixed.targets.push_back(axi4);
+    mixed.targets.push_back(apb);
+    mixed.transport.emplace().packet_limits = {{"cpu", "dma", 16U, std::nullopt}};
+    CHECK(generate(mixed));
+  }
+
+  SECTION("Target ID policy, packet limits, window sizes and error log") {
+    // Explicit folded ID policy is rejected.
+    {
+      auto d = parsed(mte_yaml("standard", "standard"));
+      d.targets[0].id_policy = TargetIdPolicy::Folded;
+      CHECK(has(refused(d), "NCL_TARGET_ID_POLICY", "targets[0].id_policy"));
+    }
+    // Automatic resolving to folded (2 initiators, narrow target id_width) is rejected.
+    {
+      auto d = parsed(mte_yaml("standard", "standard"));
+      auto cpu1 = d.initiators[0];
+      cpu1.name = "cpu1";
+      d.initiators.push_back(cpu1);
+      d.targets[0].id_width = 2;
+      d.targets[0].max_outstanding = 4;
+      CHECK(has(refused(d), "NCL_TARGET_ID_POLICY", "targets[0].id_policy"));
+      // Pooled ID policy works on the same narrow id_width.
+      d.targets[0].id_policy = TargetIdPolicy::Pooled;
+      CHECK(generate(d));
+    }
+    // Pair packet limit or boundary below 64 bytes is rejected.
+    {
+      auto d = parsed(mte_yaml("standard", "standard"));
+      d.transport.emplace().packet_limits = {{"cpu", "ram", 32U, std::nullopt}};
+      CHECK(has(refused(d), "NCL_AXI5_TAGS", "transport.packet_limits[0]"));
+    }
+    {
+      auto d = parsed(mte_yaml("standard", "standard"));
+      d.transport.emplace().packet_limits = {{"cpu", "ram", std::nullopt, 32U}};
+      CHECK(has(refused(d), "NCL_AXI5_TAGS", "transport.packet_limits[0]"));
+    }
+    // Window below 64 bytes or split below 64 bytes by an overlapping target is rejected.
+    {
+      auto d = parsed(mte_yaml("standard", "standard"));
+      d.targets[0].mappings = {AddressMapping{0x0, 0x20, 0x0, {}, 0, 0}};
+      CHECK(has(refused(d), "NCL_AXI5_TAGS", "targets[0].mappings"));
+    }
+    {
+      auto d = parsed(mte_yaml("standard", "standard"));
+      Target hole;
+      hole.name = "hole";
+      hole.clock_domain = "main";
+      hole.protocol = Protocol::Axi4;
+      hole.data_width = 32;
+      hole.id_width = 6;
+      hole.len_width = 8;
+      hole.attributes = TargetAttributes::amba();
+      hole.mappings = {AddressMapping{0x0, 0x20, 0x0, {}, 0, 0}};
+      d.targets.push_back(hole);
+      CHECK(has(refused(d), "NCL_AXI5_TAGS", "targets[0].mappings"));
+    }
+    // 64-byte aligned window and 64-byte packet limit are accepted.
+    {
+      auto d = parsed(mte_yaml("standard", "standard"));
+      d.targets[0].mappings = {AddressMapping{0x40, 0x40, 0x0, {}, 0, 0}};
+      d.transport.emplace().packet_limits = {{"cpu", "ram", 64U, 64U}};
+      CHECK(validate(d));
+    }
+    // Target error logs only observe 32-bit targets; link parity logs work on 32-bit networks
+    // carrying 64-bit MTE endpoints.
+    {
+      auto d = parsed(mte_yaml("standard", "standard"));
+      Initiator cfg;
+      cfg.name = "cfg";
+      cfg.clock_domain = "main";
+      cfg.protocol = Protocol::Apb4;
+      cfg.data_width = 32;
+      d.initiators.push_back(cfg);
+      Target regs;
+      regs.name = "err_regs";
+      regs.clock_domain = "main";
+      regs.protocol = Protocol::Apb4;
+      regs.data_width = 32;
+      regs.attributes = TargetAttributes::amba();
+      regs.log_registers = true;
+      regs.mappings = {AddressMapping{0x10000, 0x1000, 0x0, {}, 0, 0}};
+      d.targets.push_back(regs);
+      d.connectivity = Connectivity{.all = false,
+                                    .pairs = {ConnectivityEntry{"cpu", "ram", {}, {}},
+                                              ConnectivityEntry{"cfg", "err_regs", {}, {}}}};
+      d.clock_domains[0].parity_error_port = "parity_error";
+      d.transport.emplace().data_width = 32;
+      d.transport->link_parity.header = true;
+      ErrorLog log;
+      log.name = "plog";
+      log.watch_parity = true;
+      d.error_logging.logs = {log};
+      CHECK(generate(d));
+      // Watching a 64-bit MTE target hits the general 32-bit observed-target rule, not tags.
+      log.watch_parity = false;
+      log.watch = {"ram"};
+      d.error_logging.logs = {log};
+      CHECK(has(refused(d), "NCL_UNSUPPORTED_TOPOLOGY", "error_logging.ram"));
+    }
+  }
+
+  SECTION("End-to-end generation across widths, checks, unique_id and ACE5-Lite") {
+    {
+      auto d = parsed(mte_yaml("standard", "standard", 128, 128,
+                               ", interface_check: all, unique_id: true",
+                               ", interface_check: all, unique_id: true"));
+      const auto r = generate(d);
+      REQUIRE(r);
+      const auto &rtl = artifact(r.value(), ".v");
+      for (const auto *port :
+           {"[1:0] nl_i_cpu_awtagop,",   "[1:0] nl_i_cpu_artagop,", "[3:0] nl_i_cpu_wtag,",
+            " nl_i_cpu_wtagupdate,",     "[3:0] nl_i_cpu_rtag,",    " nl_i_cpu_bcomp,",
+            "[1:0] nl_i_cpu_btagmatch,", " nl_i_cpu_awctlchk3,",    " nl_i_cpu_arctlchk3,",
+            " nl_i_cpu_wtagchk,",        " nl_i_cpu_rtagchk,",      " nl_i_cpu_brespchk,",
+            "[1:0] nl_t_ram_awtagop,",   "[1:0] nl_t_ram_artagop,", "[3:0] nl_t_ram_wtag,",
+            " nl_t_ram_wtagupdate,",     "[3:0] nl_t_ram_rtag,",    " nl_t_ram_bcomp,",
+            "[1:0] nl_t_ram_btagmatch,", " nl_t_ram_awctlchk3,",    " nl_t_ram_arctlchk3,",
+            " nl_t_ram_wtagchk,",        " nl_t_ram_rtagchk,",      " nl_t_ram_brespchk,"}) {
+        INFO(port);
+        CHECK(rtl.find(port) != std::string::npos);
+      }
+    }
+    for (const unsigned net_bits : {32U, 64U}) {
+      for (const auto &[sw, tw] : {std::pair{256U, 64U}, std::pair{64U, 256U}}) {
+        auto d = parsed(mte_yaml("standard", "standard", sw, tw));
+        d.transport.emplace().data_width = net_bits;
+        CHECK(generate(d));
+      }
+    }
+    // ACE5-Lite with MTE and cmo_on_read.
+    {
+      auto d = parsed(mte_yaml("standard", "standard", 128, 64));
+      d.initiators[0].protocol = Protocol::Ace5Lite;
+      d.initiators[0].axi5->cmo_on_read = true;
+      d.targets[0].protocol = Protocol::Ace5Lite;
+      d.targets[0].axi5->cmo_on_read = true;
+      CHECK(generate(d));
     }
   }
 }

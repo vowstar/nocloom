@@ -22,10 +22,10 @@ can be shorter. A fixed group uses one check bit for all its fields.
 
 | Channel | Byte groups | Fixed groups |
 | --- | --- | --- |
-| AW, AR | AxIDCHK covers AxID in the low bits and AxIDUNQ above it. AxADDRCHK, AxUSERCHK, AxLOOPCHK, AxMMUSIDCHK and AxMMUSSIDCHK each cover their matching signal | AxCTLCHK0 covers AxSIZE, AxBURST, AxLOCK and AxPROT. AxCTLCHK1 covers AxREGION, AxCACHE and AxQOS. AxCTLCHK2 covers AxDOMAIN and AxSNOOP. AxINSTPRIVCHK covers AxINST and AxPRIV. AxMMUCHK covers AxMMUATST, AxMMUFLOW, AxMMUSECSID, AxMMUSSIDV and AxMMUVALID, using the implicit AxMMUVALID value of 1 on `v1` and `v2` ports. AxLENCHK, AxPASCHK, AxTRACECHK, AxPBHACHK, AxNSAIDCHK, AxMPAMCHK and AxSUBSYSIDCHK each cover their matching signal |
-| W | WDATACHK, WSTRBCHK, WUSERCHK and WPOISONCHK | WLASTCHK and WTRACECHK |
-| B | BIDCHK covers BID in the low bits and BIDUNQ above it. BUSERCHK and BLOOPCHK each cover their matching signal | BRESPCHK covers BRESP and the implicit BCOMP value of 1. BTRACECHK covers BTRACE |
-| R | RIDCHK covers RID in the low bits and RIDUNQ above it. RDATACHK, RUSERCHK, RPOISONCHK and RLOOPCHK each cover their matching signal | RRESPCHK, RLASTCHK and RTRACECHK |
+| AW, AR | AxIDCHK covers AxID in the low bits and AxIDUNQ above it. AxADDRCHK, AxUSERCHK, AxLOOPCHK, AxMMUSIDCHK and AxMMUSSIDCHK each cover their matching signal | AxCTLCHK0 (AxSIZE, AxBURST, AxLOCK, AxPROT), AxCTLCHK1 (AxREGION, AxCACHE, AxQOS), AxCTLCHK2 (AxDOMAIN, AxSNOOP), AxCTLCHK3 (AxTAGOP), AxINSTPRIVCHK (AxINST, AxPRIV), AxMMUCHK (AxMMUATST, AxMMUFLOW, AxMMUSECSID, AxMMUSSIDV, AxMMUVALID, with implicit AxMMUVALID 1 on `v1` and `v2`), and single-signal checks for AxLEN, AxPAS, AxTRACE, AxPBHA, AxNSAID, AxMPAM and AxSUBSYSID |
+| W | WDATACHK, WSTRBCHK, WUSERCHK and WPOISONCHK. WTAGCHK has one bit per 16-byte granule covering WTAG nibble and WTAGUPDATE bit | WLASTCHK and WTRACECHK |
+| B | BIDCHK covers BID in the low bits and BIDUNQ above it. BUSERCHK and BLOOPCHK each cover their matching signal | BRESPCHK covers BRESP, BCOMP and BTAGMATCH, using the implicit BCOMP value of 1 when BCOMP is absent. BTRACECHK covers BTRACE |
+| R | RIDCHK covers RID in the low bits and RIDUNQ above it. RDATACHK, RUSERCHK, RPOISONCHK and RLOOPCHK each cover their matching signal. RTAGCHK has one bit per 16-byte granule covering RTAG nibble | RRESPCHK, RLASTCHK and RTRACECHK |
 | Every present channel | | VALIDCHK and READYCHK are the complements of VALID and READY |
 
 An absent optional field contributes its specified default parity to a shared

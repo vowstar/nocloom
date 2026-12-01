@@ -67,7 +67,8 @@ and multi-context [TL-UL targets](tilelink-ul.md#targets) keep separate tail
 and head runs.
 
 An exclusive burst stays in one packet. A shape beyond its packet or window
-boundary returns an error without target access.
+boundary returns an error without target access. A tagged transaction to a
+tag-capable target also stays in one packet ([AXI5 memory tagging](axi5-mte.md)).
 
 Narrow INCR transfers normally pack into the narrower endpoint word.
 `narrow_bursts: merge_modifiable` sends each narrow non-modifiable INCR beat

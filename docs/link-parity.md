@@ -40,6 +40,10 @@ a payload. Valid, ready and the inherited level sideband have no parity.
 | Answer count | The data bits that hold the beat count of a decode miss answer, see below | Those bits of every 4-byte lane | 1 on response links when the header is protected, none with `compact_failure_responses` |
 | Payload | Data, byte enables and data user bits | One group per 4-byte lane: the lane's 32 data bits, its 4 byte enables and its data user bits | Word bytes / 4 |
 
+For each 16-byte memory tagging granule, the tag and its update bit
+join the payload group of the first 4-byte lane of the granule.
+Header-only parity does not protect these bits.
+
 Each parity bit makes the number of ones in its group and the parity bit odd. A
 checker reports a fragment when a group that it checks holds an odd number of
 flipped bits, the parity bit included. So any single flipped bit in a checked

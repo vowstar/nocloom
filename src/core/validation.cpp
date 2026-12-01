@@ -1219,7 +1219,6 @@ constexpr Axi5Refusal axi5_refusals[] = {
     {"busy", "Busy_Support", [](const Axi5Properties &p) { return p.busy; }},
     {"read_chunking", "Read_Data_Chunking, RCHUNKNUM_WIDTH and RCHUNKSTRB_WIDTH",
      [](const Axi5Properties &p) { return p.read_chunking; }},
-    {"mte", "MTE_Support", [](const Axi5Properties &p) { return p.mte != Axi5Tagging::None; }},
     {"atomic", "Atomic_Transactions", [](const Axi5Properties &p) { return p.atomic; }},
     {"unstash_translation", "UnstashTranslation_Transaction",
      [](const Axi5Properties &p) { return p.unstash_translation; }},
@@ -1324,6 +1323,8 @@ void check_axi5(Checks &c, std::optional<Protocol> protocol,
         {"untranslated",
          p.untranslated < Axi5Untranslated::None || p.untranslated > Axi5Untranslated::V4,
          "untranslated is none, v1, v2, v3 or v4"},
+        {"mte", p.mte < Axi5Tagging::None || p.mte > Axi5Tagging::Standard,
+         "mte is none, basic, simplified or standard"},
         {"sid_width", p.sid_width > 32, "sid_width is 0 to 32 bits"},
         {"ssid_width", p.ssid_width > 20, "ssid_width is 0 to 20 bits"},
         {"interface_check",
@@ -1359,6 +1360,12 @@ void check_axi5(Checks &c, std::optional<Protocol> protocol,
       c("NCL_AXI5_UNTRANSLATED", at + ".ssid_width", "ssid_width requires untranslated");
     if (p.mmu_flow)
       c("NCL_AXI5_UNTRANSLATED", at + ".mmu_flow", "mmu_flow requires untranslated");
+  }
+  if (p.mte >= Axi5Tagging::Basic && p.mte <= Axi5Tagging::Standard) {
+    if (!p.cache)
+      c("NCL_AXI5_TAGS", at + ".cache", "Memory tagging requires AxCACHE ports");
+    if (p.untranslated == Axi5Untranslated::V1 || p.untranslated == Axi5Untranslated::V2)
+      c("NCL_AXI5_TAGS", at + ".mte", "Memory tagging requires untranslated none, v3 or v4");
   }
   for (const auto &refusal : axi5_refusals)
     if (refusal.enabled(p) && !(refusal.field == std::string_view("pas_width") && p.pas_width > 3))
@@ -1548,6 +1555,27 @@ void check_axi5_pairs(Checks &c) {
           c("NCL_AXI5_UNTRANSLATED", at + "ssid_width",
             "Target ssid_width must hold AxMMUSSID of initiator " + s.name);
       }
+    }
+  }
+  const auto mte_of = [](const auto &endpoint) {
+    return detail::axi5_port(endpoint.protocol) && endpoint.axi5 ? endpoint.axi5->mte
+                                                                 : Axi5Tagging::None;
+  };
+  for (std::size_t k = 0; k < d.targets.size(); ++k) {
+    const auto &t = d.targets[k];
+    if (t.log_registers)
+      continue;
+    const auto t_mte = mte_of(t);
+    if (t_mte < Axi5Tagging::Basic || t_mte > Axi5Tagging::Standard)
+      continue;
+    const auto at = "targets[" + std::to_string(k) + "].axi5.mte";
+    for (const auto &s : d.initiators) {
+      if (!connects(d, s.name, t.name))
+        continue;
+      const auto s_mte = mte_of(s);
+      if (s_mte >= Axi5Tagging::Basic && s_mte <= Axi5Tagging::Standard && s_mte > t_mte)
+        c("NCL_AXI5_TAGS", at,
+          "Tag-capable target " + t.name + " cannot serve higher MTE level of initiator " + s.name);
     }
   }
 }
@@ -2225,6 +2253,9 @@ void check_target_id_policy(Checks &c, const Target &t, const std::string &field
       std::ranges::any_of(c.d.initiators,
                           [&](const Initiator &i) { return i.translation_target == t.name; }))
     return reject("A translation target cannot use id_policy: folded");
+  if (t.id_policy == TargetIdPolicy::Folded && detail::axi5_port(t.protocol) && t.axi5 &&
+      t.axi5->mte >= Axi5Tagging::Basic && t.axi5->mte <= Axi5Tagging::Standard)
+    return reject("A tag-capable target cannot use id_policy: folded");
   if (t.id_policy == TargetIdPolicy::Fields || t.id_policy == TargetIdPolicy::Folded)
     return;
   if (t.id_policy != TargetIdPolicy::Pooled)
@@ -2347,14 +2378,23 @@ void check_axi5_data_width(Checks &c) {
   const auto check = [&](const auto &endpoints, const std::string &kind) {
     for (std::size_t i = 0; i < endpoints.size(); ++i) {
       const auto &e = endpoints[i];
-      if (!detail::axi5_port(e.protocol) ||
-          !(e.data_user_width || (e.axi5 && (e.axi5->poison || e.axi5->trace))))
+      if (!detail::axi5_port(e.protocol))
         continue;
       const auto bits = e.data_width.value_or(c.network_bits);
-      if (bits != 32 && bits != 64 && bits != 128)
-        c("NCL_AXI5_DATA_WIDTH", kind + "[" + std::to_string(i) + "].data_width",
-          "An AXI5 or ACE5-Lite endpoint with data user, poison or trace ports is 32, 64 or 128 "
-          "bits wide");
+      if (e.data_user_width || (e.axi5 && (e.axi5->poison || e.axi5->trace))) {
+        if (bits != 32 && bits != 64 && bits != 128)
+          c("NCL_AXI5_DATA_WIDTH", kind + "[" + std::to_string(i) + "].data_width",
+            "An AXI5 or ACE5-Lite endpoint with data user, poison or trace ports is 32, 64 or 128 "
+            "bits wide");
+      }
+      if (e.axi5 && e.axi5->mte >= Axi5Tagging::Basic && e.axi5->mte <= Axi5Tagging::Standard) {
+        if (bits < 64)
+          c("NCL_AXI5_TAGS", kind + "[" + std::to_string(i) + "].data_width",
+            "An AXI5 or ACE5-Lite endpoint with memory tagging must be at least 64 bits wide");
+        else if (bits > 256)
+          c("NCL_AXI5_DATA_WIDTH", kind + "[" + std::to_string(i) + "].data_width",
+            "An AXI5 or ACE5-Lite endpoint with memory tagging is 64, 128 or 256 bits wide");
+      }
     }
   };
   check(c.d.initiators, "initiators");

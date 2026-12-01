@@ -1,7 +1,8 @@
-# AXI5 data user bits and poison
+# AXI5 data user bits, poison and memory tags
 
-See [AXI5 data side](axi5.md#data-side) for port width limits and
-[trace](axi5.md#trace) for the trace signals.
+See [AXI5 data side](axi5.md#data-side) for port width limits,
+[trace](axi5.md#trace) for trace signals and [memory tagging](axi5-mte.md) for
+tag operations and compatibility rules.
 
 ## Data user bits
 
@@ -57,3 +58,22 @@ word. A poisoned byte keeps its mark through every width conversion.
 | A target without the ports is read | Zero |
 | A target without the ports is written | The network drops them, so the target does not see that the data is poisoned |
 | RPOISON bits of granules outside the bytes of the read transfer | Can be set, as Issue L permits |
+
+## Memory tags
+
+`mte` gives WTAG, WTAGUPDATE and RTAG for each 16-byte granule (Issue L,
+A12.2). A 64-bit or 128-bit port carries one granule group per transfer, and a
+256-bit port carries two.
+
+Memory tags travel as one granule group per 16 bytes, or per word on 32-bit and
+64-bit network words. A write group has 5 bits (WTAG nibble and WTAGUPDATE bit),
+and a read group has 4 bits (RTAG nibble). A granule group travels with every
+word of its granule, including words without set strobes.
+
+| Conversion | Granule group rule |
+| --- | --- |
+| Wider to narrower word | Each narrower word copies the group of its 16-byte granule |
+| Narrower to wider word (reads) | Each 16-byte granule of the wider word takes the group of its first contributing word |
+| Narrower to wider word or narrow write merge | Each 16-byte granule takes the group of the first contributing word with a set byte strobe in that granule. When no contributing word has a set strobe in that granule, it falls back to the first contributing word (Issue L, A12.2.2 and A12.2.6) |
+| Read transfer with SLVERR, DECERR or TRANSFAULT | RTAG is zero |
+| Target without tags | Write tags are dropped. Read RTAG is zero |

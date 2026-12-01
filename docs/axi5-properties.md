@@ -61,7 +61,7 @@ packet splitting and clock domain crossings.
 | Regular_Transactions_Only | An initiator can have any value. A target must have `false`, because packet splitting changes the shape of a burst |
 | Wrap_CLS_Modifiable | An initiator can have any value. A target must have `false`, because the network does not limit WRAP bursts to cache lines |
 | Fixed_Burst_Disable | An initiator can have any value. A target must have `false`, because an AXI target receives FIXED bursts |
-| Unique_ID_Support | An initiator stores AWIDUNQ and ARIDUNQ and returns them on BIDUNQ and RIDUNQ. A target sees AWIDUNQ and ARIDUNQ zero. See [response echoes](axi5.md#response-echoes) |
+| Unique_ID_Support | An initiator stores AWIDUNQ and ARIDUNQ and returns them on BIDUNQ and RIDUNQ. A tag-capable target drives AWIDUNQ and ARIDUNQ high on tagged requests and zero otherwise. Other targets drive them zero. See [response echoes](axi5.md#response-echoes) |
 | Loopback_Signals | An initiator stores AWLOOP and ARLOOP and returns them on BLOOP and RLOOP. A target sees AWLOOP and ARLOOP zero |
 | LOOP_W_WIDTH | `write_loop_width` sets the width of AWLOOP and BLOOP, 0 to 8 bits |
 | LOOP_R_WIDTH | `read_loop_width` sets the width of ARLOOP and RLOOP, 0 to 8 bits |
@@ -76,6 +76,7 @@ packet splitting and clock domain crossings.
 | CMO_On_Read | `cmo_on_read` enables CleanShared, CleanInvalid and MakeInvalid. The network checks the shape of each request, selects the target and sends it a whole-line INCR request. See [read cache maintenance](ace5-lite.md#read-cache-maintenance) |
 | Untranslated_Transactions | `untranslated` selects `v1`, `v2`, `v3` or `v4`. Initiators with `translation_target` route untranslated requests directly with full addresses. `v1` and `v2` initiators without `translation_target` decode through MMU target windows. See [untranslated transactions](axi5-untranslated.md) |
 | MMUFLOW_Present | `mmu_flow` gives AxMMUATST on `v1` and AxMMUFLOW on `v2` through `v4`. The network maps `v1` AxMMUATST to Stall or ATST, rejects `v2` flows to `v1`, and gates target TRANSFAULT on PRI (`11`) |
+| MTE_Support | `mte` selects `basic`, `simplified` or `standard`. The network carries tag operations and 16-byte granule groups, merges two-part target write responses and emits combined responses at `standard` initiators. See [memory tagging](axi5-mte.md) |
 
 ## Rejected properties
 
@@ -87,7 +88,6 @@ packet splitting and clock domain crossings.
 | Read_Data_Chunking | Width conversion uses the order of the read transfers. Chunks can arrive in a different order |
 | RCHUNKNUM_WIDTH | The property follows Read_Data_Chunking |
 | RCHUNKSTRB_WIDTH | The property follows Read_Data_Chunking |
-| MTE_Support | A tag belongs to 16 bytes of data, and a write can have two response transfers |
 | Atomic_Transactions | Some atomic transactions return read data and a write response for one request |
 | UnstashTranslation_Transaction | The AWSNOOP transaction carries no write data |
 | RME_Support | The request names more address spaces than the three protection bits hold |
