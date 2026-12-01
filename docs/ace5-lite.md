@@ -30,6 +30,11 @@ protocols. Only the defaults differ.
 | `pas_width` | 0 | 0 | Only 0 |
 | `prot` | `true` | `true` | `true` on a target. An initiator can have `false` |
 | `cmo_on_read` | `false` | `false` | See [read cache maintenance](#read-cache-maintenance) |
+| `cmo_on_write` | `false` | `false` | See [write cache maintenance](ace5-lite-opcodes.md#write-cache-maintenance) |
+| `write_plus_cmo` | `false` | `false` | Requires `cmo_on_write: true` |
+| `persist_cmo` | `false` | `false` | Requires `cmo_on_write: true` or `cmo_on_read: true`. See [persistent cache maintenance](ace5-lite-opcodes.md#persistent-cache-maintenance) |
+| `cache_stash` | `none` | `none` | `none`, `basic` or `full`. See [cache stashing](ace5-lite-opcodes.md#cache-stashing) |
+| `stash_nid`, `stash_lpid` | `false` | `false` | Require `cache_stash: full` |
 
 A value that breaks an `ace5_lite` rule gives `NCL_AXI5_PROPERTIES`. On both
 protocols, `write_snoop_width` and `read_snoop_width` are 0 or 4.
@@ -45,6 +50,10 @@ and [transaction byte limits](axi5.md#constraints).
 | `shareable: true` | AWDOMAIN and ARDOMAIN inputs, 2 bits | AWDOMAIN and ARDOMAIN outputs, 2 bits |
 | `write_snoop_width: 4` | AWSNOOP input, 4 bits | AWSNOOP output, 4 bits |
 | `read_snoop_width: 4` | ARSNOOP input, 4 bits | ARSNOOP output, 4 bits |
+| `cmo_on_write: true` | AWCMO input, 2 bits | AWCMO output, 2 bits |
+| `cmo_on_write` and `persist_cmo` | BCOMP, BPERSIST outputs | BCOMP, BPERSIST inputs |
+| `stash_nid: true` | AWSTASHNID (11), AWSTASHNIDEN inputs | AWSTASHNID (11), AWSTASHNIDEN outputs |
+| `stash_lpid: true` | AWSTASHLPID (5), AWSTASHLPIDEN inputs | AWSTASHLPID (5), AWSTASHLPIDEN outputs |
 
 No interface has AxBAR ports. Issue L has no barrier transactions.
 
@@ -181,7 +190,7 @@ every nonzero ARSNOOP as a data read, including the values in the table.
 | --- | --- |
 | `dvm`, `coherency_connection` | `NCL_AXI5_UNSUPPORTED` |
 | `storage_cmo` | `NCL_AXI5_UNSUPPORTED` |
-| `cache_stash`, `prefetch`, `write_zero`, `write_deferrable`, `write_no_snoop_full`, `invalidate_hint`, `deallocation`, `shareable_cache` | `NCL_AXI5_UNSUPPORTED` |
+| `prefetch`, `write_zero`, `write_deferrable`, `write_no_snoop_full`, `invalidate_hint`, `deallocation`, `shareable_cache` | `NCL_AXI5_UNSUPPORTED` |
 | `protocol: ace5_lite_dvm`, `ace5_lite_acp`, `ace5`, `ace` or `ace_lite` | `NCL_UNSUPPORTED_PROTOCOL` |
 
 Configuration errors for an endpoint with `cmo_on_read` give

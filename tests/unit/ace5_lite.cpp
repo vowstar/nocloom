@@ -198,8 +198,6 @@ TEST_CASE("ACE5-Lite constraints and refused coherency properties", "[ace5-lite]
     refuse([](auto &p) { p.coherency_connection = true; }, "coherency_connection",
            "Coherency_Connection_Signals");
     refuse([](auto &p) { p.storage_cmo = true; }, "storage_cmo", "Storage_CMO");
-    refuse([](auto &p) { p.cache_stash = Axi5CacheStash::Basic; }, "cache_stash",
-           "Cache_Stash_Transactions");
     refuse([](auto &p) { p.prefetch = true; }, "prefetch", "Prefetch_Transaction");
     refuse([](auto &p) { p.write_zero = true; }, "write_zero", "WriteZero_Transaction");
     refuse([](auto &p) { p.write_no_snoop_full = true; }, "write_no_snoop_full",
@@ -434,5 +432,88 @@ TEST_CASE("Persistent cache maintenance validation, ports, pooled IDs and MTE",
     const auto &rtl = artifact(gen.value(), ".v");
     CHECK_FALSE(port(rtl, "bcomp"));
     CHECK_FALSE(port(rtl, "bpersist"));
+  }
+}
+
+TEST_CASE("Cache stash configuration, ports, parity and target ID policy", "[ace5-lite][stash]") {
+  using namespace nocloom;
+  for (const auto &[protocol, object] :
+       {std::pair{"ace5_lite", "{cache_stash: full, stash_nid: true, stash_lpid: true}"},
+        {"axi5", "{shareable: true, write_snoop_width: 4, cache_stash: full, stash_nid: true, "
+                 "stash_lpid: true}"}}) {
+    auto base = parsed(with(protocol, object));
+    base.targets[0].id_width = 5;
+    const auto gen = generate(base);
+    REQUIRE(gen);
+    const auto &rtl = artifact(gen.value(), ".v");
+    for (const auto *decl :
+         {"input wire [10:0] nl_i_cpu_awstashnid,", "input wire nl_i_cpu_awstashniden,",
+          "input wire [4:0] nl_i_cpu_awstashlpid,", "input wire nl_i_cpu_awstashlpiden,",
+          "output wire [10:0] nl_t_ram_awstashnid,", "output wire nl_t_ram_awstashniden,",
+          "output wire [4:0] nl_t_ram_awstashlpid,", "output wire nl_t_ram_awstashlpiden,"})
+      CHECK(port(rtl, decl));
+    auto chk = base;
+    chk.initiators[0].axi5->interface_check = Axi5InterfaceCheck::All;
+    chk.targets[0].axi5->interface_check = Axi5InterfaceCheck::All;
+    const auto chk_gen = generate(chk);
+    REQUIRE(chk_gen);
+    const auto &chk_rtl = artifact(chk_gen.value(), ".v");
+    for (const auto *decl : {"nl_i_cpu_awstashnidchk", "nl_i_cpu_awstashlpidchk",
+                             "nl_t_ram_awstashnidchk", "nl_t_ram_awstashlpidchk"})
+      CHECK(port(chk_rtl, decl));
+  }
+  // cache_stash: basic adds no stash target ID ports.
+  {
+    auto d = parsed(with("ace5_lite", "{cache_stash: basic}"));
+    d.targets[0].id_width = 5;
+    const auto gen = generate(d);
+    REQUIRE(gen);
+    const auto &rtl = artifact(gen.value(), ".v");
+    CHECK_FALSE(port(rtl, "awstashnid"));
+    CHECK_FALSE(port(rtl, "awstashlpid"));
+  }
+  // Validation rules (NCL_ACE5_LITE_OPCODES).
+  auto full = parsed(with("axi5", "{shareable: true, write_snoop_width: 4, "
+                                  "cache_stash: full, stash_nid: true, stash_lpid: true}"));
+  full.targets[0].id_width = 5;
+  for (const bool source : {true, false}) {
+    const std::string path = source ? "initiators[0]." : "targets[0].";
+    const auto check = [&](const auto &edit, const std::string &field, const char *fragment) {
+      auto d = full;
+      auto &p = *(source ? d.initiators[0].axi5 : d.targets[0].axi5);
+      edit(d, p);
+      CHECK(has(refused(d), "NCL_ACE5_LITE_OPCODES", path + field, fragment));
+    };
+    check([](auto &, auto &p) { p.cache_stash = Axi5CacheStash::Basic; }, "axi5.stash_nid", "full");
+    check(
+        [](auto &, auto &p) {
+          p.stash_nid = false;
+          p.cache_stash = Axi5CacheStash::Basic;
+        },
+        "axi5.stash_lpid", "full");
+    check([](auto &, auto &p) { p.shareable = false; }, "axi5.shareable", "shareable");
+    check([](auto &, auto &p) { p.write_snoop_width = 0; }, "axi5.write_snoop_width", "AWSNOOP");
+    check([](auto &, auto &p) { p.cache = false; }, "axi5.cache", "AWCACHE");
+    check(
+        [source](auto &d, auto &) {
+          (source ? d.initiators[0].access : d.targets[0].access) = Access::ReadOnly;
+        },
+        "axi5.cache_stash", "write channel");
+    check([source](auto &d,
+                   auto &) { (source ? d.initiators[0].len_width : d.targets[0].len_width) = 2; },
+          "len_width", "AWLEN");
+  }
+  // Targets with cache_stash reject folded IDs (both explicit and automatic resolving to folded).
+  for (const auto mode : {Axi5CacheStash::Basic, Axi5CacheStash::Full}) {
+    auto d = parsed(with("ace5_lite", mode == Axi5CacheStash::Basic ? "{cache_stash: basic}"
+                                                                    : "{cache_stash: full}"));
+    d.targets[0].id_width = 2;
+    d.targets[0].id_policy = TargetIdPolicy::Folded;
+    CHECK(has(refused(d), "NCL_TARGET_ID_POLICY", "targets[0].id_policy", "folded"));
+    d.targets[0].id_policy = TargetIdPolicy::Automatic;
+    CHECK(has(refused(d), "NCL_TARGET_ID_POLICY", "targets[0].id_policy", "folded"));
+    d.targets[0].id_policy = TargetIdPolicy::Pooled;
+    d.targets[0].max_outstanding = 4;
+    CHECK(generate(d));
   }
 }

@@ -615,8 +615,7 @@ struct EngineLowering {
       res = l.either(res, shareable::eq_op(l, snoop, write_op_cmo));
     if (p.axi5_ports.stash_basic || p.axi5_ports.stash_full) {
       res = l.either(res, shareable::eq_op(l, snoop, write_op_stash_once_shared));
-      if (p.axi5_ports.stash_full)
-        res = l.either(res, shareable::eq_op(l, snoop, write_op_stash_once_unique));
+      res = l.either(res, shareable::eq_op(l, snoop, write_op_stash_once_unique));
     }
     if (p.axi5_ports.prefetch)
       res = l.either(res, shareable::eq_op(l, snoop, write_op_prefetch));
@@ -665,7 +664,10 @@ struct EngineLowering {
       return l.b.concat(l.num(bits - 1, 0), enable);
     }
     const auto snoop = d.at("snoop");
-    const auto is_wuf = l.eq(snoop, write_op_unique_full);
+    const bool has_stash = p.axi5_ports.stash_basic || p.axi5_ports.stash_full;
+    auto is_wuf = shareable::eq_op(l, snoop, write_op_unique_full);
+    if (!has_stash)
+      is_wuf = l.either(is_wuf, shareable::eq_op(l, snoop, write_op_unique_full_stash));
     auto enable = l.both(is_wuf, full);
     if (atomic_native)
       enable = l.both(enable, l.eq(d.at("atomic"), 0));
@@ -679,6 +681,18 @@ struct EngineLowering {
       code = l.pick(shareable::eq_op(l, snoop, write_op_write_full_cmo),
                     l.pick(full, l.num(bits, write_op_to_awsnoop(write_op_write_full_cmo)),
                            l.num(bits, write_op_to_awsnoop(write_op_write_ptl_cmo))),
+                    code);
+    }
+    if (has_stash) {
+      code = l.pick(shareable::eq_op(l, snoop, write_op_stash_once_shared),
+                    l.num(bits, write_op_to_awsnoop(write_op_stash_once_shared)), code);
+      code = l.pick(shareable::eq_op(l, snoop, write_op_stash_once_unique),
+                    l.num(bits, write_op_to_awsnoop(write_op_stash_once_unique)), code);
+      code = l.pick(shareable::eq_op(l, snoop, write_op_unique_ptl_stash),
+                    l.num(bits, write_op_to_awsnoop(write_op_unique_ptl_stash)), code);
+      code = l.pick(shareable::eq_op(l, snoop, write_op_unique_full_stash),
+                    l.pick(full, l.num(bits, write_op_to_awsnoop(write_op_unique_full_stash)),
+                           l.num(bits, write_op_to_awsnoop(write_op_unique_ptl_stash))),
                     code);
     }
     return code;
@@ -846,6 +860,36 @@ struct EngineLowering {
       if (d.contains("cmo_type") && d.contains("snoop"))
         awcmo = l.pick(write_is_cmo_op(d.at("snoop")), d.at("cmo_type"), awcmo);
       out("axi", "awcmo", freeze("cmo", awcmo));
+    }
+    if (prefix == "aw" && (ports.stash_nid || ports.stash_lpid)) {
+      ValueId is_stash = zero;
+      if (d.contains("snoop") && ports.stash_full) {
+        const auto snoop = d.at("snoop");
+        is_stash = l.any(std::array{shareable::eq_op(l, snoop, write_op_unique_ptl_stash),
+                                    shareable::eq_op(l, snoop, write_op_unique_full_stash),
+                                    shareable::eq_op(l, snoop, write_op_stash_once_shared),
+                                    shareable::eq_op(l, snoop, write_op_stash_once_unique)});
+      }
+      if (ports.stash_nid) {
+        const auto active_nid =
+            d.contains("stash_nid") ? l.both(is_stash, l.b.slice(d.at("stash_nid"), 11, 1)) : zero;
+        const auto nid_val =
+            d.contains("stash_nid")
+                ? l.pick(active_nid, l.b.slice(d.at("stash_nid"), 0, 11), l.num(11, 0))
+                : l.num(11, 0);
+        out("axi", "awstashnid", freeze("stashnid", nid_val));
+        out("axi", "awstashniden", freeze("stashniden", active_nid));
+      }
+      if (ports.stash_lpid) {
+        const auto active_lpid =
+            d.contains("stash_lpid") ? l.both(is_stash, l.b.slice(d.at("stash_lpid"), 5, 1)) : zero;
+        const auto lpid_val =
+            d.contains("stash_lpid")
+                ? l.pick(active_lpid, l.b.slice(d.at("stash_lpid"), 0, 5), l.num(5, 0))
+                : l.num(5, 0);
+        out("axi", "awstashlpid", freeze("stashlpid", lpid_val));
+        out("axi", "awstashlpiden", freeze("stashlpiden", active_lpid));
+      }
     }
     // The network keeps its own echoes, so a target sees AxLOOP zero. With MTE, AxIDUNQ is 1 for
     // tagged operations and 0 for Invalid (IHI 0022 Issue L A12.2.4).

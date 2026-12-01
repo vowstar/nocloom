@@ -475,7 +475,7 @@ TEST_CASE("Each rejected property of the manual has a diagnostic", "[axi5]") {
                   std::string::npos);
     }));
   }
-  CHECK(rows == 38);
+  CHECK(rows == 35);
   // The property table lists each of the 97 properties of the specification once.
   const auto &table = properties;
   const std::regex any_row(R"(\n\| ([A-Z][A-Za-z_0-9.]+) \| )");
@@ -2719,7 +2719,7 @@ TEST_CASE(
     CHECK(has_port(out_hw.value().ir, "nl_axi_awsnoop", 5));
   }
 
-  SECTION("stash_nid and stash_lpid parse from YAML and stay rejected before implementation") {
+  SECTION("stash_nid and stash_lpid parse from YAML and require cache_stash: full") {
     const auto ace5_ext_yaml = [](const std::string &init_axi5) {
       return std::string(R"(schema_version: 10
 name: ace5_ext_unit
@@ -2739,7 +2739,7 @@ output: {backend: verilog, language: verilog_2001}
     };
     for (const auto *key : {"stash_nid", "stash_lpid"}) {
       auto d = parsed(ace5_ext_yaml(std::string(key) + ": true"));
-      CHECK(has(refused(d), "NCL_AXI5_UNSUPPORTED", std::string("initiators[0].axi5.") + key));
+      CHECK(has(refused(d), "NCL_ACE5_LITE_OPCODES", std::string("initiators[0].axi5.") + key));
     }
   }
 }
@@ -3765,6 +3765,292 @@ TEST_CASE("Persistent cache maintenance BCOMP/BPERSIST merge, pooled IDs and rea
       run_seq(false, {{1, 0, 0, 0xa}, {1, 0, 2, 0xc}, {0, 1, 0, 1}}, {{0, 0, 0xa}, {1, 2, 0xc}});
       // pn_c: Persist0, Comp0(0xa), Normal1(0xc).
       run_seq(false, {{0, 1, 0, 1}, {1, 0, 0, 0xa}, {1, 0, 0, 0xc}}, {{0, 0, 0xa}, {1, 0, 0xc}});
+    }
+  }
+}
+
+TEST_CASE("Cache stash transactions across initiator, outlet and conversions",
+          "[axi5][ace5-lite]") {
+  using namespace nocloom;
+  using namespace nocloom::detail;
+
+  SECTION("Initiator validates stash opcodes, NID/LPID rules and local OKAY for StashOnce") {
+    for (const unsigned max_out : {1U, 4U}) {
+      Axi4InitiatorProfile init{"s_st", 64, 32, 4, 8, true, true, 0};
+      init.max_outstanding = max_out;
+      init.admitted_windows = std::vector<AddressWindow>{{0x0, 0x10000}, {0x10000, 0x10000}};
+      if (max_out > 1) {
+        init.tag_bits = 2;
+        init.destinations = {{0x0, 0x10000}, {0x10000, 0x10000}};
+      }
+      init.axi5_ports.domain = true;
+      init.axi5_ports.write_snoop = true;
+      init.axi5_ports.stash_basic = true;
+      init.axi5_ports.stash_full = true;
+      init.axi5_ports.stash_nid = true;
+      init.axi5_ports.stash_lpid = true;
+      init.axi5_attributes.stash_nid = 12;
+      init.axi5_attributes.stash_lpid = 6;
+      init.axi5_attributes.domain = 2;
+      init.axi5_attributes.snoop = 4;
+      init.user_bits = init.axi5_attributes.bits();
+      init.write_op_windows = {
+          {{0x0, 0x10000},
+           0,
+           write_cap_stash_basic | write_cap_stash_full | write_cap_shareable | write_cap_line_ok},
+          {{0x10000, 0x10000}, 0, write_cap_shareable | write_cap_line_ok}};
+      const auto hw = lower_axi4_initiator(init);
+      REQUIRE(hw);
+      Axi5Stepper s(hw.value().ir);
+      s.set("nl_axi_bready", 1);
+      s.set("nl_wreq_ready", 1);
+
+      // 1. WriteUniquePtlStash (8) in SH inside line with NID=0x2a5, LPID=0x13 forwards.
+      s.set("nl_axi_awvalid", 1);
+      s.set("nl_axi_awid", 1);
+      s.set("nl_axi_awaddr", 0x1008);
+      s.set("nl_axi_awlen", 1);
+      s.set("nl_axi_awsize", 3);
+      s.set("nl_axi_awburst", 1);
+      s.set("nl_axi_awcache", 0xf);
+      s.set("nl_axi_awdomain", 1);
+      s.set("nl_axi_awsnoop", 8);
+      s.set("nl_axi_awstashnid", 0x2a5);
+      s.set("nl_axi_awstashniden", 1);
+      s.set("nl_axi_awstashlpid", 0x13);
+      s.set("nl_axi_awstashlpiden", 1);
+      s.set("nl_axi_wvalid", 1);
+      s.set("nl_axi_wdata", 0x1122334455667788ULL);
+      s.set("nl_axi_wstrb", 0xff);
+      s.set("nl_axi_wlast", 0);
+      CHECK(s.out("nl_wreq_valid") == 1);
+      const auto u0 = s.out("nl_wreq_user");
+      CHECK(((u0 >> init.axi5_attributes.snoop_offset()) & 0xfU) == write_op_unique_ptl_stash);
+      CHECK(((u0 >> init.axi5_attributes.stash_nid_offset()) & 0xfffU) == (0x800U | 0x2a5U));
+      CHECK(((u0 >> init.axi5_attributes.stash_lpid_offset()) & 0x3fU) == (0x20U | 0x13U));
+      const auto tag0 = max_out > 1 ? s.out("nl_wreq_tag") : 0ULL;
+      s.tick();
+      s.set("nl_axi_awvalid", 0);
+      s.set("nl_axi_wlast", 1);
+      s.tick();
+      s.set("nl_axi_wvalid", 0);
+      s.set("nl_wrsp_valid", 1);
+      s.set("nl_wrsp_first", 1);
+      s.set("nl_wrsp_last", 1);
+      s.set("nl_wrsp_result", 0);
+      s.set("nl_wrsp_id", 1);
+      if (max_out > 1)
+        s.set("nl_wrsp_tag", tag0);
+      s.tick();
+      s.set("nl_wrsp_valid", 0);
+      CHECK(s.out("nl_axi_bvalid") == 1);
+      CHECK(s.out("nl_axi_bresp") == 0);
+      s.tick();
+
+      // 2. StashOnceUnique (13) at non-supporting target (0x11000) returns local OKAY, no W/wreq.
+      s.set("nl_axi_awvalid", 1);
+      s.set("nl_axi_awid", 2);
+      s.set("nl_axi_awaddr", 0x11000);
+      s.set("nl_axi_awlen", 7);
+      s.set("nl_axi_awsize", 3);
+      s.set("nl_axi_awburst", 1);
+      s.set("nl_axi_awcache", 0xf);
+      s.set("nl_axi_awdomain", 0);
+      s.set("nl_axi_awsnoop", 13);
+      s.set("nl_axi_awstashniden", 1);
+      s.set("nl_axi_awstashlpiden", 0);
+      CHECK(s.out("nl_wreq_valid") == 0);
+      CHECK(s.out("nl_axi_wready") == 0);
+      s.tick();
+      s.set("nl_axi_awvalid", 0);
+      if (max_out > 1)
+        s.tick();
+      CHECK(s.out("nl_axi_bvalid") == 1);
+      CHECK(s.out("nl_axi_bresp") == 0);
+      CHECK(s.out("nl_axi_bid") == 2);
+      s.tick();
+
+      // 3. StashOnceShared (12) at supporting target (0x2000) forwards dataless with NID.
+      s.set("nl_axi_awvalid", 1);
+      s.set("nl_axi_awid", 3);
+      s.set("nl_axi_awaddr", 0x2000);
+      s.set("nl_axi_awsnoop", 12);
+      s.set("nl_axi_awdomain", 1);
+      s.set("nl_axi_awstashnid", 0x155);
+      s.set("nl_axi_awstashniden", 1);
+      s.set("nl_axi_awstashlpiden", 0);
+      CHECK(s.out("nl_wreq_valid") == 1);
+      CHECK(s.out("nl_wreq_length") == 0);
+      CHECK(s.out("nl_wreq_be") == 0);
+      const auto u1 = s.out("nl_wreq_user");
+      CHECK(((u1 >> init.axi5_attributes.snoop_offset()) & 0xfU) == write_op_stash_once_shared);
+      CHECK(((u1 >> init.axi5_attributes.stash_nid_offset()) & 0xfffU) == (0x800U | 0x155U));
+      const auto tag1 = max_out > 1 ? s.out("nl_wreq_tag") : 0ULL;
+      s.tick();
+      s.set("nl_axi_awvalid", 0);
+      s.set("nl_wrsp_valid", 1);
+      s.set("nl_wrsp_id", 3);
+      if (max_out > 1)
+        s.set("nl_wrsp_tag", tag1);
+      s.tick();
+      s.set("nl_wrsp_valid", 0);
+      CHECK(s.out("nl_axi_bvalid") == 1);
+      CHECK(s.out("nl_axi_bresp") == 0);
+      s.tick();
+
+      // 4. A8.7.4 permits AWSTASHLPIDEN=1 with AWSTASHNIDEN=0 on StashOnceShared.
+      s.set("nl_axi_awvalid", 1);
+      s.set("nl_axi_awid", 4);
+      s.set("nl_axi_awaddr", 0x2000);
+      s.set("nl_axi_awsnoop", 12);
+      s.set("nl_axi_awstashnid", 0x777);
+      s.set("nl_axi_awstashniden", 0);
+      s.set("nl_axi_awstashlpid", 0x0b);
+      s.set("nl_axi_awstashlpiden", 1);
+      CHECK(s.out("nl_wreq_valid") == 1);
+      const auto u2 = s.out("nl_wreq_user");
+      CHECK(((u2 >> init.axi5_attributes.stash_nid_offset()) & 0xfffU) == 0U);
+      CHECK(((u2 >> init.axi5_attributes.stash_lpid_offset()) & 0x3fU) == (0x20U | 0x0bU));
+      const auto tag2 = max_out > 1 ? s.out("nl_wreq_tag") : 0ULL;
+      s.tick();
+      s.set("nl_axi_awvalid", 0);
+      s.set("nl_wrsp_valid", 1);
+      s.set("nl_wrsp_id", 4);
+      if (max_out > 1)
+        s.set("nl_wrsp_tag", tag2);
+      s.tick();
+      s.set("nl_wrsp_valid", 0);
+      CHECK(s.out("nl_axi_bvalid") == 1);
+      CHECK(s.out("nl_axi_bresp") == 0);
+      s.tick();
+
+      // 5. A8.7.4 violation: AWSTASHNIDEN=1 or AWSTASHLPIDEN=1 on plain write -> SLVERR.
+      for (const bool use_lpid : {false, true}) {
+        s.set("nl_axi_awvalid", 1);
+        s.set("nl_axi_awid", use_lpid ? 7 : 5);
+        s.set("nl_axi_awaddr", 0x2000);
+        s.set("nl_axi_awlen", 0);
+        s.set("nl_axi_awsnoop", 0);
+        s.set("nl_axi_awdomain", 0);
+        s.set("nl_axi_awstashniden", use_lpid ? 0 : 1);
+        s.set("nl_axi_awstashlpiden", use_lpid ? 1 : 0);
+        s.set("nl_axi_wvalid", 1);
+        s.set("nl_axi_wlast", 1);
+        CHECK(s.out("nl_wreq_valid") == 0);
+        s.tick();
+        s.set("nl_axi_awvalid", 0);
+        s.set("nl_axi_wvalid", 0);
+        if (max_out > 1)
+          s.tick();
+        CHECK(s.out("nl_axi_bvalid") == 1);
+        CHECK(s.out("nl_axi_bresp") == 2);
+        s.tick();
+      }
+
+      // 6. Malformed WriteUniquePtlStash in NSH -> SLVERR.
+      s.set("nl_axi_awvalid", 1);
+      s.set("nl_axi_awid", 6);
+      s.set("nl_axi_awaddr", 0x2000);
+      s.set("nl_axi_awlen", 0);
+      s.set("nl_axi_awsnoop", 8);
+      s.set("nl_axi_awdomain", 0);
+      s.set("nl_axi_awstashniden", 0);
+      s.set("nl_axi_awstashlpiden", 0);
+      s.set("nl_axi_wvalid", 1);
+      s.set("nl_axi_wlast", 1);
+      CHECK(s.out("nl_wreq_valid") == 0);
+      s.tick();
+      s.set("nl_axi_awvalid", 0);
+      s.set("nl_axi_wvalid", 0);
+      if (max_out > 1)
+        s.tick();
+      CHECK(s.out("nl_axi_bvalid") == 1);
+      CHECK(s.out("nl_axi_bresp") == 2);
+      s.tick();
+    }
+  }
+
+  SECTION("Outlet forwards stash opcodes and NID/LPID or converts for non-stash targets") {
+    for (const int mode : {0, 1, 2}) { // 0=none, 1=basic, 2=full+NID+LPID
+      Axi4OutletProfile out{
+          "t_st", 64, 4, 8, 2, true, std::vector<AddressMapping>{{0x0, 0x10000, 0, {}, 0, 0}}};
+      out.id_sources = {0};
+      out.source_bits = 2;
+      out.axi5_ports.domain = true;
+      out.axi5_ports.write_snoop = true;
+      out.axi5_ports.stash_basic = mode >= 1;
+      out.axi5_ports.stash_full = mode == 2;
+      out.axi5_ports.stash_nid = mode == 2;
+      out.axi5_ports.stash_lpid = mode == 2;
+      out.axi5_attributes.stash_nid = 12;
+      out.axi5_attributes.stash_lpid = 6;
+      out.axi5_attributes.domain = 2;
+      out.axi5_attributes.snoop = 4;
+      out.user_bits = out.axi5_attributes.bits();
+      const auto hw = lower_axi4_outlet(out);
+      REQUIRE(hw);
+
+      const auto send_op = [&](unsigned op, unsigned len, unsigned size, unsigned nid_en,
+                               unsigned nid, unsigned lpid_en, unsigned lpid, unsigned exp_snoop,
+                               bool dataless) {
+        Axi5Stepper s(hw.value().ir);
+        const std::uint64_t u =
+            (((std::uint64_t{nid_en} << 11) | nid) << out.axi5_attributes.stash_nid_offset()) |
+            (((std::uint64_t{lpid_en} << 5) | lpid) << out.axi5_attributes.stash_lpid_offset()) |
+            (1ULL << out.axi5_attributes.domain_offset()) |
+            (std::uint64_t{op} << out.axi5_attributes.snoop_offset());
+        s.set("nl_wreq_valid", 1);
+        s.set("nl_wreq_write", 1);
+        s.set("nl_wreq_first", 1);
+        s.set("nl_wreq_last", len == 0 ? 1 : 0);
+        s.set("nl_wreq_address", 0x1000);
+        s.set("nl_wreq_start_address", 0x1000);
+        s.set("nl_wreq_length", len);
+        s.set("nl_wreq_size", size);
+        s.set("nl_wreq_burst", 1);
+        s.set("nl_wreq_cache", 0xf);
+        s.set("nl_wreq_be", dataless ? 0 : 0xff);
+        s.set("nl_wreq_user", u);
+        s.set("nl_axi_awready", 0);
+        s.set("nl_axi_wready", 1);
+        s.set("nl_wrsp_ready", 1);
+        s.tick();
+        if (len > 0) {
+          for (unsigned k = 1; k <= len; ++k) {
+            s.set("nl_wreq_first", 0);
+            s.set("nl_wreq_last", k == len ? 1 : 0);
+            s.set("nl_wreq_address", 0x1000 + k * 8);
+            s.tick();
+          }
+        }
+        s.set("nl_wreq_valid", 0);
+        REQUIRE(s.out("nl_axi_awvalid") == 1);
+        CHECK(s.out("nl_axi_awsnoop") == exp_snoop);
+        if (dataless) {
+          CHECK(s.out("nl_axi_awlen") == 7);
+          CHECK(s.out("nl_axi_awsize") == 3);
+          CHECK(s.out("nl_axi_wvalid") == 0);
+        }
+        if (mode == 2) {
+          CHECK(s.out("nl_axi_awstashniden") == nid_en);
+          CHECK(s.out("nl_axi_awstashnid") == (nid_en ? nid : 0U));
+          CHECK(s.out("nl_axi_awstashlpiden") == lpid_en);
+          CHECK(s.out("nl_axi_awstashlpid") == (lpid_en ? lpid : 0U));
+        }
+      };
+
+      // WriteUniquePtlStash -> 8 on basic/full, 0 (WriteUniquePtl) on none.
+      send_op(write_op_unique_ptl_stash, 0, 3, 1, 0x321, 1, 0x15, mode >= 1 ? 8U : 0U, false);
+      // WriteUniqueFullStash full line -> 9 on basic/full, 1 (WriteUniqueFull) on none.
+      send_op(write_op_unique_full_stash, 7, 3, 1, 0x111, 0, 0, mode >= 1 ? 9U : 1U, false);
+      // WriteUniqueFullStash cut (4 beats = 32B) -> 8 on basic/full, 0 (WriteUniquePtl) on none.
+      send_op(write_op_unique_full_stash, 3, 3, 1, 0x111, 0, 0, mode >= 1 ? 8U : 0U, false);
+      if (mode >= 1) {
+        // StashOnceShared / StashOnceUnique -> 12 / 13 dataless on basic & full;
+        // AWSTASHLPIDEN=1 with AWSTASHNIDEN=0 preserves LPID independently (A8.7.4).
+        send_op(write_op_stash_once_shared, 0, 0, 1, 0x555, 1, 0x0a, 12U, true);
+        send_op(write_op_stash_once_unique, 0, 0, 0, 0x777, 1, 0x0b, 13U, true);
+      }
     }
   }
 }

@@ -82,6 +82,9 @@ packet splitting and clock domain crossings.
 | AWCMO_WIDTH | 2 bits when `cmo_on_write` is enabled, selecting the maintenance operation on AW |
 | Write_Plus_CMO | `write_plus_cmo` enables WritePtlCMO and WriteFullCMO with `AWCMO`. A split WriteFullCMO becomes WritePtlCMO |
 | Persist_CMO | `persist_cmo` enables persistent CMOs on AW (with `BCOMP` and `BPERSIST`) and AR CleanSharedPersist. See [persistent cache maintenance](ace5-lite-opcodes.md#persistent-cache-maintenance) |
+| Cache_Stash_Transactions | `cache_stash` selects `basic` or `full`, carrying WriteUniquePtlStash, WriteUniqueFullStash, StashOnceShared and StashOnceUnique with target conversions. See [cache stashing](ace5-lite-opcodes.md#cache-stashing) |
+| STASHNID_Present | `stash_nid` adds AWSTASHNID and AWSTASHNIDEN with `cache_stash: full` |
+| STASHLPID_Present | `stash_lpid` adds AWSTASHLPID and AWSTASHLPIDEN with `cache_stash: full` |
 
 ## Rejected properties
 
@@ -98,9 +101,6 @@ packet splitting and clock domain crossings.
 | GDI_Support | The property needs the 3-bit AxPAS codes |
 | MEC_Support | The network has no field for AxMECID |
 | MECID_WIDTH | The property follows MEC_Support |
-| Cache_Stash_Transactions | A stash request can have no data and can name a stash target |
-| STASHNID_Present | The property follows Cache_Stash_Transactions |
-| STASHLPID_Present | The property follows Cache_Stash_Transactions |
 | Storage_CMO | The property adds a cache maintenance operation to the point of physical storage |
 | Prefetch_Transaction | A Prefetch request has no data transfer |
 | WriteZero_Transaction | The write must be one full cache line. Packet splitting can break that shape |

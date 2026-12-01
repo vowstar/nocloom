@@ -658,7 +658,9 @@ const ProtocolCaps &protocol_caps(Protocol protocol) {
   return it == std::end(caps) ? unknown : *it;
 }
 std::span<const CapabilityRule> capability_rules() { return rules; }
-bool axi5_forbids_folded_id(const Axi5Properties &p) { return p.persist_cmo; }
+bool axi5_forbids_folded_id(const Axi5Properties &p) {
+  return p.persist_cmo || p.cache_stash != Axi5CacheStash::None;
+}
 
 std::vector<Diagnostic> check_capabilities(const Definition &def, const NetworkPlan *planned) {
   static const NetworkPlan unplanned;

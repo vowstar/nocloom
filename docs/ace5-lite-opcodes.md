@@ -54,3 +54,32 @@ resolving to folded) with `NCL_TARGET_ID_POLICY`.
 With `cmo_on_read: true`, `persist_cmo: true` also admits `ARSNOOP` `1010`
 (CleanSharedPersist) on AR to targets that declare both `cmo_on_read: true` and
 `persist_cmo: true`.
+
+## Cache stashing
+
+Set `cache_stash` to `basic` or `full` to admit the four cache stash opcodes.
+Both levels require `shareable: true`, an `AWSNOOP` port, `AWCACHE`, a write
+channel and enough `AWLEN` bits for a 64-byte line. Set `stash_nid: true` or
+`stash_lpid: true` only with `cache_stash: full` to add the 11-bit `AWSTASHNID`
+and `AWSTASHNIDEN`, or the 5-bit `AWSTASHLPID` and `AWSTASHLPIDEN` ports.
+
+| Transaction | AWSNOOP | Domain | Shape | At another target |
+| --- | --- | --- | --- | --- |
+| WriteUniquePtlStash | `1000` | SH | Inside one 64-byte line, not FIXED, Normal | Becomes WriteUniquePtl (or plain write without AWSNOOP) |
+| WriteUniqueFullStash | `1001` | SH | One Regular 64-byte line, Normal | Becomes WriteUniqueFull, or WriteUniquePtl after a cut |
+| StashOnceShared | `1100` | NSH, SH | One Regular 64-byte line, Normal, no W | Local OKAY, no target access |
+| StashOnceUnique | `1101` | NSH, SH | One Regular 64-byte line, Normal, no W | Local OKAY, no target access |
+
+All four require `AWLOCK` low. A `WriteUniqueFullStash` split by a packet limit
+becomes `WriteUniquePtlStash` at a supporting target. Dataless `StashOnce`
+requests arrive as one 64-byte line INCR on AW with no W beats.
+
+Stash target enables follow IHI 0022 Issue L A8.7.4. `AWSTASHNIDEN` and
+`AWSTASHLPIDEN` must stay low on non-stash opcodes. On stash opcodes, any
+combination of the two enables is legal and forwarded independently. Targets
+without stash ID ports drop the hint.
+
+Targets with `cache_stash` reject `id_policy: folded` (or `automatic` resolving
+to folded) with `NCL_TARGET_ID_POLICY`. Dataless stash requests clear no
+exclusive reservations in the network monitor, though `StashOnceUnique` can
+invalidate a cached copy downstream (Issue L A8.7.1).

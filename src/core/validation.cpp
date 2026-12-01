@@ -1224,10 +1224,6 @@ constexpr Axi5Refusal axi5_refusals[] = {
     {"rme", "RME_Support", [](const Axi5Properties &p) { return p.rme; }},
     {"gdi", "GDI_Support", [](const Axi5Properties &p) { return p.gdi; }},
     {"mec", "MEC_Support and MECID_WIDTH", [](const Axi5Properties &p) { return p.mec; }},
-    {"cache_stash", "Cache_Stash_Transactions, STASHNID_Present and STASHLPID_Present",
-     [](const Axi5Properties &p) { return p.cache_stash != Axi5CacheStash::None; }},
-    {"stash_nid", "STASHNID_Present", [](const Axi5Properties &p) { return p.stash_nid; }},
-    {"stash_lpid", "STASHLPID_Present", [](const Axi5Properties &p) { return p.stash_lpid; }},
     {"storage_cmo", "Storage_CMO", [](const Axi5Properties &p) { return p.storage_cmo; }},
     {"prefetch", "Prefetch_Transaction", [](const Axi5Properties &p) { return p.prefetch; }},
     {"write_zero", "WriteZero_Transaction", [](const Axi5Properties &p) { return p.write_zero; }},
@@ -1324,6 +1320,15 @@ void check_ace5_opcodes(Checks &c, const auto &endpoint, const std::string &fiel
   if (p.persist_cmo && !p.cmo_on_write && !p.cmo_on_read)
     c("NCL_ACE5_LITE_OPCODES", at + ".persist_cmo",
       "persist_cmo requires cmo_on_write or cmo_on_read");
+  if (p.stash_nid && p.cache_stash != Axi5CacheStash::Full)
+    c("NCL_ACE5_LITE_OPCODES", at + ".stash_nid", "stash_nid requires cache_stash: full");
+  if (p.stash_lpid && p.cache_stash != Axi5CacheStash::Full)
+    c("NCL_ACE5_LITE_OPCODES", at + ".stash_lpid", "stash_lpid requires cache_stash: full");
+  if (p.cache_stash != Axi5CacheStash::None) {
+    if (!p.shareable.value_or(ace))
+      c("NCL_ACE5_LITE_OPCODES", at + ".shareable", "cache_stash requires shareable: true");
+    check_write_line_op(c, endpoint, field, at, "cache_stash", wsnoop, line_len_short);
+  }
   if (p.cmo_on_write)
     check_write_line_op(c, endpoint, field, at, "cmo_on_write", wsnoop, line_len_short);
 }
