@@ -1,5 +1,9 @@
 #include "core/width_adapter.hpp"
+#include "core/axi4_packetizer.hpp"
+#include "core/axi4_upsize.hpp"
+#include "core/axi4_width_clamp.hpp"
 #include "core/ir_cone.hpp"
+#include "core/message.hpp"
 #include <algorithm>
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -473,5 +477,571 @@ TEST_CASE("Request runs join up to the word boundary and split at the half bound
     const auto refused = plan_width_adapter(response);
     REQUIRE_FALSE(refused);
     CHECK(has_diagnostic(refused.diagnostics(), "NCL_WIDTH_ADAPTER_MERGE"));
+  }
+}
+
+TEST_CASE("Granule groups move across width adapters and converters", "[width-adapter]") {
+  BurstProfile burst{4, 8, true, 32};
+  burst.response_runs = true;
+  burst.memory_tags = true;
+  burst.tag_match = true;
+
+  SECTION("Serializer splits 32 to 16 granules by half and replicates 16 to 8") {
+    const auto split = lower_width_serializer({32, 16, false, 2, burst});
+    REQUIRE(split);
+    Stepper s(split.value().ir);
+    s.set("nl_narrow_ready", 1);
+    offer(s, "wide", 32, 0x100, 32, 1, 0, true, true);
+    s.set("nl_wide_size", 5);
+    s.set("nl_wide_extent", 0);
+    s.set("nl_wide_granules0", 0x15);
+    s.set("nl_wide_granules1", 0x1a);
+    CHECK(s.out("nl_narrow_valid") == 1);
+    CHECK(s.out("nl_narrow_granules0") == 0x15);
+    CHECK(s.out("nl_wide_ready") == 0);
+    s.tick();
+    CHECK(s.out("nl_narrow_valid") == 1);
+    CHECK(s.out("nl_narrow_granules0") == 0x1a);
+    CHECK(s.out("nl_wide_ready") == 1);
+
+    const auto rep = lower_width_serializer({16, 8, false, 2, burst});
+    REQUIRE(rep);
+    Stepper r(rep.value().ir);
+    r.set("nl_narrow_ready", 1);
+    offer(r, "wide", 16, 0x100, 16, 1, 0, true, true);
+    r.set("nl_wide_size", 4);
+    r.set("nl_wide_extent", 0);
+    r.set("nl_wide_granules0", 0x1c);
+    CHECK(r.out("nl_narrow_granules0") == 0x1c);
+    CHECK(r.out("nl_wide_ready") == 0);
+    r.tick();
+    CHECK(r.out("nl_narrow_granules0") == 0x1c);
+    CHECK(r.out("nl_wide_ready") == 1);
+  }
+
+  SECTION("Request deserializer prefers strobed words per granule and falls back to first") {
+    // 1. Unstrobed low half then strobed high half -> takes the strobed high half's group.
+    {
+      const auto join16 = lower_width_deserializer({16, 8, false, 2, burst});
+      REQUIRE(join16);
+      Stepper s(join16.value().ir);
+      s.set("nl_wide_ready", 1);
+      offer(s, "narrow", 8, 0x100, 8, 1, 1, true, false);
+      s.set("nl_narrow_size", 3);
+      s.set("nl_narrow_extent", 0);
+      s.set("nl_narrow_be0", 0);
+      s.set("nl_narrow_be1", 0);
+      s.set("nl_narrow_granules0", 0x00);
+      CHECK(s.out("nl_wide_valid") == 0);
+      s.tick();
+      offer(s, "narrow", 8, 0x108, 8, 1, 1, false, true);
+      s.set("nl_narrow_size", 3);
+      s.set("nl_narrow_extent", 0);
+      s.set("nl_narrow_be0", 0xf);
+      s.set("nl_narrow_be1", 0xf);
+      s.set("nl_narrow_granules0", 0x05);
+      CHECK(s.out("nl_wide_valid") == 1);
+      CHECK(s.out("nl_wide_granules0") == 0x05);
+    }
+
+    // 2. Strobed low half then unstrobed high half -> keeps the strobed low half's group.
+    {
+      const auto join16 = lower_width_deserializer({16, 8, false, 2, burst});
+      REQUIRE(join16);
+      Stepper s(join16.value().ir);
+      s.set("nl_wide_ready", 1);
+      offer(s, "narrow", 8, 0x100, 8, 1, 1, true, false);
+      s.set("nl_narrow_size", 3);
+      s.set("nl_narrow_extent", 0);
+      s.set("nl_narrow_be0", 0x1);
+      s.set("nl_narrow_be1", 0x0);
+      s.set("nl_narrow_granules0", 0x0a);
+      CHECK(s.out("nl_wide_valid") == 0);
+      s.tick();
+      offer(s, "narrow", 8, 0x108, 8, 1, 1, false, true);
+      s.set("nl_narrow_size", 3);
+      s.set("nl_narrow_extent", 0);
+      s.set("nl_narrow_be0", 0);
+      s.set("nl_narrow_be1", 0);
+      s.set("nl_narrow_granules0", 0x00);
+      CHECK(s.out("nl_wide_valid") == 1);
+      CHECK(s.out("nl_wide_granules0") == 0x0a);
+    }
+
+    // 3. Neither half strobed (tag-only Update) -> falls back to the first contributing word.
+    {
+      const auto join16 = lower_width_deserializer({16, 8, false, 2, burst});
+      REQUIRE(join16);
+      Stepper s(join16.value().ir);
+      s.set("nl_wide_ready", 1);
+      offer(s, "narrow", 8, 0x100, 8, 1, 1, true, false);
+      s.set("nl_narrow_size", 3);
+      s.set("nl_narrow_extent", 0);
+      s.set("nl_narrow_be0", 0);
+      s.set("nl_narrow_be1", 0);
+      s.set("nl_narrow_granules0", 0x13);
+      CHECK(s.out("nl_wide_valid") == 0);
+      s.tick();
+      offer(s, "narrow", 8, 0x108, 8, 1, 1, false, true);
+      s.set("nl_narrow_size", 3);
+      s.set("nl_narrow_extent", 0);
+      s.set("nl_narrow_be0", 0);
+      s.set("nl_narrow_be1", 0);
+      s.set("nl_narrow_granules0", 0x1e);
+      CHECK(s.out("nl_wide_valid") == 1);
+      CHECK(s.out("nl_wide_granules0") == 0x13);
+    }
+
+    // 4. Wide halves in distinct 16-byte granules stay independent.
+    {
+      const auto join32 = lower_width_deserializer({32, 16, false, 2, burst});
+      REQUIRE(join32);
+      Stepper w(join32.value().ir);
+      w.set("nl_wide_ready", 1);
+      offer(w, "narrow", 16, 0x100, 16, 1, 1, true, false);
+      w.set("nl_narrow_size", 4);
+      w.set("nl_narrow_extent", 0);
+      w.set("nl_narrow_granules0", 0x12);
+      CHECK(w.out("nl_wide_valid") == 0);
+      w.tick();
+      offer(w, "narrow", 16, 0x110, 16, 1, 1, false, true);
+      w.set("nl_narrow_size", 4);
+      w.set("nl_narrow_extent", 0);
+      w.set("nl_narrow_granules0", 0x19);
+      CHECK(w.out("nl_wide_valid") == 1);
+      CHECK(w.out("nl_wide_granules0") == 0x12);
+      CHECK(w.out("nl_wide_granules1") == 0x19);
+    }
+  }
+
+  SECTION("Response assembler gathers read granules per 16-byte group and zeros failed beats") {
+    const auto asm32 = lower_width_deserializer({32, 8, true, 2, burst});
+    REQUIRE(asm32);
+    Stepper s(asm32.value().ir);
+    s.set("nl_wide_ready", 1);
+    s.set("nl_narrow_valid", 1);
+    s.set("nl_narrow_reach", 7);
+    s.set("nl_narrow_result", 0);
+    s.set("nl_narrow_first", 1);
+    s.set("nl_narrow_last", 0);
+    s.set("nl_narrow_address", 0x100);
+    s.set("nl_narrow_granules0", 0x5);
+    CHECK(s.out("nl_wide_valid") == 0);
+    s.tick();
+    s.set("nl_narrow_first", 0);
+    s.set("nl_narrow_address", 0x108);
+    s.set("nl_narrow_granules0", 0xb);
+    CHECK(s.out("nl_wide_valid") == 0);
+    s.tick();
+    s.set("nl_narrow_address", 0x110);
+    s.set("nl_narrow_granules0", 0x9);
+    CHECK(s.out("nl_wide_valid") == 0);
+    s.tick();
+    s.set("nl_narrow_address", 0x118);
+    s.set("nl_narrow_last", 1);
+    s.set("nl_narrow_granules0", 0x2);
+    CHECK(s.out("nl_wide_valid") == 1);
+    CHECK(s.out("nl_wide_granules0") == 0x5);
+    CHECK(s.out("nl_wide_granules1") == 0x9);
+    s.tick();
+
+    // Flush on result change keeps the stored granule and zeros failed responses.
+    s.set("nl_narrow_address", 0x100);
+    s.set("nl_narrow_first", 1);
+    s.set("nl_narrow_last", 0);
+    s.set("nl_narrow_result", 0);
+    s.set("nl_narrow_granules0", 0x6);
+    CHECK(s.out("nl_wide_valid") == 0);
+    s.tick();
+    s.set("nl_narrow_address", 0x108);
+    s.set("nl_narrow_first", 0);
+    s.set("nl_narrow_last", 1);
+    s.set("nl_narrow_result", 2);
+    s.set("nl_narrow_granules0", 0xd);
+    CHECK(s.out("nl_wide_valid") == 1);
+    CHECK(s.out("nl_wide_result") == 0);
+    CHECK(s.out("nl_wide_granules0") == 0x6);
+    CHECK(s.out("nl_wide_granules1") == 0x0);
+    s.tick();
+    CHECK(s.out("nl_wide_valid") == 1);
+    CHECK(s.out("nl_wide_result") == 2);
+    CHECK(s.out("nl_wide_granules0") == 0x0);
+    CHECK(s.out("nl_wide_granules1") == 0x0);
+  }
+
+  // Exact arbitrary-width IR stepper for 256-bit converter tests (evaluates every state, no skips).
+  struct WideStepper {
+    using Limbs = std::vector<std::uint64_t>;
+    const HardwareIR &ir;
+    std::vector<Limbs> state;
+    std::map<std::size_t, std::uint64_t> in;
+    static std::size_t limb_count(unsigned w) { return (std::max(w, 1U) + 63U) / 64U; }
+    static void mask_top(Limbs &v, unsigned w) {
+      if (const unsigned rem = w % 64U; rem != 0)
+        v.back() &= (std::uint64_t{1} << rem) - 1U;
+    }
+    static Limbs from_u64(std::uint64_t x, unsigned w) {
+      Limbs v(limb_count(w), 0);
+      v[0] = x;
+      mask_top(v, w);
+      return v;
+    }
+    static bool bit_at(const Limbs &v, unsigned idx) {
+      const std::size_t limb = idx / 64U;
+      return limb < v.size() && ((v[limb] >> (idx % 64U)) & 1U) != 0U;
+    }
+    static void set_bit(Limbs &v, unsigned idx) { v[idx / 64U] |= std::uint64_t{1} << (idx % 64U); }
+    explicit WideStepper(const HardwareIR &h) : ir(h), state(h.states.size()) {
+      for (std::size_t s = 0; s < ir.states.size(); ++s) {
+        const unsigned w = ir.values[ir.states[s].output.index].width;
+        state[s] = from_u64(ir.states[s].reset ? ir.states[s].reset->value : 0, w);
+      }
+      for (std::size_t p = 0; p < ir.ports.size(); ++p)
+        in[p] = 0;
+      set("nl_reset_n", 1);
+    }
+    std::size_t index(const std::string &name) const {
+      const auto *p = find_port(ir, name);
+      REQUIRE(p != nullptr);
+      return static_cast<std::size_t>(p - ir.ports.data());
+    }
+    void set(const std::string &name, std::uint64_t value) { in[index(name)] = value; }
+    Limbs eval(std::size_t idx, std::vector<std::optional<Limbs>> &memo) const {
+      if (memo[idx])
+        return *memo[idx];
+      const auto &v = ir.values[idx];
+      const unsigned w = v.width;
+      const auto op = [&](unsigned k) { return eval(v.operands[k].index, memo); };
+      Limbs res;
+      switch (v.op) {
+      case Op::Input: {
+        const auto it = in.find(v.input_port.index);
+        res = from_u64(it != in.end() ? it->second : 0, w);
+        break;
+      }
+      case Op::Constant:
+        res = from_u64(v.literal, w);
+        break;
+      case Op::State:
+        res = state.at(v.state.index);
+        break;
+      case Op::ZeroExtend:
+      case Op::Keep: {
+        res = op(0);
+        res.resize(limb_count(w), 0);
+        mask_top(res, w);
+        break;
+      }
+      case Op::BitNot: {
+        res = op(0);
+        std::ranges::transform(res, res.begin(), [](std::uint64_t x) { return ~x; });
+        mask_top(res, w);
+        break;
+      }
+      case Op::Select: {
+        const auto c = op(0);
+        res = (c[0] & 1U) ? op(1) : op(2);
+        break;
+      }
+      case Op::BitAnd:
+      case Op::BitOr:
+      case Op::BitXor: {
+        const auto a = op(0), b = op(1);
+        res.resize(a.size(), 0);
+        for (std::size_t i = 0; i < a.size(); ++i)
+          res[i] = v.op == Op::BitAnd  ? (a[i] & b[i])
+                   : v.op == Op::BitOr ? (a[i] | b[i])
+                                       : (a[i] ^ b[i]);
+        mask_top(res, w);
+        break;
+      }
+      case Op::Equal:
+        res = from_u64(op(0) == op(1) ? 1 : 0, 1);
+        break;
+      case Op::UnsignedLess: {
+        const auto a = op(0), b = op(1);
+        bool lt = false;
+        for (std::size_t i = a.size(); i-- > 0;) {
+          if (a[i] != b[i]) {
+            lt = a[i] < b[i];
+            break;
+          }
+        }
+        res = from_u64(lt ? 1 : 0, 1);
+        break;
+      }
+      case Op::Subtract: {
+        const auto a = op(0), b = op(1);
+        res.resize(a.size(), 0);
+        std::uint64_t borrow = 0;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+          const std::uint64_t sub = b[i] + borrow;
+          const bool next_borrow = (sub < b[i]) || (a[i] < sub);
+          res[i] = a[i] - sub;
+          borrow = next_borrow ? 1U : 0U;
+        }
+        mask_top(res, w);
+        break;
+      }
+      case Op::Slice: {
+        const auto a = op(0), off_v = op(1);
+        const unsigned off = static_cast<unsigned>(off_v[0]);
+        res.assign(limb_count(w), 0);
+        for (unsigned bit = 0; bit < w; ++bit)
+          if (bit_at(a, off + bit))
+            set_bit(res, bit);
+        break;
+      }
+      case Op::Concat: {
+        const auto hi = op(0), lo = op(1);
+        const unsigned lo_w = ir.values[v.operands[1].index].width;
+        res.assign(limb_count(w), 0);
+        for (unsigned bit = 0; bit < lo_w; ++bit)
+          if (bit_at(lo, bit))
+            set_bit(res, bit);
+        for (unsigned bit = 0; bit < w - lo_w; ++bit)
+          if (bit_at(hi, bit))
+            set_bit(res, lo_w + bit);
+        break;
+      }
+      case Op::ClockGate:
+        REQUIRE(false);
+      }
+      memo[idx] = res;
+      return res;
+    }
+    std::uint64_t out(const std::string &name) const {
+      const auto at = index(name);
+      const auto d =
+          std::ranges::find_if(ir.drivers, [&](const auto &x) { return x.port.index == at; });
+      REQUIRE(d != ir.drivers.end());
+      REQUIRE(ir.values[d->value.index].width <= 64U);
+      std::vector<std::optional<Limbs>> memo(ir.values.size());
+      return eval(d->value.index, memo)[0];
+    }
+    void tick() {
+      std::vector<std::optional<Limbs>> memo(ir.values.size());
+      std::vector<Limbs> next(ir.states.size());
+      for (std::size_t s = 0; s < ir.states.size(); ++s)
+        next[s] = eval(ir.states[s].next.index, memo);
+      state = std::move(next);
+    }
+  };
+
+  SECTION("Target upsize prefers strobed words per granule and falls back on tag-only writes") {
+    Axi4UpsizeProfile up;
+    up.name = "u0";
+    up.data_bits = 256;
+    up.memory_tags = true;
+    up.tag_match = true;
+    const auto hw = lower_axi4_upsize(up);
+    REQUIRE(hw);
+
+    // 1. Tag-only writes (all strobes zero): falls back to the first contributing beat per granule.
+    {
+      WideStepper s(hw.value().ir);
+      s.set("nl_down_wreq_ready", 1);
+      s.set("nl_up_wreq_valid", 1);
+      s.set("nl_up_wreq_start_address", 0x200);
+      s.set("nl_up_wreq_length", 3);
+      s.set("nl_up_wreq_size", 3);
+      s.set("nl_up_wreq_burst", 1);
+      s.set("nl_up_wreq_count", 8);
+      s.set("nl_up_wreq_be", 0);
+      s.set("nl_up_wreq_address", 0x200);
+      s.set("nl_up_wreq_first", 1);
+      s.set("nl_up_wreq_last", 0);
+      s.set("nl_up_wreq_ends", 0);
+      s.set("nl_up_wreq_granules", 0x14);
+      CHECK(s.out("nl_down_wreq_valid") == 0);
+      s.tick();
+      s.set("nl_up_wreq_address", 0x208);
+      s.set("nl_up_wreq_first", 0);
+      s.set("nl_up_wreq_granules", 0x1f);
+      CHECK(s.out("nl_down_wreq_valid") == 0);
+      s.tick();
+      s.set("nl_up_wreq_address", 0x210);
+      s.set("nl_up_wreq_granules", (0x1bU << 5));
+      CHECK(s.out("nl_down_wreq_valid") == 0);
+      s.tick();
+      s.set("nl_up_wreq_address", 0x218);
+      s.set("nl_up_wreq_last", 1);
+      s.set("nl_up_wreq_ends", 1);
+      s.set("nl_up_wreq_granules", (0x11U << 5));
+      CHECK(s.out("nl_down_wreq_valid") == 1);
+      CHECK(s.out("nl_down_wreq_granules") == ((0x1bU << 5) | 0x14U));
+    }
+
+    // 2. Mixed strobes: granule 0 unstrobed then strobed -> takes beat 1 (0x05);
+    //    granule 1 strobed then unstrobed -> keeps beat 2 (0x09).
+    {
+      WideStepper s(hw.value().ir);
+      s.set("nl_down_wreq_ready", 1);
+      s.set("nl_up_wreq_valid", 1);
+      s.set("nl_up_wreq_start_address", 0x200);
+      s.set("nl_up_wreq_length", 3);
+      s.set("nl_up_wreq_size", 3);
+      s.set("nl_up_wreq_burst", 1);
+      s.set("nl_up_wreq_count", 8);
+      s.set("nl_up_wreq_address", 0x200);
+      s.set("nl_up_wreq_be", 0);
+      s.set("nl_up_wreq_first", 1);
+      s.set("nl_up_wreq_last", 0);
+      s.set("nl_up_wreq_ends", 0);
+      s.set("nl_up_wreq_granules", 0x00);
+      CHECK(s.out("nl_down_wreq_valid") == 0);
+      s.tick();
+      s.set("nl_up_wreq_address", 0x208);
+      s.set("nl_up_wreq_be", 0xff00ULL);
+      s.set("nl_up_wreq_first", 0);
+      s.set("nl_up_wreq_granules", 0x05);
+      CHECK(s.out("nl_down_wreq_valid") == 0);
+      s.tick();
+      s.set("nl_up_wreq_address", 0x210);
+      s.set("nl_up_wreq_be", 0xff0000ULL);
+      s.set("nl_up_wreq_granules", (0x09U << 5));
+      CHECK(s.out("nl_down_wreq_valid") == 0);
+      s.tick();
+      s.set("nl_up_wreq_address", 0x218);
+      s.set("nl_up_wreq_be", 0);
+      s.set("nl_up_wreq_last", 1);
+      s.set("nl_up_wreq_ends", 1);
+      s.set("nl_up_wreq_granules", 0);
+      CHECK(s.out("nl_down_wreq_valid") == 1);
+      CHECK(s.out("nl_down_wreq_granules") == ((0x09U << 5) | 0x05U));
+    }
+  }
+
+  SECTION("Width clamp splits write granules, gathers read granules and merges tag_match") {
+    Axi4WidthCutProfile cut;
+    cut.name = "c0";
+    cut.data_bits = 256;
+    cut.down_bits = 32;
+    cut.fixed_width = 2;
+    cut.piece_len_bits = {{{0, 4096}, 4}};
+    cut.memory_tags = true;
+    cut.tag_match = true;
+    const auto hw = lower_axi4_width_cut(cut);
+    REQUIRE(hw);
+    WideStepper s(hw.value().ir);
+    s.set("nl_down_wreq_ready", 1);
+    s.set("nl_up_wrsp_ready", 1);
+    // 3 beats of 32B cut into 24 beats of 4B (16-beat piece + 8-beat piece).
+    s.set("nl_up_wreq_valid", 1);
+    s.set("nl_up_wreq_start_address", 0x100);
+    s.set("nl_up_wreq_length", 2);
+    s.set("nl_up_wreq_size", 5);
+    s.set("nl_up_wreq_burst", 1);
+    s.set("nl_up_wreq_count", 32);
+    for (unsigned beat = 0; beat < 3; ++beat) {
+      s.set("nl_up_wreq_address", 0x100 + beat * 32U);
+      s.set("nl_up_wreq_first", beat == 0 ? 1 : 0);
+      s.set("nl_up_wreq_last", beat == 2 ? 1 : 0);
+      const unsigned g0 = 0x10U | (beat + 1);
+      const unsigned g1 = 0x18U | (beat + 1);
+      s.set("nl_up_wreq_granules", (g1 << 5) | g0);
+      for (unsigned sub = 0; sub < 8; ++sub) {
+        CHECK(s.out("nl_down_wreq_valid") == 1);
+        CHECK(s.out("nl_down_wreq_granules") == (sub < 4 ? g0 : g1));
+        s.tick();
+      }
+    }
+    s.set("nl_up_wreq_valid", 0);
+
+    // Merge tag_match across two cut write response pieces: Pass + Fail -> Fail.
+    s.set("nl_down_wrsp_valid", 1);
+    s.set("nl_down_wrsp_result", 0);
+    s.set("nl_down_wrsp_last", 1);
+    s.set("nl_down_wrsp_tag_match", tag_match_pass);
+    CHECK(s.out("nl_up_wrsp_valid") == 0);
+    s.tick();
+    s.set("nl_down_wrsp_tag_match", tag_match_fail);
+    CHECK(s.out("nl_up_wrsp_valid") == 1);
+    CHECK(s.out("nl_up_wrsp_tag_match") == tag_match_fail);
+  }
+
+  SECTION("Packetizer packs narrow writes preferring strobed granules and merges tag_match") {
+    Axi4PacketizerProfile pkt;
+    pkt.name = "p0";
+    pkt.data_bits = 256;
+    pkt.windows = {{{0, 4096}, 32, 4096, 32, 32, 32, 0, std::nullopt}};
+    pkt.memory_tags = true;
+    pkt.tag_match = true;
+    const auto hw = lower_axi4_packetizer(pkt);
+    REQUIRE(hw);
+
+    // 1. Narrow 8B beats packed into one 32B word: granule 0 takes strobed beat 1 (0x06),
+    //    granule 1 has no strobes and falls back to its first contributing beat 2 (0x1a).
+    {
+      WideStepper s(hw.value().ir);
+      s.set("nl_down_wreq_ready", 1);
+      s.set("nl_up_wrsp_ready", 1);
+      s.set("nl_up_wreq_valid", 1);
+      s.set("nl_up_wreq_start_address", 0x100);
+      s.set("nl_up_wreq_length", 3);
+      s.set("nl_up_wreq_size", 3);
+      s.set("nl_up_wreq_burst", 1);
+      s.set("nl_up_wreq_count", 8);
+      s.set("nl_up_wreq_address", 0x100);
+      s.set("nl_up_wreq_be", 0);
+      s.set("nl_up_wreq_first", 1);
+      s.set("nl_up_wreq_last", 0);
+      s.set("nl_up_wreq_granules", 0x00);
+      CHECK(s.out("nl_down_wreq_valid") == 0);
+      s.tick();
+      s.set("nl_up_wreq_address", 0x108);
+      s.set("nl_up_wreq_be", 0xff00ULL);
+      s.set("nl_up_wreq_first", 0);
+      s.set("nl_up_wreq_granules", 0x06);
+      CHECK(s.out("nl_down_wreq_valid") == 0);
+      s.tick();
+      s.set("nl_up_wreq_address", 0x110);
+      s.set("nl_up_wreq_be", 0);
+      s.set("nl_up_wreq_granules", (0x1aU << 5));
+      CHECK(s.out("nl_down_wreq_valid") == 0);
+      s.tick();
+      s.set("nl_up_wreq_address", 0x118);
+      s.set("nl_up_wreq_be", 0);
+      s.set("nl_up_wreq_last", 1);
+      s.set("nl_up_wreq_granules", (0x11U << 5));
+      CHECK(s.out("nl_down_wreq_valid") == 1);
+      CHECK(s.out("nl_down_wreq_granules") == ((0x1aU << 5) | 0x06U));
+    }
+
+    // 2. Two 32B beats cut into two 32B packets -> verify multi-packet tag_match merge.
+    {
+      WideStepper s(hw.value().ir);
+      s.set("nl_down_wreq_ready", 1);
+      s.set("nl_up_wrsp_ready", 1);
+      s.set("nl_up_wreq_valid", 1);
+      s.set("nl_up_wreq_address", 0x100);
+      s.set("nl_up_wreq_start_address", 0x100);
+      s.set("nl_up_wreq_length", 1);
+      s.set("nl_up_wreq_size", 5);
+      s.set("nl_up_wreq_burst", 1);
+      s.set("nl_up_wreq_count", 32);
+      s.set("nl_up_wreq_first", 1);
+      s.set("nl_up_wreq_last", 0);
+      s.set("nl_up_wreq_granules", (0x17U << 5) | 0x13U);
+      CHECK(s.out("nl_down_wreq_valid") == 1);
+      CHECK(s.out("nl_down_wreq_last") == 1);
+      CHECK(s.out("nl_down_wreq_granules") == ((0x17U << 5) | 0x13U));
+      s.tick();
+      s.set("nl_up_wreq_address", 0x120);
+      s.set("nl_up_wreq_first", 0);
+      s.set("nl_up_wreq_last", 1);
+      CHECK(s.out("nl_down_wreq_valid") == 1);
+      s.tick();
+      s.set("nl_up_wreq_valid", 0);
+      s.set("nl_down_wrsp_valid", 1);
+      s.set("nl_down_wrsp_last", 1);
+      s.set("nl_down_wrsp_result", 0);
+      s.set("nl_down_wrsp_tag_match", tag_match_pass);
+      CHECK(s.out("nl_up_wrsp_valid") == 0);
+      s.tick();
+      s.set("nl_down_wrsp_tag_match", tag_match_fail);
+      CHECK(s.out("nl_up_wrsp_valid") == 1);
+      CHECK(s.out("nl_up_wrsp_tag_match") == tag_match_fail);
+    }
   }
 }

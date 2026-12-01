@@ -389,6 +389,66 @@ void UpsizeLowering::write_words() {
     wo["data_user"] =
         l.pick(pass, wi.at("data_user"), l.pick(emit_hold, hold_now_groups, word_groups));
   }
+  if (p.memory_tags) {
+    const unsigned gcount = tag_granule_count(bytes);
+    const unsigned gbits = gcount * 5;
+    std::vector<ValueId> touched, strobed;
+    if (gcount == 1) {
+      touched.push_back(one);
+    } else {
+      const auto start_off = l.zext(l.b.slice(wi.at("address"), 0, t), t + 1);
+      const auto end_off = l.plus(start_off, l.fit(wi.at("count"), t + 1));
+      for (unsigned g = 0; g < gcount; ++g)
+        touched.push_back(l.both(l.below(start_off, l.num(t + 1, (g + 1) * 16)),
+                                 l.below(l.num(t + 1, g * 16), end_off)));
+    }
+    for (unsigned g = 0; g < gcount; ++g) {
+      const unsigned gspan = std::min(16U, bytes - g * 16);
+      strobed.push_back(l.inv(l.eq(l.b.slice(wi.at("be"), g * 16, gspan), 0)));
+    }
+    const auto cur_granules = l.state("w.word_granules", gbits);
+    const auto cur_gseen = l.state("w.word_gseen", gcount);
+    const auto hold_granules = l.state("w.hold_granules", gbits);
+    const auto hold_gseen = l.state("w.hold_gseen", gcount);
+    // Prefer a contributing word with set strobes in the granule (Issue L A12.2.2, A12.2.6);
+    // fall back to the first contributing word when no word in the granule has strobes.
+    const auto merge_granules = [&](ValueId held_g, ValueId held_seen, ValueId held_be,
+                                    bool fresh) {
+      std::optional<ValueId> out_g, out_seen;
+      for (unsigned g = 0; g < gcount; ++g) {
+        const unsigned gspan = std::min(16U, bytes - g * 16);
+        const auto seen_p = fresh ? zero : l.b.slice(held_seen, g, 1);
+        const auto strb_p = fresh ? zero : l.inv(l.eq(l.b.slice(held_be, g * 16, gspan), 0));
+        const auto keep_held = l.either(strb_p, l.both(seen_p, l.inv(strobed[g])));
+        const auto take_new = l.either(strobed[g], touched[g]);
+        const auto val_g =
+            l.pick(keep_held, l.b.slice(held_g, g * 5, 5),
+                   l.pick(take_new, l.b.slice(wi.at("granules"), g * 5, 5), l.num(5, 0)));
+        const auto seen_g = l.either(seen_p, take_new);
+        out_g = out_g ? l.b.concat(val_g, *out_g) : val_g;
+        out_seen = out_seen ? l.b.concat(seen_g, *out_seen) : seen_g;
+      }
+      return std::pair{*out_g, *out_seen};
+    };
+    const auto [fresh_g, fresh_seen] = merge_granules(cur_granules, cur_gseen, cur_be, true);
+    const auto [merged_g, merged_seen] = merge_granules(cur_granules, cur_gseen, cur_be, false);
+    const auto [held_g, held_seen] = merge_granules(hold_granules, hold_gseen, hold_be, false);
+    const auto word_g = l.pick(wi.at("first"), fresh_g, merged_g);
+    const auto word_seen = l.pick(wi.at("first"), fresh_seen, merged_seen);
+    const auto hold_now_g = l.pick(wi.at("first"), fresh_g, held_g);
+    const auto hold_now_seen = l.pick(wi.at("first"), fresh_seen, held_seen);
+    l.b.update(
+        cur_granules,
+        l.pick(keep_word, word_g, l.pick(l.both(load, emit_word), l.num(gbits, 0), cur_granules)));
+    l.b.update(cur_gseen, l.pick(keep_word, word_seen,
+                                 l.pick(l.both(load, emit_word), l.num(gcount, 0), cur_gseen)));
+    l.b.update(hold_granules,
+               l.pick(l.both(load, to_hold), hold_now_g,
+                      l.pick(l.both(load, emit_hold), l.num(gbits, 0), hold_granules)));
+    l.b.update(hold_gseen, l.pick(l.both(load, to_hold), hold_now_seen,
+                                  l.pick(l.both(load, emit_hold), l.num(gcount, 0), hold_gseen)));
+    wo["granules"] = l.pick(pass, wi.at("granules"), l.pick(emit_hold, hold_now_g, word_g));
+  }
   wo["be"] = l.pick(pass, wi.at("be"), l.pick(emit_hold, hold_now_be, word_be));
   // A merged word sits at its word; a single word narrower than the target
   // at its covering size's container, as the read request.
@@ -507,7 +567,7 @@ void UpsizeLowering::read_request() {
     std::vector<Fields> queue;
     for (unsigned k = 0; k < p.max_outstanding; ++k) {
       const auto at = "r.context" + std::to_string(k);
-      queue.push_back(l.latch_fields(at, ri, l.both(accept, l.eq(qtail, k))));
+      queue.push_back(l.latch_fields(at, ri, l.both(accept, l.eq(qtail, k)), {"granules"}));
       rdone.push_back(l.state(at + ".done", 1));
       // Slot k is in use when its distance from the head in ring order is below the count.
       const auto distance = l.pick(l.below(l.num(slot_bits, k), qhead),
@@ -572,7 +632,7 @@ void UpsizeLowering::read_request() {
   }
   rplan = plan_of(descriptor, false);
   if (p.max_outstanding == 1)
-    rd = l.latch_fields("r.descriptor", descriptor, rload);
+    rd = l.latch_fields("r.descriptor", descriptor, rload, {"granules"});
   rmode = l.latch("r.mode", rplan.mode, rload);
   auto rlength = l.latch("r.length", rplan.length, rload);
   rsize = l.latch("r.size", rplan.size, rload);
@@ -784,6 +844,8 @@ void UpsizeLowering::read_response() {
   mark_decode(up, decoded, remaining);
   if (p.exclusive)
     up["exclusive_okay"] = l.pick(from_word, rexclusive, saved_exclusive);
+  if (p.tag_match)
+    up["tag_match"] = l.num(2, tag_match_none);
   // Every word of a packet carries the packet's response user field.
   if (p.response_user_bits) {
     up["user"] = word_of("r.user", rr.at("user"));
@@ -804,6 +866,14 @@ void UpsizeLowering::read_response() {
     up["data_user"] = regather(l.pick(
         p.decode_packets ? l.either(failed, decoded) : failed, l.num(p.data_bits, 0),
         read_word_data(spread(l.pick(from_word, word_groups, *saved_groups)), rd, sa, remaining)));
+  }
+  if (p.memory_tags) {
+    const auto gbits = tag_granules_width(bytes, true);
+    const auto word_granules = word_of("r.granules", rr.at("granules"));
+    const auto saved_granules = l.state("r.saved_granules", gbits);
+    l.b.update(saved_granules, l.pick(first_word, rr.at("granules"), saved_granules));
+    up["granules"] = l.pick(p.decode_packets ? l.either(failed, decoded) : failed, l.num(gbits, 0),
+                            l.pick(from_word, word_granules, saved_granules));
   }
   if (p.response_run_bits)
     l.b.output("nl_hint_wrap_end",
@@ -847,7 +917,7 @@ void UpsizeLowering::reads_by_key() {
   for (unsigned k = 0; k < reads; ++k) {
     Fields held_fields;
     for (const auto &[name, value] : ri)
-      if (name != "valid")
+      if (name != "valid" && name != "granules")
         held_fields[name] = l.state_like("r.context" + std::to_string(k) + "." + name, value);
     queue.push_back(held_fields);
   }
@@ -974,6 +1044,11 @@ void UpsizeLowering::reads_by_key() {
     up["data_user"] = regather(
         l.pick(p.decode_packets ? l.either(failed, decoded) : failed, l.num(p.data_bits, 0),
                read_word_data(spread(from_store("data_user")), rd, beat_address, left)));
+  if (p.memory_tags)
+    up["granules"] = l.pick(p.decode_packets ? l.either(failed, decoded) : failed,
+                            l.num(tag_granules_width(bytes, true), 0), from_store("granules"));
+  if (p.tag_match)
+    up["tag_match"] = l.num(2, tag_match_none);
   up = view_fields(l, up, rr, l.both(rpass, l.inv(draining)));
   l.b.output("nl_hint_word_end", l.either(rpass, l.both(fanning, leaves_word)), "hint", "word_end");
   // The stage waits for the stored word's first beat, as for a word entering a serializer.
@@ -1012,7 +1087,8 @@ Fields UpsizeLowering::replay_bank(ValueId capture, ValueId release, ValueId all
     const auto valid = l.state(at + "saved_valid", 1);
     l.b.update(valid,
                l.pick(l.either(take, l.both(release, mine)), zero, l.pick(save, one, valid)));
-    for (const auto *name : {"data", "result", "error", "exclusive_okay", "user", "data_user"}) {
+    for (const auto *name :
+         {"data", "result", "error", "exclusive_okay", "user", "data_user", "granules"}) {
       if (!rr.contains(name) || (std::string_view(name) == "data_user" && !p.carry_groups))
         continue;
       const auto field = l.latch(at + "saved_" + name, rr.at(name), save);

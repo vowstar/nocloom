@@ -38,11 +38,18 @@ unsigned adapter_payload_bits(const StagePlan &adapter, unsigned source_bits,
     return 0;
   const unsigned lanes = adapter.narrow_bytes / endpoint_word_bytes;
   // A response assembler stores its words below the top, the run's start and what accumulates.
-  if (adapter.response)
+  if (adapter.response) {
+    const unsigned tag_bits =
+        burst.memory_tags
+            ? (adapter.narrow_bytes >= 16
+                   ? (adapter.wide_bytes - adapter.narrow_bytes) / 16 * tag_granule_bits(true)
+                   : tag_granule_count(adapter.wide_bytes) * tag_granule_bits(true))
+            : 0U;
     return (adapter.wide_bytes - adapter.narrow_bytes) / endpoint_word_bytes *
                (32 + 4 * burst.data_user_bits_per_byte) +
            static_cast<unsigned>(std::countr_zero(adapter.wide_bytes)) + burst.result_bits +
-           (burst.exclusive ? 1 : 0);
+           (burst.exclusive ? 1 : 0) + tag_bits;
+  }
   unsigned control = 0;
   for (const auto &[name, width] :
        fragment_fields(adapter.response, adapter.narrow_bytes, source_bits, burst)) {
@@ -52,7 +59,10 @@ unsigned adapter_payload_bits(const StagePlan &adapter, unsigned source_bits,
       continue;
     control += width;
   }
-  return control + lanes * ((adapter.response ? 32 : 36) + 4 * burst.data_user_bits_per_byte);
+  const unsigned tag_bits =
+      burst.memory_tags ? tag_granules_width(adapter.narrow_bytes, adapter.response) : 0U;
+  return control + lanes * ((adapter.response ? 32 : 36) + 4 * burst.data_user_bits_per_byte) +
+         tag_bits;
 }
 // Payload register bits of the burst endpoint engine storage records, computed from the profile.
 // The lowering registers the actual state words and the verifier compares, so a drift between this

@@ -5,6 +5,7 @@
 #include "piece_count.hpp"
 #include <algorithm>
 #include <bit>
+#include <numeric>
 #include <stdexcept>
 
 namespace nocloom::detail {
@@ -451,9 +452,11 @@ Result<NodeHardware> lower_width_serializer(const WidthAdapterParameters &parame
       narrow.be.push_back(l.b.select(slot_used, be, zero_be));
   }
   if (plan.parameters.burst && plan.parameters.burst->memory_tags) {
-    const auto gbits = tag_granule_bits(plan.parameters.response);
-    for (unsigned g = 0; g < tag_granule_count(plan.lanes_narrow * lane_bytes); ++g)
-      narrow.granules.push_back(l.num(gbits, 0));
+    const unsigned gw = tag_granule_count(plan.lanes_wide * lane_bytes);
+    const unsigned gn = tag_granule_count(plan.lanes_narrow * lane_bytes);
+    for (unsigned g = 0; g < gn; ++g)
+      narrow.granules.push_back(
+          gw == gn ? wide.granules[g] : l.b.select(group, wide.granules[gn + g], wide.granules[g]));
   }
   output_fragment(l, plan.parameters.response, "narrow", narrow, plan.parameters.source_bits,
                   plan.parameters.burst);
@@ -564,9 +567,58 @@ Result<NodeHardware> lower_response_assembler(const WidthAdapterPlan &plan) {
       wide.data.push_back(l.b.select(failed, failed_payload, payload));
     }
   }
-  if (p.burst && p.burst->memory_tags)
-    for (unsigned g = 0; g < tag_granule_count(plan.lanes_wide * lane_bytes); ++g)
-      wide.granules.push_back(l.num(tag_granule_bits(true), 0));
+  if (p.burst && p.burst->memory_tags) {
+    const unsigned wide_bytes = plan.lanes_wide * lane_bytes;
+    const unsigned narrow_bytes = plan.lanes_narrow * lane_bytes;
+    const unsigned gw = tag_granule_count(wide_bytes);
+    const unsigned gn = tag_granule_count(narrow_bytes);
+    const auto zero_granule = l.num(tag_granule_bits(true), 0);
+    if (narrow_bytes >= 16) {
+      for (unsigned g = 0; g < groups; ++g) {
+        const auto here = l.eq(position, g);
+        const auto shown = l.both(here, l.inv(flush));
+        const auto kept = g + 1 < groups
+                              ? l.both(have, l.both(l.inv(l.below(l.num(j, g), first_group)),
+                                                    l.below(l.num(j, g), position)))
+                              : l.bit(0);
+        for (unsigned q = 0; q < gn; ++q) {
+          ValueId stored = zero_granule;
+          if (g + 1 < groups) {
+            const auto reg =
+                l.state("des.lane_granules" + std::to_string(g * gn + q), tag_granule_bits(true));
+            l.b.update(reg, l.b.select(l.both(store, here), narrow.granules[q], reg));
+            stored = l.b.select(kept, reg, zero_granule);
+          }
+          const auto payload = l.b.select(shown, narrow.granules[q], stored);
+          wide.granules.push_back(l.b.select(failed, zero_granule, payload));
+        }
+      }
+    } else if (gw == 1) {
+      const auto reg = l.state("des.lane_granules0", tag_granule_bits(true));
+      l.b.update(reg, l.b.select(stored_first, narrow.granules[0], reg));
+      const auto payload = l.b.select(have, reg, narrow.granules[0]);
+      wide.granules.push_back(l.b.select(failed, zero_granule, payload));
+    } else {
+      const unsigned per = 16U / narrow_bytes;
+      const unsigned per_bits = static_cast<unsigned>(std::countr_zero(per));
+      const auto pos_g = l.b.slice(position, per_bits, j - per_bits);
+      const auto at_start = l.eq(l.b.slice(position, 0, per_bits), 0);
+      for (unsigned q = 0; q < gw; ++q) {
+        const auto in_q = l.eq(pos_g, q);
+        const auto first_in_q = l.both(l.both(store, in_q), l.either(l.inv(have), at_start));
+        const auto reg = l.state("des.lane_granules" + std::to_string(q), tag_granule_bits(true));
+        l.b.update(reg, l.b.select(first_in_q, narrow.granules[0], reg));
+        const auto below_top =
+            q + 1 < gw ? l.below(first_group, l.num(j, (q + 1) * per)) : l.bit(1);
+        const auto above_base = l.below(l.num(j, q * per), position);
+        const auto kept_q = l.both(have, l.both(below_top, above_base));
+        const auto shown_q = l.both(in_q, l.inv(flush));
+        const auto payload =
+            l.b.select(kept_q, reg, l.b.select(shown_q, narrow.granules[0], zero_granule));
+        wide.granules.push_back(l.b.select(failed, zero_granule, payload));
+      }
+    }
+  }
   output_fragment(l, true, "wide", wide, p.source_bits, p.burst);
   l.b.output("nl_narrow_ready", narrow.ready, "narrow", "ready");
   return l.finish(module_name(plan, false));
@@ -707,9 +759,38 @@ Result<NodeHardware> lower_width_deserializer(const WidthAdapterParameters &para
   wide.last = narrow.last;
   wide.cut = narrow.cut;
   if (plan.parameters.burst && plan.parameters.burst->memory_tags) {
+    const unsigned gw = tag_granule_count(plan.lanes_wide * lane_bytes);
+    const unsigned gn = tag_granule_count(plan.lanes_narrow * lane_bytes);
     const auto gbits = tag_granule_bits(plan.parameters.response);
-    for (unsigned g = 0; g < tag_granule_count(plan.lanes_wide * lane_bytes); ++g)
-      wide.granules.push_back(l.num(gbits, 0));
+    const auto zero_granule = l.num(gbits, 0);
+    std::vector<ValueId> lane_granules;
+    for (unsigned g = 0; g < gn; ++g) {
+      lane_granules.push_back(l.state("des.lane_granules" + std::to_string(g), gbits));
+      l.b.update(lane_granules.back(),
+                 l.b.select(low_accept, narrow.granules[g], lane_granules.back()));
+    }
+    if (gw == gn) {
+      // Both halves belong to the same 16-byte granule: prefer a half with set strobes
+      // (Issue L A12.2.2, A12.2.6) and fall back to the low half when neither half has strobes.
+      const auto any_strobe = [&](const std::vector<ValueId> &bes) {
+        return std::accumulate(
+            std::next(bes.begin()), bes.end(), l.inv(l.eq(bes.front(), 0)),
+            [&](ValueId acc, ValueId b) { return l.either(acc, l.inv(l.eq(b, 0))); });
+      };
+      const auto low_strobed = any_strobe(lane_be);
+      const auto high_strobed = any_strobe(narrow.be);
+      const auto take_low = l.both(have_low, l.either(low_strobed, l.inv(high_strobed)));
+      wide.granules.push_back(l.b.select(take_low, lane_granules[0], narrow.granules[0]));
+    } else {
+      for (unsigned g = 0; g < gw; ++g) {
+        const bool high_half = g >= gn;
+        const unsigned slot = high_half ? g - gn : g;
+        const auto current = high_half ? this_group : from_current;
+        const auto stored =
+            high_half ? zero_granule : l.b.select(have_low, lane_granules[g], zero_granule);
+        wide.granules.push_back(l.b.select(current, narrow.granules[slot], stored));
+      }
+    }
   }
   output_fragment(l, plan.parameters.response, "wide", wide, plan.parameters.source_bits,
                   plan.parameters.burst);

@@ -445,7 +445,44 @@ struct WidthCutLowering {
   ValueId spread_down(ValueId v) {
     return narrow_face ? replicate(groups::spread(l, v, 4, p.data_user_bits_per_byte)) : spread(v);
   }
-  std::optional<ValueId> racc_groups;
+  std::optional<ValueId> racc_groups, racc_granules, racc_granules_seen;
+  // Granule group helpers (message.hpp point 21).
+  ValueId granule_of_down(ValueId v, ValueId address) {
+    const unsigned groups = tag_granule_count(bytes);
+    if (groups == 1)
+      return v;
+    const auto idx = l.b.slice(address, 4, lw - 4);
+    std::vector<ValueId> arms;
+    for (unsigned g = 0; g < groups; ++g)
+      arms.push_back(l.b.slice(v, g * 5, 5));
+    return l.by_index(idx, arms);
+  }
+  ValueId spread_down_granules(ValueId v) {
+    const unsigned groups = tag_granule_count(bytes);
+    if (!narrow_face || groups == 1)
+      return v;
+    auto out = v;
+    for (unsigned g = 1; g < groups; ++g)
+      out = l.b.concat(v, out);
+    return out;
+  }
+  std::pair<ValueId, ValueId> gather_granules(ValueId arrived, ValueId byte_mask, ValueId prev_val,
+                                              ValueId prev_seen, ValueId fresh) {
+    const unsigned groups = tag_granule_count(bytes);
+    const auto spread_in = spread_down_granules(arrived);
+    std::optional<ValueId> out_val, out_seen;
+    for (unsigned g = 0; g < groups; ++g) {
+      const unsigned span = std::min(16U, bytes - g * 16);
+      const auto touched = l.inv(l.eq(l.b.slice(byte_mask, g * 16, span), 0));
+      const auto seen_p = l.both(l.inv(fresh), l.b.slice(prev_seen, g, 1));
+      const auto val_g = l.pick(seen_p, l.b.slice(prev_val, g * 4, 4),
+                                l.pick(touched, l.b.slice(spread_in, g * 4, 4), l.num(4, 0)));
+      const auto seen_g = l.either(seen_p, touched);
+      out_val = out_val ? l.b.concat(val_g, *out_val) : val_g;
+      out_seen = out_seen ? l.b.concat(seen_g, *out_seen) : seen_g;
+    }
+    return {*out_val, *out_seen};
+  }
   ValueId count_of(ValueId c, unsigned width) {
     return table(c, lw, [&](unsigned n) { return l.num(width, std::uint64_t{1} << n); });
   }
@@ -564,6 +601,14 @@ struct WidthCutLowering {
         passed["data_user"] =
             regather(p.zero_failed_beats ? l.pick(pass_failed, l.num(p.data_bits, 0), lane_groups)
                                          : lane_groups);
+      }
+      if (p.memory_tags) {
+        const unsigned groups = tag_granule_count(bytes);
+        const auto mask = lanes(rr.at("address"), l.num(3, 2));
+        auto [placed_g, _] =
+            gather_granules(rr.at("granules"), mask, l.num(groups * 4, 0), l.num(groups, 0), one);
+        passed["granules"] =
+            p.zero_failed_beats ? l.pick(pass_failed, l.num(groups * 4, 0), placed_g) : placed_g;
       }
       passed["count"] = count;
     }
@@ -776,6 +821,8 @@ void WidthCutLowering::write_request() {
     if (p.carry_groups)
       wo["data_user"] = groups::gather(l, lane_of(spread(wi.at("data_user")), beat_address, 32), 4,
                                        p.data_user_bits_per_byte);
+    if (p.memory_tags)
+      wo["granules"] = granule_of_down(wi.at("granules"), beat_address);
     wo["be"] = lane_of(be, beat_address, 4);
     wo["count"] = l.pick(cut_v, l.num(down_count_bits, 4), narrow_count(wi.at("count")));
   } else {
@@ -834,6 +881,17 @@ void WidthCutLowering::write_response() {
     l.b.update(acc_valid, l.pick(closed, zero, l.pick(absorb, one, acc_valid)));
   l.b.update(acc_error,
              l.pick(closed, zero, l.pick(absorb, l.either(acc_error, wb.at("error")), acc_error)));
+  std::optional<ValueId> acc_match, acc_match_valid, merged_match;
+  if (p.tag_match) {
+    acc_match = l.state("w.tag_match", 2);
+    acc_match_valid = l.state("w.tag_match_valid", 1);
+    merged_match =
+        l.pick(*acc_match_valid, piece_count::merge_tag_match(l, *acc_match, wb.at("tag_match")),
+               wb.at("tag_match"));
+    l.b.update(*acc_match,
+               l.pick(closed, l.num(2, tag_match_none), l.pick(absorb, *merged_match, *acc_match)));
+    l.b.update(*acc_match_valid, l.pick(closed, zero, l.pick(absorb, one, *acc_match_valid)));
+  }
   // The trace bits of the earlier pieces' B, OR-ed into the final one's groups.
   std::optional<ValueId> acc_trace, b_groups;
   if (p.group_trace_bit && !narrow_face) {
@@ -858,6 +916,8 @@ void WidthCutLowering::write_response() {
   wr["error"] = l.pick(local_b, zero, l.either(acc_error, wb.at("error")));
   if (p.exclusive)
     wr["exclusive_okay"] = l.both(l.inv(local_b), wb.at("exclusive_okay"));
+  if (p.tag_match)
+    wr["tag_match"] = l.pick(local_b, l.num(2, tag_match_none), *merged_match);
   // The B of a burst's final piece carries its response user field.
   if (p.response_user_bits)
     wr["user"] = l.pick(local_b, l.num(p.response_user_bits, 0), wb.at("user"));
@@ -880,6 +940,9 @@ void WidthCutLowering::write_response() {
     wr["error"] =
         l.pick(local_b, zero,
                l.pick(write_gate->serial, l.either(acc_error, wb.at("error")), wb.at("error")));
+    if (p.tag_match)
+      wr["tag_match"] = l.pick(local_b, l.num(2, tag_match_none),
+                               l.pick(write_gate->serial, *merged_match, wb.at("tag_match")));
     const auto first = wbegin;
     const auto completed = l.either(l.both(io.active(local_b), up_b_ready), closed);
     packet_context::step(l, *write_context, first, up_w.at("tag"), write_metadata, completed,
@@ -943,6 +1006,10 @@ void WidthCutLowering::read_issue() {
     racc = l.state("r.gather_data", p.data_bits);
     if (p.carry_groups)
       racc_groups = l.state("r.gather_data_user", bytes * p.data_user_bits_per_byte);
+    if (p.memory_tags) {
+      racc_granules = l.state("r.gather_granules", tag_granules_width(bytes, true));
+      racc_granules_seen = l.state("r.gather_granules_seen", tag_granule_count(bytes));
+    }
     code = l.state("r.gather_result", p.result_bits);
     bad = l.state("r.gather_error", 1);
     gather_left = l.state("r.gather_left", lb);
@@ -980,7 +1047,7 @@ void WidthCutLowering::read_issue() {
       multi ? io.active(l.both(l.inv(busy), read_admit)) : io.active(l.inv(l.either(busy, queued)));
   rload = l.bind("r.load", l.both(ri.at("valid"), ri_ready));
   // A read request carries no payload.
-  d = l.latch_fields("r.descriptor", ri, rload, {"data", "be"});
+  d = l.latch_fields("r.descriptor", ri, rload, {"data", "be", "granules"});
   rplan = multi ? *incoming_plan : plan_of(ri, read_handed);
   // A burst taken to be answered here (mode 2) never leaves as a request.
   l.bind("r.local_take", l.both(rload, l.eq(rplan.mode, 2)));
@@ -1258,6 +1325,14 @@ void WidthCutLowering::read_response() {
         l.either(l.pick(first_sub, l.num(p.data_bits, 0), spread(*racc_groups)), masked_groups);
     l.b.update(*racc_groups, l.pick(take, regather(*gathered_groups), *racc_groups));
   }
+  std::optional<ValueId> gathered_granules;
+  if (racc_granules) {
+    auto [next_g, next_seen] = gather_granules(rr.at("granules"), part_lanes(word_address, ac_v),
+                                               *racc_granules, *racc_granules_seen, first_sub);
+    gathered_granules = next_g;
+    l.b.update(*racc_granules, l.pick(take, next_g, *racc_granules));
+    l.b.update(*racc_granules_seen, l.pick(take, next_seen, *racc_granules_seen));
+  }
   const auto cut_valid =
       io.active(l.both(l.both(serving, l.both(cut_v, l.inv(gathered_v))),
                        l.both(rr.at("valid"), unless_decoded(decoded, beat_end, decoded.ends))));
@@ -1371,6 +1446,8 @@ void WidthCutLowering::read_response() {
              unless_decoded(decoded, out_error, [&] { return l.inv(l.eq(remaining_v, 0)); }));
   if (p.exclusive)
     own["exclusive_okay"] = l.both(l.inv(reject_v), out_exclusive);
+  if (p.tag_match)
+    own["tag_match"] = l.num(2, tag_match_none);
   // A gathered beat carries the response user field of the word that completes it.
   if (p.response_user_bits)
     own["user"] = l.pick(reject_v, l.num(p.response_user_bits, 0), rr.at("user"));
@@ -1387,6 +1464,12 @@ void WidthCutLowering::read_response() {
     if (p.decode_packets)
       zeroed = l.either(zeroed, l.both(decoded.on, cut_v));
     own["data_user"] = regather(l.pick(zeroed, l.num(p.data_bits, 0), *gathered_groups));
+  }
+  if (gathered_granules) {
+    auto zeroed = l.either(reject_v, p.zero_failed_beats ? failed : zero);
+    if (p.decode_packets)
+      zeroed = l.either(zeroed, l.both(decoded.on, cut_v));
+    own["granules"] = l.pick(zeroed, l.num(tag_granules_width(bytes, true), 0), *gathered_granules);
   }
   const Fields passed = passed_response(own.at("count"));
   const Fields up = view_fields(l, own, passed, pass_v);
@@ -1421,9 +1504,13 @@ void WidthCutLowering::read_reassembly() {
   const unsigned stored_bits = p.data_bits - (8U << width_set().front());
   const auto own_data = per_tag("data", stored_bits);
   const unsigned stored_bytes = stored_bits / 8;
-  std::optional<PerTag> own_groups;
+  std::optional<PerTag> own_groups, own_granules, own_granules_seen;
   if (p.carry_groups)
     own_groups = per_tag("data_user", stored_bytes * p.data_user_bits_per_byte);
+  if (p.memory_tags) {
+    own_granules = per_tag("granules", tag_granules_width(bytes, true));
+    own_granules_seen = per_tag("granules_seen", tag_granule_count(bytes));
+  }
   const auto own_code = per_tag("result", p.result_bits), own_error = per_tag("error", 1);
   const auto serial = read_gate->serial;
   const auto rejecting = answering;
@@ -1477,6 +1564,15 @@ void WidthCutLowering::read_reassembly() {
                                groups::gather(l, l.b.slice(*gathered_groups, 0, stored_bits),
                                               stored_bytes, p.data_user_bits_per_byte),
                                own_groups->now));
+  }
+  std::optional<ValueId> gathered_granules;
+  if (own_granules) {
+    auto [next_g, next_seen] =
+        gather_granules(rr.at("granules"), part_lanes(word_address, width), own_granules->now,
+                        own_granules_seen->now, l.inv(gathers));
+    gathered_granules = next_g;
+    update(*own_granules, l.pick(gathering, next_g, own_granules->now));
+    update(*own_granules_seen, l.pick(gathering, next_seen, own_granules_seen->now));
   }
   update(own_code, l.pick(gathering, gathered_code, own_code.now));
   update(own_error, l.pick(gathering, gathered_error, own_error.now));
@@ -1550,6 +1646,8 @@ void WidthCutLowering::read_reassembly() {
              p.decode_flag ? unless_decoded(decoded, gathered_error, one) : gathered_error);
   if (p.exclusive)
     own["exclusive_okay"] = l.both(l.inv(rejecting), gathered_exclusive);
+  if (p.tag_match)
+    own["tag_match"] = l.num(2, tag_match_none);
   if (p.response_user_bits)
     own["user"] = l.pick(rejecting, l.num(p.response_user_bits, 0), rr.at("user"));
   own["first"] = l.pick(rejecting, rfirst, first_v);
@@ -1565,6 +1663,12 @@ void WidthCutLowering::read_reassembly() {
     if (p.decode_packets)
       zeroed = l.either(zeroed, l.both(decoded.on, cut_v));
     own["data_user"] = regather(l.pick(zeroed, l.num(p.data_bits, 0), *gathered_groups));
+  }
+  if (gathered_granules) {
+    auto zeroed = l.either(rejecting, p.zero_failed_beats ? failed : zero);
+    if (p.decode_packets)
+      zeroed = l.either(zeroed, l.both(decoded.on, cut_v));
+    own["granules"] = l.pick(zeroed, l.num(tag_granules_width(bytes, true), 0), *gathered_granules);
   }
   const Fields passed = passed_response(own.at("count"));
   const Fields up = view_fields(l, own, passed, l.both(l.inv(rejecting), pass_v));

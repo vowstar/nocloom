@@ -152,6 +152,47 @@ TEST_CASE("Three-bit response result merge follows DECERR, SLVERR, TRANSFAULT, O
   }
 }
 
+TEST_CASE("Tag match merge requires Pass on every piece and keeps None only when all are None",
+          "[message]") {
+  using namespace nocloom::detail;
+  logic::Logic l;
+  const auto a = l.in("in", "a", 2);
+  const auto b = l.in("in", "b", 2);
+  const auto merged = piece_count::merge_tag_match(l, a, b);
+  l.out("out", "m", merged);
+  const auto hw = l.finish("nocloom_merge_tag_match_test");
+  REQUIRE(hw);
+  const auto &ir = hw.value().ir;
+  const auto port_index = [&](std::string_view name) -> std::size_t {
+    const auto it = std::ranges::find(ir.ports, name, &Port::name);
+    REQUIRE(it != ir.ports.end());
+    return static_cast<std::size_t>(it - ir.ports.begin());
+  };
+  const auto pa = port_index("nl_in_a");
+  const auto pb = port_index("nl_in_b");
+  const auto drv = std::ranges::find_if(
+      ir.drivers, [&](const Driver &d) { return ir.ports[d.port.index].name == "nl_out_m"; });
+  REQUIRE(drv != ir.drivers.end());
+
+  constexpr std::array<unsigned, 3> codes{tag_match_none, tag_match_fail, tag_match_pass};
+  const auto expected = [](unsigned x, unsigned y) -> unsigned {
+    if (x == tag_match_pass && y == tag_match_pass)
+      return tag_match_pass;
+    if (x == tag_match_none && y == tag_match_none)
+      return tag_match_none;
+    return tag_match_fail;
+  };
+  for (unsigned x : codes) {
+    for (unsigned y : codes) {
+      CAPTURE(x, y);
+      std::vector<std::uint64_t> inputs(ir.ports.size(), 0);
+      inputs[pa] = x;
+      inputs[pb] = y;
+      CHECK(eval_comb_ir(ir, inputs, drv->value) == expected(x, y));
+    }
+  }
+}
+
 TEST_CASE("Burst endpoints and converters propagate three-bit response result ports", "[message]") {
   using namespace nocloom::detail;
   {

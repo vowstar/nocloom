@@ -895,7 +895,7 @@ struct PacketizerLowering {
 
   struct WriteWord {
     ValueId data, be, error, first;
-    std::optional<ValueId> groups;
+    std::optional<ValueId> groups, granules;
   };
   WriteWord collect_write_word(ValueId begins);
   void write_request();
@@ -954,7 +954,45 @@ PacketizerLowering::WriteWord PacketizerLowering::collect_write_word(ValueId beg
                                   l.both(spread(wi.at("data_user")), lanes)));
     l.b.update(acc_groups, l.pick(keep, *word_groups, acc_groups));
   }
-  return {word_data, word_be, word_err, word_first, word_groups};
+  std::optional<ValueId> word_granules;
+  if (p.memory_tags) {
+    const unsigned gcount = tag_granule_count(bytes);
+    const unsigned gbits = gcount * 5;
+    std::vector<ValueId> touched;
+    if (gcount == 1) {
+      touched.push_back(one);
+    } else {
+      const auto start_off = l.zext(l.b.slice(wi.at("address"), 0, lw), lw + 1);
+      const auto last_off = l.either(start_off, l.dec(l.pow2(wi.at("size"), lw + 1, lw)));
+      const auto end_off = l.plus(last_off, l.num(lw + 1, 1));
+      for (unsigned g = 0; g < gcount; ++g)
+        touched.push_back(l.both(l.below(start_off, l.num(lw + 1, (g + 1) * 16)),
+                                 l.below(l.num(lw + 1, g * 16), end_off)));
+    }
+    const auto acc_granules = l.state("w.word_granules", gbits);
+    const auto acc_gseen = l.state("w.word_gseen", gcount);
+    std::optional<ValueId> out_g, out_seen;
+    // Prefer a contributing word with set strobes in the granule (Issue L A12.2.2, A12.2.6);
+    // fall back to the first contributing word when no word in the granule has strobes.
+    for (unsigned g = 0; g < gcount; ++g) {
+      const unsigned gspan = std::min(16U, bytes - g * 16);
+      const auto strobed_g = l.inv(l.eq(l.b.slice(wi.at("be"), g * 16, gspan), 0));
+      const auto seen_p = l.both(open, l.b.slice(acc_gseen, g, 1));
+      const auto strb_p = l.both(open, l.inv(l.eq(l.b.slice(acc_be, g * 16, gspan), 0)));
+      const auto keep_held = l.either(strb_p, l.both(seen_p, l.inv(strobed_g)));
+      const auto take_new = l.either(strobed_g, touched[g]);
+      const auto val_g =
+          l.pick(keep_held, l.b.slice(acc_granules, g * 5, 5),
+                 l.pick(take_new, l.b.slice(wi.at("granules"), g * 5, 5), l.num(5, 0)));
+      const auto seen_g = l.either(seen_p, take_new);
+      out_g = out_g ? l.b.concat(val_g, *out_g) : val_g;
+      out_seen = out_seen ? l.b.concat(seen_g, *out_seen) : seen_g;
+    }
+    word_granules = *out_g;
+    l.b.update(acc_granules, l.pick(keep, *out_g, acc_granules));
+    l.b.update(acc_gseen, l.pick(keep, *out_seen, acc_gseen));
+  }
+  return {word_data, word_be, word_err, word_first, word_groups, word_granules};
 }
 
 void PacketizerLowering::write_request() {
@@ -1084,7 +1122,8 @@ void PacketizerLowering::write_request() {
   l.b.update(psize, l.pick(starting, psize_now, psize));
   l.b.update(pstart, l.pick(starting, pstart_now, pstart));
   l.b.update(remaining, l.pick(load, l.minus(rem, l.num(lb + 1, 1)), remaining));
-  const auto [word_data, word_be, word_err, word_first, word_groups] = collect_write_word(begins);
+  const auto [word_data, word_be, word_err, word_first, word_groups, word_granules] =
+      collect_write_word(begins);
   // The beat or word leaving now.
   Fields wn = wi;
   wn.erase("valid");
@@ -1098,6 +1137,8 @@ void PacketizerLowering::write_request() {
   wn["data"] = l.pick(wpack, word_data, wi.at("data"));
   if (word_groups)
     wn["data_user"] = l.pick(wpack, *word_groups, wi.at("data_user"));
+  if (word_granules)
+    wn["granules"] = l.pick(wpack, *word_granules, wi.at("granules"));
   wn["be"] = l.pick(wpack, word_be, wi.at("be"));
   wn["error"] = l.pick(wpack, word_err, wi.at("error"));
   // A packing word sits at its word; one narrower word at its covering size's container.
@@ -1191,6 +1232,7 @@ void PacketizerLowering::write_response() {
       b_ready = l.both(b_ready, l.inv(hold)), b_passes = l.both(b_passes, l.inv(hold));
   }
   ValueId held = l.num(p.result_bits, 0), held_valid = zero, held_error = zero, held_trace = zero;
+  ValueId held_match = l.num(2, tag_match_none), held_match_valid = zero;
   const auto trace_now = p.group_trace_bit
                              ? groups::any_bit(l, wb.at("data_user"), bytes,
                                                p.data_user_bits_per_byte, *p.group_trace_bit)
@@ -1231,6 +1273,18 @@ void PacketizerLowering::write_response() {
                  l.pick(load_k, zero, l.pick(absorb, l.either(acc_trace, trace_now), acc_trace)));
       held_trace = l.either(held_trace, l.both(hit, acc_trace));
     }
+    if (p.tag_match) {
+      const auto acc_match = l.state(name + ".tag_match", 2);
+      const auto acc_match_valid = l.state(name + ".tag_match_valid", 1);
+      const auto next_match =
+          l.pick(acc_match_valid, piece_count::merge_tag_match(l, acc_match, wb.at("tag_match")),
+                 wb.at("tag_match"));
+      l.b.update(acc_match,
+                 l.pick(load_k, l.num(2, tag_match_none), l.pick(absorb, next_match, acc_match)));
+      l.b.update(acc_match_valid, l.pick(load_k, zero, l.pick(absorb, one, acc_match_valid)));
+      held_match = l.pick(hit, acc_match, held_match);
+      held_match_valid = l.either(held_match_valid, l.both(hit, acc_match_valid));
+    }
   }
   const auto final_b = l.either(l.inv(mine), final_any), b_fire = l.both(b_valid, b_ready);
   auto counts = l.both(l.both(staged, current), l.inv(current_split));
@@ -1242,6 +1296,10 @@ void PacketizerLowering::write_response() {
                      ? l.pick(held_valid, merge(held, wb.at("result")), wb.at("result"))
                      : merge(held, wb.at("result"));
   wr["error"] = l.either(held_error, wb.at("error"));
+  if (p.tag_match)
+    wr["tag_match"] =
+        l.pick(held_match_valid, piece_count::merge_tag_match(l, held_match, wb.at("tag_match")),
+               wb.at("tag_match"));
   if (p.group_trace_bit)
     wr["data_user"] =
         l.either(wb.at("data_user"), groups::flags(l, held_trace, bytes, p.data_user_bits_per_byte,
@@ -1289,7 +1347,7 @@ void PacketizerLowering::read_request() {
   if (multi)
     rserial = l.latch("r.req_serial", serial_now, rload);
   // The burst's descriptor; a read request carries no payload.
-  d = l.latch_fields("r.descriptor", ri, rload, {"data", "be"});
+  d = l.latch_fields("r.descriptor", ri, rload, {"data", "be", "granules"});
   rr_valid = io.active(rr.at("valid"));
   // The packet on the down face is computed combinationally from the resume point: the accepted
   // request's fields in its load cycle, the r.start/r.remaining registers after it. The view
@@ -1464,9 +1522,11 @@ void PacketizerLowering::read_response() {
   auto gathered = std::pair{up.at("data"), up.at("result")};
   auto gathered_error = up.at("error");
   // The answered beat's byte groups at the data width, gathered and clipped as its data.
-  std::optional<ValueId> gathered_groups;
+  std::optional<ValueId> gathered_groups, gathered_granules;
   if (p.carry_groups)
     gathered_groups = spread(up.at("data_user"));
+  if (p.memory_tags && exact_any)
+    gathered_granules = up.at("granules");
   for (unsigned k = 0; k < contexts; ++k) {
     const auto name = "r.context" + std::to_string(k);
     const auto load_k =
@@ -1505,8 +1565,9 @@ void PacketizerLowering::read_response() {
       l.b.update(position, l.pick(load_k, start_offset,
                                   l.pick(fire, l.pick(absorb, after, following), position)));
       // Lanes from the beat's offset on come from this response, lower ones from earlier blocks.
-      const auto lanes = strobe_lanes(
-          l.b, l.shl(l.b.unary(Op::BitNot, l.num(bytes, 0), bytes), offset, bytes - 1), bytes);
+      const auto byte_lanes =
+          l.shl(l.b.unary(Op::BitNot, l.num(bytes, 0), bytes), offset, bytes - 1);
+      const auto lanes = strobe_lanes(l.b, byte_lanes, bytes);
       const auto data = l.state(name + ".gather", p.data_bits);
       const auto result = l.state(name + ".gather_result", p.result_bits);
       const auto result_valid =
@@ -1543,6 +1604,31 @@ void PacketizerLowering::read_response() {
         gathered_groups =
             l.pick(merging, l.pick(failed, l.num(p.data_bits, 0), joined_groups), *gathered_groups);
       }
+      if (gathered_granules) {
+        const unsigned gcount = tag_granule_count(bytes);
+        const unsigned gbits = gcount * 4;
+        const auto held_g = l.state(name + ".gather_granules", gbits);
+        const auto held_seen = l.state(name + ".gather_gseen", gcount);
+        std::optional<ValueId> out_g, out_seen;
+        for (unsigned g = 0; g < gcount; ++g) {
+          const unsigned gspan = std::min(16U, bytes - g * 16);
+          const auto touched = l.inv(l.eq(l.b.slice(byte_lanes, g * 16, gspan), 0));
+          const auto seen_p = l.b.slice(held_seen, g, 1);
+          const auto val_g =
+              l.pick(seen_p, l.b.slice(held_g, g * 4, 4),
+                     l.pick(touched, l.b.slice(up.at("granules"), g * 4, 4), l.num(4, 0)));
+          const auto seen_g = l.either(seen_p, touched);
+          out_g = out_g ? l.b.concat(val_g, *out_g) : val_g;
+          out_seen = out_seen ? l.b.concat(seen_g, *out_seen) : seen_g;
+        }
+        l.b.update(held_g, l.pick(load_k, l.num(gbits, 0), l.pick(take, *out_g, held_g)));
+        l.b.update(held_seen, l.pick(load_k, l.num(gcount, 0),
+                                     l.pick(take, *out_seen,
+                                            l.pick(l.both(fire, l.inv(absorb)), l.num(gcount, 0),
+                                                   held_seen))));
+        gathered_granules =
+            l.pick(merging, l.pick(failed, l.num(gbits, 0), *out_g), *gathered_granules);
+      }
       gathering = l.either(gathering, absorb);
     }
     gathered.first =
@@ -1574,6 +1660,8 @@ void PacketizerLowering::read_response() {
   up["data"] = gathered.first;
   if (gathered_groups)
     up["data_user"] = gather(*gathered_groups);
+  if (gathered_granules)
+    up["granules"] = *gathered_granules;
   if (exact_any) {
     up["result"] = gathered.second, up["error"] = gathered_error;
     up_valid = l.both(up_valid, l.inv(gathering));

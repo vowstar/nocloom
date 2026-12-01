@@ -52,4 +52,12 @@ inline ValueId merge(logic::Logic &l, ValueId a, ValueId b) {
                        l.pick(both_tf, l.num(bits, result_translation_fault),
                               l.num(bits, result_target_error))));
 }
+// Two internal tag_match codes merged across packets or pieces of one write: Pass only when both
+// pass, None when both are none, and Fail otherwise (a non-tag packet with a Match fails).
+inline ValueId merge_tag_match(logic::Logic &l, ValueId a, ValueId b) {
+  const auto both_pass = l.both(l.eq(a, tag_match_pass), l.eq(b, tag_match_pass));
+  const auto both_none = l.both(l.eq(a, tag_match_none), l.eq(b, tag_match_none));
+  return l.pick(both_pass, l.num(2, tag_match_pass),
+                l.pick(both_none, l.num(2, tag_match_none), l.num(2, tag_match_fail)));
+}
 } // namespace nocloom::detail::piece_count
