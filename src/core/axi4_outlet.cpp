@@ -1,5 +1,6 @@
 #include "axi4_outlet.hpp"
 #include "atomic.hpp"
+#include "atomic_engine.hpp"
 #include "attribute_map.hpp"
 #include "axi5_attributes.hpp"
 #include "beat_stage.hpp"
@@ -3770,6 +3771,11 @@ Result<NodeHardware> lower_axi4_outlet(const Axi4OutletProfile &p) {
         error("NCL_AXI4_OUTLET_PROFILE", "atomic_target",
               "Native atomic targets require AWATOP, read-write access, shared paths, unpooled "
               "unfolded target IDs and known source indices"));
+  if (p.atomic_target == AtomicAccess::Network &&
+      (p.read_only || p.write_only || (p.atomic && p.separate)))
+    return Result<NodeHardware>::failure(
+        error("NCL_AXI4_OUTLET_PROFILE", "atomic_target",
+              "Network atomic engine requires read-write access and shared paths"));
   if (p.max_outstanding == 0 ||
       (p.max_outstanding != 1 && (p.max_outstanding > 16 || !sources_known)))
     return Result<NodeHardware>::failure(
@@ -3779,6 +3785,25 @@ Result<NodeHardware> lower_axi4_outlet(const Axi4OutletProfile &p) {
   // AxSIZE values the outlet steps by: 0..3 for 32/64-bit outlets, then up to
   // the bus width (AxSIZE 7, 128 bytes, at 1024 bits).
   const unsigned sizes = p.data_bits <= 64 ? 4 : std::bit_width(p.data_bits / 8);
+  if (p.atomic && p.atomic_target == AtomicAccess::Network) {
+    auto inner = p;
+    inner.atomic = false;
+    inner.pair_tag_bits = 0;
+    inner.atomic_target = AtomicAccess::None;
+    inner.admitted = false;
+    // Reserve the top inner tag bit (1 = engine internal read, 0 = ordinary traffic) so an
+    // AtomicStore internal read never aliases an ordinary read with the same source and ID.
+    inner.tag_bits = p.tag_bits + 1;
+    auto lowered = lower_engine(inner, address_bits, sizes);
+    if (!lowered)
+      return lowered;
+    if (inner.pooled_id_bits) {
+      lowered = lower_axi4_target_id_pool(lowered.value(), inner);
+      if (!lowered)
+        return lowered;
+    }
+    return lower_atomic_engine(lowered.value(), p);
+  }
   auto lowered = lower_engine(p, address_bits, sizes);
   if (!lowered || !p.pooled_id_bits)
     return lowered;
@@ -3867,13 +3892,14 @@ std::pair<unsigned, unsigned> axi4_outlet_outstanding_bits(const Axi4OutletProfi
   const unsigned b_users = p.interleave && !separate_b ? 1 : 2;
   const unsigned single_two_part = two_part ? 2U + p.result_bits + user + tag_match_stage : 0U;
   const unsigned write =
-      btrace + (p.max_outstanding < 2
-                    ? descriptor + p.data_bits + groups + w_granules + p.data_bits / 8 +
-                          p.result_bits + user + single_two_part
-                    : descriptor + p.data_bits + groups + w_granules + p.data_bits / 8 + b_staged +
-                          p.max_outstanding * write_slot + b_users * user +
-                          (p.axi3 ? axi4_outlet_id_bits(p) : 0U) + parked +
-                          (owned ? p.source_bits + p.id_bits + 1 : 0U));
+      btrace +
+      (p.max_outstanding < 2 ? descriptor + p.data_bits + groups + w_granules + p.data_bits / 8 +
+                                   p.result_bits + user + single_two_part
+                             : descriptor + p.data_bits + groups + w_granules + p.data_bits / 8 +
+                                   b_staged + p.max_outstanding * write_slot + b_users * user +
+                                   (p.axi3 ? axi4_outlet_id_bits(p) : 0U) + parked +
+                                   (owned ? p.source_bits + p.id_bits + 1 : 0U)) +
+      atomic_engine_payload_bits(p);
   // Read: per queue entry the descriptor, then the beat address and the staged beats (result,
   // data, address): two, or one behind a merge. In interleave mode with several bursts each entry
   // keeps its first beat's user and no beat address (the R pipe and the joined stage hold two).

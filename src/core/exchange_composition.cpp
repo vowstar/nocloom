@@ -2890,7 +2890,8 @@ bool axi4_outlet_control(const std::string &name) {
          name.ends_with(".id_return.full") || name.ends_with(".id_return.spare") ||
          name.ends_with(".atomic_r") || name.ends_with(".atomic_b") ||
          name.ends_with(".atomic_ret") || name.ends_with(".atomic_r_slot") ||
-         name == "r.atomic_issued";
+         name == "r.atomic_issued" ||
+         (name.starts_with("w.atomic_") && !name.starts_with("w.atomic_buf_"));
 }
 
 // A full AXI4 or AXI3 source with one burst in flight and no width conversion holds a request at

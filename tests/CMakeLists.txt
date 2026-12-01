@@ -930,6 +930,7 @@ set_tests_properties(formal2_adapter_axioms PROPERTIES TIMEOUT 900 LABELS "forma
 
 # Internal aligned-burst master outlet checks.
 target_sources(nocloom_unit PRIVATE unit/axi4_outlet.cpp)
+target_sources(nocloom_unit PRIVATE unit/atomic_engine.cpp)
 target_sources(nocloom_unit PRIVATE unit/axi4_width_cut.cpp)
 add_test(NAME axi4_width_cut_structure COMMAND nocloom_unit "[axi4-width-cut]")
 set_tests_properties(axi4_width_cut_structure PROPERTIES TIMEOUT 60 LABELS "unit;quick")

@@ -120,7 +120,7 @@ inline constexpr std::string_view upsize_rest =
     "w.context#.valid r.busy r.full r.spare r.pending r.queue_count r.context#.used r.drain";
 inline constexpr std::string_view outlet_rest =
     "w.busy w.head_pending w.head_beat_in w.full w.spare w.response_full w.response_spare "
-    "w.b_parked r.merge_phase:5 "
+    "w.b_parked w.atomic_state r.merge_phase:5 "
     "w.slot#.valid r.count "
     "r.full r.spare timeout.awvalid timeout.wvalid timeout.arvalid w.response_tail_full r.busy "
     "r.tail_full bus.phase w.packet.t#.count w.rsp.full w.rsp.spare w.buf.full w.buf.spare "
