@@ -2159,6 +2159,8 @@ void check_atomic_combinations(Checks &c) {
     const auto &s = d.initiators[i];
     if (detail::axi5_port(s.protocol) && s.axi5 && s.axi5->atomic.value_or(false))
       atomic.emplace_back("initiators[" + std::to_string(i) + "].axi5.atomic", s.name);
+    else if (s.protocol == Protocol::TlUh && s.atomic.value_or(false))
+      atomic.emplace_back("initiators[" + std::to_string(i) + "].atomic", s.name);
   }
   for (std::size_t k = 0; k < d.targets.size(); ++k)
     if (d.targets[k].atomic.value_or(AtomicAccess::None) != AtomicAccess::None)

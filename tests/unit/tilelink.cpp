@@ -1,11 +1,15 @@
+#include "core/axi4_initiator.hpp"
 #include "core/cone_walk.hpp"
 #include "core/exchange_composition.hpp"
 #include "core/network_plan.hpp"
 #include "core/network_plan_profiles.hpp"
 #include "core/tilelink_uh_outlet.hpp"
+#include <algorithm>
 #include <bit>
 #include <catch2/catch_test_macros.hpp>
+#include <nocloom/config.hpp>
 #include <nocloom/generation.hpp>
+#include <optional>
 
 using namespace nocloom;
 using namespace nocloom::detail;
@@ -286,4 +290,105 @@ TEST_CASE("TL-UH outlet watchdog rejects an out-of-range count", "[tilelink]") {
     CHECK(rejected.diagnostics().front().code == "NCL_TILELINK_PROFILE");
     CHECK(rejected.diagnostics().front().field == "timeout_cycles");
   }
+}
+
+namespace {
+bool refused_at(const Definition &d, const std::string &code, const std::string &field) {
+  const auto result = generate(d);
+  if (result)
+    return false;
+  return std::ranges::any_of(result.diagnostics(), [&](const Diagnostic &x) {
+    return x.code == code && x.field == field;
+  });
+}
+// A TL-UH initiator and one target of the given protocol with atomic support.
+Definition atomic_definition(Protocol target, AtomicAccess mode) {
+  auto d = tilelink_definition();
+  d.initiators[0].protocol = Protocol::TlUh;
+  d.initiators[0].atomic = true;
+  d.targets[0].protocol = target;
+  d.targets[0].atomic = mode;
+  if (target == Protocol::Axi5) {
+    d.targets[0].attributes = TargetAttributes::amba();
+    d.targets[0].max_outstanding = 4;
+  }
+  return d;
+}
+} // namespace
+
+TEST_CASE("TL-UH initiators admit atomic messages only on request", "[tilelink]") {
+  // The field belongs to TL-UH: TL-UL has no atomic messages, and an AXI5 initiator declares
+  // its own property.
+  auto d = tilelink_definition();
+  d.initiators[0].atomic = false;
+  CHECK(refused_at(d, "NCL_TILELINK_PROFILE", "initiators[0].atomic"));
+  d.initiators[0].protocol = Protocol::Axi4;
+  d.initiators[0].max_outstanding.reset();
+  d.initiators[0].atomic = true;
+  CHECK(refused_at(d, "NCL_TILELINK_PROFILE", "initiators[0].atomic"));
+
+  // Absent and false keep the face without atomic state. True adds the AWATOP input of the
+  // engine and the storage of the returned beats.
+  for (const auto setting : {std::optional<bool>{}, std::optional{false}, std::optional{true}}) {
+    CAPTURE(setting.value_or(false));
+    d = tilelink_definition();
+    d.initiators[0].protocol = Protocol::TlUh;
+    d.initiators[0].atomic = setting;
+    const auto plan = build_network_plan(d);
+    REQUIRE(plan);
+    const bool atomic = setting.value_or(false);
+    CHECK(plan.value().sources[0].tl_atomic == atomic);
+    CHECK(plan.value().sources[0].atomics() == atomic);
+    // A TL-UL target takes no atomic transaction, so the transport has no atomic field.
+    CHECK_FALSE(plan.value().atomic);
+    const auto profile = initiator_profile(plan.value(), 0);
+    CHECK(profile.axi5_ports.atomic == atomic);
+    CHECK_FALSE(profile.atomic);
+    const auto node = lower_axi4_initiator(profile);
+    REQUIRE(node);
+    CHECK(node.value().bindings.contains("tl.atomic.data") == atomic);
+    CHECK(node.value().bindings.contains("tl.slot0.atomic") == atomic);
+  }
+
+  // The transport carries the atomic fields when the initiator reaches an atomic target.
+  d = atomic_definition(Protocol::Axi5, AtomicAccess::Target);
+  const auto plan = build_network_plan(d);
+  REQUIRE(plan);
+  CHECK(plan.value().atomic);
+  const auto profile = initiator_profile(plan.value(), 0);
+  CHECK(profile.atomic);
+  REQUIRE(profile.atomic_windows.size() == 1);
+  CHECK(generate(d));
+}
+
+TEST_CASE("TL-UH atomic initiators are not combined with tags or untranslated v2", "[tilelink]") {
+  auto d = atomic_definition(Protocol::Axi5, AtomicAccess::Target);
+  d.targets[0].axi5.emplace().mte = Axi5Tagging::Standard;
+  CHECK(refused_at(d, "NCL_AXI5_ATOMIC_TAGS", "initiators[0].atomic"));
+  d = atomic_definition(Protocol::Axi5, AtomicAccess::Target);
+  d.targets[0].axi5.emplace().untranslated = Axi5Untranslated::V2;
+  CHECK(refused_at(d, "NCL_AXI5_ATOMIC_UNTRANSLATED", "initiators[0].atomic"));
+}
+
+TEST_CASE("TL-UH initiator atomic is a YAML boolean", "[tilelink]") {
+  const std::string text = R"(schema_version: 10
+name: uh_atomic
+address_width: 32
+clock_gating: false
+reset_ports: [{name: reset_n}]
+clock_domains: [{name: main, clock_port: clk, reset_port: reset_n}]
+initiators:
+  - {name: s, clock_domain: main, protocol: tl_uh, data_width: 32, atomic: true}
+targets:
+  - {name: t, clock_domain: main, protocol: tl_ul, data_width: 32,
+     mappings: [{base: '0x0', size: '0x1000'}]}
+connectivity: all
+output: {backend: verilog, language: verilog_2001}
+)";
+  const auto parsed = config::parse(text, "uh_atomic.yaml");
+  REQUIRE(parsed);
+  CHECK(parsed.value().definition.initiators[0].atomic == std::optional{true});
+  auto bad = text;
+  bad.replace(bad.find("atomic: true"), 12, "atomic: target");
+  CHECK_FALSE(config::parse(bad, "uh_atomic.yaml"));
 }

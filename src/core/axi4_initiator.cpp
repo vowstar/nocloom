@@ -985,7 +985,11 @@ void initiator_axi5_errors(const Axi4InitiatorProfile &profile, std::vector<Diag
   const auto &ports = profile.axi5_ports;
   const bool face = profile.lite || profile.apb || profile.ahb || profile.tilelink;
   const auto &a = profile.axi5_attributes;
-  if ((face && ports != Axi5RequestPorts{}) || (ports.prot && (ports.priv_inst || ports.pas)) ||
+  // A TL-UH face sends atomic transactions and has no other AXI5 request port.
+  auto face_ports = ports;
+  face_ports.atomic = ports.atomic && !profile.tilelink_uh;
+  if ((face && face_ports != Axi5RequestPorts{}) ||
+      (ports.prot && (ports.priv_inst || ports.pas)) ||
       (ports.mpam != 0 && ports.mpam != 11 && ports.mpam != 14) || ports.subsystem_id > 8 ||
       profile.user_bits < profile.ahb5_metadata_bits + a.bits() ||
       (a.mpam != 0 && a.mpam != 11 && a.mpam != 14) || (a.mpam && a.mpam < ports.mpam) ||
@@ -3342,6 +3346,9 @@ Result<NodeHardware> lower_axi4_initiator(const Axi4InitiatorProfile &profile) {
     tilelink->finish(engine.face_out);
   if (tilelink_uh)
     tilelink_uh->finish(engine.face_out);
+  // An atomic TL-UH face routes each R beat by the ID that the engine shows.
+  if (tilelink_uh && p.axi5_ports.atomic)
+    return l.finish_wired("nocloom_axi4_initiator_" + p.name);
   return l.finish("nocloom_axi4_initiator_" + p.name);
 }
 

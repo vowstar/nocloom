@@ -68,6 +68,8 @@ std::vector<Diagnostic> check_tilelink(const Definition &d) {
     const auto &s = d.initiators[k];
     const auto path = "initiators[" + std::to_string(k) + "]";
     fields(s, path, out);
+    reject(s.protocol != Protocol::TlUl && s.protocol != Protocol::TlUh && s.atomic.has_value(),
+           path + ".atomic", "This field requires protocol tl_uh");
     if (s.protocol != Protocol::TlUl && s.protocol != Protocol::TlUh)
       continue;
     const auto maximum = s.max_transfer_bytes.value_or(64);
@@ -89,6 +91,8 @@ std::vector<Diagnostic> check_tilelink(const Definition &d) {
     reject(s.pipes != InitiatorPipes{}, path + ".pipes",
            s.protocol == Protocol::TlUh ? "TL-UH uses its protocol face"
                                         : "TL-UL uses its registered protocol face");
+    reject(s.protocol == Protocol::TlUl && s.atomic.has_value(), path + ".atomic",
+           "TL-UL has no atomic messages");
   }
   for (unsigned k = 0; k < d.targets.size(); ++k) {
     const auto &t = d.targets[k];

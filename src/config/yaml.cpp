@@ -1306,6 +1306,8 @@ Result<ParsedDefinition> parse(std::string_view text, std::string_view source_la
         d.initiators.back().max_transfer_bytes =
             r.integer(r.field(node, "max_transfer_bytes", path + ".max_transfer_bytes"),
                       path + ".max_transfer_bytes");
+      if (node["atomic"])
+        d.initiators.back().atomic = r.boolean(node["atomic"], path + ".atomic");
       if (node["pipes"]) {
         const auto at = path + ".pipes";
         const auto item = r.field(node, "pipes", at);

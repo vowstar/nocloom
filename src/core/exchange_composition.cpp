@@ -2669,7 +2669,7 @@ Status plan_composition(NetworkPlan &plan) {
   plan.atomic = std::ranges::any_of(plan.pairs, [&](const PairPlan &pair) {
     const auto &s = plan.sources[pair.source];
     const auto &t = plan.targets[pair.target];
-    return s.axi5 && s.axi5->atomic.value_or(false) && t.atomic != AtomicAccess::None;
+    return s.atomics() && t.atomic != AtomicAccess::None;
   });
   plan.burst_pair_tag_bits = plan.atomic ? plan.burst_tag_bits : 0U;
   if (plan.per_endpoint) {

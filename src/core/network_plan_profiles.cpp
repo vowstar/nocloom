@@ -1697,6 +1697,7 @@ Axi4InitiatorProfile initiator_profile(const NetworkPlan &plan, unsigned index) 
   profile.response_user_port_bits = sp.response_user_bits;
   profile.user_flags = sp.user_flags;
   profile.axi5_ports = axi5_request_ports(sp.axi5);
+  profile.axi5_ports.atomic = sp.atomics();
   profile.axi5_attributes = plan.axi5_attributes;
   profile.atomic = plan.atomic;
   profile.pair_tag_bits = plan.burst_pair_tag_bits;

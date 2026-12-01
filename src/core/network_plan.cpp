@@ -620,6 +620,7 @@ void plan_source(NetworkPlan &plan, const Definition &d, const TransportOptions 
   // source beats, and the transport adapters on its link step them down to the network word.
   plan.per_endpoint = plan.per_endpoint || s.engine_bits != plan.burst_data_bits;
   tilelink_source(s, initiator);
+  s.tl_atomic = initiator.protocol == Protocol::TlUh && initiator.atomic.value_or(false);
   if (full_axi(initiator.protocol)) {
     s.id_bits = initiator.id_width.value_or(4);
     s.axi_len_bits = initiator.len_width.value_or(4);

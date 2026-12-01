@@ -364,7 +364,12 @@ struct Obligations {
                               2 * (sp.engine_bits + sp.engine_bits / 8) + sp.engine_bits + 5 +
                               source_bits + profile.tl_size_bits +
                               profile.tl_message_slots * (32 + source_bits + profile.tl_size_bits);
-        resource("source/" + source + "/tilelink", "protocol_adapter", bits,
+        // Atomic messages: the slot marks, the write code, the 8 returned bytes with their
+        // results and the collection flags of a 32-bit face.
+        const unsigned atomic_bits = sp.tl_atomic ? profile.tl_message_slots + atomic_code_bits +
+                                                        64 + 1 + (sp.engine_bits == 32 ? 5U : 1U)
+                                                  : 0U;
+        resource("source/" + source + "/tilelink", "protocol_adapter", bits + atomic_bits,
                  "TileLink message and completion storage", "last D channel consumption");
       }
       const unsigned source_resp_bits =
@@ -384,7 +389,7 @@ struct Obligations {
         source_state.source_engine[1] += sp.engine_slots * std::countr_zero(sp.engine_bits / 8);
       if (has_match && sp.engine_slots > 1)
         source_state.source_engine[0] += sp.engine_slots;
-      if (axi5_request_ports(sp.axi5).atomic)
+      if (sp.atomics())
         source_state.source_engine[0] += atomic_code_bits;
       // An APB face holds its transfer: no descriptor, beat or count in the engine.
       if (sp.apb)

@@ -638,6 +638,10 @@ struct Initiator {
   // TL-UL permits its data word size (4 bytes for 32-bit, 8 bytes for 64-bit). TL-UH initiators
   // permit powers of two from 4 to 4096, default 64.
   std::optional<unsigned> max_transfer_bytes = std::nullopt;
+  // TL-UH initiators only. True admits ArithmeticData and LogicalData messages of 1, 2, 4 or 8
+  // bytes (TileLink 1.8.1 sections 8.2.1 and 8.2.2) and sends them as atomic transactions.
+  // Absent and false answer every atomic message locally with a denied AccessAckData.
+  std::optional<bool> atomic = std::nullopt;
   // AXI5, ACE5-Lite, AXI4, AXI3 and AXI4-Lite only. True returns SLVERR for every failure.
   // Omission and false preserve DECERR.
   std::optional<bool> slverr_only = std::nullopt;

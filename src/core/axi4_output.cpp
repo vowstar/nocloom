@@ -627,6 +627,11 @@ private:
           {"atomics", "local_denied_AccessAckData"},
           {"source", "message_slot_retired_on_last_D"},
           {"responses", "message_owner_and_independent_B_completion"}};
+    if (any(p.sources,
+            [](const auto &s) { return s.external_protocol == Protocol::TlUh && s.tl_atomic; }))
+      contract()["tilelink_uh"]["atomics"] =
+          "atomic_initiators_send_up_to_8_bytes_as_atomic_transactions_else_local_denied_"
+          "AccessAckData";
   }
   void endpoint_transactions() {
     Json endpoints = Json::object(), targets = Json::object();
@@ -1698,9 +1703,7 @@ private:
   }
   // Atomic transaction support: listed only when some endpoint enables atomics.
   void atomic_transactions() {
-    const auto has_source = [](const SourcePlan &s) {
-      return s.axi5 && s.axi5->atomic.value_or(false);
-    };
+    const auto has_source = [](const SourcePlan &s) { return s.atomics(); };
     const auto has_target = [](const TargetPlan &t) { return t.atomic != AtomicAccess::None; };
     if (!p.atomic && !any(p.sources, has_source) && !any(p.targets, has_target))
       return;

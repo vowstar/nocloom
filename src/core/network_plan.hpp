@@ -88,6 +88,11 @@ struct SourcePlan {
   // The properties of an AXI5 or ACE5-Lite initiator (axi5_properties), an AXI4 source behind
   // AXI5 ports.
   std::optional<Axi5Properties> axi5;
+  // A TL-UH face that admits ArithmeticData and LogicalData (Initiator::atomic).
+  bool tl_atomic = false;
+  // The face sends atomic transactions: an AXI5 or ACE5-Lite face with AWATOP, or such a TL-UH
+  // face.
+  bool atomics() const { return tl_atomic || (axi5 && axi5->atomic.value_or(false)); }
   unsigned hmaster_bits = 0, hprot_bits = 4;
   // hexcl: an AHB5 face with HEXCL and HEXOKAY (Ahb5Properties::exclusive).
   bool hnonsec = false, hexcl = false;
