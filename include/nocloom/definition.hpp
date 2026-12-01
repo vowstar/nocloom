@@ -486,8 +486,9 @@ struct Axi5Properties {
   // Protection and memory attribute ports.
   bool prot = true, priv_inst = false, cache = true;
   unsigned pas_width = 0; // 0..3
-  // Shareable transactions: AxDOMAIN ports, and AxSNOOP ports of 0 or 4 bits. Absent takes the
-  // value of the protocol: false and 0 on axi5, true and 4 on ace5_lite.
+  // Shareable transactions: AxDOMAIN ports, and AxSNOOP ports (AWSNOOP 0, 4 or 5 bits;
+  // ARSNOOP 0 or 4 bits). Absent takes the protocol default: false and 0 on axi5, true and 4 on
+  // ace5_lite.
   std::optional<bool> shareable = std::nullopt;
   std::optional<unsigned> write_snoop_width = std::nullopt, read_snoop_width = std::nullopt;
   // Atomic transactions (AWATOP, IHI 0022 A6.4). Absent defaults to false on an initiator and
@@ -509,6 +510,7 @@ struct Axi5Properties {
   bool unstash_translation = false;       // UnstashTranslation_Transaction (AWSNOOP opcode)
   bool rme = false, gdi = false, mec = false;
   Axi5CacheStash cache_stash = Axi5CacheStash::None;
+  bool stash_nid = false, stash_lpid = false; // STASHNID_Present and STASHLPID_Present
   bool cmo_on_read = false; // Cache maintenance on AR and R, with read_snoop_width defaulting to 4.
   bool cmo_on_write = false, write_plus_cmo = false;
   bool persist_cmo = false, storage_cmo = false;

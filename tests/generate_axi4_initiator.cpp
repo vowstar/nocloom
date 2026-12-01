@@ -141,7 +141,9 @@ int main(int argc, char **argv) {
   const bool resp3 = mode == "resp3" || mode == "resp3_multi";
   if (resp3) {
     profile.result_bits = 3;
-    profile.resp_bits = 3;
+    profile.bresp_bits = 3;
+    profile.rresp_bits = 3;
+    profile.transfault = true;
     if (mode == "resp3_multi") {
       profile.max_outstanding = 2;
       profile.tag_bits = 1;

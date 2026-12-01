@@ -529,8 +529,15 @@ struct NetworkPlan {
   // Carry the decode class for initiator responses or error records.
   bool failure_classes = false;
   // Carry three-bit internal response result codes (message.hpp point 8).
+  // extended_result tracks untranslated PRI translation faults (also widens error log classes).
+  // extended_read_ok tracks PREFETCHED / OKAYDIRTY read success codes; extended_write_result tracks
+  // DEFER / UNSUPPORTED write response codes.
   bool extended_result = false;
-  unsigned result_bits() const { return extended_result ? 3U : 2U; }
+  bool extended_read_ok = false;
+  bool extended_write_result = false;
+  unsigned result_bits() const {
+    return (extended_result || extended_read_ok || extended_write_result) ? 3U : 2U;
+  }
   // Memory tagging (message.hpp point 21): tag_op and payload granules when some tagged initiator
   // reaches a tagged target; tag_match when a standard initiator reaches a standard target.
   bool memory_tags = false;

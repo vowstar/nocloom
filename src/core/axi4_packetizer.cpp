@@ -454,7 +454,9 @@ struct PacketizerLowering {
                   sub_size,
                   partial};
   }
-  ValueId merge(ValueId a, ValueId b) { return piece_count::merge(l, a, b); }
+  ValueId merge(ValueId a, ValueId b, bool read = false) {
+    return piece_count::merge(l, a, b, read && p.extended_read_ok);
+  }
   static ValueId start_of(const Fields &f) { return f.at("start_address"); }
   void bind_charge(const char *name, const Fields &request) {
     if (p.account_bytes)
@@ -1600,11 +1602,13 @@ void PacketizerLowering::read_response() {
       const auto joined = l.either(l.both(up.at("data"), lanes),
                                    l.both(data, l.b.unary(Op::BitNot, lanes, p.data_bits)));
       const auto joined_result =
-          p.result_bits > 2 ? l.pick(result_valid, merge(result, up.at("result")), up.at("result"))
-                            : merge(result, up.at("result"));
+          p.result_bits > 2
+              ? l.pick(result_valid, merge(result, up.at("result"), true), up.at("result"))
+              : merge(result, up.at("result"), true);
       const auto joined_error = l.either(flag, up.at("error"));
       // A beat with a failed block returns zero data as a whole.
-      const auto failed = l.either(joined_error, l.inv(l.eq(joined_result, 0)));
+      const auto failed = l.either(
+          joined_error, l.inv(piece_count::read_result_ok(l, joined_result, p.extended_read_ok)));
       const auto take = l.both(fire, absorb);
       l.b.update(data, l.pick(load_k, l.num(p.data_bits, 0), l.pick(take, joined, data)));
       l.b.update(result,

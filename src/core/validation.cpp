@@ -1226,6 +1226,8 @@ constexpr Axi5Refusal axi5_refusals[] = {
     {"mec", "MEC_Support and MECID_WIDTH", [](const Axi5Properties &p) { return p.mec; }},
     {"cache_stash", "Cache_Stash_Transactions, STASHNID_Present and STASHLPID_Present",
      [](const Axi5Properties &p) { return p.cache_stash != Axi5CacheStash::None; }},
+    {"stash_nid", "STASHNID_Present", [](const Axi5Properties &p) { return p.stash_nid; }},
+    {"stash_lpid", "STASHLPID_Present", [](const Axi5Properties &p) { return p.stash_lpid; }},
     {"cmo_on_write", "CMO_On_Write and AWCMO_WIDTH",
      [](const Axi5Properties &p) { return p.cmo_on_write; }},
     {"write_plus_cmo", "Write_Plus_CMO", [](const Axi5Properties &p) { return p.write_plus_cmo; }},

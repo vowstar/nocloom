@@ -1,5 +1,6 @@
 #pragma once
 #include "logic.hpp"
+#include <array>
 #include <bit>
 #include <vector>
 
@@ -75,5 +76,44 @@ inline ValueId cmo_opcode(logic::Logic &l, ValueId code) {
   const auto make_invalid = l.eq(code, 3);
   const auto invalidate = l.b.slice(code, 1, 1);
   return l.b.concat(valid, l.b.concat(make_invalid, l.b.concat(l.bit(0), invalidate)));
+}
+// Whether a request opcode field equals `code`, returning 0 when the field is narrower than `code`.
+inline ValueId eq_op(logic::Logic &l, ValueId field, unsigned code) {
+  return l.width(field) < static_cast<unsigned>(std::bit_width(code)) ? l.bit(0)
+                                                                      : l.eq(field, code);
+}
+// Whether a read_op code (Axi5Attributes::cmo) is a dataless read CMO (codes 1..4).
+// For two-bit fields this keeps the exact `code != 0` check of two-bit read CMOs.
+inline ValueId is_read_cmo(logic::Logic &l, ValueId code) {
+  const auto w = l.width(code);
+  const auto nz = l.inv(l.eq(code, 0));
+  return w <= 2 ? nz : l.both(nz, l.below(code, l.num(w, 5)));
+}
+// Whether a burst of INCR or WRAP stays within one 64-byte cache line (size <= 64 bytes and
+// total span does not cross a 64-byte boundary).
+inline ValueId inside_one_line(logic::Logic &l, ValueId address, ValueId len, ValueId size,
+                               ValueId burst, unsigned bytes) {
+  const unsigned max_s = static_cast<unsigned>(std::countr_zero(bytes));
+  const auto size_ok =
+      bytes <= line_bytes
+          ? l.bit(1)
+          : l.below(size, l.num(3, static_cast<unsigned>(std::countr_zero(line_bytes)) + 1));
+  const auto len_ext = l.zext(len, 14);
+  std::array<ValueId, 8> spans{};
+  spans[0] = len_ext;
+  for (unsigned k = 1; k < 8; ++k) {
+    const unsigned n = std::min(k, std::min(max_s, 6U));
+    spans[k] = l.b.concat(l.b.slice(len_ext, 0, 14 - n), l.num(n, 0));
+  }
+  auto span = spans[7];
+  for (unsigned k = 7; k-- > 0;)
+    span = l.b.select(l.eq(size, k), spans[k], span);
+  const auto size_mask =
+      l.per_size(size, std::min(max_s, 6U), [&](unsigned n) { return l.num(6, (1U << n) - 1); });
+  const auto addr_low = l.b.slice(address, 0, std::min(l.width(address), 6U));
+  const auto addr6 = l.width(address) < 6 ? l.zext(addr_low, 6) : addr_low;
+  const auto base_off = l.pick(l.eq(burst, 2), size_mask, l.either(addr6, size_mask));
+  const auto reach = l.plus(l.zext(base_off, 14), span);
+  return l.both(size_ok, l.eq(l.b.slice(reach, 6, 8), 0));
 }
 } // namespace nocloom::detail::shareable

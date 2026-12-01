@@ -86,8 +86,8 @@ inline constexpr unsigned max_endpoints = 256, max_source_bits = 9, max_destinat
 //    extended response codes; 3 marks a local miss descriptor, point 19).
 //    The AXI face maps them: success -> OKAY (EXOKAY with exclusive_okay,
 //    see 11), network_miss -> DECERR, translation_fault -> TRANSFAULT on a
-//    three-bit response port (SLVERR otherwise), anything else or a fragment
-//    error -> SLVERR.
+//    three-bit response port (SLVERR otherwise). See the constants below
+//    for channel-specific codes. Unrecognized result codes return SLVERR.
 // 9. Ordering and capacity: a source defaults to one shared burst slot.
 //    A source with capacity N keeps up to N bursts across reads and writes.
 //    Every in-flight burst of one AXI ID on a direction goes to one
@@ -305,6 +305,9 @@ struct BurstProfile {
   // Width of the internal response result field (point 8): 2 by default, 3 when a network carries
   // three-bit response codes.
   unsigned result_bits = 2;
+  // Extended read success codes (result_prefetched, result_okaydirty) may travel on responses.
+  // False keeps the IR of networks without Prefetch or Shareable_Cache_Support unchanged.
+  bool extended_read_ok = false;
   // Memory tagging fields (point 21): request tag_op and payload granules when memory_tags;
   // response tag_match when tag_match. False keeps the layout unchanged.
   bool memory_tags = false;
@@ -318,11 +321,17 @@ struct BurstProfile {
 
 // Internal Weft response result codes (contract point 8). Codes 0..2 fit in two bits; 3 is the
 // local miss descriptor mark (point 19); 4..7 require result_bits == 3.
+// Codes 5..7 are channel-specific: PREFETCHED (5) and OKAYDIRTY (6) on reads; DEFER (6) and
+// UNSUPPORTED (7) on writes.
 inline constexpr unsigned result_ok = 0;
 inline constexpr unsigned result_network_miss = 1;
 inline constexpr unsigned result_target_error = 2;
 inline constexpr unsigned result_decode_mark = 3;
 inline constexpr unsigned result_translation_fault = 4;
+inline constexpr unsigned result_prefetched = 5;
+inline constexpr unsigned result_okaydirty = 6;
+inline constexpr unsigned result_defer = 6;
+inline constexpr unsigned result_unsupported = 7;
 
 // Internal Weft memory tag codes (contract point 21). Distinct from AXI wire encodings.
 inline constexpr unsigned tag_op_none = 0;

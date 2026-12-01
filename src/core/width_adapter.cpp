@@ -546,7 +546,8 @@ Result<NodeHardware> lower_response_assembler(const WidthAdapterPlan &plan) {
     wide.cut = l.both(*narrow.cut, l.inv(flush));
   wide.wrap_end = l.either(narrow.wrap_end, flush);
   // A failed run answers without data; lanes outside the run are zero.
-  auto failed = l.either(wide.error, l.inv(l.eq(result, 0)));
+  auto failed = l.either(wide.error,
+                         l.inv(piece_count::read_result_ok(l, result, p.burst->extended_read_ok)));
   // The local length descriptor keeps its payload. Native target errors carry no such mark.
   if (p.burst->decode_packets)
     failed =

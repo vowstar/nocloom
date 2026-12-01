@@ -6,6 +6,7 @@
 #include "diagnostic.hpp"
 #include "logic.hpp"
 #include "message.hpp"
+#include "piece_count.hpp"
 #include "strobe_lanes.hpp"
 #include <bit>
 #include <numeric>
@@ -846,7 +847,8 @@ void UpsizeLowering::read_response() {
   const auto word_result = l.pick(from_word, rresult, saved_result);
   const auto word_error = l.pick(from_word, rerror, saved_error);
   const auto word_data_r = l.pick(from_word, rdata, saved_data);
-  const auto failed = l.either(word_error, l.inv(l.eq(word_result, 0)));
+  const auto failed =
+      l.either(word_error, l.inv(piece_count::read_result_ok(l, word_result, p.extended_read_ok)));
   Fields up;
   if (p.tag_bits)
     up["tag"] = rd.at("tag");
@@ -1050,7 +1052,8 @@ void UpsizeLowering::reads_by_key() {
     return l.pick(draining, bank.at(name), rr.at(name));
   };
   const auto word_result = from_store("result"), word_error = from_store("error");
-  const auto failed = l.either(word_error, l.inv(l.eq(word_result, 0)));
+  const auto failed =
+      l.either(word_error, l.inv(piece_count::read_result_ok(l, word_result, p.extended_read_ok)));
   const auto word_address = l.pick(draining, rd.at("start_address"), rr.at("address"));
   const auto beat_address = l.global(l.b.concat(l.b.slice(word_address, t, ab - t), offset));
   Fields up;

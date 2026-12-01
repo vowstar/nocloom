@@ -63,6 +63,7 @@ struct WidthCutLowering {
     burst.data_user_bits_per_byte = p.data_user_bits_per_byte;
     burst.level_bits = p.level_bits;
     burst.result_bits = p.result_bits;
+    burst.extended_read_ok = p.extended_read_ok;
     burst.memory_tags = p.memory_tags;
     burst.tag_match = p.tag_match;
     burst.atomic = p.atomic;
@@ -121,7 +122,9 @@ struct WidthCutLowering {
       return n ? l.zext(l.b.slice(value, n, width - n), width) : value;
     });
   }
-  ValueId merge(ValueId a, ValueId b) { return piece_count::merge(l, a, b); }
+  ValueId merge(ValueId a, ValueId b, bool read = false) {
+    return piece_count::merge(l, a, b, read && p.extended_read_ok);
+  }
   // The offset in its source beat of a burst's first target word.
   ValueId start_offset(ValueId start, ValueId c, ValueId size) {
     return l.b.slice(l.both(floor_to(start, c), low_mask(size, ab)), 0, lw);
@@ -598,7 +601,9 @@ struct WidthCutLowering {
     if (narrow_face) {
       const auto lane_data =
           l.both(replicate(rr.at("data")), expand(lanes(rr.at("address"), l.num(3, 2))));
-      const auto pass_failed = l.either(rr.at("error"), l.inv(l.eq(rr.at("result"), 0)));
+      const auto pass_failed =
+          l.either(rr.at("error"),
+                   l.inv(piece_count::read_result_ok(l, rr.at("result"), p.extended_read_ok)));
       passed["data"] =
           p.zero_failed_beats ? l.pick(pass_failed, l.num(p.data_bits, 0), lane_data) : lane_data;
       if (p.carry_groups) {
@@ -1361,7 +1366,7 @@ void WidthCutLowering::read_response() {
   // The beat gathered so far including the word taken now.
   const auto gathered_data = l.either(l.pick(first_sub, l.num(p.data_bits, 0), racc), masked);
   const auto arrived_code = arrived_result(decoded);
-  const auto gathered_code = l.pick(first_sub, arrived_code, merge(code, arrived_code));
+  const auto gathered_code = l.pick(first_sub, arrived_code, merge(code, arrived_code, true));
   // With decode packets the flag marks those alone: it fails nothing by itself.
   const auto gathered_error =
       p.decode_flag ? zero : l.pick(first_sub, rr.at("error"), l.either(bad, rr.at("error")));
@@ -1502,7 +1507,8 @@ void WidthCutLowering::read_response() {
   for (const auto *name : {"tag", "id", "source"})
     if (a_v.contains(name))
       own[name] = a_v.at(name);
-  const auto failed = l.either(out_error, l.inv(l.eq(out_code, 0)));
+  const auto failed =
+      l.either(out_error, l.inv(piece_count::read_result_ok(l, out_code, p.extended_read_ok)));
   const auto reject_v = l.eq(mode_v, 2);
   own["address"] = l.pick(reject_v, reject_address, out_address);
   // A request's count is 2^size (message.hpp point 4), so is its response beats'.
@@ -1611,7 +1617,7 @@ void WidthCutLowering::read_reassembly() {
   const auto gathered_data =
       l.either(l.pick(gathers, l.zext(own_data.now, p.data_bits), l.num(p.data_bits, 0)), masked);
   const auto arrived_code = arrived_result(decoded);
-  const auto gathered_code = l.pick(gathers, merge(own_code.now, arrived_code), arrived_code);
+  const auto gathered_code = l.pick(gathers, merge(own_code.now, arrived_code, true), arrived_code);
   const auto gathered_error =
       p.decode_flag ? zero
                     : l.pick(gathers, l.either(own_error.now, rr.at("error")), rr.at("error"));
@@ -1705,7 +1711,8 @@ void WidthCutLowering::read_reassembly() {
   l.b.update(reject_address, l.pick(local_handoff, floor_to(ri.at("start_address"), ri.at("size")),
                                     l.pick(reject_pop, next_reject, reject_address)));
   l.b.update(rfirst, l.pick(local_handoff, one, l.pick(reject_pop, zero, rfirst)));
-  const auto failed = l.either(gathered_error, l.inv(l.eq(gathered_code, 0)));
+  const auto failed = l.either(
+      gathered_error, l.inv(piece_count::read_result_ok(l, gathered_code, p.extended_read_ok)));
   Fields own;
   for (const auto *name : {"tag", "id", "source"})
     if (d.contains(name))
@@ -1861,6 +1868,7 @@ Result<NodeHardware> lower_axi4_width_clamp(const Axi4WidthClampProfile &p) {
   cut.source_miss = p.source_miss;
   cut.reassembly = p.reassembly;
   cut.result_bits = p.result_bits;
+  cut.extended_read_ok = p.extended_read_ok;
   cut.memory_tags = p.memory_tags;
   cut.tag_match = p.tag_match;
   cut.translation = p.translation;

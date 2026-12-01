@@ -274,8 +274,13 @@ struct Axi4InitiatorProfile {
   std::optional<unsigned> packet_len_bits = std::nullopt;
   // Width of the internal Weft response result field (message.hpp point 8): 2 or 3.
   unsigned result_bits = 2;
-  // Width of the external AXI BRESP and RRESP ports: 2, or 3 for AXI5 untranslated v2 and up.
-  unsigned resp_bits = 2;
+  // Width of the external AXI BRESP and RRESP ports (IHI 0022 Issue L Tables A3.27 and A3.30):
+  // 2 by default; 3 on B for untranslated v2+ or WriteDeferrable, 3 on R for untranslated v2+,
+  // Prefetch or Shareable_Cache_Support.
+  unsigned bresp_bits = 2;
+  unsigned rresp_bits = 2;
+  bool transfault = false;
+  bool extended_read_ok = false;
   // Weft memory tagging fields (message.hpp point 21) and the port's MTE_Support level.
   bool memory_tags = false;
   bool tag_match = false;

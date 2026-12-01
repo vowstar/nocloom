@@ -6297,9 +6297,12 @@ private:
       cut = c.and_(continuation, split);
     }
     const auto result = response("result");
-    const auto failed = c.or_(
-        response("error"),
-        b.unary(Op::BitNot, b.binary(Op::Equal, result, b.constant(plan.result_bits(), 0)), 1));
+    auto result_ok_bit = b.binary(Op::Equal, result, b.constant(plan.result_bits(), 0));
+    if ((plan.extended_read_ok || plan.extended_write_result) && plan.result_bits() == 3)
+      result_ok_bit =
+          c.or_(result_ok_bit, c.or_(b.binary(Op::Equal, result, b.constant(3, result_prefetched)),
+                                     b.binary(Op::Equal, result, b.constant(3, result_okaydirty))));
+    const auto failed = c.or_(response("error"), b.unary(Op::BitNot, result_ok_bit, 1));
     // A packet that starts at a cut records the low address bits of its first failed word.
     // Only the cut itself starts a packet for the probe's first-failure tracking.
     auto partial = cut;

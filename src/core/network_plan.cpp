@@ -116,9 +116,27 @@ Axi5RequestPorts axi5_request_ports(const std::optional<Axi5Properties> &propert
   ports.pas = p.pas_width == 1;
   ports.cache = p.cache;
   ports.domain = p.shareable.value_or(false);
-  ports.write_snoop = p.write_snoop_width.value_or(0) == 4;
+  const auto wsnoop = p.write_snoop_width.value_or(0);
+  ports.write_snoop = wsnoop == 4 || wsnoop == 5;
+  ports.write_snoop_5 = wsnoop == 5;
   ports.read_snoop = p.read_snoop_width.value_or(0) == 4;
   ports.read_cmo = p.cmo_on_read;
+  ports.write_cmo = p.cmo_on_write;
+  ports.write_plus_cmo = p.write_plus_cmo;
+  ports.persist_cmo = p.persist_cmo;
+  ports.stash_basic =
+      p.cache_stash == Axi5CacheStash::Basic || p.cache_stash == Axi5CacheStash::Full;
+  ports.stash_full = p.cache_stash == Axi5CacheStash::Full;
+  ports.stash_nid = p.stash_nid;
+  ports.stash_lpid = p.stash_lpid;
+  ports.prefetch = p.prefetch;
+  ports.write_zero = p.write_zero;
+  ports.write_no_snoop_full = p.write_no_snoop_full;
+  ports.invalidate_hint = p.invalidate_hint;
+  ports.deallocation = p.deallocation;
+  ports.write_deferrable = p.write_deferrable;
+  ports.unstash_translation = p.unstash_translation;
+  ports.shareable_cache = p.shareable_cache;
   if (p.untranslated != Axi5Untranslated::None) {
     ports.mmu_secsid = true;
     ports.mmu_sid = p.sid_width;
@@ -460,17 +478,24 @@ void plan_axi5_attributes(NetworkPlan &plan) {
     a.mmu_sid = std::max(a.mmu_sid, p.mmu_sid);
     a.mmu_ssid = std::max(a.mmu_ssid, p.mmu_ssid ? 1U + p.mmu_ssid : 0U);
     a.mmu_flow = std::max(a.mmu_flow, p.mmu_atst || p.mmu_flow ? 2U : 0U);
+    a.cmo_type = std::max(a.cmo_type, p.write_cmo ? 2U : 0U);
+    a.stash_nid = std::max(a.stash_nid, p.stash_nid ? 12U : 0U);
+    a.stash_lpid = std::max(a.stash_lpid, p.stash_lpid ? 6U : 0U);
+    a.cmo = std::max(a.cmo, p.read_op_bits());
     a.domain = std::max(a.domain, p.domain ? 2U : 0U);
-    a.snoop = std::max(a.snoop, p.domain && p.write_snoop ? 1U : 0U);
+    a.snoop = std::max(a.snoop, p.write_op_bits());
   };
   bool v34_source = false, v12_source = false, plain_source = false;
   bool mmu_target = false, v34_target = false;
+  bool ext_write_source = false, ext_read_source = false;
   for (const auto &s : plan.sources) {
     const auto p = axi5_request_ports(s.axi5);
     widest(sources, p);
     v34_source = v34_source || p.mmu_valid;
     v12_source = v12_source || p.mmu_always_valid;
     plain_source = plain_source || !p.mmu_secsid;
+    ext_write_source = ext_write_source || p.any_extended_write_op();
+    ext_read_source = ext_read_source || p.any_extended_read_op();
   }
   for (const auto &t : plan.targets) {
     const auto p = axi5_request_ports(t.axi5);
@@ -483,14 +508,20 @@ void plan_axi5_attributes(NetworkPlan &plan) {
        {&Axi5Attributes::nsaid, &Axi5Attributes::pbha, &Axi5Attributes::subsystem_id,
         &Axi5Attributes::mpam, &Axi5Attributes::trace, &Axi5Attributes::mmu_secsid,
         &Axi5Attributes::mmu_sid, &Axi5Attributes::mmu_ssid, &Axi5Attributes::mmu_flow,
+        &Axi5Attributes::cmo_type, &Axi5Attributes::stash_nid, &Axi5Attributes::stash_lpid,
         &Axi5Attributes::domain, &Axi5Attributes::snoop})
     a.*member = targets.*member ? sources.*member : 0U;
   if ((v34_source && mmu_target) || (v34_target && v12_source && plain_source))
     a.mmu_valid = 1;
   if (std::ranges::any_of(plan.sources,
-                          [](const SourcePlan &s) { return s.axi5 && s.axi5->cmo_on_read; })) {
-    a.cmo = 2;
+                          [](const SourcePlan &s) { return s.axi5 && s.axi5->cmo_on_read; }) ||
+      ext_read_source) {
+    a.cmo = sources.cmo;
     a.domain = sources.domain;
+  }
+  if (ext_write_source) {
+    a.snoop = sources.snoop;
+    a.domain = std::max(a.domain, sources.domain);
   }
   plan.burst_user_bits += a.bits();
 }
@@ -812,6 +843,14 @@ void plan_endpoints(NetworkPlan &plan, const Definition &d) {
         it->translation_target = true;
   plan_axi5_attributes(plan);
   plan.extended_result = has_translation_fault_path(d);
+  plan.extended_read_ok = std::ranges::any_of(plan.targets, [](const TargetPlan &t) {
+    return t.axi5 && (t.axi5->prefetch || t.axi5->shareable_cache);
+  });
+  plan.extended_write_result =
+      std::ranges::any_of(plan.sources,
+                          [](const SourcePlan &s) { return s.axi5 && s.axi5->write_deferrable; }) &&
+      std::ranges::any_of(plan.targets,
+                          [](const TargetPlan &t) { return t.axi5 && t.axi5->write_deferrable; });
   plan_memory_tags(plan, d);
   plan_byte_groups(plan);
   plan_routes(plan);

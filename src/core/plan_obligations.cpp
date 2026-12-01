@@ -165,10 +165,16 @@ unsigned outlet_engine_bits(const NetworkPlan &plan, const std::string &target,
   outlet.tag_match = plan.tag_match;
   outlet.mte = plan.target(target).axi5 ? plan.target(target).axi5->mte : Axi5Tagging::None;
   outlet.two_part_b = outlet.mte == Axi5Tagging::Standard && !outlet.read_only;
-  outlet.resp_bits =
-      (plan.target(target).axi5 && plan.target(target).axi5->untranslated >= Axi5Untranslated::V2)
+  const bool tp_tf =
+      plan.target(target).axi5 && plan.target(target).axi5->untranslated >= Axi5Untranslated::V2;
+  outlet.bresp_bits =
+      tp_tf || (plan.target(target).axi5 && plan.target(target).axi5->write_deferrable) ? 3U : 2U;
+  outlet.rresp_bits =
+      tp_tf || (plan.target(target).axi5 &&
+                (plan.target(target).axi5->prefetch || plan.target(target).axi5->shareable_cache))
           ? 3U
           : 2U;
+  outlet.extended_read_ok = plan.extended_read_ok;
   outlet.port_id_bits = plan.target(target).id_bits;
   outlet.align_wrap =
       aligns_wrap_reads(plan, static_cast<unsigned>(&plan.target(target) - plan.targets.data()));
@@ -184,9 +190,10 @@ unsigned outlet_engine_bits(const NetworkPlan &plan, const std::string &target,
           outlet.data_bits + 1 + outlet.data_ports.user +
           (outlet.data_ports.poison ? (outlet.data_bits / 8 + 7) / 8 : 0) +
           (outlet.mte != Axi5Tagging::None ? tag_granules_width(outlet.data_bits / 8, true) : 0U);
+      const auto resp_bits = direction ? outlet.rresp_bits : outlet.bresp_bits;
       pool_bits =
           axi4_target_id_payload_bits(physical, outlet.max_outstanding, *outlet.port_id_bits) +
-          2 * (physical + outlet.resp_bits + sidebands + (direction ? read : 0));
+          2 * (physical + resp_bits + sidebands + (direction ? read : 0));
     }
   }
   return half(axi4_outlet_outstanding_bits(outlet), direction) +
@@ -374,8 +381,10 @@ struct Obligations {
         resource("source/" + source + "/tilelink", "protocol_adapter", bits + atomic_bits,
                  "TileLink message and completion storage", "last D channel consumption");
       }
-      const unsigned source_resp_bits =
-          sp.axi5 && sp.axi5->untranslated >= Axi5Untranslated::V2 ? 3U : 2U;
+      const unsigned source_bresp_bits =
+          sp.axi5 && (sp.axi5->untranslated >= Axi5Untranslated::V2 || sp.axi5->write_deferrable)
+              ? 3U
+              : 2U;
       const auto source_mte = sp.axi5 ? sp.axi5->mte : Axi5Tagging::None;
       const bool has_mte = source_mte != Axi5Tagging::None;
       const bool has_match = source_mte == Axi5Tagging::Standard;
@@ -386,7 +395,7 @@ struct Obligations {
               (coherence_checked(axi5_request_ports(sp.axi5)) || has_mte ? 1U : 0U) +
               (has_mte ? 2U : 0U),
           plan.burst_response_user_bits, sp.qos.axqos_map.empty() ? 0U : plan.burst_level_bits,
-          lite_beat_size(sp), plan.result_bits(), source_resp_bits);
+          lite_beat_size(sp), plan.result_bits(), source_bresp_bits);
       if (sp.engine_slots > 1 && sp.protocol != Protocol::Axi4Lite && !sp.apb && !sp.ahb)
         source_state.source_engine[1] += sp.engine_slots * std::countr_zero(sp.engine_bits / 8);
       if (has_match && sp.engine_slots > 1)

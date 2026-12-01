@@ -154,6 +154,65 @@ TEST_CASE("Three-bit response result merge follows DECERR, SLVERR, TRANSFAULT, O
   }
 }
 
+TEST_CASE("Three-bit response result merge with PREFETCHED prefers OKAY over PREFETCHED",
+          "[message]") {
+  using namespace nocloom::detail;
+  logic::Logic l;
+  const auto a = l.in("in", "a", 3);
+  const auto b = l.in("in", "b", 3);
+  const auto merged = piece_count::merge(l, a, b, true);
+  const auto ok_a = piece_count::read_result_ok(l, a, true);
+  l.out("out", "m", merged);
+  l.out("out", "ok", ok_a);
+  const auto hw = l.finish("nocloom_merge3_prefetch_test");
+  REQUIRE(hw);
+  const auto &ir = hw.value().ir;
+  const auto port_index = [&](std::string_view name) -> std::size_t {
+    const auto it = std::ranges::find(ir.ports, name, &Port::name);
+    REQUIRE(it != ir.ports.end());
+    return static_cast<std::size_t>(it - ir.ports.begin());
+  };
+  const auto pa = port_index("nl_in_a");
+  const auto pb = port_index("nl_in_b");
+  const auto drv_m = std::ranges::find_if(
+      ir.drivers, [&](const Driver &d) { return ir.ports[d.port.index].name == "nl_out_m"; });
+  const auto drv_ok = std::ranges::find_if(
+      ir.drivers, [&](const Driver &d) { return ir.ports[d.port.index].name == "nl_out_ok"; });
+  REQUIRE(drv_m != ir.drivers.end());
+  REQUIRE(drv_ok != ir.drivers.end());
+
+  constexpr std::array<unsigned, 5> codes{result_ok, result_network_miss, result_target_error,
+                                          result_translation_fault, result_prefetched};
+  const auto expected = [](unsigned x, unsigned y) -> unsigned {
+    if (x == result_network_miss || y == result_network_miss)
+      return result_network_miss;
+    if (x == result_prefetched && y == result_prefetched)
+      return result_prefetched;
+    const bool x_ok = x == result_ok || x == result_prefetched;
+    const bool y_ok = y == result_ok || y == result_prefetched;
+    if (x_ok && y_ok)
+      return result_ok;
+    if (x == result_translation_fault && y == result_translation_fault)
+      return result_translation_fault;
+    return result_target_error;
+  };
+  for (unsigned x : codes) {
+    for (unsigned y : codes) {
+      CAPTURE(x, y);
+      std::vector<std::uint64_t> inputs(ir.ports.size(), 0);
+      inputs[pa] = x;
+      inputs[pb] = y;
+      CHECK(eval_comb_ir(ir, inputs, drv_m->value) == expected(x, y));
+    }
+  }
+  for (unsigned x = 0; x < 8; ++x) {
+    std::vector<std::uint64_t> inputs(ir.ports.size(), 0);
+    inputs[pa] = x;
+    const bool expect_ok = x == result_ok || x == result_prefetched || x == result_okaydirty;
+    CHECK(eval_comb_ir(ir, inputs, drv_ok->value) == (expect_ok ? 1U : 0U));
+  }
+}
+
 TEST_CASE("Tag match merge requires Pass on every piece and keeps None only when all are None",
           "[message]") {
   using namespace nocloom::detail;

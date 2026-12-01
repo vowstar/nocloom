@@ -1056,7 +1056,9 @@ TEST_CASE("AXI5 3-bit responses map TRANSFAULT, read consistency and error log c
   // Single-burst 3-bit initiator gets 3-bit BRESP/RRESP and 1 read TRANSFAULT flop.
   Axi4InitiatorProfile init{"s_tf", 64, 32, 4, 8, true, true, 0};
   init.result_bits = 3;
-  init.resp_bits = 3;
+  init.bresp_bits = 3;
+  init.rresp_bits = 3;
+  init.transfault = true;
   init.user_bits = attr.bits();
   init.axi5_attributes = attr;
   init.axi5_ports = axi5_request_ports(v3);
@@ -1102,7 +1104,8 @@ TEST_CASE("AXI5 3-bit responses map TRANSFAULT, read consistency and error log c
   Axi4OutletProfile out{
       "t_tf", 64, 4, 8, 2, true, std::vector<AddressMapping>{{0x0, 0x10000, 0, {}, 0, 0}}};
   out.result_bits = 3;
-  out.resp_bits = 3;
+  out.bresp_bits = 3;
+  out.rresp_bits = 3;
   out.max_outstanding = 4;
   out.id_sources = {0};
   out.user_bits = attr.bits();
@@ -1680,7 +1683,9 @@ TEST_CASE("AXI5 MTE initiator and target ports, local rules and AxIDUNQ", "[axi5
     v3.untranslated = Axi5Untranslated::V3;
     v3.sid_width = 8;
     init.axi5_ports = axi5_request_ports(v3);
-    init.axi5_attributes = {0, 0, 0, 0, 0, 1, 1, 8, 0, 0, 0, 0, 0};
+    init.axi5_attributes.mmu_valid = 1;
+    init.axi5_attributes.mmu_secsid = 1;
+    init.axi5_attributes.mmu_sid = 8;
     init.user_bits = init.axi5_attributes.bits();
     init.translation_by_valid = true;
     const auto hw = lower_axi4_initiator(init);
@@ -1887,7 +1892,8 @@ TEST_CASE("AXI5 MTE initiator and target ports, local rules and AxIDUNQ", "[axi5
       ap.write_snoop_width = 4;
       ap.read_snoop_width = 4;
       ace.axi5_ports = axi5_request_ports(ap);
-      ace.axi5_attributes = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 1};
+      ace.axi5_attributes.domain = 2;
+      ace.axi5_attributes.snoop = 1;
       ace.user_bits = ace.axi5_attributes.bits();
       const auto ahw = lower_axi4_initiator(ace);
       REQUIRE(ahw);
@@ -2578,4 +2584,159 @@ TEST_CASE("AXI5 interface checks cover AWATOP with AWCTLCHK3", "[axi5]") {
   REQUIRE(generated);
   const auto &data_rtl = artifact(generated.value(), ".v");
   CHECK(data_rtl.find("awctlchk3") == std::string::npos);
+}
+
+TEST_CASE(
+    "ACE5-Lite extension opcode encodings, attribute offsets, and independent response widths",
+    "[axi5][ace5-lite]") {
+  using namespace nocloom;
+  using namespace nocloom::detail;
+
+  SECTION("Internal read and write opcode mappings match IHI 0022 Tables A7.3 and A7.4") {
+    CHECK(read_op_to_arsnoop(read_op_data) == 0);
+    CHECK(read_op_to_arsnoop(read_op_clean_shared) == 8);
+    CHECK(read_op_to_arsnoop(read_op_clean_invalid) == 9);
+    CHECK(read_op_to_arsnoop(read_op_make_invalid) == 13);
+    CHECK(read_op_to_arsnoop(read_op_clean_shared_persist) == 10);
+    CHECK(read_op_to_arsnoop(read_op_once_clean_invalid) == 4);
+    CHECK(read_op_to_arsnoop(read_op_once_make_invalid) == 5);
+    CHECK(read_op_to_arsnoop(read_op_read_shared) == 1);
+    CHECK(read_op_to_arsnoop(read_op_read_clean) == 2);
+
+    CHECK(write_op_to_awsnoop(write_op_plain) == 0);
+    CHECK(write_op_to_awsnoop(write_op_unique_full) == 1);
+    CHECK(write_op_to_awsnoop(write_op_cmo) == 6);
+    CHECK(write_op_to_awsnoop(write_op_write_ptl_cmo) == 10);
+    CHECK(write_op_to_awsnoop(write_op_write_full_cmo) == 11);
+    CHECK(write_op_to_awsnoop(write_op_unique_ptl_stash) == 8);
+    CHECK(write_op_to_awsnoop(write_op_unique_full_stash) == 9);
+    CHECK(write_op_to_awsnoop(write_op_stash_once_shared) == 12);
+    CHECK(write_op_to_awsnoop(write_op_stash_once_unique) == 13);
+    CHECK(write_op_to_awsnoop(write_op_prefetch) == 15);
+    CHECK(write_op_to_awsnoop(write_op_write_zero) == 7);
+    CHECK(write_op_to_awsnoop(write_op_invalidate_hint) == 18);
+    CHECK(write_op_to_awsnoop(write_op_no_snoop_full) == 1);
+    CHECK(write_op_to_awsnoop(write_op_deferrable) == 16);
+    CHECK(write_op_to_awsnoop(write_op_stash_translation) == 14);
+    CHECK(write_op_to_awsnoop(write_op_unstash_translation) == 17);
+    CHECK(write_op_to_awsnoop(write_op_write_back_full) == 3);
+    CHECK(write_op_to_awsnoop(write_op_write_evict_full) == 5);
+
+    CHECK(is_dataless_write_op(write_op_cmo));
+    CHECK(is_dataless_write_op(write_op_stash_once_shared));
+    CHECK(is_dataless_write_op(write_op_stash_once_unique));
+    CHECK(is_dataless_write_op(write_op_prefetch));
+    CHECK(is_dataless_write_op(write_op_write_zero));
+    CHECK(is_dataless_write_op(write_op_invalidate_hint));
+    CHECK(is_dataless_write_op(write_op_stash_translation));
+    CHECK(is_dataless_write_op(write_op_unstash_translation));
+    CHECK_FALSE(is_dataless_write_op(write_op_write_ptl_cmo));
+    CHECK_FALSE(is_dataless_write_op(write_op_unique_full_stash));
+    CHECK_FALSE(is_dataless_write_op(write_op_deferrable));
+    CHECK_FALSE(is_dataless_write_op(write_op_write_back_full));
+  }
+
+  SECTION("Axi5Attributes offsets keep existing layout and pack extended fields below domain") {
+    Axi5Attributes base;
+    base.cmo = 2;
+    base.domain = 2;
+    base.snoop = 1;
+    CHECK(base.bits() == 5);
+    CHECK(base.cmo_offset() == 0);
+    CHECK(base.domain_offset() == 2);
+    CHECK(base.snoop_offset() == 4);
+
+    Axi5Attributes ext;
+    ext.cmo_type = 2;
+    ext.stash_nid = 12;
+    ext.stash_lpid = 6;
+    ext.cmo = 4;
+    ext.domain = 2;
+    ext.snoop = 5;
+    CHECK(ext.bits() == 31);
+    CHECK(ext.cmo_type_offset() == 0);
+    CHECK(ext.stash_nid_offset() == 2);
+    CHECK(ext.stash_lpid_offset() == 14);
+    CHECK(ext.cmo_offset() == 20);
+    CHECK(ext.domain_offset() == 24);
+    CHECK(ext.snoop_offset() == 26);
+
+    Axi5RequestPorts ports;
+    ports.domain = true;
+    ports.write_snoop = true;
+    CHECK(ports.write_op_bits() == 1);
+    CHECK(ports.read_op_bits() == 0);
+    ports.write_cmo = true;
+    CHECK(ports.write_op_bits() == 2);
+    ports.write_plus_cmo = true;
+    CHECK(ports.write_op_bits() == 3);
+    ports.prefetch = true;
+    CHECK(ports.write_op_bits() == 4);
+    ports.shareable_cache = true;
+    CHECK(ports.write_op_bits() == 5);
+    CHECK(ports.read_op_bits() == 4);
+  }
+
+  SECTION("Independent BRESP and RRESP widths lower cleanly at initiator and outlet") {
+    const auto has_port = [](const HardwareIR &ir, std::string_view name, unsigned width) {
+      return std::ranges::any_of(
+          ir.ports, [&](const Port &pt) { return pt.name == name && pt.width == width; });
+    };
+    // Prefetch-only initiator: 2-bit BRESP, 3-bit RRESP, no TRANSFAULT flops.
+    Axi4InitiatorProfile init{"s_pf", 64, 32, 4, 8, true, true, 0};
+    init.result_bits = 3;
+    init.bresp_bits = 2;
+    init.rresp_bits = 3;
+    init.extended_read_ok = true;
+    init.axi5_ports.prefetch = true;
+    const auto init_hw = lower_axi4_initiator(init);
+    REQUIRE(init_hw);
+    CHECK(has_port(init_hw.value().ir, "nl_axi_bresp", 2));
+    CHECK(has_port(init_hw.value().ir, "nl_axi_rresp", 3));
+    CHECK_FALSE(init_hw.value().bindings.contains("rr.tf_first"));
+
+    // WriteDeferrable-only outlet: 3-bit BRESP, 2-bit RRESP, 5-bit AWSNOOP.
+    Axi4OutletProfile out{
+        "t_wd", 64, 4, 8, 2, true, std::vector<AddressMapping>{{0x0, 0x10000, 0, {}, 0, 0}}};
+    out.result_bits = 3;
+    out.bresp_bits = 3;
+    out.rresp_bits = 2;
+    out.id_sources = {0};
+    out.axi5_ports.domain = true;
+    out.axi5_ports.write_snoop = true;
+    out.axi5_ports.write_snoop_5 = true;
+    out.axi5_ports.write_deferrable = true;
+    out.axi5_attributes.domain = 2;
+    out.axi5_attributes.snoop = 4;
+    out.user_bits = out.axi5_attributes.bits();
+    const auto out_hw = lower_axi4_outlet(out);
+    REQUIRE(out_hw);
+    CHECK(has_port(out_hw.value().ir, "nl_axi_bresp", 3));
+    CHECK(has_port(out_hw.value().ir, "nl_axi_rresp", 2));
+    CHECK(has_port(out_hw.value().ir, "nl_axi_awsnoop", 5));
+  }
+
+  SECTION("stash_nid and stash_lpid parse from YAML and stay rejected before implementation") {
+    const auto ace5_ext_yaml = [](const std::string &init_axi5) {
+      return std::string(R"(schema_version: 10
+name: ace5_ext_unit
+address_width: 32
+clock_gating: false
+reset_ports: [{name: reset_n}]
+clock_domains: [{name: main, clock_port: clk, reset_port: reset_n}]
+initiators:
+  - {name: cpu, clock_domain: main, protocol: ace5_lite, data_width: 64, axi5: {)") +
+             init_axi5 + R"(}}
+targets:
+  - {name: ram, clock_domain: main, protocol: ace5_lite, data_width: 64, address_width: 16,
+     attributes: amba, mappings: [{base: '0x0', size: '0x10000'}]}
+connectivity: all
+output: {backend: verilog, language: verilog_2001}
+)";
+    };
+    for (const auto *key : {"stash_nid", "stash_lpid"}) {
+      auto d = parsed(ace5_ext_yaml(std::string(key) + ": true"));
+      CHECK(has(refused(d), "NCL_AXI5_UNSUPPORTED", std::string("initiators[0].axi5.") + key));
+    }
+  }
 }

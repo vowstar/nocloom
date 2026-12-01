@@ -73,6 +73,7 @@ struct Axi4UpsizeProfile : ComponentProfileBase {
   bool read_only = false;
   // Width of the internal Weft response result field (message.hpp point 8): 2 or 3.
   unsigned result_bits = 2;
+  bool extended_read_ok = false;
   // Weft memory tagging fields (message.hpp point 21).
   bool memory_tags = false;
   bool tag_match = false;

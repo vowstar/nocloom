@@ -111,6 +111,8 @@ Axi5Properties axi5_properties(Reader &r, const YAML::Node &node, const std::str
       {"rme", &P::rme},
       {"gdi", &P::gdi},
       {"mec", &P::mec},
+      {"stash_nid", &P::stash_nid},
+      {"stash_lpid", &P::stash_lpid},
       {"cmo_on_read", &P::cmo_on_read},
       {"cmo_on_write", &P::cmo_on_write},
       {"write_plus_cmo", &P::write_plus_cmo},

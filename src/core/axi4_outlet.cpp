@@ -56,12 +56,24 @@ ValueId advance(Logic &l, ValueId address, const Fields &d, unsigned sizes) {
 // (3'b101) maps to internal code 4; otherwise it becomes SLVERR.
 ValueId result(Logic &l, ValueId response, ValueId fault,
                std::optional<ValueId> lock = std::nullopt, unsigned result_bits = 2,
-               std::optional<ValueId> pri = std::nullopt) {
+               std::optional<ValueId> pri = std::nullopt, bool allow_prefetch = false,
+               bool allow_okaydirty = false, bool allow_defer = false) {
   const auto fallback = [&] {
-    return pri ? l.b.select(l.both(*pri, l.eq(response, 5)),
-                            l.b.constant(result_bits, result_translation_fault),
-                            l.b.constant(result_bits, result_target_error))
-               : l.b.constant(result_bits, result_target_error);
+    ValueId code = pri ? l.b.select(l.both(*pri, l.eq(response, 5)),
+                                    l.b.constant(result_bits, result_translation_fault),
+                                    l.b.constant(result_bits, result_target_error))
+                       : l.b.constant(result_bits, result_target_error);
+    if (result_bits == 3 && l.width(response) == 3) {
+      if (allow_prefetch)
+        code = l.b.select(l.eq(response, 4), l.b.constant(result_bits, result_prefetched), code);
+      if (allow_okaydirty)
+        code = l.b.select(l.eq(response, 6), l.b.constant(result_bits, result_okaydirty), code);
+      if (allow_defer) {
+        code = l.b.select(l.eq(response, 4), l.b.constant(result_bits, result_defer), code);
+        code = l.b.select(l.eq(response, 7), l.b.constant(result_bits, result_unsupported), code);
+      }
+    }
+    return code;
   };
   if (!lock)
     return l.b.select(
@@ -161,9 +173,13 @@ static Axi5Attributes axi5_target_fields(const Axi4OutletProfile &p) {
   used.mmu_sid = ports.mmu_sid ? used.mmu_sid : 0;
   used.mmu_ssid = ports.mmu_ssid ? used.mmu_ssid : 0;
   used.mmu_flow = (ports.mmu_atst || ports.mmu_flow) ? used.mmu_flow : 0;
-  used.cmo = ports.read_cmo ? used.cmo : 0;
+  used.cmo_type = ports.write_cmo ? used.cmo_type : 0;
+  used.stash_nid = ports.stash_nid ? used.stash_nid : 0;
+  used.stash_lpid = ports.stash_lpid ? used.stash_lpid : 0;
+  used.cmo = (ports.read_cmo || ports.deallocation || ports.shareable_cache) ? used.cmo : 0;
   used.domain = ports.domain ? used.domain : 0;
-  used.snoop = ports.domain && ports.write_snoop ? used.snoop : 0;
+  used.snoop =
+      (ports.write_snoop && (ports.domain || ports.any_extended_write_op())) ? used.snoop : 0;
   return used;
 }
 
@@ -247,8 +263,8 @@ struct EngineLowering {
     return p.translation_target && p.axi5_ports.mmu_valid && p.axi5_attributes.mmu_valid;
   }
   bool tracks_pri() const {
-    return p.result_bits == 3 && p.resp_bits == 3 && p.axi5_ports.mmu_flow &&
-           p.axi5_attributes.mmu_flow;
+    return p.result_bits == 3 && (p.bresp_bits == 3 || p.rresp_bits == 3) &&
+           p.axi5_ports.mmu_flow && p.axi5_attributes.mmu_flow;
   }
   std::optional<ValueId> pri_desc(const Fields &d) {
     if (!tracks_pri())
@@ -541,6 +557,14 @@ struct EngineLowering {
     }
     if (word)
       f["axi5"] = *word;
+    for (const auto &[name, bits, kept] :
+         {std::tuple{"cmo_type", all.cmo_type, used.cmo_type},
+          std::tuple{"stash_nid", all.stash_nid, used.stash_nid},
+          std::tuple{"stash_lpid", all.stash_lpid, used.stash_lpid}}) {
+      if (kept && direction == 0)
+        f[name] = l.b.slice(f.at("user"), at, bits);
+      at += bits;
+    }
     if (used.cmo && direction == 1)
       f["cmo"] = l.b.slice(f.at("user"), at, all.cmo);
     at += all.cmo;
@@ -548,7 +572,7 @@ struct EngineLowering {
       f["domain"] = request_domain(f, at, direction);
     else if (used.domain)
       f["domain"] = l.b.slice(f.at("user"), at, all.domain);
-    if (used.snoop)
+    if (used.snoop && direction == 0)
       f["snoop"] = l.b.slice(f.at("user"), at + all.domain, all.snoop);
   }
   // Half the container bytes of an atomic request: ((len[3:0] + 1) << size) >> 1 (values 1..16).
@@ -578,19 +602,22 @@ struct EngineLowering {
     }
     return l.by_index(op4, arms);
   }
-  // The four AxSNOOP bits of a packet on a target that takes the snoop field: WriteUniqueFull only
-  // when the packet, as it leaves, still holds the whole cache line, else zero (WriteUniquePtl in
-  // the Shareable domain). The shape comes from the port values.
+  // The AxSNOOP bits of a write packet on a target that takes the snoop field: WriteUniqueFull
+  // only when the packet, as it leaves, still holds the whole cache line, else zero
+  // (WriteUniquePtl in the Shareable domain). The shape comes from the port values.
   ValueId write_opcode(const Fields &d, const std::map<std::string, ValueId> &sent) {
+    const unsigned bits = p.axi5_ports.write_snoop_bits();
     if (!axi5_used().snoop)
-      return l.num(4, 0);
+      return l.num(bits, 0);
     // A packet of a line keeps its alignment (a mapping is whole pages or a naturally aligned
     // sub-page), so a packet split from the line fails on its length.
     const auto full = shareable::line_shape(l, sent.at("len"), sent.at("size"), p.data_bits / 8);
-    auto enable = l.both(d.at("snoop"), full);
+    const auto is_wuf =
+        axi5_used().snoop == 1 ? d.at("snoop") : l.eq(d.at("snoop"), write_op_unique_full);
+    auto enable = l.both(is_wuf, full);
     if (atomic_native)
       enable = l.both(enable, l.eq(d.at("atomic"), 0));
-    return l.b.concat(l.num(3, 0), enable);
+    return l.b.concat(l.num(bits - 1, 0), enable);
   }
   Fields address_signals(const std::string &prefix, const Fields &d, std::optional<ValueId> held) {
     const auto &ports = p.axi5_ports;
@@ -636,7 +663,8 @@ struct EngineLowering {
       }
       if (d.contains("cmo")) {
         const unsigned bytes = p.data_bits / 8;
-        const auto cmo = l.inv(l.eq(d.at("cmo"), 0));
+        const auto cmo = p.axi5_attributes.cmo <= 2 ? l.inv(l.eq(d.at("cmo"), 0))
+                                                    : shareable::is_read_cmo(l, d.at("cmo"));
         if (field == "address")
           value = l.pick(cmo, shareable::line_base(l, value), value);
         else if (field == "length")
@@ -884,7 +912,26 @@ struct EngineLowering {
     return *ruser_port;
   }
   ValueId read_payload(ValueId ok) {
-    return recv.contains("cmo") ? l.both(ok, l.eq(recv.at("cmo"), 0)) : ok;
+    if (!recv.contains("cmo"))
+      return ok;
+    return p.axi5_attributes.cmo <= 2
+               ? l.both(ok, l.eq(recv.at("cmo"), 0))
+               : l.both(ok, l.inv(shareable::is_read_cmo(l, recv.at("cmo"))));
+  }
+  ValueId read_data_ok(ValueId rresp, ValueId rfault) {
+    if (p.rresp_bits == 3 && (p.axi5_ports.prefetch || p.axi5_ports.shareable_cache)) {
+      auto ok =
+          l.either(l.eq(rresp, 0), passthrough ? l.both(recv.at("lock"), l.eq(rresp, 1)) : zero);
+      if (p.axi5_ports.prefetch)
+        ok = l.either(ok, l.eq(rresp, 4));
+      if (p.axi5_ports.shareable_cache)
+        ok = l.either(ok, l.eq(rresp, 6));
+      return l.both(l.inv(recv_miss), l.both(l.inv(rfault), ok));
+    }
+    return l.both(l.inv(recv_miss),
+                  l.both(l.inv(rfault),
+                         l.either(l.eq(rresp, 0),
+                                  passthrough ? l.both(recv.at("lock"), l.eq(rresp, 1)) : zero)));
   }
   // The byte groups of the arriving R beat (byte_groups.hpp) from the data part of RUSER, RPOISON
   // and RTRACE, zero on a failed beat (ok clear); none unless the outlet carries them. The
@@ -1281,7 +1328,7 @@ void EngineLowering::write_accept() {
   if ((!p.user.empty() && p.user_bits) || (owned && several))
     descriptor.emplace_back("user");
   axi5_field(w, 0);
-  for (const auto *name : {"axi5", "domain", "snoop"})
+  for (const auto *name : {"axi5", "cmo_type", "stash_nid", "stash_lpid", "domain", "snoop"})
     if (w.contains(name))
       descriptor.emplace_back(name);
   if (p.level_bits)
@@ -1651,7 +1698,7 @@ ValueId EngineLowering::write_local_code() {
 void EngineLowering::write_respond() {
   if (ilv)
     join_states();
-  const auto bresp = in("axi", "bresp", p.resp_bits);
+  const auto bresp = in("axi", "bresp", p.bresp_bits);
   const auto bid = target_id_bits ? id_from_port(in("axi", "bid", target_id_bits)) : zero;
   const auto bcomp_in = two_part ? in("axi", "bcomp", 1) : one;
   const auto btm_in = two_part ? in("axi", "btagmatch", 2) : zero;
@@ -1874,9 +1921,10 @@ void EngineLowering::write_respond_several(ValueId bresp, ValueId bid, ValueId b
     w_silent_atomic_ret = report_only ? l.both(wsilent, freed_atomic_ret) : zero;
     w_silent_r_slot = freed_atomic_r_slot;
   }
-  auto bcode = l.bind("w.result", result(l, bresp, freed_bad,
-                                         passthrough ? std::optional{freed_lock} : std::nullopt,
-                                         p.result_bits, freed_pri));
+  auto bcode =
+      l.bind("w.result",
+             result(l, bresp, freed_bad, passthrough ? std::optional{freed_lock} : std::nullopt,
+                    p.result_bits, freed_pri, false, false, p.axi5_ports.write_deferrable));
   if (network)
     bcode = l.b.select(freed_excluded, l.b.constant(p.result_bits, 0), bcode);
   const auto freed_code = pick(l, field(&WriteSlot::code), freed);
@@ -2165,9 +2213,10 @@ void EngineLowering::write_respond_single(ValueId bresp, ValueId bid, ValueId bc
     bdone = bpop = l.both(active(bf), in("wrsp", "ready", 1));
   const auto bfault =
       target_id_bits ? l.either(bad, l.inv(l.b.binary(Op::Equal, bid, aw_id))) : bad;
-  auto bcode = l.bind("w.result", result(l, bresp, bfault,
-                                         passthrough ? std::optional{aw.at("lock")} : std::nullopt,
-                                         p.result_bits, pri_desc(aw)));
+  auto bcode =
+      l.bind("w.result",
+             result(l, bresp, bfault, passthrough ? std::optional{aw.at("lock")} : std::nullopt,
+                    p.result_bits, pri_desc(aw), false, false, p.axi5_ports.write_deferrable));
   // A refused burst answers as its last word enters, by the head's own decode when that word is
   // the head; a burst drained after the target failed answers with its last drained beat.
   const auto refused =
@@ -2334,8 +2383,10 @@ void EngineLowering::read_accept() {
   if (target_id_bits && !several)
     r["target_id"] = descriptor_id(r, 1);
   axi5_field(r, 1);
-  // The write descriptor keeps AWSNOOP and AWATOP and the read descriptor keeps the CMO opcode.
-  std::erase(descriptor, std::string("snoop"));
+  // The write descriptor keeps write-only ACE5-Lite fields and AWATOP, and the read descriptor
+  // keeps read_op.
+  for (const auto *name : {"snoop", "cmo_type", "stash_nid", "stash_lpid"})
+    std::erase(descriptor, std::string(name));
   if (atomic_native)
     std::erase(descriptor, std::string("atomic"));
   if (r.contains("cmo"))
@@ -2753,19 +2804,17 @@ void EngineLowering::read_receive() {
                                       : l.b.binary(Op::Equal, rid, descriptor_id(recv, 1)));
   watchdog(rready, rvalid_input, receiving, r_owed);
   // Target mode keeps the response and fault for the EXOKAY decision.
-  const auto rresp = in("axi", "rresp", p.resp_bits);
+  const auto rresp = in("axi", "rresp", p.rresp_bits);
   const auto rfault = l.either(recv_rejecting, l.either(rid_bad, rlast_bad));
   auto rcode =
       l.bind("r.result",
-             passthrough ? result(l, rresp, rfault, recv.at("lock"), p.result_bits, pri_desc(recv))
-                         : result(l, rresp, rfault, std::nullopt, p.result_bits, pri_desc(recv)));
+             passthrough ? result(l, rresp, rfault, recv.at("lock"), p.result_bits, pri_desc(recv),
+                                  p.axi5_ports.prefetch, p.axi5_ports.shareable_cache, false)
+                         : result(l, rresp, rfault, std::nullopt, p.result_bits, pri_desc(recv),
+                                  p.axi5_ports.prefetch, p.axi5_ports.shareable_cache, false));
   if (windowed)
     rcode = l.b.select(recv_miss, l.b.constant(p.result_bits, 1), rcode);
-  const auto data_ok =
-      l.both(l.inv(recv_miss),
-             l.both(l.inv(rfault),
-                    l.either(l.eq(rresp, 0),
-                             passthrough ? l.both(recv.at("lock"), l.eq(rresp, 1)) : zero)));
+  const auto data_ok = read_data_ok(rresp, rfault);
   auto rdata = in("axi", "rdata", p.data_bits);
   std::optional<ValueId> rgranules;
   if (target_mte) {
@@ -3147,38 +3196,42 @@ void EngineLowering::read_receive_joined() {
     rid_bad = l.inv(received_id_match ? *received_id_match
                                       : l.b.binary(Op::Equal, rid, descriptor_id(recv, 1)));
   watchdog(rready, rvalid_input, receiving, several ? r_owed : target_ready);
-  const auto rresp = in("axi", "rresp", p.resp_bits);
+  const auto rresp = in("axi", "rresp", p.rresp_bits);
   const auto rfault = l.either(recv_rejecting, l.either(rid_bad, rlast_bad));
   auto rcode =
       l.bind("r.result",
-             passthrough ? result(l, rresp, rfault, recv.at("lock"), p.result_bits, pri_desc(recv))
-                         : result(l, rresp, rfault, std::nullopt, p.result_bits, pri_desc(recv)));
+             passthrough ? result(l, rresp, rfault, recv.at("lock"), p.result_bits, pri_desc(recv),
+                                  p.axi5_ports.prefetch, p.axi5_ports.shareable_cache, false)
+                         : result(l, rresp, rfault, std::nullopt, p.result_bits, pri_desc(recv),
+                                  p.axi5_ports.prefetch, p.axi5_ports.shareable_cache, false));
   if (windowed)
     rcode = l.b.select(recv_miss, l.b.constant(p.result_bits, 1), rcode);
-  const auto data_ok =
-      l.both(l.inv(recv_miss),
-             l.both(l.inv(rfault),
-                    l.either(l.eq(rresp, 0),
-                             passthrough ? l.both(recv.at("lock"), l.eq(rresp, 1)) : zero)));
+  const auto data_ok = read_data_ok(rresp, rfault);
   const auto rdata = in("axi", "rdata", p.data_bits);
   std::optional<ValueId> rgranules;
   if (target_mte) {
     const auto gbits = tag_granules_width(p.data_bits / 8, true);
     const auto rtag = in("axi", "rtag", gbits);
     if (p.memory_tags)
-      rgranules = l.b.select(read_payload(p.failure_classes ? l.eq(rcode, 0) : data_ok), rtag,
-                             l.num(gbits, 0));
+      rgranules = l.b.select(
+          read_payload(p.failure_classes ? piece_count::read_result_ok(l, rcode, p.extended_read_ok)
+                                         : data_ok),
+          rtag, l.num(gbits, 0));
   }
   echo_inputs();
-  const auto rgroups = read_groups(p.failure_classes && p.carry_groups ? l.eq(rcode, 0) : data_ok);
+  const auto rgroups = read_groups(p.failure_classes && p.carry_groups
+                                       ? piece_count::read_result_ok(l, rcode, p.extended_read_ok)
+                                       : data_ok);
   const auto first = l.eq(beat_now, 0);
   current = several ? beat_address(recv, beat_now) : l.b.select(first, recv.at("address"), ra);
   auto kept = report_only ? l.both(rpush, l.inv(silent)) : rpush;
   const auto entry_of = [&](unsigned k) { return several ? l.eq(rsel, k) : one; };
   const auto code = rcode;
   Fields live{{"result", code},
-              {"data", l.b.select(read_payload(p.failure_classes ? l.eq(code, 0) : data_ok), rdata,
-                                  l.b.constant(p.data_bits, 0))},
+              {"data", l.b.select(read_payload(p.failure_classes ? piece_count::read_result_ok(
+                                                                       l, code, p.extended_read_ok)
+                                                                 : data_ok),
+                                  rdata, l.b.constant(p.data_bits, 0))},
               {"first", first},
               {"last", rlast},
               {"address", l.global(current)}};
@@ -3711,12 +3764,18 @@ Result<NodeHardware> lower_axi4_outlet(const Axi4OutletProfile &p) {
       p.address_bits < 2 || p.address_bits > 48 ||
       (p.transport_address_bits && (p.transport_address_bits < std::max(32U, p.address_bits) ||
                                     p.transport_address_bits > 48)) ||
-      (p.result_bits != 2 && p.result_bits != 3) || (p.resp_bits != 2 && p.resp_bits != 3) ||
-      p.axi5_ports.mmu_sid > 32 || p.axi5_ports.mmu_ssid > 20 ||
-      (p.axi5_ports.mmu_atst && p.axi5_ports.mmu_flow) || p.axi5_attributes.mmu_valid > 1 ||
-      p.axi5_attributes.mmu_secsid > 1 || p.axi5_attributes.mmu_sid > 32 ||
-      p.axi5_attributes.mmu_ssid == 1 || p.axi5_attributes.mmu_ssid > 21 ||
-      (p.axi5_attributes.mmu_flow != 0 && p.axi5_attributes.mmu_flow != 2))
+      (p.result_bits != 2 && p.result_bits != 3) || (p.bresp_bits != 2 && p.bresp_bits != 3) ||
+      (p.rresp_bits != 2 && p.rresp_bits != 3) || p.axi5_ports.mmu_sid > 32 ||
+      p.axi5_ports.mmu_ssid > 20 || (p.axi5_ports.mmu_atst && p.axi5_ports.mmu_flow) ||
+      p.axi5_attributes.mmu_valid > 1 || p.axi5_attributes.mmu_secsid > 1 ||
+      p.axi5_attributes.mmu_sid > 32 || p.axi5_attributes.mmu_ssid == 1 ||
+      p.axi5_attributes.mmu_ssid > 21 ||
+      (p.axi5_attributes.mmu_flow != 0 && p.axi5_attributes.mmu_flow != 2) ||
+      (p.axi5_attributes.cmo_type != 0 && p.axi5_attributes.cmo_type != 2) ||
+      (p.axi5_attributes.stash_nid != 0 && p.axi5_attributes.stash_nid != 12) ||
+      (p.axi5_attributes.stash_lpid != 0 && p.axi5_attributes.stash_lpid != 6) ||
+      (p.axi5_attributes.cmo != 0 && (p.axi5_attributes.cmo < 2 || p.axi5_attributes.cmo > 4)) ||
+      p.axi5_attributes.snoop > 5)
     return Result<NodeHardware>::failure(
         {{"NCL_AXI4_OUTLET_PROFILE",
           "axi4_outlet",
@@ -3851,8 +3910,8 @@ std::pair<unsigned, unsigned> axi4_outlet_outstanding_bits(const Axi4OutletProfi
   const unsigned flow_bits = static_cast<unsigned>(std::bit_width(p.flows - 1));
   const bool slot_untranslated =
       p.translation_target && p.axi5_ports.mmu_valid && p.axi5_attributes.mmu_valid && flow_bits;
-  const bool slot_pri =
-      p.result_bits == 3 && p.resp_bits == 3 && p.axi5_ports.mmu_flow && p.axi5_attributes.mmu_flow;
+  const bool slot_pri = p.result_bits == 3 && (p.bresp_bits == 3 || p.rresp_bits == 3) &&
+                        p.axi5_ports.mmu_flow && p.axi5_attributes.mmu_flow;
   // The response user field of a target with BUSER and RUSER: staged with B and each R beat,
   // and the head of a read packet.
   const unsigned user = p.response_user_port_bits ? p.response_user_bits : 0U;
@@ -3880,7 +3939,7 @@ std::pair<unsigned, unsigned> axi4_outlet_outstanding_bits(const Axi4OutletProfi
   // An AXI3 target with several bursts keeps the W entry beat's WID; behind the response merger
   // the parked B keeps its ID, result and user field (and BCOMP/BTAGMATCH with two-part B).
   const unsigned parked = p.merger_hints || joined
-                              ? axi4_outlet_id_bits(p) + p.resp_bits + user + (two_part ? 3U : 0U)
+                              ? axi4_outlet_id_bits(p) + p.bresp_bits + user + (two_part ? 3U : 0U)
                               : 0U;
   // Interleave mode with several bursts: the B pipe holds one staged response, and the joined
   // stage keeps a B's size, source, ID, level and optional tag_match (its result, address and
@@ -3917,7 +3976,8 @@ std::pair<unsigned, unsigned> axi4_outlet_outstanding_bits(const Axi4OutletProfi
   const unsigned beats = (p.response_direct || (p.merged && !p.interleave) ? 1 : 2) *
                          (p.result_bits + p.data_bits + groups + r_granules + address + user);
   const auto axi5 = axi5_target_fields(p);
-  const unsigned read_descriptor = descriptor - axi5.snoop + axi5.cmo - atomic_bits;
+  const unsigned read_descriptor = descriptor - axi5.snoop - axi5.cmo_type - axi5.stash_nid -
+                                   axi5.stash_lpid + axi5.cmo - atomic_bits;
   const unsigned read = (joined ? p.max_outstanding * (read_descriptor + user) + beats
                                 : p.max_outstanding * read_descriptor + address + beats + user) +
                         align;

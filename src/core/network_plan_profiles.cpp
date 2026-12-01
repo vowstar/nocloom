@@ -917,6 +917,7 @@ static Profile burst_fields(const NetworkPlan &plan, const std::string &name) {
   profile.response_user_bits = plan.burst_response_user_bits;
   profile.data_user_bits_per_byte = plan.data_user_bits_per_byte;
   profile.result_bits = plan.result_bits();
+  profile.extended_read_ok = plan.extended_read_ok;
   profile.memory_tags = plan.memory_tags;
   profile.tag_match = plan.tag_match;
   return profile;
@@ -1592,10 +1593,14 @@ Axi4InitiatorProfile initiator_profile(const NetworkPlan &plan, unsigned index) 
       std::min(8U, plan.packet_len_bits), true,           true, plan.source_bits};
   profile.packet_len_bits = plan.packet_len_bits;
   profile.result_bits = plan.result_bits();
+  profile.extended_read_ok = plan.extended_read_ok;
   profile.memory_tags = plan.memory_tags;
   profile.tag_match = plan.tag_match;
   profile.mte = sp.axi5 ? sp.axi5->mte : Axi5Tagging::None;
-  profile.resp_bits = sp.axi5 && sp.axi5->untranslated >= Axi5Untranslated::V2 ? 3U : 2U;
+  profile.transfault = sp.axi5 && sp.axi5->untranslated >= Axi5Untranslated::V2;
+  profile.bresp_bits = profile.transfault || (sp.axi5 && sp.axi5->write_deferrable) ? 3U : 2U;
+  profile.rresp_bits =
+      profile.transfault || (sp.axi5 && (sp.axi5->prefetch || sp.axi5->shareable_cache)) ? 3U : 2U;
   profile.address_bits = sp.address_bits;
   profile.transport_address_bits = plan.burst_address_bits;
   profile.start_address = true;
@@ -1812,6 +1817,7 @@ BurstProfile endpoint_burst(const NetworkPlan &plan) {
   burst.record_bits = plan.burst_record_bits;
   burst.audit_bits = plan.burst_audit_bits;
   burst.result_bits = plan.result_bits();
+  burst.extended_read_ok = plan.extended_read_ok;
   burst.memory_tags = plan.memory_tags;
   burst.tag_match = plan.tag_match;
   burst.atomic = plan.atomic;
@@ -2000,7 +2006,11 @@ Axi4OutletProfile axi4_outlet_profile(const NetworkPlan &plan, unsigned index) {
   profile.axi5_ports = axi5_request_ports(tp.axi5);
   profile.axi5_attributes = plan.axi5_attributes;
   profile.translation_target = tp.translation_target;
-  profile.resp_bits = tp.axi5 && tp.axi5->untranslated >= Axi5Untranslated::V2 ? 3U : 2U;
+  const bool tp_tf = tp.axi5 && tp.axi5->untranslated >= Axi5Untranslated::V2;
+  profile.bresp_bits = tp_tf || (tp.axi5 && tp.axi5->write_deferrable) ? 3U : 2U;
+  profile.rresp_bits =
+      tp_tf || (tp.axi5 && (tp.axi5->prefetch || tp.axi5->shareable_cache)) ? 3U : 2U;
+  profile.extended_read_ok = plan.extended_read_ok;
   profile.id_sources = reaching_sources(plan, tp.name);
   if (profile.axi5_ports.mmu_valid && !plan.axi5_attributes.mmu_valid &&
       !profile.id_sources.empty() && std::ranges::all_of(profile.id_sources, [&](unsigned si) {
