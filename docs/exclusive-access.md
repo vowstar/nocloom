@@ -106,3 +106,13 @@ With a network monitor after timeout, unmatched exclusive writes return OKAY
 only with `on_expiry: error`. Otherwise they remain unanswered. With a target
 monitor after timeout, `on_expiry: error` returns SLVERR without EXOKAY, while
 `on_expiry: report` returns no response.
+
+## Interaction with atomic transactions
+
+An AXI5 atomic transaction that reaches a target with `exclusive: network`
+clears overlapping reservations when it writes to the target. A target with
+`atomic: target` counts as a write of its whole container because the network
+does not observe the target's internal outcome. A target with `atomic: network`
+clears reservations only when its write phase runs, so an AtomicCompare that
+does not match leaves reservations intact. As with ordinary exclusive accesses,
+only writes through the network are visible to the monitor.

@@ -2148,8 +2148,6 @@ void check_target_atomic(Checks &c, const Target &t, const std::string &field) {
   else if (t.access == Access::ReadOnly || t.access == Access::WriteOnly)
     c("NCL_TARGET_ATOMIC", at,
       "A read-only or write-only target cannot support atomic transactions");
-  else if (mode == AtomicAccess::Network)
-    c("NCL_TARGET_ATOMIC", at, "atomic: network is not enabled yet");
 }
 // Atomic transactions are not supported in a network that also carries memory tags or
 // untranslated v2 to v4 responses: those burst fields and response codes are not verified

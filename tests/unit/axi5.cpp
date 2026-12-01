@@ -2330,14 +2330,70 @@ TEST_CASE("AXI5 atomic transactions validate all rules and generate native ports
     CHECK(has(refused(d), "NCL_TARGET_ATOMIC", "targets[0].atomic"));
   }
 
-  // atomic: network is rejected on non-full-AXI and before engine enablement.
+  // atomic: network is rejected on non-full-AXI and on read-only / write-only targets.
   {
     auto d = base;
     d.targets[1].atomic = AtomicAccess::Network;
     CHECK(has(refused(d), "NCL_TARGET_ATOMIC", "targets[1].atomic"));
+    for (const auto acc : {Access::ReadOnly, Access::WriteOnly}) {
+      d = base;
+      d.targets[0].atomic = AtomicAccess::Network;
+      d.targets[0].access = acc;
+      CHECK(has(refused(d), "NCL_TARGET_ATOMIC", "targets[0].atomic"));
+    }
     d = base;
     d.targets[0].atomic = AtomicAccess::Network;
-    CHECK(has(refused(d), "NCL_TARGET_ATOMIC", "targets[0].atomic"));
+    d.targets[0].axi5.emplace().atomic = true;
+    CHECK(has(refused(d), "NCL_AXI5_PROPERTIES", "targets[0].axi5.atomic"));
+  }
+
+  // atomic: network works on axi5, ace5_lite, axi4 and axi3, with folded/pooled IDs,
+  // exclusive: network, timeout and width conversion, and never exposes AWATOP on the target.
+  for (const auto proto : {Protocol::Axi5, Protocol::Ace5Lite, Protocol::Axi4, Protocol::Axi3}) {
+    auto d = base;
+    d.initiators[0].axi5.emplace().atomic = true;
+    d.targets[0].protocol = proto;
+    d.targets[0].atomic = AtomicAccess::Network;
+    if (proto == Protocol::Axi3)
+      d.targets[0].len_width = 4;
+    if (proto == Protocol::Axi4 || proto == Protocol::Axi3)
+      d.targets[0].axi5.reset();
+    const auto out = generate(d);
+    REQUIRE(out);
+    const auto &rtl = artifact(out.value(), ".v");
+    CHECK(rtl.find("nl_i_cpu_awatop") != std::string::npos);
+    CHECK(rtl.find("nl_t_ram_awatop") == std::string::npos);
+    const auto &map = artifact(out.value(), ".map.json");
+    CHECK(map.find("atomic_targets") != std::string::npos);
+  }
+  {
+    auto d = base;
+    d.initiators[0].axi5.emplace().atomic = true;
+    d.initiators[0].data_width = 32;
+    d.initiators[0].max_outstanding = 4;
+    d.targets[0].protocol = Protocol::Axi4;
+    d.targets[0].data_width = 64;
+    d.targets[0].max_outstanding = 4;
+    d.targets[0].atomic = AtomicAccess::Network;
+    d.targets[0].id_policy = TargetIdPolicy::Folded;
+    d.targets[0].id_width = 2;
+    d.targets[0].exclusive = ExclusiveAccess::Network;
+    d.targets[0].timeout = TargetTimeout{32, TimeoutAction::Error};
+    REQUIRE(generate(d));
+
+    d.targets[0].id_policy = TargetIdPolicy::Pooled;
+    d.targets[0].id_width = 2;
+    d.targets[0].exclusive.reset();
+    d.targets[0].timeout.reset();
+    REQUIRE(generate(d));
+
+    d.targets[0].id_policy = TargetIdPolicy::Automatic;
+    d.targets[0].id_width = 4;
+    d.targets[0].data_width = 1024;
+    REQUIRE(generate(d));
+
+    d.read_write = ReadWritePaths::Separate;
+    CHECK(has(refused(d), "NCL_READ_WRITE_PATHS", "initiators[0].axi5.atomic"));
   }
 
   // Atomic transactions are not supported in one network with memory tagging or with
