@@ -143,8 +143,8 @@ using beat_stage::staged;
 
 struct WriteSlot {
   ValueId valid, local, bad, ahead, source, id, address, size, code, lock, tag, user;
-  // Network monitor: the failed exclusive flag and the range fields.
-  ValueId excluded, length, burst;
+  // Network monitor: the failed exclusive flag, the range fields, and dataless write clear flags.
+  ValueId excluded, length, burst, no_clear, line_clear;
   // Multi-flow v3/v4 translation target: whether the write needs translation (flow 0).
   ValueId untranslated;
   // 3-bit response target with MMUFLOW: whether the write is an untranslated PRI request.
@@ -602,6 +602,46 @@ struct EngineLowering {
     }
     return l.by_index(op4, arms);
   }
+  // Whether this outlet can receive any dataless write opcode over Weft.
+  bool has_dataless_write() const {
+    return p.axi5_ports.has_dataless_write() && axi5_used().snoop > 1;
+  }
+  // Dataless write opcodes. When include_translation is false, exclude translation stash opcodes
+  // so only line-sized dataless writes regenerate a 64-byte line envelope on AW.
+  ValueId write_is_dataless(ValueId snoop, bool include_translation = true) {
+    if (!has_dataless_write())
+      return zero;
+    ValueId res = zero;
+    if (p.axi5_ports.write_cmo)
+      res = l.either(res, shareable::eq_op(l, snoop, write_op_cmo));
+    if (p.axi5_ports.stash_basic || p.axi5_ports.stash_full) {
+      res = l.either(res, shareable::eq_op(l, snoop, write_op_stash_once_shared));
+      if (p.axi5_ports.stash_full)
+        res = l.either(res, shareable::eq_op(l, snoop, write_op_stash_once_unique));
+    }
+    if (p.axi5_ports.prefetch)
+      res = l.either(res, shareable::eq_op(l, snoop, write_op_prefetch));
+    if (p.axi5_ports.write_zero)
+      res = l.either(res, shareable::eq_op(l, snoop, write_op_write_zero));
+    if (p.axi5_ports.invalidate_hint)
+      res = l.either(res, shareable::eq_op(l, snoop, write_op_invalidate_hint));
+    if (include_translation) {
+      if (p.axi5_ports.has_stash_translation())
+        res = l.either(res, shareable::eq_op(l, snoop, write_op_stash_translation));
+      if (p.axi5_ports.unstash_translation)
+        res = l.either(res, shareable::eq_op(l, snoop, write_op_unstash_translation));
+    }
+    return res;
+  }
+  // Dataless hints and CMOs clear no exclusive reservation; WriteZero clears its cache line.
+  ValueId write_no_clear(ValueId snoop) {
+    if (!has_dataless_write())
+      return zero;
+    auto dl = write_is_dataless(snoop);
+    if (p.axi5_ports.write_zero)
+      dl = l.both(dl, l.inv(shareable::eq_op(l, snoop, write_op_write_zero)));
+    return dl;
+  }
   // The AxSNOOP bits of a write packet on a target that takes the snoop field: WriteUniqueFull
   // only when the packet, as it leaves, still holds the whole cache line, else zero
   // (WriteUniquePtl in the Shareable domain). The shape comes from the port values.
@@ -612,12 +652,22 @@ struct EngineLowering {
     // A packet of a line keeps its alignment (a mapping is whole pages or a naturally aligned
     // sub-page), so a packet split from the line fails on its length.
     const auto full = shareable::line_shape(l, sent.at("len"), sent.at("size"), p.data_bits / 8);
-    const auto is_wuf =
-        axi5_used().snoop == 1 ? d.at("snoop") : l.eq(d.at("snoop"), write_op_unique_full);
+    if (axi5_used().snoop == 1) {
+      auto enable = l.both(d.at("snoop"), full);
+      if (atomic_native)
+        enable = l.both(enable, l.eq(d.at("atomic"), 0));
+      return l.b.concat(l.num(bits - 1, 0), enable);
+    }
+    const auto snoop = d.at("snoop");
+    const auto is_wuf = l.eq(snoop, write_op_unique_full);
     auto enable = l.both(is_wuf, full);
     if (atomic_native)
       enable = l.both(enable, l.eq(d.at("atomic"), 0));
-    return l.b.concat(l.num(bits - 1, 0), enable);
+    auto code = l.b.concat(l.num(bits - 1, 0), enable);
+    if (p.axi5_ports.write_cmo)
+      code = l.pick(shareable::eq_op(l, snoop, write_op_cmo),
+                    l.num(bits, write_op_to_awsnoop(write_op_cmo)), code);
+    return code;
   }
   Fields address_signals(const std::string &prefix, const Fields &d, std::optional<ValueId> held) {
     const auto &ports = p.axi5_ports;
@@ -661,21 +711,26 @@ struct EngineLowering {
         else if (field == "burst")
           value = l.pick(is_cmp_hi, l.num(2, 2), value);
       }
-      if (d.contains("cmo")) {
+      const auto apply_line_envelope = [&](ValueId cond) {
         const unsigned bytes = p.data_bits / 8;
+        if (field == "address")
+          value = l.pick(cond, shareable::line_base(l, value), value);
+        else if (field == "length")
+          value = l.pick(cond, l.num(l.width(value), shareable::line_length(bytes)), value);
+        else if (field == "size")
+          value = l.pick(cond, l.num(3, shareable::line_size(bytes)), value);
+        else if (field == "burst")
+          value = l.pick(cond, l.num(2, 1), value);
+        else if (field == "cache")
+          value = l.pick(cond, d.at("cache"), value);
+      };
+      if (d.contains("cmo")) {
         const auto cmo = p.axi5_attributes.cmo <= 2 ? l.inv(l.eq(d.at("cmo"), 0))
                                                     : shareable::is_read_cmo(l, d.at("cmo"));
-        if (field == "address")
-          value = l.pick(cmo, shareable::line_base(l, value), value);
-        else if (field == "length")
-          value = l.pick(cmo, l.num(l.width(value), shareable::line_length(bytes)), value);
-        else if (field == "size")
-          value = l.pick(cmo, l.num(3, shareable::line_size(bytes)), value);
-        else if (field == "burst")
-          value = l.pick(cmo, l.num(2, 1), value);
-        else if (field == "cache")
-          value = l.pick(cmo, d.at("cache"), value);
+        apply_line_envelope(cmo);
       }
+      if (prefix == "aw" && has_dataless_write() && d.contains("snoop"))
+        apply_line_envelope(write_is_dataless(d.at("snoop"), false));
       if (field == "address" && p.address_bits < address_bits)
         value = l.b.slice(value, 0, p.address_bits);
       if (held)
@@ -746,9 +801,12 @@ struct EngineLowering {
     if (ports.domain) {
       auto domain =
           d.contains("domain") ? d.at("domain") : shareable::default_domain(l, d.at("cache"));
-      // A CMO without a domain field comes from a source without ARDOMAIN.
+      // A CMO without a domain field comes from a source without AxDOMAIN.
       if (d.contains("cmo") && !p.axi5_attributes.domain)
         domain = l.pick(l.eq(d.at("cmo"), 0), domain, l.num(2, 0));
+      if (prefix == "aw" && has_dataless_write() && d.contains("snoop") &&
+          !p.axi5_attributes.domain)
+        domain = l.pick(write_is_dataless(d.at("snoop"), false), l.num(2, 0), domain);
       out("axi", prefix + "domain", freeze("domain", domain));
     }
     if (prefix == "aw" ? ports.write_snoop : ports.read_snoop) {
@@ -1286,6 +1344,10 @@ void EngineLowering::write_accept() {
       ws[k].excluded = l.state(at + "exclusive_fail", 1);
       ws[k].length = l.state(at + "length", p.packet_len_bits);
       ws[k].burst = l.state(at + "burst", 2);
+      if (has_dataless_write())
+        ws[k].no_clear = l.state(at + "no_clear", 1);
+      if (has_dataless_write() && p.axi5_ports.write_zero)
+        ws[k].line_clear = l.state(at + "line_clear", 1);
     }
     if (dynamic_translation() && flow_bits)
       ws[k].untranslated = l.state(at + "untranslated", 1);
@@ -1515,7 +1577,11 @@ void EngineLowering::write_reject() {
   entry(wp, l.inv(wreject), l.both(wp, l.inv(aw_fire)));
   entry(bad, beat_error, l.either(bad, l.both(main_beat, beat_error)));
   // The beats of a rejected burst drain locally, and so do those of a failed target.
-  drop = l.b.select(collecting, reject, wreject);
+  // A dataless write sends AW and no W beats, so its single network fragment drains locally.
+  drop = has_dataless_write()
+             ? l.b.select(collecting, l.either(reject, write_is_dataless(aw.at("snoop"))),
+                          l.either(wreject, write_is_dataless(w.at("snoop"))))
+             : l.b.select(collecting, reject, wreject);
   // remaining: beats still to take after the head's beat.
   l.b.update(remaining,
              l.b.select(several ? l.either(head, l.both(take_w, head_pending)) : head,
@@ -1727,7 +1793,9 @@ std::pair<ValueId, ValueId> EngineLowering::unaccepted_tail(ValueId alloc) {
   // A head stored before its AW belongs to the next burst.
   const auto held = l.bind("timeout.w_tail_held",
                            l.every(std::array{wvalid, wlast, l.inv(w_fire), l.inv(head_in)}));
-  const auto defer = l.both(l.both(push, l.inv(reject)), l.either(loaded, held));
+  const auto no_w =
+      has_dataless_write() ? l.either(reject, write_is_dataless(aw.at("snoop"))) : reject;
+  const auto defer = l.both(l.both(push, l.inv(no_w)), l.either(loaded, held));
   const auto slot = l.latch("timeout.w_tail_slot", alloc, defer);
   l.b.update(tail_pending, l.either(defer, l.both(tail_pending, l.inv(w_fire))));
   return {tail_pending, slot};
@@ -2148,6 +2216,13 @@ void EngineLowering::write_respond_several(ValueId bresp, ValueId bid, ValueId b
       l.b.update(ws[k].excluded, l.b.select(write, excluded, ws[k].excluded));
       l.b.update(ws[k].length, l.b.select(write, aw.at("length"), ws[k].length));
       l.b.update(ws[k].burst, l.b.select(write, aw.at("burst"), ws[k].burst));
+      if (has_dataless_write())
+        l.b.update(ws[k].no_clear,
+                   l.b.select(write, write_no_clear(aw.at("snoop")), ws[k].no_clear));
+      if (has_dataless_write() && p.axi5_ports.write_zero)
+        l.b.update(ws[k].line_clear,
+                   l.b.select(write, shareable::eq_op(l, aw.at("snoop"), write_op_write_zero),
+                              ws[k].line_clear));
     }
     if (dynamic_translation() && flow_bits)
       l.b.update(ws[k].untranslated, l.b.select(write, *untranslated_desc(aw), ws[k].untranslated));
@@ -2546,28 +2621,61 @@ void EngineLowering::read_accept() {
   // miss, error, timed-out target) never reaches the target.
   if (network) {
     const auto region = monitor->region(localized(r.at("address")), r.at("length"), r.at("size"));
+    const auto line_range = [&](ValueId is_line, ValueId addr, ValueId len, ValueId sz,
+                                ValueId bst) {
+      const unsigned bytes = p.data_bits / 8;
+      return packet_range(
+          l, l.pick(is_line, shareable::line_base(l, addr), addr),
+          l.pick(is_line, l.num(p.packet_len_bits, shareable::line_length(bytes)), len),
+          l.pick(is_line, l.num(3, shareable::line_size(bytes)), sz),
+          l.pick(is_line, l.num(2, 1), bst));
+    };
     const auto incoming =
-        packet_range(l, localized(w.at("address")), w.at("length"), w.at("size"), w.at("burst"));
-    // A failing exclusive write changes nothing: it neither records nor clears.
-    const auto reaching = l.both(head, l.both(l.inv(seen), l.inv(failing)));
+        has_dataless_write() && p.axi5_ports.write_zero
+            ? line_range(shareable::eq_op(l, w.at("snoop"), write_op_write_zero),
+                         localized(w.at("address")), w.at("length"), w.at("size"), w.at("burst"))
+            : packet_range(l, localized(w.at("address")), w.at("length"), w.at("size"),
+                           w.at("burst"));
+    // A failing exclusive write changes nothing: it neither records nor clears. Dataless hints
+    // and CMOs clear no reservations; WriteZero clears the whole cache line.
+    const auto reaching = has_dataless_write()
+                              ? l.both(l.both(head, l.both(l.inv(seen), l.inv(failing))),
+                                       l.inv(write_no_clear(w.at("snoop"))))
+                              : l.both(head, l.both(l.inv(seen), l.inv(failing)));
     const auto read = l.bind("r.exclusive_read", l.both(take_r, r.at("lock")));
     const auto writes = l.bind("w.exclusive_clear", reaching);
     auto record = read;
     if (several) {
-      const auto over = [&](ValueId held, const Fields &f, ValueId address, ValueId size) {
-        return l.both(held, monitor->overlaps(packet_range(l, localized(address), f.at("length"),
-                                                           size, f.at("burst")),
-                                              region));
+      const auto over = [&](ValueId held, const Fields &f, ValueId address, ValueId size,
+                            std::optional<ValueId> is_line = std::nullopt) {
+        const auto rng =
+            is_line ? line_range(*is_line, localized(address), f.at("length"), size, f.at("burst"))
+                    : packet_range(l, localized(address), f.at("length"), size, f.at("burst"));
+        return l.both(held, monitor->overlaps(rng, region));
       };
       auto contaminated = l.both(reaching, monitor->overlaps(incoming, region));
-      contaminated = l.either(contaminated, over(l.both(wb, l.inv(l.either(reject, excluded))), aw,
-                                                 aw.at("address"), aw.at("size")));
+      const auto aw_held = has_dataless_write()
+                               ? l.both(l.both(wb, l.inv(l.either(reject, excluded))),
+                                        l.inv(write_no_clear(aw.at("snoop"))))
+                               : l.both(wb, l.inv(l.either(reject, excluded)));
+      const auto aw_line =
+          has_dataless_write() && p.axi5_ports.write_zero
+              ? std::optional{shareable::eq_op(l, aw.at("snoop"), write_op_write_zero)}
+              : std::nullopt;
+      contaminated =
+          l.either(contaminated, over(aw_held, aw, aw.at("address"), aw.at("size"), aw_line));
       contaminated = std::accumulate(
           ws.begin(), ws.end(), contaminated, [&](ValueId any, const WriteSlot &slot) {
-            return l.either(any,
-                            over(l.both(slot.valid, l.inv(l.either(slot.local, slot.excluded))),
-                                 {{"length", slot.length}, {"burst", slot.burst}}, slot.address,
-                                 slot.size));
+            const auto slot_held =
+                has_dataless_write()
+                    ? l.both(l.both(slot.valid, l.inv(l.either(slot.local, slot.excluded))),
+                             l.inv(slot.no_clear))
+                    : l.both(slot.valid, l.inv(l.either(slot.local, slot.excluded)));
+            const auto slot_line = has_dataless_write() && p.axi5_ports.write_zero
+                                       ? std::optional{slot.line_clear}
+                                       : std::nullopt;
+            return l.either(any, over(slot_held, {{"length", slot.length}, {"burst", slot.burst}},
+                                      slot.address, slot.size, slot_line));
           });
       record = l.both(read, l.inv(l.bind("r.exclusive_contaminated", contaminated)));
     }

@@ -2740,3 +2740,407 @@ output: {backend: verilog, language: verilog_2001}
     }
   }
 }
+
+TEST_CASE("Dataless write shape across initiator, outlet, widths and exclusive monitor",
+          "[axi5][ace5-lite]") {
+  using namespace nocloom;
+  using namespace nocloom::detail;
+
+  SECTION("Initiator issues dataless writes without consuming W beats (single and multi)") {
+    for (const unsigned max_out : {1U, 4U}) {
+      Axi4InitiatorProfile init{"s_dl", 64, 32, 4, 8, true, true, 0};
+      init.max_outstanding = max_out;
+      if (max_out > 1) {
+        init.tag_bits = 2;
+        init.destinations = {{0x0, 0x10000}};
+        init.miss_destination = 0;
+      }
+      init.axi5_ports.domain = true;
+      init.axi5_ports.write_snoop = true;
+      init.axi5_ports.write_cmo = true;
+      init.axi5_attributes.domain = 2;
+      init.axi5_attributes.snoop = 3;
+      init.user_bits = init.axi5_attributes.bits();
+      const auto hw = lower_axi4_initiator(init);
+      REQUIRE(hw);
+      Axi5Stepper s(hw.value().ir);
+
+      // 1. Legal dataless CMO (AWSNOOP=6, 64B line, WVALID=1 held for next burst) must NOT assert
+      // WREADY and must emit one zero-strobe fragment with write_op_cmo.
+      s.set("nl_axi_bready", 1);
+      s.set("nl_wreq_ready", 0);
+      s.set("nl_axi_awvalid", 1);
+      s.set("nl_axi_awid", 3);
+      s.set("nl_axi_awaddr", 0x1000);
+      s.set("nl_axi_awlen", 7);
+      s.set("nl_axi_awsize", 3);
+      s.set("nl_axi_awburst", 1);
+      s.set("nl_axi_awcache", 0xf);
+      s.set("nl_axi_awdomain", 1);
+      s.set("nl_axi_awsnoop", 6);
+      s.set("nl_axi_wvalid", 1);
+      s.set("nl_axi_wdata", 0xdeadbeefULL);
+      s.set("nl_axi_wstrb", 0xff);
+      s.set("nl_axi_wlast", 1);
+      CHECK(s.out("nl_axi_awready") == 1);
+      CHECK(s.out("nl_axi_wready") == 0);
+      CHECK(s.out("nl_wreq_valid") == 1);
+      CHECK(s.out("nl_wreq_first") == 1);
+      CHECK(s.out("nl_wreq_last") == 1);
+      CHECK(s.out("nl_wreq_length") == 0);
+      CHECK(s.out("nl_wreq_size") == 0);
+      CHECK(s.out("nl_wreq_burst") == 1);
+      CHECK(s.out("nl_wreq_be") == 0);
+      CHECK(s.out("nl_wreq_data") == 0);
+      const auto user0 = s.out("nl_wreq_user");
+      CHECK(((user0 >> init.axi5_attributes.snoop_offset()) & 0x7U) == write_op_cmo);
+      CHECK(((user0 >> init.axi5_attributes.domain_offset()) & 0x3U) == 1U);
+      s.tick();
+      s.set("nl_axi_awvalid", 0);
+      CHECK(s.out("nl_axi_wready") == 0);
+      CHECK(s.out("nl_wreq_valid") == 1);
+      s.set("nl_wreq_ready", 1);
+      CHECK(s.out("nl_axi_wready") == 0);
+      const auto tag0 = max_out > 1 ? s.out("nl_wreq_tag") : 0ULL;
+      s.tick();
+      s.set("nl_wrsp_valid", 1);
+      s.set("nl_wrsp_first", 1);
+      s.set("nl_wrsp_last", 1);
+      s.set("nl_wrsp_result", 0);
+      s.set("nl_wrsp_id", 3);
+      if (max_out > 1)
+        s.set("nl_wrsp_tag", tag0);
+      s.tick();
+      s.set("nl_wrsp_valid", 0);
+      CHECK(s.out("nl_axi_bvalid") == 1);
+      CHECK(s.out("nl_axi_bresp") == 0);
+      CHECK(s.out("nl_axi_bid") == 3);
+      s.tick();
+
+      // 2. Malformed dataless CMO (AWDOMAIN=3 SYS) answers SLVERR locally with WREADY=0.
+      s.set("nl_axi_awvalid", 1);
+      s.set("nl_axi_awid", 5);
+      s.set("nl_axi_awaddr", 0x2000);
+      s.set("nl_axi_awlen", 7);
+      s.set("nl_axi_awsize", 3);
+      s.set("nl_axi_awburst", 1);
+      s.set("nl_axi_awcache", 0xf);
+      s.set("nl_axi_awdomain", 3);
+      s.set("nl_axi_awsnoop", 6);
+      CHECK(s.out("nl_wreq_valid") == 0);
+      CHECK(s.out("nl_axi_wready") == 0);
+      s.tick();
+      s.set("nl_axi_awvalid", 0);
+      if (max_out > 1)
+        s.tick();
+      CHECK(s.out("nl_axi_bvalid") == 1);
+      CHECK(s.out("nl_axi_bresp") == 2);
+      CHECK(s.out("nl_axi_bid") == 5);
+      s.tick();
+
+      // 3. Subsequent normal write still consumes the waiting W beat properly.
+      s.set("nl_axi_awvalid", 1);
+      s.set("nl_axi_awid", 6);
+      s.set("nl_axi_awaddr", 0x3000);
+      s.set("nl_axi_awlen", 0);
+      s.set("nl_axi_awsize", 3);
+      s.set("nl_axi_awburst", 1);
+      s.set("nl_axi_awcache", 0xf);
+      s.set("nl_axi_awdomain", 0);
+      s.set("nl_axi_awsnoop", 0);
+      CHECK(s.out("nl_axi_wready") == 1);
+      CHECK(s.out("nl_wreq_valid") == 1);
+      CHECK(s.out("nl_wreq_be") == 0xff);
+      CHECK(s.out("nl_wreq_data") == 0xdeadbeefULL);
+      s.tick();
+    }
+
+    // Atomic initiator with dataless writes: AWATOP != 0 with AWSNOOP == 6 is NOT treated as
+    // dataless, absorbs its W beats, and completes locally with SLVERR.
+    {
+      Axi4InitiatorProfile init{"s_dl_at", 64, 32, 4, 8, true, true, 0};
+      init.axi5_ports.atomic = true;
+      init.axi5_ports.domain = true;
+      init.axi5_ports.write_snoop = true;
+      init.axi5_ports.write_cmo = true;
+      init.axi5_attributes.domain = 2;
+      init.axi5_attributes.snoop = 3;
+      init.user_bits = init.axi5_attributes.bits();
+      const auto hw = lower_axi4_initiator(init);
+      REQUIRE(hw);
+      Axi5Stepper s(hw.value().ir);
+      s.set("nl_wreq_ready", 1);
+      s.set("nl_axi_bready", 1);
+      s.set("nl_axi_awvalid", 1);
+      s.set("nl_axi_awid", 2);
+      s.set("nl_axi_awaddr", 0x1000);
+      s.set("nl_axi_awlen", 0);
+      s.set("nl_axi_awsize", 3);
+      s.set("nl_axi_awburst", 1);
+      s.set("nl_axi_awcache", 0xf);
+      s.set("nl_axi_awdomain", 0);
+      s.set("nl_axi_awsnoop", 6);
+      s.set("nl_axi_awatop", 0x10);
+      s.tick();
+      s.set("nl_axi_awvalid", 0);
+      CHECK(s.out("nl_wreq_valid") == 0);
+      CHECK(s.out("nl_axi_wready") == 1);
+      CHECK(s.out("nl_axi_bvalid") == 0);
+      s.set("nl_axi_wvalid", 1);
+      s.set("nl_axi_wlast", 1);
+      s.tick();
+      s.set("nl_axi_wvalid", 0);
+      CHECK(s.out("nl_axi_bvalid") == 1);
+      CHECK(s.out("nl_axi_bresp") == 2);
+    }
+  }
+
+  SECTION("Outlet regenerates 64-byte AW envelope, never sends WVALID, and preserves exclusives") {
+    for (const auto &[bits, exp_len, exp_size] :
+         {std::tuple{32U, 15U, 2U}, std::tuple{64U, 7U, 3U}, std::tuple{128U, 3U, 4U},
+          std::tuple{1024U, 0U, 6U}}) {
+      for (const unsigned max_out : {1U, 4U}) {
+        Axi4OutletProfile out{
+            "t_dl", bits, 4, 8, 2, true, std::vector<AddressMapping>{{0x0, 0x10000, 0, {}, 0, 0}}};
+        out.max_outstanding = max_out;
+        out.id_sources = {0};
+        out.source_bits = 2;
+        if (max_out > 1)
+          out.tag_bits = 2;
+        out.axi5_ports.domain = true;
+        out.axi5_ports.write_snoop = true;
+        out.axi5_ports.write_cmo = true;
+        out.axi5_attributes.domain = 2;
+        out.axi5_attributes.snoop = 3;
+        out.user_bits = out.axi5_attributes.bits();
+        const auto hw = lower_axi4_outlet(out);
+        REQUIRE(hw);
+        Axi5Stepper s(hw.value().ir);
+
+        const std::uint64_t cmo_user =
+            (1ULL << out.axi5_attributes.domain_offset()) |
+            (std::uint64_t{write_op_cmo} << out.axi5_attributes.snoop_offset());
+        s.set("nl_wreq_valid", 1);
+        s.set("nl_wreq_write", 1);
+        s.set("nl_wreq_first", 1);
+        s.set("nl_wreq_last", 1);
+        s.set("nl_wreq_address", 0x1018);
+        s.set("nl_wreq_start_address", 0x1018);
+        s.set("nl_wreq_length", 0);
+        s.set("nl_wreq_size", 0);
+        s.set("nl_wreq_burst", 1);
+        s.set("nl_wreq_cache", 0xf);
+        s.set("nl_wreq_user", cmo_user);
+        s.set("nl_wreq_id", 2);
+        s.set("nl_wreq_source", 0);
+        s.set("nl_axi_awready", 0);
+        s.set("nl_axi_wready", 0);
+        s.set("nl_wrsp_ready", 1);
+        REQUIRE(s.out("nl_wreq_ready") == 1);
+        s.tick();
+        s.set("nl_wreq_valid", 0);
+        CHECK(s.out("nl_axi_awvalid") == 1);
+        CHECK(s.out("nl_axi_wvalid") == 0);
+        CHECK(s.out("nl_axi_awaddr") == 0x1000);
+        CHECK(s.out("nl_axi_awlen") == exp_len);
+        CHECK(s.out("nl_axi_awsize") == exp_size);
+        CHECK(s.out("nl_axi_awburst") == 1);
+        CHECK(s.out("nl_axi_awsnoop") == 6);
+        CHECK(s.out("nl_axi_awdomain") == 1);
+        const auto awid = s.out("nl_axi_awid");
+        s.set("nl_axi_awready", 1);
+        s.tick();
+        s.set("nl_axi_awready", 0);
+        CHECK(s.out("nl_axi_wvalid") == 0);
+        s.set("nl_axi_bvalid", 1);
+        s.set("nl_axi_bid", awid);
+        s.set("nl_axi_bresp", 0);
+        bool got_b = false;
+        for (int cyc = 0; cyc < 5; ++cyc) {
+          CHECK(s.out("nl_axi_wvalid") == 0);
+          if (s.out("nl_wrsp_valid") == 1) {
+            CHECK(s.out("nl_wrsp_result") == 0);
+            CHECK(s.out("nl_wrsp_id") == 2);
+            got_b = true;
+            break;
+          }
+          s.tick();
+          if (s.out("nl_axi_bready") == 1)
+            s.set("nl_axi_bvalid", 0);
+        }
+        CHECK(got_b);
+      }
+    }
+
+    // Multi-outstanding: stalled data write followed by dataless write (head_pending path) must
+    // emit WVALID only for the data write and never for the dataless write.
+    {
+      Axi4OutletProfile out{
+          "t_dl_hp", 64, 4, 8, 2, true, std::vector<AddressMapping>{{0x0, 0x10000, 0, {}, 0, 0}}};
+      out.max_outstanding = 4;
+      out.id_sources = {0};
+      out.source_bits = 2;
+      out.tag_bits = 2;
+      out.axi5_ports.domain = true;
+      out.axi5_ports.write_snoop = true;
+      out.axi5_ports.write_cmo = true;
+      out.axi5_attributes.domain = 2;
+      out.axi5_attributes.snoop = 3;
+      out.user_bits = out.axi5_attributes.bits();
+      const auto hw = lower_axi4_outlet(out);
+      REQUIRE(hw);
+      Axi5Stepper s(hw.value().ir);
+      s.set("nl_wreq_valid", 1);
+      s.set("nl_wreq_write", 1);
+      s.set("nl_wreq_first", 1);
+      s.set("nl_wreq_last", 1);
+      s.set("nl_wreq_address", 0x2000);
+      s.set("nl_wreq_start_address", 0x2000);
+      s.set("nl_wreq_length", 0);
+      s.set("nl_wreq_size", 3);
+      s.set("nl_wreq_burst", 1);
+      s.set("nl_wreq_cache", 0xf);
+      s.set("nl_wreq_data", 0x11223344ULL);
+      s.set("nl_wreq_be", 0xff);
+      s.set("nl_wreq_id", 1);
+      s.set("nl_axi_awready", 1);
+      s.set("nl_axi_wready", 0);
+      s.set("nl_wrsp_ready", 1);
+      s.tick();
+      const std::uint64_t cmo_user =
+          (1ULL << out.axi5_attributes.domain_offset()) |
+          (std::uint64_t{write_op_cmo} << out.axi5_attributes.snoop_offset());
+      s.set("nl_wreq_address", 0x3000);
+      s.set("nl_wreq_start_address", 0x3000);
+      s.set("nl_wreq_length", 0);
+      s.set("nl_wreq_size", 0);
+      s.set("nl_wreq_be", 0);
+      s.set("nl_wreq_data", 0);
+      s.set("nl_wreq_user", cmo_user);
+      s.set("nl_wreq_id", 2);
+      CHECK(s.out("nl_axi_awvalid") == 1);
+      CHECK(s.out("nl_axi_wvalid") == 1);
+      s.tick();
+      s.set("nl_axi_wready", 1);
+      int w_beats = 0;
+      for (int cyc = 0; cyc < 5; ++cyc) {
+        if (s.out("nl_axi_wvalid") == 1)
+          ++w_beats;
+        const bool took = s.out("nl_wreq_ready") == 1;
+        s.tick();
+        if (took)
+          s.set("nl_wreq_valid", 0);
+      }
+      CHECK(w_beats == 1);
+    }
+
+    // Network exclusive monitor: dataless CMO does not clear an active reservation.
+    {
+      Axi4OutletProfile out{
+          "t_dl_ex", 64, 4, 8, 2, true, std::vector<AddressMapping>{{0x0, 0x10000, 0, {}, 0, 0}}};
+      out.max_outstanding = 4;
+      out.id_sources = {0};
+      out.source_bits = 2;
+      out.tag_bits = 2;
+      out.exclusive = true;
+      out.exclusive_target.mode = ExclusiveAccess::Network;
+      out.exclusive_target.monitors = 2;
+      out.exclusive_target.granule = 8;
+      out.axi5_ports.domain = true;
+      out.axi5_ports.write_snoop = true;
+      out.axi5_ports.write_cmo = true;
+      out.axi5_attributes.domain = 2;
+      out.axi5_attributes.snoop = 3;
+      out.user_bits = out.axi5_attributes.bits();
+      const auto hw = lower_axi4_outlet(out);
+      REQUIRE(hw);
+      Axi5Stepper s(hw.value().ir);
+      s.set("nl_axi_arready", 1);
+      s.set("nl_axi_awready", 1);
+      s.set("nl_axi_wready", 1);
+      s.set("nl_rrsp_ready", 1);
+      s.set("nl_wrsp_ready", 1);
+      s.set("nl_rreq_valid", 1);
+      s.set("nl_rreq_address", 0x1000);
+      s.set("nl_rreq_start_address", 0x1000);
+      s.set("nl_rreq_length", 0);
+      s.set("nl_rreq_size", 3);
+      s.set("nl_rreq_burst", 1);
+      s.set("nl_rreq_lock", 1);
+      s.set("nl_rreq_id", 1);
+      s.set("nl_rreq_source", 1);
+      s.tick();
+      s.set("nl_rreq_valid", 0);
+      const auto arid = s.out("nl_axi_arid");
+      s.tick();
+      s.set("nl_axi_rvalid", 1);
+      s.set("nl_axi_rlast", 1);
+      s.set("nl_axi_rid", arid);
+      s.set("nl_axi_rresp", 0);
+      s.tick();
+      s.set("nl_axi_rvalid", 0);
+      s.tick();
+      const std::uint64_t cmo_user =
+          (1ULL << out.axi5_attributes.domain_offset()) |
+          (std::uint64_t{write_op_cmo} << out.axi5_attributes.snoop_offset());
+      s.set("nl_wreq_valid", 1);
+      s.set("nl_wreq_write", 1);
+      s.set("nl_wreq_first", 1);
+      s.set("nl_wreq_last", 1);
+      s.set("nl_wreq_address", 0x1000);
+      s.set("nl_wreq_start_address", 0x1000);
+      s.set("nl_wreq_length", 0);
+      s.set("nl_wreq_size", 0);
+      s.set("nl_wreq_burst", 1);
+      s.set("nl_wreq_cache", 0xf);
+      s.set("nl_wreq_user", cmo_user);
+      s.set("nl_wreq_id", 2);
+      s.set("nl_wreq_source", 0);
+      s.tick();
+      s.set("nl_wreq_valid", 0);
+      const auto cmo_id = s.out("nl_axi_awid");
+      s.tick();
+      s.set("nl_axi_bvalid", 1);
+      s.set("nl_axi_bid", cmo_id);
+      s.set("nl_axi_bresp", 0);
+      s.tick();
+      s.set("nl_axi_bvalid", 0);
+      s.tick();
+      s.set("nl_wreq_valid", 1);
+      s.set("nl_wreq_write", 1);
+      s.set("nl_wreq_first", 1);
+      s.set("nl_wreq_last", 1);
+      s.set("nl_wreq_address", 0x1000);
+      s.set("nl_wreq_start_address", 0x1000);
+      s.set("nl_wreq_length", 0);
+      s.set("nl_wreq_size", 3);
+      s.set("nl_wreq_burst", 1);
+      s.set("nl_wreq_lock", 1);
+      s.set("nl_wreq_user", 0);
+      s.set("nl_wreq_be", 0xff);
+      s.set("nl_wreq_data", 0x55aaULL);
+      s.set("nl_wreq_id", 1);
+      s.set("nl_wreq_source", 0);
+      s.tick();
+      s.set("nl_wreq_valid", 0);
+      const auto ex_id = s.out("nl_axi_awid");
+      s.tick();
+      s.set("nl_axi_bvalid", 1);
+      s.set("nl_axi_bid", ex_id);
+      s.set("nl_axi_bresp", 0);
+      bool saw_exok = false;
+      for (int cyc = 0; cyc < 5; ++cyc) {
+        if (s.out("nl_wrsp_valid") == 1) {
+          CHECK(s.out("nl_wrsp_result") == 0);
+          CHECK(s.out("nl_wrsp_exclusive_okay") == 1);
+          saw_exok = true;
+          break;
+        }
+        s.tick();
+        if (s.out("nl_axi_bready") == 1)
+          s.set("nl_axi_bvalid", 0);
+      }
+      CHECK(saw_exok);
+    }
+  }
+}

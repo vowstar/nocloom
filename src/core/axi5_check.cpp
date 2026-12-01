@@ -35,7 +35,9 @@ const Group address_groups[] = {
     {"ctlchk0", {"size", "burst", "lock", "prot"}},
     {"ctlchk1", {"region", "cache", "qos"}},
     {"ctlchk2", {"domain", "snoop"}},
-    {"ctlchk3", {"atop", "tagop"}},
+    {"ctlchk3", {"atop", "cmo", "tagop"}},
+    {"stashnidchk", {"stashnid", "stashniden"}},
+    {"stashlpidchk", {"stashlpid", "stashlpiden"}},
     {"paschk", {"pas"}},
     {"instprivchk", {"inst", "priv"}},
     {"userchk", {"user"}, true},
@@ -51,11 +53,12 @@ const Group address_groups[] = {
 const Group write_groups[] = {{"datachk", {"data"}, true},     {"strbchk", {"strb"}, true},
                               {"lastchk", {"last"}},           {"userchk", {"user"}, true},
                               {"poisonchk", {"poison"}, true}, {"tracechk", {"trace"}}};
-const Group write_response_groups[] = {{"idchk", {"id", "idunq"}, true},
-                                       {"respchk", {"resp", "comp", "tagmatch"}, false, "comp"},
-                                       {"userchk", {"user"}, true},
-                                       {"tracechk", {"trace"}},
-                                       {"loopchk", {"loop"}, true}};
+const Group write_response_groups[] = {
+    {"idchk", {"id", "idunq"}, true},
+    {"respchk", {"resp", "comp", "persist", "tagmatch"}, false, "comp"},
+    {"userchk", {"user"}, true},
+    {"tracechk", {"trace"}},
+    {"loopchk", {"loop"}, true}};
 const Group read_response_groups[] = {{"idchk", {"id", "idunq"}, true},
                                       {"datachk", {"data"}, true},
                                       {"respchk", {"resp"}},

@@ -62,6 +62,7 @@ struct Descriptor {
   ValueId tag_op;              // internal tag_op code, with Axi4InitiatorProfile::mte
   ValueId echo;                // the response echoes (Axi4InitiatorProfile::echo)
   std::optional<ValueId> atop; // captured AWATOP[5:0] on an atomic write channel
+  ValueId dataless;            // dataless write request (no W beats), with has_dataless_write()
 };
 
 // The face inputs of one address channel (AW or AR), in port order.
@@ -75,6 +76,7 @@ struct AddressFace {
   ValueId echo;                    // AxIDUNQ low, AxLOOP above it, with Axi4InitiatorProfile::echo
   std::optional<ValueId> atop;     // AWATOP[5:0] on an atomic write channel
   std::optional<ValueId> snoop_nonzero; // AWSNOOP != 0 on a write channel with AWSNOOP
+  ValueId dataless;                     // Descriptor::dataless
 };
 
 // Admission checks over a captured descriptor. Invalid bursts complete locally with SLVERR.
@@ -86,6 +88,9 @@ struct Admission {
   // A well-formed burst outside every admission window that leaves as an error request.
   ValueId missing{};
   ValueId local_miss{};
+  // Optional local write completions answering OKAY (0) or UNSUPPORTED (7) instead of SLVERR.
+  std::optional<ValueId> local_ok{};
+  std::optional<ValueId> local_unsupported{};
   // Outside every admission window (with a miss window): the request fields of a burst that leaves
   // follow it without waiting for the other checks, since a burst failing them sends nothing.
   ValueId unmapped{};
@@ -873,6 +878,8 @@ CapturedDescriptor capture_descriptor(logic::Logic &l, const Axi4InitiatorProfil
     cap.d.echo = capture("echo", bits, face.echo);
   if (face.atop)
     cap.d.atop = capture("atop", atomic_code_bits, *face.atop);
+  if (dir == "wr" && p.axi5_ports.has_dataless_write())
+    cap.d.dataless = capture("dataless", 1, face.dataless);
   return cap;
 }
 
@@ -1356,7 +1363,7 @@ struct InitiatorLowering {
   ValueId w_left{}, w_frag_last{}, w_frag_first{}, w_sent{}, w_carry{}, w_wrq_valid{}, w_transfer{};
   ValueId w_accept{}, w_wlast_mismatch{}, w_last_transfer{};
   ValueId w_absorbed{}, w_last_absorb{}, w_wready{};
-  ValueId w_issuing_pre{}, w_admits{};
+  ValueId w_issuing_pre{}, w_admits{}, w_offered{};
   std::pair<ValueId, ValueId> w_dest{};
   // AXI5 atomic write-side handles (present when p.axi5_ports.atomic).
   ValueId w_eff_burst{}, w_eff_start{}, w_exp_r_len{}, w_atomic_r_echo{};
@@ -1646,6 +1653,13 @@ struct InitiatorLowering {
       if (f.coherent && f.snoop_nonzero)
         f.coherent = l.both(*f.coherent, l.inv(l.both(l.inv(l.eq(*f.atop, 0)), *f.snoop_nonzero)));
     }
+    if (ch == "aw" && p.axi5_ports.has_dataless_write()) {
+      if (f.atop)
+        f.dataless = l.both(f.dataless, l.eq(*f.atop, 0));
+      f.len = l.pick(f.dataless, l.num(l.width(f.len), 0), f.len);
+      f.size = l.pick(f.dataless, l.num(3, 0), f.size);
+      f.burst = l.pick(f.dataless, l.num(2, 1), f.burst);
+    }
     f.valid = axi_input(ch + "valid", 1);
     return f;
   }
@@ -1679,6 +1693,26 @@ struct InitiatorLowering {
       const auto pair = l.either(l.eq(opcode, 0), unique_full);
       f.coherent = l.both(pair, l.inv(l.both(shared, l.either(f.lock, l.eq(f.burst, 0)))));
     }
+    ValueId write_snoop_op{};
+    if (write && ports.has_dataless_write()) {
+      f.dataless = zero;
+      write_snoop_op = l.fit(
+          l.both(unique_full, shareable::source_line(l, f.addr, f.len, f.size, p.data_bits / 8)),
+          a.snoop ? a.snoop : 1U);
+      if (ports.write_cmo) {
+        const auto cmo = l.eq(opcode, write_op_to_awsnoop(write_op_cmo));
+        f.dataless = cmo;
+        is_cmo = cmo;
+        if (!ports.domain)
+          domain = l.pick(cmo, l.num(2, 0), domain);
+        const auto line = shareable::cmo_line(l, f.addr, f.len, f.size, f.burst, p.data_bits / 8);
+        const auto legal = l.every(
+            std::array{l.inv(l.eq(domain, 3)), l.inv(f.lock), l.b.slice(f.cache, 1, 1), line});
+        f.coherent = l.pick(cmo, legal, *f.coherent);
+        if (a.snoop > 1)
+          write_snoop_op = l.pick(cmo, l.num(a.snoop, write_op_cmo), write_snoop_op);
+      }
+    }
     const auto put = [&](ValueId field) { block = block ? l.b.concat(field, *block) : field; };
     if (a.cmo_type)
       put(l.num(a.cmo_type, 0));
@@ -1696,11 +1730,15 @@ struct InitiatorLowering {
     if (a.domain)
       put(domain);
     if (a.snoop) {
-      auto snoop_val =
-          l.both(unique_full, shareable::source_line(l, f.addr, f.len, f.size, p.data_bits / 8));
-      if (a.snoop > 1)
-        snoop_val = l.fit(snoop_val, a.snoop);
-      put(snoop_val);
+      if (write && ports.has_dataless_write()) {
+        put(write_snoop_op);
+      } else {
+        auto snoop_val =
+            l.both(unique_full, shareable::source_line(l, f.addr, f.len, f.size, p.data_bits / 8));
+        if (a.snoop > 1)
+          snoop_val = l.fit(snoop_val, a.snoop);
+        put(snoop_val);
+      }
     }
   }
 
@@ -2235,17 +2273,19 @@ void InitiatorLowering::write_issue_setup() {
   w_frag_first = l.bind("wr.frag_first", l.either(fresh, l.same(w_remaining, d.len)));
   // A tracked burst issues only when its ID is idle or bound to its own destination; until then
   // neither W nor the request packet moves.
+  const bool has_dataless = p.axi5_ports.has_dataless_write();
+  w_offered = has_dataless ? l.either(d.dataless, w_wvalid) : w_wvalid;
   w_issuing_pre = l.either(w_beats, w_straight);
   w_admits = one;
   if (multi) {
     w_dest = destination(l, p, d, w_admission, transport_address_bits, "wr");
     w_dest = bound_destination(l, p, w_dest);
     w_admits = tracker_admits(l, w_track, "wr", d.id, w_dest.first);
-    write_waiting(w_issuing_pre, w_admits, fresh, w_wvalid);
+    write_waiting(w_issuing_pre, w_admits, fresh, w_offered);
     w_issuing_pre = l.bind("wr.issue", l.both(w_issuing_pre, w_admits));
   } else if (held) {
     // A burst at the port while the one in service is not done competes for the request merger.
-    write_waiting(w_issuing_pre, one, fresh, w_wvalid);
+    write_waiting(w_issuing_pre, one, fresh, w_offered);
   }
   w_sent = w_admission.sent;
 }
@@ -2281,7 +2321,8 @@ void InitiatorLowering::write_issue_finish() {
   // to the network (sent) carries all its beats, or, as a decode miss, only its last one as an
   // error request; with address hints the packet splitter behind cuts a missed burst, so it
   // carries all its beats too.
-  const auto offered = p.lite ? l.bind("wr.offered", l.either(w_beat_full, wvalid)) : wvalid;
+  const bool has_dataless = p.axi5_ports.has_dataless_write();
+  const auto offered = p.lite ? l.bind("wr.offered", l.either(w_beat_full, wvalid)) : w_offered;
   w_carry = p.address_hints
                 ? w_sent
                 : l.either(w_admission.admitted, l.both(w_admission.missing, w_frag_last));
@@ -2289,9 +2330,15 @@ void InitiatorLowering::write_issue_finish() {
   w_transfer = l.bind("wr.transfer", l.both(w_wrq_valid, wrq_ready));
   // A beat is taken only while its burst issues (a tracked burst while it may, issuing is beats
   // without tracking): as it leaves to the network, or at once when the burst completes locally.
-  // The next burst's first W beat waits until its AW is in service.
+  // The next burst's first W beat waits until its AW is in service. A dataless write never takes
+  // a W beat.
   w_wready =
-      l.both(l.reset, l.bind("wr.refill", l.both(l.b.select(w_carry, wrq_ready, one), issuing)));
+      has_dataless
+          ? l.both(l.reset, l.both(l.inv(d.dataless),
+                                   l.bind("wr.refill",
+                                          l.both(l.b.select(w_carry, wrq_ready, one), issuing))))
+          : l.both(l.reset,
+                   l.bind("wr.refill", l.both(l.b.select(w_carry, wrq_ready, one), issuing)));
   if (p.lite)
     w_wready = l.both(l.reset, l.both(l.either(w_idle, w_beats), l.inv(w_beat_full)));
   w_accept = l.bind("wr.accept", l.both(wvalid, w_wready));
@@ -2313,8 +2360,9 @@ void InitiatorLowering::write_issue_finish() {
     if (multi)
       l.b.update(w_pair_tag_reg, l.b.select(w_atomic_pair_alloc, r_track.alloc_hi, w_pair_tag_reg));
   }
-  // A local burst's beats: accepted from W.
-  w_absorbed = w_accept;
+  // A local burst's beats: accepted from W, or immediate for a dataless write.
+  w_absorbed = has_dataless ? l.either(w_accept, l.both(issuing, l.both(d.dataless, l.inv(w_sent))))
+                            : w_accept;
   // A tracked Lite write completes locally only once its issue gate opens, after every earlier
   // write (issuing is beats without tracking).
   w_last_absorb = p.lite ? l.both(issuing, l.both(l.inv(w_sent), w_beat_full))
@@ -2327,7 +2375,11 @@ void InitiatorLowering::write_issue_finish() {
   }
   // A write commits its plane when the network takes its first fragment or, completing locally,
   // its first beat is taken (a Lite beat may wait in its buffer before its AW).
-  hold_plane(w_plane, p.lite ? w_transfer : w_accept, l.either(w_last_transfer, w_last_absorb));
+  hold_plane(w_plane,
+             p.lite         ? w_transfer
+             : has_dataless ? l.either(w_accept, l.either(w_transfer, w_absorbed))
+                            : w_accept,
+             l.either(w_last_transfer, w_last_absorb));
   if (held) {
     // The AW leaves the port pipe as the burst leaves the issue stage.
     w_awready = l.both(l.reset, l.either(w_last_transfer, w_last_absorb));
@@ -2374,10 +2426,15 @@ void InitiatorLowering::update_write_issue(ValueId wrsp_fire, ValueId local_fill
     l.b.update(w_beat_addr, l.b.select(fresh_load, w_aligned_input,
                                        l.b.select(w_transfer, w_addr_next, w_beat_address)));
   }
-  const auto taken = l.both(
-      w_accept, (p.local_decode_miss || (p.axi5_ports.atomic && p.admitted_windows.has_value()))
-                    ? l.either(w_carry, w_admission.local_miss)
-                    : w_carry);
+  auto poison_gate =
+      (p.local_decode_miss || (p.axi5_ports.atomic && p.admitted_windows.has_value()))
+          ? l.either(w_carry, w_admission.local_miss)
+          : w_carry;
+  if (w_admission.local_ok)
+    poison_gate = l.either(poison_gate, *w_admission.local_ok);
+  if (w_admission.local_unsupported)
+    poison_gate = l.either(poison_gate, *w_admission.local_unsupported);
+  const auto taken = l.both(w_accept, poison_gate);
   if (!p.apb)
     l.b.update(
         w_poisoned,
@@ -2446,17 +2503,36 @@ void InitiatorLowering::write_complete() {
   const auto b_pop =
       staged ? l.bind("wr.pop", l.both(l.both(l.reset, w_b_full), w_bready)) : ValueId{};
   auto local_code = l.num(p.bresp_bits, 2);
+  std::optional<ValueId> local_poison_val;
+  const auto local_poison = [&] {
+    if (!local_poison_val)
+      local_poison_val =
+          l.either(l.both(l.inv(w_straight), w_poisoned), l.both(w_accept, w_wlast_mismatch));
+    return *local_poison_val;
+  };
   if (write_local_miss_decerr()) {
     auto miss = w_admission.local_miss;
     if (staged || p.axi5_ports.atomic) {
-      const auto poison =
-          l.either(l.both(l.inv(w_straight), w_poisoned), l.both(w_accept, w_wlast_mismatch));
+      const auto poison = local_poison();
       if (p.axi5_ports.atomic)
         w_lr_miss_now = l.both(miss, l.inv(poison));
       if (staged)
         miss = l.latch("wr.miss_response", l.both(miss, l.inv(poison)), w_last_absorb);
     }
     local_code = local_response(miss, p.bresp_bits);
+  }
+  if (w_admission.local_ok) {
+    auto ok = *w_admission.local_ok;
+    if (staged)
+      ok = l.latch("wr.local_ok_response", l.both(ok, l.inv(local_poison())), w_last_absorb);
+    local_code = l.b.select(ok, l.num(p.bresp_bits, 0), local_code);
+  }
+  if (w_admission.local_unsupported) {
+    auto unsup = *w_admission.local_unsupported;
+    if (staged)
+      unsup =
+          l.latch("wr.local_unsup_response", l.both(unsup, l.inv(local_poison())), w_last_absorb);
+    local_code = l.b.select(unsup, l.num(p.bresp_bits, 7), local_code);
   }
   std::optional<ValueId> wrsp_tm, local_tm;
   if (w_b_tagmatch) {
@@ -2557,25 +2633,33 @@ void InitiatorLowering::write_complete() {
                                 wrq.at("size"), wrq.at("address"));
   wrq["first"] = p.address_hints ? w_frag_first : l.either(w_frag_first, w_admission.unmapped);
   wrq["last"] = w_frag_last;
+  const bool has_dataless = p.axi5_ports.has_dataless_write();
   // The W face's beat (unstrobed bytes zero), a Lite engine's from its buffer once it holds it.
   const auto face_data = strobed_data(l.b, w_wdata, w_wstrb, be_bits);
   const auto buffered = p.lite && !p.apb;
   wrq["data"] = buffered ? l.b.select(w_beat_full, w_beat_data, face_data) : face_data;
-  if (p.carry_groups)
+  if (has_dataless)
+    wrq["data"] = l.b.select(d.dataless, l.num(p.data_bits, 0), wrq.at("data"));
+  if (p.carry_groups) {
     wrq["data_user"] = write_groups();
-  else if (p.data_user_bits_per_byte)
+    if (has_dataless)
+      wrq["data_user"] = l.b.select(d.dataless, l.num(be_bits * p.data_user_bits_per_byte, 0),
+                                    wrq.at("data_user"));
+  } else if (p.data_user_bits_per_byte)
     wrq["data_user"] =
         p.data_user_port_bits
             ? groups::regroup(l, face_wuser, be_bits, p.byte_groups.user, p.data_user_bits_per_byte)
             : l.num(be_bits * p.data_user_bits_per_byte, 0);
-  wrq["be"] = l.b.select(w_admission.unmapped, l.b.constant(be_bits, 0),
-                         buffered ? l.b.select(w_beat_full, w_beat_be, w_wstrb) : w_wstrb);
+  wrq["be"] = l.b.select(
+      has_dataless ? l.either(w_admission.unmapped, d.dataless) : w_admission.unmapped,
+      l.b.constant(be_bits, 0), buffered ? l.b.select(w_beat_full, w_beat_be, w_wstrb) : w_wstrb);
   if (p.memory_tags) {
     wrq["tag_op"] = p.mte != Axi5Tagging::None ? d.tag_op : l.num(2, tag_op_none);
     wrq["granules"] =
         p.mte != Axi5Tagging::None
-            ? l.b.select(w_admission.unmapped, l.num(tag_granules_width(be_bits, false), 0),
-                         write_granules())
+            ? l.b.select(has_dataless ? l.either(w_admission.unmapped, d.dataless)
+                                      : w_admission.unmapped,
+                         l.num(tag_granules_width(be_bits, false), 0), write_granules())
             : l.num(tag_granules_width(be_bits, false), 0);
   }
   l.b.output("nl_wreq_valid", w_wrq_valid, "wreq", "valid");

@@ -2836,7 +2836,8 @@ void add_source_progress(Names &words, const Imported &ep, const SourcePlan &sp,
   if (read && ep.states.contains("rr.tf_first"))
     controls.push_back("rr.tf_first");
   if (!read) {
-    for (const auto *name : {"wr.pair_held", "wr.pair_tag"})
+    for (const auto *name : {"wr.pair_held", "wr.pair_tag", "wr.desc.dataless",
+                             "wr.local_ok_response", "wr.local_unsup_response"})
       if (ep.states.contains(name))
         controls.push_back(name);
   } else {
@@ -2886,6 +2887,7 @@ bool axi4_outlet_control(const std::string &name) {
          name.ends_with(".received") || name == "r.local_error" || name == "r.spare_local_error" ||
          name == "w.fixed_shown" || name.ends_with(".saved_valid") || name.ends_with(".b_excl") ||
          name.ends_with(".b_ready") || name.ends_with(".expect_match") || name == "w.b_comp_excl" ||
+         name.ends_with(".no_clear") || name.ends_with(".line_clear") ||
          (name.find(".id_pool") != std::string::npos && !name.ends_with(".key")) ||
          name.ends_with(".id_return.full") || name.ends_with(".id_return.spare") ||
          name.ends_with(".atomic_r") || name.ends_with(".atomic_b") ||

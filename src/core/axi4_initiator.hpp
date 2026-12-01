@@ -88,6 +88,27 @@ struct CmoWindow {
   std::uint64_t flows = 0; // Zero admits every route class.
   bool shareable = false;
 };
+// Per-window target support flags for ACE5-Lite write opcodes.
+enum WriteOpCaps : unsigned {
+  write_cap_cmo = 1U << 0,
+  write_cap_plus_cmo = 1U << 1,
+  write_cap_persist = 1U << 2,
+  write_cap_stash_basic = 1U << 3,
+  write_cap_stash_full = 1U << 4,
+  write_cap_prefetch = 1U << 5,
+  write_cap_write_zero = 1U << 6,
+  write_cap_invalidate_hint = 1U << 7,
+  write_cap_deferrable = 1U << 8,
+  write_cap_shareable = 1U << 9,
+  write_cap_shareable_cache = 1U << 10,
+  write_cap_line_ok = 1U << 11,
+};
+struct WriteOpWindow {
+  AddressWindow window;
+  std::uint64_t flows = 0; // Zero admits every route class.
+  unsigned caps = 0;
+  bool operator==(const WriteOpWindow &) const = default;
+};
 // A routing window of a target with atomic support reached by this initiator. An atomic whose
 // container exceeds max_bytes or boundary_bytes, or starts outside these windows, completes
 // locally with SLVERR (or DECERR on a decode miss) without target access.
@@ -222,6 +243,8 @@ struct Axi4InitiatorProfile {
   Axi5RequestPorts axi5_ports{};
   Axi5Attributes axi5_attributes{};
   std::vector<CmoWindow> cmo_windows{};
+  std::vector<WriteOpWindow> write_op_windows{};
+  unsigned translation_write_caps = 0;
   // AXI faces use AxUSER and APB5 uses PAUSER, with one driver per network flag.
   unsigned user_port_bits = 0, response_user_port_bits = 0;
   unsigned data_user_port_bits = 0;

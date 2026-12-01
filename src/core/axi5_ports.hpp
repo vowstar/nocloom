@@ -178,6 +178,18 @@ struct Axi5RequestPorts {
     return (read_cmo && persist_cmo) || deallocation || shareable_cache;
   }
   bool any_extended_op() const { return any_extended_write_op() || any_extended_read_op(); }
+  bool has_dataless_write() const {
+    return write_cmo || stash_basic || stash_full || prefetch || write_zero || invalidate_hint ||
+           unstash_translation;
+  }
+  bool has_local_ok_write() const {
+    return stash_basic || stash_full || prefetch || invalidate_hint || unstash_translation ||
+           shareable_cache;
+  }
+  bool has_write_op_windows() const {
+    return write_cmo || write_plus_cmo || stash_basic || stash_full || prefetch || write_zero ||
+           invalidate_hint || write_deferrable || unstash_translation || shareable_cache;
+  }
   unsigned max_write_op() const {
     unsigned top = domain && write_snoop ? write_op_unique_full : 0U;
     if (write_cmo)
