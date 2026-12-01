@@ -3,6 +3,9 @@
 Emits the actual Verilog-2001 module for nocloom_atomic_alu, translates every
 wire declaration and continuous assignment into Lean 4 BitVec definitions, and
 proves equivalence to an independent Table A6.6 specification using bv_decide.
+
+bv_decide needs CaDiCaL version 2. CaDiCaL 3 adds new variables to its proofs
+(bounded variable addition), and the checker of Lean 4.24.0 rejects such a proof.
 """
 
 import argparse
@@ -21,6 +24,36 @@ ALLOWED_AXIOMS = frozenset({
     "Lean.ofReduceBool",
     "Lean.trustCompiler",
 })
+
+
+def sat_solver(lean_bin):
+    """Return (path, None) for a CaDiCaL 2 that Lean 4.24.0 can check, or (None, reason)."""
+    named = os.environ.get("NOCLOOM_SAT_SOLVER")
+    if named:
+        candidates = [named]
+    else:
+        candidates = [str(Path(os.path.realpath(lean_bin)).parent / "cadical")]
+        on_path = shutil.which("cadical")
+        if on_path and on_path not in candidates:
+            candidates.append(on_path)
+    seen = []
+    for path in candidates:
+        if not os.access(path, os.X_OK):
+            seen.append(f"{path}: not an executable file")
+            continue
+        try:
+            probe = subprocess.run([path, "--version"], stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL, text=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            seen.append(f"{path}: {error}")
+            continue
+        version = probe.stdout.strip()
+        if probe.returncode == 0 and re.fullmatch(r"2\.\d+\.\d+\w*", version):
+            return str(Path(path).resolve()), None
+        seen.append(f"{path}: version {version or 'unknown'}")
+    if named:
+        return None, f"NOCLOOM_SAT_SOLVER is not CaDiCaL 2 ({'; '.join(seen)})"
+    return None, f"no CaDiCaL 2 found ({'; '.join(seen)}); set NOCLOOM_SAT_SOLVER"
 
 
 def parse_alu_verilog(text):
@@ -344,6 +377,11 @@ def main():
     if lean_bin is None:
         print("FAIL: lean is not on PATH")
         return 1
+    # The tools first, so that a missing one leaves no work directory.
+    solver, reason = sat_solver(lean_bin)
+    if solver is None:
+        print(f"FAIL: {reason}")
+        return 1
 
     args.work.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="lean-alu-", dir=args.work)).resolve()
@@ -353,15 +391,12 @@ def main():
     lean_path = work / "AtomicAluProof.lean"
     lean_path.write_text(lean_src, encoding="utf-8")
 
-    # Prefer cadical co-located with the chosen lean executable (Lean 4.24 ships CaDiCaL 2.1.x).
-    env = dict(os.environ)
-    lean_dir = str(Path(lean_bin).resolve().parent)
-    env["PATH"] = lean_dir + os.pathsep + env.get("PATH", "")
-
+    # Lean takes the solver from this option. Without it Lean would take any cadical next to
+    # lean or on PATH, and a distribution can install CaDiCaL 3 there.
+    print(f"SAT solver: {solver}")
     proc = subprocess.run(
-        [lean_bin, str(lean_path)],
+        [lean_bin, "-D", f"sat.solver={solver}", str(lean_path)],
         cwd=work,
-        env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,

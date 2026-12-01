@@ -39,6 +39,17 @@ Tests with the `formal` label also need SymbiYosys (`sby`) with the Z3 solver,
 and Lean 4.24.0 with `lake`. CMake does not check these tools. The tests fail
 without them. The `quick` label needs none of them.
 
+Test `atomic_alu_lean` also needs CaDiCaL version 2. Lean 4.24.0 does not
+accept the proofs that CaDiCaL 3 writes.
+
+| Order | Where the test looks for CaDiCaL 2 |
+| --- | --- |
+| 1 | The path in `NOCLOOM_SAT_SOLVER`. When this variable is set, the test looks nowhere else |
+| 2 | `cadical` next to `lean`. The Lean 4.24.0 release has CaDiCaL 2.1.2 |
+| 3 | `cadical` on the path |
+
+The test fails before it writes any file when it finds no CaDiCaL 2.
+
 ## Build and install
 
 ```sh
