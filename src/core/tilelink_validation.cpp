@@ -105,8 +105,12 @@ std::vector<Diagnostic> check_tilelink(const Definition &d) {
     if (uh || capacity > 1)
       reject(t.exclusive.value_or(ExclusiveAccess::None) != ExclusiveAccess::None,
              path + ".exclusive", "A TileLink packet context pool supports no exclusive monitor");
+    reject(!uh && t.atomic.value_or(AtomicAccess::None) != AtomicAccess::None, path + ".atomic",
+           "TL-UL has no atomic messages");
     if (uh) {
       const auto maximum = t.max_transfer_bytes.value_or(64);
+      reject(t.atomic == AtomicAccess::Target && maximum < 8, path + ".max_transfer_bytes",
+             "A TL-UH target with atomic: target needs max_transfer_bytes of at least 8");
       if (maximum >= 4 && std::has_single_bit(maximum))
         for (const auto &mapping : t.mappings)
           reject((mapping.base | mapping.size | mapping.local_address) % maximum != 0,

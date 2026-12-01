@@ -413,6 +413,13 @@ Admission check_admission(logic::Logic &l, const Axi4InitiatorProfile &p, const 
         hit = l.both(hit, l.below(log_total, l.num(4, max_log + 1)));
         if (w.flows)
           hit = l.both(hit, flow_in(l, p.flows, d.id, w.flows));
+        if (w.tilelink_operations) {
+          // TileLink 1.8.1 sections 8.2.1 and 8.2.2 have no compare and no byte order field.
+          const auto bitwise = l.either(l.eq(sub, 1), l.either(l.eq(sub, 2), l.eq(sub, 3)));
+          const auto big_arithmetic =
+              l.every(std::array{l.either(is_store, is_load), be, l.inv(bitwise)});
+          hit = l.both(hit, l.inv(l.either(is_compare, big_arithmetic)));
+        }
         hits.push_back(hit);
       }
       atomic_window_ok =

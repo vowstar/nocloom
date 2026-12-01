@@ -12,6 +12,10 @@ struct TileLinkUhOutletProfile {
   // A TL-UL target: a write block whose bytes all have clear enables sends no message, as a word
   // without enables never does.
   bool skip_empty_blocks = false;
+  // Target::atomic == Target: an atomic transaction leaves as one ArithmeticData or LogicalData
+  // message, and its AccessAckData returns as the read response packet (message.hpp point 21).
+  // The initiators send only the operations that TileLink has (AtomicWindow).
+  bool atomic_messages = false;
 };
 bool tilelink_uh_payload(std::string_view name);
 ValueId tilelink_block_size(logic::Logic &l, ValueId address, ValueId available, unsigned size_bits,

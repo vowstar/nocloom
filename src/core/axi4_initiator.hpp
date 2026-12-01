@@ -96,6 +96,9 @@ struct AtomicWindow {
   std::uint64_t max_bytes = 32;
   std::uint64_t boundary_bytes = 4096;
   std::uint64_t flows = 0; // Zero admits every route class.
+  // A TL-UH target: it takes only the operations that TileLink has. An AtomicCompare or a
+  // big-endian arithmetic operation completes locally with SLVERR.
+  bool tilelink_operations = false;
   bool operator==(const AtomicWindow &) const = default;
 };
 struct Axi4InitiatorProfile {

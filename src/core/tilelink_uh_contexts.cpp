@@ -8,10 +8,12 @@ namespace nocloom::detail {
 bool tilelink_uh_payload(std::string_view name) {
   if (const auto nested = name.find(".tl."); nested != name.npos)
     name.remove_prefix(nested + 1);
-  constexpr std::array fields{
-      "tl.cursor",        "tl.base",           "tl.size",      "tl.ddata",
-      "tl.dmask",         "tl.assembly",       "tl.assembled", "tl.response.address",
-      "tl.response.data", "tl.response_cursor"};
+  constexpr std::array fields{"tl.cursor",        "tl.base",
+                              "tl.size",          "tl.ddata",
+                              "tl.dmask",         "tl.assembly",
+                              "tl.assembled",     "tl.response.address",
+                              "tl.response.data", "tl.response_cursor",
+                              "tl.atomic.half"};
   return name.starts_with("tl.packet.") || name.starts_with("tl.word.") ||
          (name.starts_with("tl.dbuffer") && name.ends_with(".data")) ||
          std::ranges::any_of(fields, [&](std::string_view field) { return name == field; });
@@ -56,6 +58,12 @@ struct ContextPool {
   void d_buffer(ValueId take, ValueId source);
   ValueId write_response_valid(const Context &slot) {
     return l.both(slot.outputs.at("wrsp.valid"), l.eq(slot.response_dependencies, 0));
+  }
+  // The context's D message needs no receive space: an Ack, or data that nothing reads. The data
+  // of an atomic message is kept as read data is.
+  ValueId discards(const Context &slot) {
+    const auto keep = slot.bound.find("tl.d_keep");
+    return keep == slot.bound.end() ? slot.bound.at("tl.write") : l.inv(keep->second);
   }
   void packet_response(bool read);
   void finish();
@@ -263,13 +271,13 @@ void ContextPool::d_receive() {
   std::vector<ValueId> takes, reads, last, ready;
   for (unsigned k = 0; k < capacity; ++k) {
     auto &slot = contexts[k];
-    const auto permitted = l.either(slot.bound.at("tl.write"), available);
+    const auto permitted = l.either(discards(slot), available);
     const auto match =
         l.both(l.both(l.eq(source, k), permitted), l.either(l.inv(d_active), l.eq(d_owner, k)));
     connect(slot.inputs.at("tl.d_valid"), l.both(input.at("tl.d_valid"), match));
     ready.push_back(l.both(match, slot.outputs.at("tl.d_ready")));
     takes.push_back(slot.bound.at("tl.d_take"));
-    reads.push_back(l.both(takes.back(), l.inv(slot.bound.at("tl.write"))));
+    reads.push_back(l.both(takes.back(), l.inv(discards(slot))));
     last.push_back(l.both(takes.back(), l.eq(slot.bound.at("tl.d_left"), 1)));
   }
   const auto take = l.any(takes), end = l.any(last);
@@ -283,8 +291,7 @@ void ContextPool::d_receive() {
   // owns the D channel, a read has receive space and a write is not behind a refused read beat.
   const auto refused = l.both(input.at("tl.d_valid"), l.inv(l.any(ready)));
   for (unsigned k = 0; k < capacity; ++k) {
-    const auto space =
-        l.either(available, l.both(contexts[k].bound.at("tl.write"), l.inv(refused)));
+    const auto space = l.either(available, l.both(discards(contexts[k]), l.inv(refused)));
     connect(contexts[k].inputs.at("hint.d_open"),
             l.both(l.either(l.inv(d_active), l.eq(d_owner, k)), space));
   }
@@ -368,6 +375,12 @@ void ContextPool::finish() {
   }
   l.bind("tl.busy", l.any(busy));
   l.bind("tl.release", l.any(released));
+  if (contexts.front().bound.contains("tl.release_write")) {
+    std::vector<ValueId> writes;
+    std::ranges::transform(contexts, std::back_inserter(writes),
+                           [](const auto &slot) { return slot.bound.at("tl.release_write"); });
+    l.bind("tl.release_write", l.any(writes));
+  }
   if (p.packet.timeout_cycles)
     connect(output.at("status.timed_out"), l.any(timed_out));
   for (const auto &[key, value] : output) {

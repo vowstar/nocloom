@@ -473,7 +473,8 @@ constexpr CapabilityRule rules[] = {
                      "id_policy: pooled");
        const auto width = t.id_bits.value_or(0);
        const auto needed = v.plan.route_index.target_id_layouts[v.at].bits();
-       if (t.atomic == AtomicAccess::Target && (folds_target_id(v.plan, v.at) || width < needed))
+       if (t.atomic == AtomicAccess::Target && t.protocol == Protocol::Axi4 &&
+           (folds_target_id(v.plan, v.at) || width < needed))
          return when(true, at,
                      "A native atomic target cannot fold or truncate target IDs (needs " +
                          std::to_string(needed) + " bits)");

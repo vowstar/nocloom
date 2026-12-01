@@ -2141,8 +2141,9 @@ void check_target_atomic(Checks &c, const Target &t, const std::string &field) {
     c("NCL_TARGET_ATOMIC", at, "Expected none, network or target");
   else if (mode == AtomicAccess::None)
     ;
-  else if (mode == AtomicAccess::Target && !detail::axi5_port(t.protocol))
-    c("NCL_TARGET_ATOMIC", at, "atomic: target requires an axi5 or ace5_lite target");
+  else if (mode == AtomicAccess::Target && !detail::axi5_port(t.protocol) &&
+           t.protocol != Protocol::TlUh)
+    c("NCL_TARGET_ATOMIC", at, "atomic: target requires an axi5, ace5_lite or tl_uh target");
   else if (mode == AtomicAccess::Network && !full_axi(t.protocol))
     c("NCL_TARGET_ATOMIC", at, "atomic: network requires a full AXI target");
   else if (t.access == Access::ReadOnly || t.access == Access::WriteOnly)

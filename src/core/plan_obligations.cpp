@@ -18,9 +18,11 @@ namespace {
 constexpr unsigned endpoint_word_bytes = 4;
 unsigned tilelink_context_bits(const NetworkPlan &plan, const TargetPlan &target) {
   const auto index = static_cast<unsigned>(&target - plan.targets.data());
-  const auto model = lower_tilelink_uh_outlet({outlet_profile(plan, index), target.tl_source_bits,
-                                               target.tl_size_bits, target.tl_sink_bits,
-                                               target.tl_max_transfer_bytes});
+  TileLinkUhOutletProfile profile{outlet_profile(plan, index), target.tl_source_bits,
+                                  target.tl_size_bits, target.tl_sink_bits,
+                                  target.tl_max_transfer_bytes};
+  profile.atomic_messages = target.atomic == AtomicAccess::Target;
+  const auto model = lower_tilelink_uh_outlet(profile);
   require(static_cast<bool>(model), "A TileLink context pool has a valid profile");
   unsigned total = 0;
   for (const auto &[name, value] : model.value().bindings)
@@ -505,7 +507,13 @@ struct Obligations {
                      ? tilelink_context_bits(plan, tp)
                      : 5 * arrival_bits(plan, tp) + tp.local_bits + tp.tl_size_bits +
                            plan.packet_len_bits + 7 + tp.data_bits * 4 + tp.data_bits / 8 * 3 +
-                           plan.burst_id_bits + plan.source_bits + plan.burst_tag_bits,
+                           plan.burst_id_bits + plan.source_bits + plan.burst_tag_bits +
+                           // Atomic messages: the code, the read steering tag and the first
+                           // half of an 8-byte operand that arrives as two half words.
+                           (plan.atomic && tp.atomic == AtomicAccess::Target
+                                ? atomic_code_bits + plan.burst_pair_tag_bits +
+                                      (tp.data_bits == 64 ? 32U : 0U)
+                                : 0U),
                  "packet context and independent A and D progress", "packet response consumption");
       const bool ahb = ahb_target(plan, target);
       const bool apb = apb_target(plan, target);

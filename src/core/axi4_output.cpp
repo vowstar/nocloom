@@ -608,6 +608,11 @@ private:
           {"messages", "one_per_packet_multiple_Get_one_Put"},
           {"ordering", "same_read_key_serial_write_packet_tickets"},
           {"segments", "multiple_contexts_read_message_end_cut_except_packet_last"}};
+    if (any(p.targets, [](const auto &t) {
+          return t.external_protocol == Protocol::TlUh && t.atomic == AtomicAccess::Target;
+        }))
+      contract()["tilelink_uh_target"]["atomics"] =
+          "one_ArithmeticData_or_LogicalData_message_per_atomic_transaction";
 
     if (has_ul)
       contract()["tilelink"] = {

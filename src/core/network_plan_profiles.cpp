@@ -866,6 +866,10 @@ std::vector<AtomicWindow> atomic_windows(const NetworkPlan &plan, unsigned index
       target_max = std::min<std::uint64_t>(target_max, t.axi5->max_transaction_bytes);
     if (pair.max_bytes)
       target_max = std::min(target_max, pair.max_bytes);
+    // A TileLink atomic message holds at most 8 bytes.
+    const bool tilelink = t.external_protocol == Protocol::TlUh;
+    if (tilelink)
+      target_max = std::min<std::uint64_t>(target_max, 8);
     for (const auto &m : t.mappings) {
       const auto flows = reaching_flows(plan, source.name, t.name, m.flow);
       if (!flows)
@@ -880,8 +884,8 @@ std::vector<AtomicWindow> atomic_windows(const NetworkPlan &plan, unsigned index
         if (t.axi5 && t.axi5->max_transaction_bytes < 4096)
           boundary = std::min<std::uint64_t>(boundary, t.axi5->max_transaction_bytes);
         const std::uint64_t max_bytes = std::min(target_max, boundary);
-        out.push_back(
-            {w, max_bytes, boundary, flows == all_flows(source) ? std::uint64_t{0} : flows});
+        out.push_back({w, max_bytes, boundary,
+                       flows == all_flows(source) ? std::uint64_t{0} : flows, tilelink});
       }
     }
   }

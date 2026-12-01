@@ -392,3 +392,58 @@ output: {backend: verilog, language: verilog_2001}
   bad.replace(bad.find("atomic: true"), 12, "atomic: target");
   CHECK_FALSE(config::parse(bad, "uh_atomic.yaml"));
 }
+
+TEST_CASE("TL-UH targets take atomic messages with atomic: target", "[tilelink]") {
+  // TL-UL has no atomic messages.
+  auto d = atomic_definition(Protocol::TlUl, AtomicAccess::Target);
+  CHECK(refused_at(d, "NCL_TILELINK_PROFILE", "targets[0].atomic"));
+  // The adapter of a TileLink target executes no atomic transaction.
+  d = atomic_definition(Protocol::TlUh, AtomicAccess::Network);
+  CHECK(refused_at(d, "NCL_TARGET_ATOMIC", "targets[0].atomic"));
+  // An 8-byte operation must fit one message.
+  d = atomic_definition(Protocol::TlUh, AtomicAccess::Target);
+  d.targets[0].max_transfer_bytes = 4;
+  CHECK(refused_at(d, "NCL_TILELINK_PROFILE", "targets[0].max_transfer_bytes"));
+  TileLinkUhOutletProfile small;
+  small.max_transfer_bytes = 4;
+  small.atomic_messages = true;
+  CHECK_FALSE(lower_tilelink_uh_outlet(small));
+
+  for (const auto contexts : {1U, 4U}) {
+    CAPTURE(contexts);
+    d = atomic_definition(Protocol::TlUh, AtomicAccess::Target);
+    d.targets[0].max_outstanding = contexts;
+    const auto plan = build_network_plan(d);
+    REQUIRE(plan);
+    CHECK(plan.value().atomic);
+    // The initiator keeps the operations that TileLink lacks away from this target, and no
+    // operand is longer than 8 bytes.
+    const auto windows = initiator_profile(plan.value(), 0).atomic_windows;
+    REQUIRE(windows.size() == 1);
+    CHECK(windows[0].tilelink_operations);
+    CHECK(windows[0].max_bytes == 8);
+    CHECK(generate(d));
+  }
+  // An AXI5 target takes every AXI5 operation.
+  d = atomic_definition(Protocol::Axi5, AtomicAccess::Target);
+  const auto plan = build_network_plan(d);
+  REQUIRE(plan);
+  CHECK_FALSE(initiator_profile(plan.value(), 0).atomic_windows.at(0).tilelink_operations);
+
+  // Without atomic: target the outlet has no atomic state.
+  d = atomic_definition(Protocol::TlUh, AtomicAccess::None);
+  d.targets[0].atomic.reset();
+  for (const bool atomic : {false, true}) {
+    CAPTURE(atomic);
+    if (atomic)
+      d.targets[0].atomic = AtomicAccess::Target;
+    const auto built = build_network_plan(d);
+    REQUIRE(built);
+    TileLinkUhOutletProfile profile{outlet_profile(built.value(), 0), 0, 3, 0, 64};
+    profile.atomic_messages = atomic;
+    const auto node = lower_tilelink_uh_outlet(profile);
+    REQUIRE(node);
+    CHECK(node.value().bindings.contains("tl.packet.atomic") == atomic);
+    CHECK(node.value().bindings.contains("tl.release_write") == atomic);
+  }
+}

@@ -749,7 +749,8 @@ struct Target {
   // read-write full AXI source or AHB5 source with ahb5.exclusive set.
   std::optional<ExclusiveAccess> exclusive = std::nullopt;
   // Atomic transaction support (AXI5 A6.4); absent means AtomicAccess::None.
-  // Target needs a read-write axi5 or ace5_lite target without folded or pooled target IDs.
+  // Target needs a read-write axi5 or ace5_lite target without folded or pooled target IDs,
+  // or a tl_uh target.
   // Network needs a read-write full AXI target.
   std::optional<AtomicAccess> atomic = std::nullopt;
   // Network monitors only. Absent uses ExclusiveMonitorOptions defaults.

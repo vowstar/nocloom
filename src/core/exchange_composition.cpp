@@ -6628,6 +6628,7 @@ private:
         TileLinkUhOutletProfile{outlet_profile(plan, o), tp.tl_source_bits, tp.tl_size_bits,
                                 tp.tl_sink_bits, tp.tl_max_transfer_bytes};
     profile.skip_empty_blocks = tp.external_protocol == Protocol::TlUl;
+    profile.atomic_messages = tp.atomic == AtomicAccess::Target;
     const auto ep = import_outlet(o, t, admitted(lower_tilelink_uh_outlet(profile)), {});
     std::vector<ValueId> payload, control;
     for (const auto &[name, value] : ep.states)
@@ -6639,8 +6640,11 @@ private:
       const auto acquire = c.and_(ep.bound.at("tl.accept"), read ? c.not_(ep.bound.at("tl.w_take"))
                                                                  : ep.bound.at("tl.w_take"));
       const auto &response = read ? t.rrsp : t.wrsp;
-      const auto release =
+      auto release =
           c.and_(c.transfer(response), response.data[c.endpoint_field_index(true, "last")]);
+      // An atomic transaction sends two response packets and frees its context once.
+      if (const auto freed = ep.bound.find("tl.release_write"); freed != ep.bound.end())
+        release = read ? c.and_(ep.bound.at("tl.release"), c.not_(freed->second)) : freed->second;
       record(t, read, acquire, release, {}, {});
     }
     c.out.storage.push_back({t.key + "/tilelink", c.clock, payload, control,
