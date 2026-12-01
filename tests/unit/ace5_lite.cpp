@@ -197,8 +197,6 @@ TEST_CASE("ACE5-Lite constraints and refused coherency properties", "[ace5-lite]
     refuse([](auto &p) { p.dvm = Axi5Dvm::Receiver; }, "dvm", "DVM_Message_Support");
     refuse([](auto &p) { p.coherency_connection = true; }, "coherency_connection",
            "Coherency_Connection_Signals");
-    refuse([](auto &p) { p.cmo_on_write = true; }, "cmo_on_write", "CMO_On_Write");
-    refuse([](auto &p) { p.write_plus_cmo = true; }, "write_plus_cmo", "Write_Plus_CMO");
     refuse([](auto &p) { p.persist_cmo = true; }, "persist_cmo", "Persist_CMO");
     refuse([](auto &p) { p.storage_cmo = true; }, "storage_cmo", "Storage_CMO");
     refuse([](auto &p) { p.cache_stash = Axi5CacheStash::Basic; }, "cache_stash",
@@ -250,11 +248,8 @@ TEST_CASE("Read cache maintenance checks the endpoint configuration", "[ace5-lit
         CHECK(has(refused(d), "NCL_AXI5_UNSUPPORTED", path + "axi5.cache_line_bytes",
                   "other than 64 bytes"));
       }
-      for (const auto &[property, member] :
-           {std::pair{"cmo_on_write", &Axi5Properties::cmo_on_write},
-            {"write_plus_cmo", &Axi5Properties::write_plus_cmo},
-            {"persist_cmo", &Axi5Properties::persist_cmo},
-            {"storage_cmo", &Axi5Properties::storage_cmo}}) {
+      for (const auto &[property, member] : {std::pair{"persist_cmo", &Axi5Properties::persist_cmo},
+                                             {"storage_cmo", &Axi5Properties::storage_cmo}}) {
         auto d = base;
         (*(source ? d.initiators[0].axi5 : d.targets[0].axi5)).*member = true;
         CHECK(has(refused(d), "NCL_AXI5_UNSUPPORTED", path + "axi5." + property));
@@ -322,4 +317,52 @@ TEST_CASE("Initiators with AxDOMAIN or AxSNOOP ports keep several bursts in flig
     CHECK(validate(d));
     CHECK(generate(d));
   }
+}
+
+TEST_CASE("Write cache maintenance and write-with-CMO configuration and ports",
+          "[ace5-lite][cmo]") {
+  using namespace nocloom;
+  for (const auto &[protocol, object] :
+       {std::pair{"ace5_lite", "{cmo_on_write: true, write_plus_cmo: true}"},
+        {"axi5", "{write_snoop_width: 4, cmo_on_write: true, write_plus_cmo: true}"}}) {
+    const auto base = parsed(with(protocol, object));
+    const auto gen = generate(base);
+    REQUIRE(gen);
+    const auto &rtl = artifact(gen.value(), ".v");
+    CHECK(port(rtl, "input wire [1:0] nl_i_cpu_awcmo,"));
+    CHECK(port(rtl, "output wire [1:0] nl_t_ram_awcmo,"));
+    // Parity check group AWCTLCHK3 is generated with interface_check: all.
+    auto chk = base;
+    chk.initiators[0].axi5->interface_check = Axi5InterfaceCheck::All;
+    chk.targets[0].axi5->interface_check = Axi5InterfaceCheck::All;
+    const auto chk_gen = generate(chk);
+    REQUIRE(chk_gen);
+    const auto &chk_rtl = artifact(chk_gen.value(), ".v");
+    CHECK(port(chk_rtl, "nl_i_cpu_awctlchk3"));
+    CHECK(port(chk_rtl, "nl_t_ram_awctlchk3"));
+
+    for (const bool source : {true, false}) {
+      const std::string path = source ? "initiators[0]." : "targets[0].";
+      const auto check = [&](const auto &edit, const std::string &field, const char *fragment) {
+        auto d = base;
+        auto &p = *(source ? d.initiators[0].axi5 : d.targets[0].axi5);
+        edit(d, p);
+        CHECK(has(refused(d), "NCL_ACE5_LITE_OPCODES", path + field, fragment));
+      };
+      check([](auto &, auto &p) { p.cmo_on_write = false; }, "axi5.write_plus_cmo", "cmo_on_write");
+      check([](auto &, auto &p) { p.write_snoop_width = 0; }, "axi5.write_snoop_width", "AWSNOOP");
+      check([](auto &, auto &p) { p.cache = false; }, "axi5.cache", "AWCACHE");
+      check(
+          [source](auto &d, auto &) {
+            (source ? d.initiators[0].access : d.targets[0].access) = Access::ReadOnly;
+          },
+          "axi5.cmo_on_write", "write channel");
+      check([source](auto &d,
+                     auto &) { (source ? d.initiators[0].len_width : d.targets[0].len_width) = 2; },
+            "len_width", "AWLEN");
+    }
+  }
+  auto bad_attr = parsed(with("axi5", "{write_snoop_width: 4, cmo_on_write: true}"));
+  bad_attr.targets[0].attributes = TargetAttributes::zero();
+  CHECK(has(refused(bad_attr), "NCL_TARGET_ATTRIBUTES", "targets[0].attributes", "AWCACHE"));
 }

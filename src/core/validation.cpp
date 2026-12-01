@@ -1228,9 +1228,6 @@ constexpr Axi5Refusal axi5_refusals[] = {
      [](const Axi5Properties &p) { return p.cache_stash != Axi5CacheStash::None; }},
     {"stash_nid", "STASHNID_Present", [](const Axi5Properties &p) { return p.stash_nid; }},
     {"stash_lpid", "STASHLPID_Present", [](const Axi5Properties &p) { return p.stash_lpid; }},
-    {"cmo_on_write", "CMO_On_Write and AWCMO_WIDTH",
-     [](const Axi5Properties &p) { return p.cmo_on_write; }},
-    {"write_plus_cmo", "Write_Plus_CMO", [](const Axi5Properties &p) { return p.write_plus_cmo; }},
     {"persist_cmo", "Persist_CMO", [](const Axi5Properties &p) { return p.persist_cmo; }},
     {"storage_cmo", "Storage_CMO", [](const Axi5Properties &p) { return p.storage_cmo; }},
     {"prefetch", "Prefetch_Transaction", [](const Axi5Properties &p) { return p.prefetch; }},
@@ -1295,6 +1292,38 @@ void check_read_cmo(Checks &c, const auto &endpoint, const std::string &field) {
       static_cast<unsigned>(std::bit_width(detail::shareable::line_length(bytes))) > len_bits)
     c("NCL_AXI5_PROPERTIES", field + ".len_width",
       "cmo_on_read needs enough ARLEN bits for a 64-byte Regular transaction");
+}
+void check_write_line_op(Checks &c, const auto &endpoint, const std::string &field,
+                         const std::string &at, const char *name, unsigned wsnoop,
+                         bool line_len_short, bool need_cache = true) {
+  if (wsnoop != 4 && wsnoop != 5)
+    c("NCL_ACE5_LITE_OPCODES", at + ".write_snoop_width",
+      std::string(name) + " requires an AWSNOOP port");
+  if (need_cache && !endpoint.axi5->cache)
+    c("NCL_ACE5_LITE_OPCODES", at + ".cache",
+      std::string(name) + " requires AWCACHE for Normal memory");
+  if (endpoint.access == Access::ReadOnly)
+    c("NCL_ACE5_LITE_OPCODES", at + "." + name, std::string(name) + " requires a write channel");
+  if (line_len_short)
+    c("NCL_ACE5_LITE_OPCODES", field + ".len_width",
+      std::string(name) + " needs enough AWLEN bits for a 64-byte Regular transaction");
+}
+void check_ace5_opcodes(Checks &c, const auto &endpoint, const std::string &field) {
+  if (!detail::axi5_port(endpoint.protocol) || !endpoint.axi5)
+    return;
+  const auto &p = *endpoint.axi5;
+  const auto at = field + ".axi5";
+  const bool ace = endpoint.protocol == Protocol::Ace5Lite;
+  const unsigned wsnoop = p.write_snoop_width.value_or(ace ? 4U : 0U);
+  const auto bytes = endpoint.data_width.value_or(c.network_bits) / 8;
+  const auto len_bits = endpoint.len_width.value_or(4);
+  const bool line_len_short =
+      bytes && len_bits < 4 &&
+      static_cast<unsigned>(std::bit_width(detail::shareable::line_length(bytes))) > len_bits;
+  if (p.write_plus_cmo && !p.cmo_on_write)
+    c("NCL_ACE5_LITE_OPCODES", at + ".write_plus_cmo", "write_plus_cmo requires cmo_on_write");
+  if (p.cmo_on_write)
+    check_write_line_op(c, endpoint, field, at, "cmo_on_write", wsnoop, line_len_short);
 }
 // The axi5 object of an endpoint (docs/axi5.md). Field checks that span connected pairs are in
 // check_axi5_pairs.
@@ -1635,6 +1664,7 @@ void check_initiator_face(Checks &c, const Initiator &initiator, const std::stri
   check_ahb5(c, initiator.protocol, initiator.ahb5, field, true);
   check_axi5(c, initiator.protocol, initiator.axi5, field, true);
   check_read_cmo(c, initiator, field);
+  check_ace5_opcodes(c, initiator, field);
   if (detail::axi5_port(initiator.protocol) && initiator.axi5 &&
       initiator.axi5->atomic.value_or(false) &&
       initiator.access.value_or(Access::ReadWrite) != Access::ReadWrite)
@@ -1964,6 +1994,10 @@ void check_target_attributes(Checks &c, const Target &t, const std::string &fiel
   if (!ports.domain && ports.read_cmo && cache_port && t.attributes->read_cache != amba.read_cache)
     c("NCL_TARGET_ATTRIBUTES", field + ".attributes",
       "A target with cmo_on_read needs the amba ARCACHE mapping to keep the memory type");
+  if (!ports.domain && ports.write_cmo && cache_port &&
+      t.attributes->write_cache != amba.write_cache)
+    c("NCL_TARGET_ATTRIBUTES", field + ".attributes",
+      "A target with cmo_on_write needs the amba AWCACHE mapping to keep the memory type");
   if (!caps.attributes)
     c("NCL_TARGET_ATTRIBUTES", field + ".attributes",
       protocol == Protocol::Wishbone ? "Wishbone targets have no protection or cache signals"
@@ -1988,6 +2022,7 @@ void check_target_options(Checks &c, const Target &t, const std::string &field) 
   check_ahb5(c, t.protocol, t.ahb5, field, false);
   check_axi5(c, t.protocol, t.axi5, field, false);
   check_read_cmo(c, t, field);
+  check_ace5_opcodes(c, t, field);
   if (const auto &m = t.axqos_levels; !m.empty()) {
     const auto at = field + ".axqos_levels";
     if (!axi4_port(t.protocol))

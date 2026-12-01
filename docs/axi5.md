@@ -55,15 +55,13 @@ range gives `NCL_AXI5_PROPERTIES`.
 | `mmu_flow` | MMUFLOW_Present | Boolean | `false` |
 | `mte` | MTE_Support | `none`, `basic`, `simplified`, `standard` | `none` |
 | `atomic` | Atomic_Transactions | Boolean | `false` on an initiator. Follows target `atomic` |
+| `cmo_on_write` | CMO_On_Write, AWCMO_WIDTH | Boolean | `false` |
+| `write_plus_cmo` | Write_Plus_CMO | Boolean | `false` |
 
-`prot: true` excludes `priv_inst` and `pas_width` (Issue L, A4.5.1).
-`shareable`, `write_snoop_width` and `read_snoop_width` add the AxDOMAIN and
-AxSNOOP ports of [shareable transactions](ace5-lite.md).
-`cmo_on_read` enables [read cache maintenance](ace5-lite.md#read-cache-maintenance).
-See [interface checks](axi5-interface-checks.md) for check groups,
-[untranslated transactions](axi5-untranslated.md) for MMU signals and TRANSFAULT,
-and [memory tagging](axi5-mte.md) for MTE levels, ports and rules.
-See [atomic transactions](axi5-atomic.md) for `AWATOP`, target modes and limits.
+`prot: true` excludes `priv_inst` and `pas_width` (Issue L, A4.5.1). See
+[ACE5-Lite](ace5-lite.md), [extended opcodes](ace5-lite-opcodes.md),
+[interface checks](axi5-interface-checks.md), [memory tagging](axi5-mte.md),
+[untranslated](axi5-untranslated.md) and [atomics](axi5-atomic.md).
 
 These fields accept only their default value. Other values in the range give
 `NCL_AXI5_UNSUPPORTED`.
@@ -80,8 +78,6 @@ These fields accept only their default value. Other values in the range give
 | `gdi` | GDI_Support | Boolean | `false` |
 | `mec` | MEC_Support, MECID_WIDTH | Boolean | `false` |
 | `cache_stash` | Cache_Stash_Transactions, STASHNID_Present, STASHLPID_Present | `none`, `basic`, `full` | `none` |
-| `cmo_on_write` | CMO_On_Write, AWCMO_WIDTH | Boolean | `false` |
-| `write_plus_cmo` | Write_Plus_CMO | Boolean | `false` |
 | `persist_cmo` | Persist_CMO | Boolean | `false` |
 | `storage_cmo` | Storage_CMO | Boolean | `false` |
 | `prefetch` | Prefetch_Transaction | Boolean | `false` |

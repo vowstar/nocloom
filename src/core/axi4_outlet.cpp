@@ -642,6 +642,13 @@ struct EngineLowering {
       dl = l.both(dl, l.inv(shareable::eq_op(l, snoop, write_op_write_zero)));
     return dl;
   }
+  ValueId write_is_cmo_op(ValueId snoop) {
+    auto hit = shareable::eq_op(l, snoop, write_op_cmo);
+    if (p.axi5_ports.write_plus_cmo)
+      hit = l.either(hit, l.either(shareable::eq_op(l, snoop, write_op_write_ptl_cmo),
+                                   shareable::eq_op(l, snoop, write_op_write_full_cmo)));
+    return hit;
+  }
   // The AxSNOOP bits of a write packet on a target that takes the snoop field: WriteUniqueFull
   // only when the packet, as it leaves, still holds the whole cache line, else zero
   // (WriteUniquePtl in the Shareable domain). The shape comes from the port values.
@@ -667,6 +674,14 @@ struct EngineLowering {
     if (p.axi5_ports.write_cmo)
       code = l.pick(shareable::eq_op(l, snoop, write_op_cmo),
                     l.num(bits, write_op_to_awsnoop(write_op_cmo)), code);
+    if (p.axi5_ports.write_plus_cmo) {
+      code = l.pick(shareable::eq_op(l, snoop, write_op_write_ptl_cmo),
+                    l.num(bits, write_op_to_awsnoop(write_op_write_ptl_cmo)), code);
+      code = l.pick(shareable::eq_op(l, snoop, write_op_write_full_cmo),
+                    l.pick(full, l.num(bits, write_op_to_awsnoop(write_op_write_full_cmo)),
+                           l.num(bits, write_op_to_awsnoop(write_op_write_ptl_cmo))),
+                    code);
+    }
     return code;
   }
   Fields address_signals(const std::string &prefix, const Fields &d, std::optional<ValueId> held) {
@@ -804,9 +819,15 @@ struct EngineLowering {
       // A CMO without a domain field comes from a source without AxDOMAIN.
       if (d.contains("cmo") && !p.axi5_attributes.domain)
         domain = l.pick(l.eq(d.at("cmo"), 0), domain, l.num(2, 0));
-      if (prefix == "aw" && has_dataless_write() && d.contains("snoop") &&
-          !p.axi5_attributes.domain)
-        domain = l.pick(write_is_dataless(d.at("snoop"), false), l.num(2, 0), domain);
+      if (prefix == "aw" && d.contains("snoop") && !p.axi5_attributes.domain) {
+        auto nsh_op = has_dataless_write() ? write_is_dataless(d.at("snoop"), false) : zero;
+        if (ports.write_plus_cmo)
+          nsh_op = l.either(nsh_op,
+                            l.either(shareable::eq_op(l, d.at("snoop"), write_op_write_ptl_cmo),
+                                     shareable::eq_op(l, d.at("snoop"), write_op_write_full_cmo)));
+        if (has_dataless_write() || ports.write_plus_cmo)
+          domain = l.pick(nsh_op, l.num(2, 0), domain);
+      }
       out("axi", prefix + "domain", freeze("domain", domain));
     }
     if (prefix == "aw" ? ports.write_snoop : ports.read_snoop) {
@@ -820,6 +841,12 @@ struct EngineLowering {
       const auto awatop =
           atomic_native ? code_to_awatop_value(d.at("atomic")) : l.num(atomic_code_bits, 0);
       out("axi", "awatop", freeze("atop", awatop));
+    }
+    if (prefix == "aw" && ports.write_cmo) {
+      ValueId awcmo = l.num(2, 0);
+      if (d.contains("cmo_type") && d.contains("snoop"))
+        awcmo = l.pick(write_is_cmo_op(d.at("snoop")), d.at("cmo_type"), awcmo);
+      out("axi", "awcmo", freeze("cmo", awcmo));
     }
     // The network keeps its own echoes, so a target sees AxLOOP zero. With MTE, AxIDUNQ is 1 for
     // tagged operations and 0 for Invalid (IHI 0022 Issue L A12.2.4).

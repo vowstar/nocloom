@@ -1,0 +1,37 @@
+# ACE5-Lite extended opcodes
+
+This page describes the optional ACE5-Lite request opcodes configured in the
+`axi5` object of `ace5_lite` and `axi5` endpoints. See
+[ACE5-Lite interfaces](ace5-lite.md) for the base shareable ports and
+[AXI5 interfaces](axi5.md) for the full field list.
+
+The initiator checks the address channel fields of each opcode before target
+access. A request that fails these checks returns SLVERR.
+
+Invalid opcode property combinations give `NCL_ACE5_LITE_OPCODES`.
+
+## Write cache maintenance
+
+Set `cmo_on_write: true` to admit dataless write cache maintenance operations
+(CMOs, `AWSNOOP` `0110`, one Regular 64-byte line) and add the 2-bit `AWCMO`
+port (`00` CleanInvalid, `01` CleanShared). Each enabled endpoint requires an
+`AWSNOOP` port, `AWCACHE`, a write channel and enough `AWLEN` bits for a
+64-byte line. Set `write_plus_cmo: true` with `cmo_on_write: true` to admit
+`WritePtlCMO` (`1010`, within one 64-byte line, not FIXED) and `WriteFullCMO`
+(`1011`, one Regular 64-byte line). All three opcodes require Normal memory
+(`AWCACHE[1]` high), NSH or SH domain, and `AWLOCK` low. Non-CMO write opcodes
+must keep `AWCMO` at `00`. Nonzero `AWCMO` on any other write returns SLVERR
+locally with no target access.
+
+A dataless write CMO takes no W transfers and arrives at a supporting target as
+one 64-byte line INCR on AW with no W beats. A `WriteFullCMO` split by a
+[packet limit](packets.md#bounded-packets) becomes `WritePtlCMO` at the target.
+SH operations need a target with `shareable: true`, and dataless CMOs and
+`WriteFullCMO` need the 64-byte line to fit one mapping. Non-shareable targets
+enabling `cmo_on_write` require the AMBA `AWCACHE` mapping
+(`NCL_TARGET_ATTRIBUTES`). A dataless write CMO, `WritePtlCMO` or
+`WriteFullCMO` sent to a target without the field returns SLVERR locally with
+no target access.
+
+On a tag-capable initiator, a dataless write CMO needs `AWTAGOP` Invalid.
+`WritePtlCMO` and `WriteFullCMO` reject Match.

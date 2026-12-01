@@ -1585,6 +1585,77 @@ static void cmo_windows(const NetworkPlan &plan, unsigned index, Axi4InitiatorPr
   if (std::ranges::any_of(profile.cmo_windows, [](const CmoWindow &w) { return w.flows != 0; }))
     profile.flows = source.id_ranges;
 }
+static unsigned target_write_caps(const TargetPlan &target, bool cuts_line) {
+  if (target.read_only || !target.axi5)
+    return 0;
+  const auto &a = *target.axi5;
+  unsigned caps = 0;
+  if (a.cmo_on_write)
+    caps |= write_cap_cmo;
+  if (a.write_plus_cmo)
+    caps |= write_cap_plus_cmo;
+  if (a.persist_cmo)
+    caps |= write_cap_persist;
+  if (a.cache_stash == Axi5CacheStash::Basic || a.cache_stash == Axi5CacheStash::Full)
+    caps |= write_cap_stash_basic;
+  if (a.cache_stash == Axi5CacheStash::Full)
+    caps |= write_cap_stash_full;
+  if (a.prefetch)
+    caps |= write_cap_prefetch;
+  if (a.write_zero)
+    caps |= write_cap_write_zero;
+  if (a.invalidate_hint)
+    caps |= write_cap_invalidate_hint;
+  if (a.write_deferrable && !cuts_line)
+    caps |= write_cap_deferrable;
+  if (a.shareable.value_or(false))
+    caps |= write_cap_shareable;
+  if (a.shareable_cache)
+    caps |= write_cap_shareable_cache;
+  return caps;
+}
+static void write_op_windows(const NetworkPlan &plan, unsigned index,
+                             Axi4InitiatorProfile &profile) {
+  const auto &source = plan.sources[index];
+  for (const auto &pair : plan.pairs) {
+    const auto &target = plan.targets[pair.target];
+    if (pair.source != index || !admits_target(source, target) || target.read_only)
+      continue;
+    const auto limits = pair_limits(plan, pair);
+    const bool cuts_line =
+        limits.max_bytes < shareable::line_bytes || limits.boundary_bytes < shareable::line_bytes;
+    const unsigned caps = target_write_caps(target, cuts_line);
+    for (const auto &mapping : target.mappings) {
+      const auto flows = reaching_flows(plan, source.name, target.name, mapping.flow);
+      if (!flows)
+        continue;
+      const auto flow_mask = flows == all_flows(source) ? 0 : flows;
+      constexpr auto mask = std::uint64_t{shareable::line_bytes - 1};
+      for (const auto &window : mapping.routes) {
+        const auto base = (window.base + mask) & ~mask;
+        const auto end = (window.base + window.size) & ~mask;
+        if (base == window.base && end == window.base + window.size && base < end) {
+          profile.write_op_windows.push_back({window, flow_mask, caps | write_cap_line_ok});
+        } else {
+          if (base < end)
+            profile.write_op_windows.push_back(
+                {{base, end - base}, flow_mask, caps | write_cap_line_ok});
+          if (window.base < base)
+            profile.write_op_windows.push_back(
+                {{window.base, std::min(window.base + window.size, base) - window.base},
+                 flow_mask,
+                 caps});
+          if (end < window.base + window.size && base < end)
+            profile.write_op_windows.push_back(
+                {{end, window.base + window.size - end}, flow_mask, caps});
+        }
+      }
+    }
+  }
+  if (std::ranges::any_of(profile.write_op_windows,
+                          [](const WriteOpWindow &w) { return w.flows != 0; }))
+    profile.flows = source.id_ranges;
+}
 Axi4InitiatorProfile initiator_profile(const NetworkPlan &plan, unsigned index) {
   const auto &sp = plan.sources[index];
   const auto &source = sp.name;
@@ -1718,6 +1789,8 @@ Axi4InitiatorProfile initiator_profile(const NetworkPlan &plan, unsigned index) 
   }
   if (profile.axi5_ports.read_cmo)
     cmo_windows(plan, index, profile);
+  if (profile.axi5_ports.has_write_op_windows())
+    write_op_windows(plan, index, profile);
   profile.audit_flags = sp.audit_flags;
   profile.level_bits = plan.burst_level_bits;
   profile.axqos_map = sp.qos.axqos_map;
@@ -1760,6 +1833,17 @@ Axi4InitiatorProfile initiator_profile(const NetworkPlan &plan, unsigned index) 
       }
     if (profile.axi5_ports.read_cmo && !tt.write_only && tt.axi5 && tt.axi5->cmo_on_read)
       profile.translation_cmo_shareable = tt.axi5->shareable.value_or(false);
+    if (profile.axi5_ports.has_write_op_windows() && !tt.read_only) {
+      bool cuts_line = false;
+      if (const auto ti = target_position(plan, tt.name))
+        for (const auto &pair : plan.pairs)
+          if (pair.source == index && pair.target == *ti) {
+            const auto limits = pair_limits(plan, pair);
+            cuts_line = limits.max_bytes < shareable::line_bytes ||
+                        limits.boundary_bytes < shareable::line_bytes;
+          }
+      profile.translation_write_caps = target_write_caps(tt, cuts_line) | write_cap_line_ok;
+    }
   }
   return profile;
 }

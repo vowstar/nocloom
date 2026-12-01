@@ -74,6 +74,7 @@ The codes of the C++ tree helper are in
 | `NCL_AXI5_UNTRANSLATED` | Invalid AXI5 untranslated transaction configuration, version pair, `translation_target` binding, MMU signal width or translation target address width |
 | `NCL_AXI5_TRANSLATION_TARGET` | An initiator with untranslated `v1` or `v2`, more than one burst in flight and no `translation_target` reaches no target with `untranslated` |
 | `NCL_AXI5_TAGS` | Invalid AXI5 memory tagging width below 64 bits, missing `cache`, or incompatible `untranslated` version or level pair. Also reported for a tag-capable target with packet limit, boundary or reachable window below 64 bytes. See [AXI5 memory tagging](axi5-mte.md) |
+| `NCL_ACE5_LITE_OPCODES` | Invalid ACE5-Lite extended opcode property combination, missing required signal width or direction, or short `len_width` for a 64-byte line. See [ACE5-Lite extended opcodes](ace5-lite-opcodes.md) |
 | `NCL_TARGET_AHB_BURSTS`, `NCL_TARGET_AHB_HRESP` | Burst shaping or `hresp_width` on a target that is not AHB, an invalid value, or two-bit HRESP on AHB5 |
 | `NCL_ENDPOINT_ACCESS` | `access` is not `read_write`, `read_only` or `write_only` |
 | `NCL_APB_INITIATOR`, `NCL_AHB_INITIATOR` | Unsupported options on a dedicated initiator |

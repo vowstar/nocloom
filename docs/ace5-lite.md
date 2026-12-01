@@ -63,10 +63,11 @@ An initiator admits the transactions in the table below. NSH is Non-shareable
 | AW | WriteUniqueFull | `0001` | SH | AWLOCK is 0, not FIXED |
 | AW | WriteExclusive | `0000` | NSH, SYS | AWLOCK is 1 |
 
-The initiator also admits the optional read cache maintenance operations below.
-It answers other requests itself with SLVERR and does not send
-it to a target. This includes unlisted AxSNOOP values, `0001` in NSH or SYS
-(WriteNoSnoopFull), and an SH request with AxLOCK 1 or a FIXED burst.
+The initiator also admits the optional read cache maintenance operations below
+and the optional [ACE5-Lite extended opcodes](ace5-lite-opcodes.md). It answers
+other requests itself with SLVERR and does not send them to a target. This
+includes unlisted AxSNOOP values, `0001` in NSH or SYS without
+`write_no_snoop_full`, and an SH request with AxLOCK 1 or a FIXED burst.
 
 A refused data read gets its declared number of beats with data 0. This
 includes a read with an unlisted ARSNOOP value. The exception is ARSNOOP
@@ -178,12 +179,13 @@ every nonzero ARSNOOP as a data read, including the values in the table.
 | Definition | Diagnostic |
 | --- | --- |
 | `dvm`, `coherency_connection` | `NCL_AXI5_UNSUPPORTED` |
-| `cmo_on_write`, `write_plus_cmo`, `persist_cmo`, `storage_cmo` | `NCL_AXI5_UNSUPPORTED` |
+| `persist_cmo`, `storage_cmo` | `NCL_AXI5_UNSUPPORTED` |
 | `cache_stash`, `prefetch`, `write_zero`, `write_deferrable`, `write_no_snoop_full`, `invalidate_hint`, `deallocation`, `shareable_cache` | `NCL_AXI5_UNSUPPORTED` |
 | `protocol: ace5_lite_dvm`, `ace5_lite_acp`, `ace5`, `ace` or `ace_lite` | `NCL_UNSUPPORTED_PROTOCOL` |
 
 Configuration errors for an endpoint with `cmo_on_read` give
-`NCL_AXI5_PROPERTIES`. A target ARCACHE mapping other than AMBA gives
-`NCL_TARGET_ATTRIBUTES`.
+`NCL_AXI5_PROPERTIES`. Invalid extended opcode combinations give
+`NCL_ACE5_LITE_OPCODES`. Target AxCACHE mappings other than AMBA on required
+endpoints give `NCL_TARGET_ATTRIBUTES`.
 
 The [AXI5 property table](axi5-properties.md) gives the class of each property.

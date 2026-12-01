@@ -475,7 +475,7 @@ TEST_CASE("Each rejected property of the manual has a diagnostic", "[axi5]") {
                   std::string::npos);
     }));
   }
-  CHECK(rows == 42);
+  CHECK(rows == 39);
   // The property table lists each of the 97 properties of the specification once.
   const auto &table = properties;
   const std::regex any_row(R"(\n\| ([A-Z][A-Za-z_0-9.]+) \| )");
@@ -2688,7 +2688,10 @@ TEST_CASE(
     init.bresp_bits = 2;
     init.rresp_bits = 3;
     init.extended_read_ok = true;
+    init.axi5_ports.write_snoop = true;
     init.axi5_ports.prefetch = true;
+    init.axi5_attributes.snoop = 4;
+    init.user_bits = 4;
     const auto init_hw = lower_axi4_initiator(init);
     REQUIRE(init_hw);
     CHECK(has_port(init_hw.value().ir, "nl_axi_bresp", 2));
@@ -2758,9 +2761,12 @@ TEST_CASE("Dataless write shape across initiator, outlet, widths and exclusive m
       init.axi5_ports.domain = true;
       init.axi5_ports.write_snoop = true;
       init.axi5_ports.write_cmo = true;
+      init.axi5_attributes.cmo_type = 2;
       init.axi5_attributes.domain = 2;
       init.axi5_attributes.snoop = 3;
       init.user_bits = init.axi5_attributes.bits();
+      init.write_op_windows = {
+          {{0x0, 0x10000}, 0, write_cap_cmo | write_cap_shareable | write_cap_line_ok}};
       const auto hw = lower_axi4_initiator(init);
       REQUIRE(hw);
       Axi5Stepper s(hw.value().ir);
@@ -2863,9 +2869,12 @@ TEST_CASE("Dataless write shape across initiator, outlet, widths and exclusive m
       init.axi5_ports.domain = true;
       init.axi5_ports.write_snoop = true;
       init.axi5_ports.write_cmo = true;
+      init.axi5_attributes.cmo_type = 2;
       init.axi5_attributes.domain = 2;
       init.axi5_attributes.snoop = 3;
       init.user_bits = init.axi5_attributes.bits();
+      init.write_op_windows = {
+          {{0x0, 0x10000}, 0, write_cap_cmo | write_cap_shareable | write_cap_line_ok}};
       const auto hw = lower_axi4_initiator(init);
       REQUIRE(hw);
       Axi5Stepper s(hw.value().ir);
@@ -3141,6 +3150,230 @@ TEST_CASE("Dataless write shape across initiator, outlet, widths and exclusive m
           s.set("nl_axi_bvalid", 0);
       }
       CHECK(saw_exok);
+    }
+  }
+}
+
+TEST_CASE("Write cache maintenance and Write*CMO decode, routing, cut and MTE rules",
+          "[axi5][ace5-lite]") {
+  using namespace nocloom;
+  using namespace nocloom::detail;
+
+  SECTION("Initiator checks AWCMO, WritePtlCMO, WriteFullCMO, target caps and MTE") {
+    Axi4InitiatorProfile init{"s_wcmo", 64, 32, 4, 8, true, true, 0};
+    init.memory_tags = true;
+    init.tag_match = true;
+    init.mte = Axi5Tagging::Standard;
+    init.axi5_ports.domain = true;
+    init.axi5_ports.write_snoop = true;
+    init.axi5_ports.write_cmo = true;
+    init.axi5_ports.write_plus_cmo = true;
+    init.axi5_attributes.cmo_type = 2;
+    init.axi5_attributes.domain = 2;
+    init.axi5_attributes.snoop = 3;
+    init.user_bits = init.axi5_attributes.bits();
+    init.admitted_windows = std::vector<AddressWindow>{{0x0, 0x20000}};
+    init.write_op_windows = {
+        {{0x0, 0x10000},
+         0,
+         write_cap_cmo | write_cap_plus_cmo | write_cap_shareable | write_cap_line_ok},
+        {{0x10000, 0x10000}, 0, write_cap_shareable | write_cap_line_ok}};
+    const auto hw = lower_axi4_initiator(init);
+    REQUIRE(hw);
+
+    const auto run_write = [&](std::uint64_t addr, unsigned len, unsigned size, unsigned burst,
+                               unsigned cache, unsigned domain, unsigned snoop, unsigned awcmo,
+                               unsigned tagop, bool dataless) {
+      Axi5Stepper s(hw.value().ir);
+      s.set("nl_axi_bready", 1);
+      s.set("nl_wreq_ready", 1);
+      s.set("nl_axi_awvalid", 1);
+      s.set("nl_axi_awaddr", addr);
+      s.set("nl_axi_awlen", len);
+      s.set("nl_axi_awsize", size);
+      s.set("nl_axi_awburst", burst);
+      s.set("nl_axi_awcache", cache);
+      s.set("nl_axi_awdomain", domain);
+      s.set("nl_axi_awsnoop", snoop);
+      s.set("nl_axi_awcmo", awcmo);
+      s.set("nl_axi_awtagop", tagop);
+      if (!dataless) {
+        s.set("nl_axi_wvalid", 1);
+        s.set("nl_axi_wstrb", 0xff);
+        s.set("nl_axi_wlast", len == 0 ? 1 : 0);
+      }
+      const bool sent = s.out("nl_wreq_valid") == 1;
+      const auto user = s.out("nl_wreq_user");
+      s.tick();
+      s.set("nl_axi_awvalid", 0);
+      if (!dataless) {
+        for (unsigned beat = 1; beat <= len; ++beat) {
+          s.set("nl_axi_wlast", beat == len ? 1 : 0);
+          s.tick();
+        }
+        s.set("nl_axi_wvalid", 0);
+      }
+      const bool local_b = s.out("nl_axi_bvalid") == 1;
+      const auto bresp = s.out("nl_axi_bresp");
+      return std::tuple{sent, user, local_b, bresp};
+    };
+
+    // 1. CMO CleanShared (AWCMO=1) to supporting target passes with cmo_type=1, write_op_cmo.
+    {
+      const auto [sent, user, local_b, bresp] = run_write(0x1000, 7, 3, 1, 0xf, 1, 6, 1, 0, true);
+      CHECK(sent);
+      CHECK_FALSE(local_b);
+      CHECK(((user >> init.axi5_attributes.cmo_type_offset()) & 0x3U) == 1U);
+      CHECK(((user >> init.axi5_attributes.snoop_offset()) & 0x7U) == write_op_cmo);
+      (void)bresp;
+    }
+    // 2. CMO with persist AWCMO=2 without persist_cmo -> local SLVERR.
+    {
+      const auto [sent, user, local_b, bresp] = run_write(0x1000, 7, 3, 1, 0xf, 1, 6, 2, 0, true);
+      CHECK_FALSE(sent);
+      CHECK(local_b);
+      CHECK(bresp == 2);
+      (void)user;
+    }
+    // 3. CMO to non-supporting target (0x10000) -> local SLVERR.
+    {
+      const auto [sent, user, local_b, bresp] = run_write(0x11000, 7, 3, 1, 0xf, 1, 6, 0, 0, true);
+      CHECK_FALSE(sent);
+      CHECK(local_b);
+      CHECK(bresp == 2);
+      (void)user;
+    }
+    // 4. WritePtlCMO inside one line (2x8B at 0x1010) passes with Update tag (AWTAGOP=2).
+    {
+      const auto [sent, user, local_b, bresp] = run_write(0x1010, 1, 3, 1, 0xf, 0, 10, 1, 2, false);
+      CHECK(sent);
+      CHECK_FALSE(local_b);
+      CHECK(((user >> init.axi5_attributes.cmo_type_offset()) & 0x3U) == 1U);
+      CHECK(((user >> init.axi5_attributes.snoop_offset()) & 0x7U) == write_op_write_ptl_cmo);
+      (void)bresp;
+    }
+    // 5. WritePtlCMO crossing a 64B boundary (2x8B at 0x1038) -> local SLVERR.
+    {
+      const auto [sent, user, local_b, bresp] = run_write(0x1038, 1, 3, 1, 0xf, 0, 10, 0, 0, false);
+      CHECK_FALSE(sent);
+      CHECK(local_b);
+      CHECK(bresp == 2);
+      (void)user;
+    }
+    // 6. WritePtlCMO with Match tag (AWTAGOP=3) -> local SLVERR (Table A12.13).
+    {
+      const auto [sent, user, local_b, bresp] = run_write(0x1000, 0, 3, 1, 0xf, 0, 10, 0, 3, false);
+      CHECK_FALSE(sent);
+      CHECK(local_b);
+      CHECK(bresp == 2);
+      (void)user;
+    }
+    // 7. WriteFullCMO (Regular 64B line) passes; unaligned INCR fails; non-supporting fails.
+    {
+      const auto [sent, user, local_b, bresp] = run_write(0x2000, 7, 3, 1, 0xf, 1, 11, 1, 0, false);
+      CHECK(sent);
+      CHECK_FALSE(local_b);
+      CHECK(((user >> init.axi5_attributes.snoop_offset()) & 0x7U) == write_op_write_full_cmo);
+      (void)bresp;
+    }
+    {
+      const auto [sent, user, local_b, bresp] = run_write(0x2008, 7, 3, 1, 0xf, 1, 11, 1, 0, false);
+      CHECK_FALSE(sent);
+      CHECK(local_b);
+      CHECK(bresp == 2);
+      (void)user;
+    }
+    {
+      const auto [sent, user, local_b, bresp] =
+          run_write(0x12000, 7, 3, 1, 0xf, 1, 11, 0, 0, false);
+      CHECK_FALSE(sent);
+      CHECK(local_b);
+      CHECK(bresp == 2);
+      (void)user;
+    }
+    // 8. Dataless CMO with tagged AWTAGOP=2 -> local SLVERR.
+    {
+      const auto [sent, user, local_b, bresp] = run_write(0x1000, 7, 3, 1, 0xf, 0, 6, 0, 2, true);
+      CHECK_FALSE(sent);
+      CHECK(local_b);
+      CHECK(bresp == 2);
+      (void)user;
+    }
+    // 9. Non-CMO write opcode (WriteNoSnoop / WriteUniqueFull) with nonzero AWCMO -> local SLVERR.
+    for (const auto &[dom, snp, len] : {std::tuple{0U, 0U, 0U}, std::tuple{1U, 1U, 7U}}) {
+      const auto [sent, user, local_b, bresp] =
+          run_write(0x1000, len, 3, 1, 0xf, dom, snp, 1, 0, false);
+      CHECK_FALSE(sent);
+      CHECK(local_b);
+      CHECK(bresp == 2);
+      (void)user;
+    }
+  }
+
+  SECTION("Outlet drives AWCMO and converts cut WriteFullCMO into WritePtlCMO") {
+    Axi4OutletProfile out{
+        "t_wcmo", 64, 4, 8, 2, true, std::vector<AddressMapping>{{0x0, 0x10000, 0, {}, 0, 0}}};
+    out.id_sources = {0};
+    out.source_bits = 2;
+    out.axi5_ports.domain = true;
+    out.axi5_ports.write_snoop = true;
+    out.axi5_ports.write_cmo = true;
+    out.axi5_ports.write_plus_cmo = true;
+    out.axi5_attributes.cmo_type = 2;
+    out.axi5_attributes.domain = 2;
+    out.axi5_attributes.snoop = 3;
+    out.user_bits = out.axi5_attributes.bits();
+    const auto hw = lower_axi4_outlet(out);
+    REQUIRE(hw);
+
+    // Whole 64B line WriteFullCMO (len=7, size=3) stays AWSNOOP=11, AWCMO=1.
+    {
+      Axi5Stepper s(hw.value().ir);
+      const std::uint64_t u =
+          (1ULL << out.axi5_attributes.cmo_type_offset()) |
+          (1ULL << out.axi5_attributes.domain_offset()) |
+          (std::uint64_t{write_op_write_full_cmo} << out.axi5_attributes.snoop_offset());
+      s.set("nl_wreq_valid", 1);
+      s.set("nl_wreq_write", 1);
+      s.set("nl_wreq_first", 1);
+      s.set("nl_wreq_last", 0);
+      s.set("nl_wreq_address", 0x1000);
+      s.set("nl_wreq_start_address", 0x1000);
+      s.set("nl_wreq_length", 7);
+      s.set("nl_wreq_size", 3);
+      s.set("nl_wreq_burst", 1);
+      s.set("nl_wreq_cache", 0xf);
+      s.set("nl_wreq_be", 0xff);
+      s.set("nl_wreq_user", u);
+      s.tick();
+      CHECK(s.out("nl_axi_awvalid") == 1);
+      CHECK(s.out("nl_axi_awsnoop") == 11);
+      CHECK(s.out("nl_axi_awcmo") == 1);
+    }
+    // Cut 32B piece of WriteFullCMO (len=3, size=3) downgrades to WritePtlCMO (AWSNOOP=10,
+    // AWCMO=1).
+    {
+      Axi5Stepper s(hw.value().ir);
+      const std::uint64_t u =
+          (1ULL << out.axi5_attributes.cmo_type_offset()) |
+          (1ULL << out.axi5_attributes.domain_offset()) |
+          (std::uint64_t{write_op_write_full_cmo} << out.axi5_attributes.snoop_offset());
+      s.set("nl_wreq_valid", 1);
+      s.set("nl_wreq_write", 1);
+      s.set("nl_wreq_first", 1);
+      s.set("nl_wreq_last", 0);
+      s.set("nl_wreq_address", 0x1000);
+      s.set("nl_wreq_start_address", 0x1000);
+      s.set("nl_wreq_length", 3);
+      s.set("nl_wreq_size", 3);
+      s.set("nl_wreq_burst", 1);
+      s.set("nl_wreq_cache", 0xf);
+      s.set("nl_wreq_be", 0xff);
+      s.set("nl_wreq_user", u);
+      s.tick();
+      CHECK(s.out("nl_axi_awvalid") == 1);
+      CHECK(s.out("nl_axi_awsnoop") == 10);
+      CHECK(s.out("nl_axi_awcmo") == 1);
     }
   }
 }

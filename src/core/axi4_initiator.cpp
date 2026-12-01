@@ -138,6 +138,59 @@ ValueId cmo_route_ok(logic::Logic &l, const Axi4InitiatorProfile &p, const Descr
   const auto not_cmo = a.cmo <= 2 ? l.eq(opcode, 0) : l.inv(shareable::is_read_cmo(l, opcode));
   return l.either(not_cmo, allowed);
 }
+// Target capability check for extended ACE5-Lite write opcodes
+// (Axi4InitiatorProfile::write_op_windows). Returns the admission bit to AND into size_ok (0 ->
+// local SLVERR), and populates a.local_ok / a.local_unsupported when a valid opcode hits a
+// non-supporting target with a local answer rule.
+ValueId write_op_route(logic::Logic &l, const Axi4InitiatorProfile &p, const Descriptor &d,
+                       Admission &a) {
+  const auto &ports = p.axi5_ports;
+  const auto &attr = p.axi5_attributes;
+  if (!attr.snoop)
+    return l.bit(1);
+  const auto snoop = l.b.slice(d.user, p.user_bits - attr.snoop, attr.snoop);
+  const auto non_shareable =
+      attr.domain ? l.eq(l.b.slice(d.user, p.user_bits - attr.snoop - attr.domain, attr.domain), 0)
+                  : l.bit(1);
+  std::vector<ValueId> hits;
+  hits.reserve(p.write_op_windows.size());
+  for (const auto &w : p.write_op_windows) {
+    auto hit = l.within(d.addr, w.window.base, w.window.base + w.window.size);
+    if (w.flows)
+      hit = l.both(hit, flow_in(l, p.flows, d.id, w.flows));
+    hits.push_back(hit);
+  }
+  const auto has_cap = [&](unsigned mask) {
+    std::vector<ValueId> ok;
+    for (std::size_t i = 0; i < p.write_op_windows.size(); ++i)
+      if ((p.write_op_windows[i].caps & mask) == mask)
+        ok.push_back(hits[i]);
+    auto allowed = l.any(ok);
+    if (p.translation_always || p.translation_by_valid) {
+      const auto trans_ok = l.bit((p.translation_write_caps & mask) == mask ? 1U : 0U);
+      allowed = l.pick(untranslated_request(l, p, d), trans_ok, allowed);
+    }
+    return allowed;
+  };
+  const auto domain_cap = [&](unsigned mask) {
+    return l.pick(non_shareable, has_cap(mask), has_cap(mask | write_cap_shareable));
+  };
+  ValueId route_ok = l.bit(1);
+  if (ports.write_cmo) {
+    const auto is_cmo = shareable::eq_op(l, snoop, write_op_cmo);
+    route_ok =
+        l.both(route_ok, l.either(l.inv(is_cmo), domain_cap(write_cap_cmo | write_cap_line_ok)));
+  }
+  if (ports.write_plus_cmo) {
+    const auto is_wpcmo = shareable::eq_op(l, snoop, write_op_write_ptl_cmo);
+    const auto is_wfcmo = shareable::eq_op(l, snoop, write_op_write_full_cmo);
+    route_ok = l.both(route_ok, l.either(l.inv(is_wpcmo), domain_cap(write_cap_plus_cmo)));
+    route_ok = l.both(
+        route_ok, l.either(l.inv(is_wfcmo), domain_cap(write_cap_plus_cmo | write_cap_line_ok)));
+  }
+  (void)a;
+  return route_ok;
+}
 ValueId locked_packet_ok(logic::Logic &l, const Axi4InitiatorProfile &p, const Descriptor &d,
                          const Admission &a, unsigned transport_address_bits,
                          const std::string &prefix) {
@@ -344,6 +397,8 @@ Admission check_admission(logic::Logic &l, const Axi4InitiatorProfile &p, const 
   }
   if (p.axi5_ports.read_cmo && prefix == "rr")
     size_ok = l.both(size_ok, cmo_route_ok(l, p, d));
+  if (p.axi5_ports.has_write_op_windows() && prefix == "wr")
+    size_ok = l.both(size_ok, write_op_route(l, p, d, a));
   const std::array checks{size_ok,   lock_ok,    a.exclusive_ok, a.burst_ok,
                           a.wrap_ok, a.fixed_ok, a.incr_ok};
   const auto ordinary_legal = l.every(checks);
@@ -1584,8 +1639,8 @@ struct InitiatorLowering {
                                              mmu_valid_port = port;
                                            return port;
                                          });
-    std::optional<ValueId> is_cmo, is_shared;
-    shareable_face(ch, f, block, is_cmo, is_shared);
+    std::optional<ValueId> is_cmo, is_shared, no_match;
+    shareable_face(ch, f, block, is_cmo, is_shared, no_match);
     if (p.mte != Axi5Tagging::None) {
       const bool write = ch == "aw";
       const auto raw = axi_input(ch + "tagop", 2);
@@ -1607,13 +1662,18 @@ struct InitiatorLowering {
       auto tag_bad = l.both(tagged, l.any(std::array{mmu_high, l.eq(f.burst, 0), l.inv(wb_cache)}));
       if (write) {
         // IHI 0022 Issue L Table A12.13: basic and simplified forbid Transfer and Match on every
-        // admitted write opcode (WriteNoSnoop, WriteExclusive, WriteUnique*); WriteUnique* forbids
-        // Transfer and Match at every level; Match is forbidden on exclusive writes (note 2).
+        // admitted write opcode; WriteUnique* forbids Transfer and Match at every level; Match is
+        // forbidden on exclusive writes (note 2) and Write*CMO; dataless write ops forbid tagged
+        // operations.
         if (p.mte != Axi5Tagging::Standard)
           tag_bad = l.either(tag_bad, l.either(l.eq(raw, 1), l.eq(raw, 3)));
         if (is_shared)
           tag_bad = l.either(tag_bad, l.both(*is_shared, l.either(l.eq(raw, 1), l.eq(raw, 3))));
         tag_bad = l.either(tag_bad, l.both(l.eq(raw, 3), f.lock));
+        if (is_cmo)
+          tag_bad = l.either(tag_bad, l.both(tagged, *is_cmo));
+        if (no_match)
+          tag_bad = l.either(tag_bad, l.both(l.eq(raw, 3), *no_match));
       } else {
         // IHI 0022 Issue L Table A12.10: ARTAGOP 0b10 is reserved, and Fetch must be cache line
         // sized and Regular. Table A12.11: basic forbids Fetch, shareable ReadOnce forbids Fetch
@@ -1669,7 +1729,8 @@ struct InitiatorLowering {
   // request takes the domain of its AxCACHE. A WriteUniqueFull keeps its snoop bit only as one
   // Regular cache line of this face; otherwise it travels as a WriteUniquePtl.
   void shareable_face(const std::string &ch, AddressFace &f, std::optional<ValueId> &block,
-                      std::optional<ValueId> &is_cmo, std::optional<ValueId> &is_shared) {
+                      std::optional<ValueId> &is_cmo, std::optional<ValueId> &is_shared,
+                      std::optional<ValueId> &no_match) {
     const auto &ports = p.axi5_ports;
     const auto &a = p.axi5_attributes;
     const bool write = ch == "aw";
@@ -1693,29 +1754,62 @@ struct InitiatorLowering {
       const auto pair = l.either(l.eq(opcode, 0), unique_full);
       f.coherent = l.both(pair, l.inv(l.both(shared, l.either(f.lock, l.eq(f.burst, 0)))));
     }
-    ValueId write_snoop_op{};
-    if (write && ports.has_dataless_write()) {
-      f.dataless = zero;
+    ValueId write_snoop_op{}, cmo_type_val{};
+    if (write && ports.any_extended_write_op()) {
+      if (ports.has_dataless_write())
+        f.dataless = zero;
       write_snoop_op = l.fit(
           l.both(unique_full, shareable::source_line(l, f.addr, f.len, f.size, p.data_bits / 8)),
           a.snoop ? a.snoop : 1U);
+      const auto normal = l.b.slice(f.cache, 1, 1);
+      const auto reg_line = shareable::cmo_line(l, f.addr, f.len, f.size, f.burst, p.data_bits / 8);
+      std::optional<ValueId> awcmo_nz;
       if (ports.write_cmo) {
+        const auto awcmo = axi_input("awcmo", 2);
+        const auto awcmo_ok = ports.persist_cmo ? one : l.eq(l.b.slice(awcmo, 1, 1), 0);
         const auto cmo = l.eq(opcode, write_op_to_awsnoop(write_op_cmo));
-        f.dataless = cmo;
+        const auto wpcmo =
+            ports.write_plus_cmo ? l.eq(opcode, write_op_to_awsnoop(write_op_write_ptl_cmo)) : zero;
+        const auto wfcmo = ports.write_plus_cmo
+                               ? l.eq(opcode, write_op_to_awsnoop(write_op_write_full_cmo))
+                               : zero;
+        const auto any_cmo = ports.write_plus_cmo ? l.either(cmo, l.either(wpcmo, wfcmo)) : cmo;
+        awcmo_nz = l.both(l.inv(any_cmo), l.inv(l.eq(awcmo, 0)));
+        f.dataless = l.either(f.dataless, cmo);
         is_cmo = cmo;
+        if (ports.write_plus_cmo)
+          no_match = l.either(wpcmo, wfcmo);
         if (!ports.domain)
-          domain = l.pick(cmo, l.num(2, 0), domain);
-        const auto line = shareable::cmo_line(l, f.addr, f.len, f.size, f.burst, p.data_bits / 8);
-        const auto legal = l.every(
-            std::array{l.inv(l.eq(domain, 3)), l.inv(f.lock), l.b.slice(f.cache, 1, 1), line});
-        f.coherent = l.pick(cmo, legal, *f.coherent);
-        if (a.snoop > 1)
+          domain = l.pick(any_cmo, l.num(2, 0), domain);
+        const auto not_sys = l.inv(l.eq(domain, 3));
+        const auto cmo_legal =
+            l.every(std::array{not_sys, l.inv(f.lock), normal, reg_line, awcmo_ok});
+        f.coherent = l.pick(cmo, cmo_legal, *f.coherent);
+        if (ports.write_plus_cmo) {
+          const auto in_line =
+              shareable::inside_one_line(l, f.addr, f.len, f.size, f.burst, p.data_bits / 8);
+          const auto wpcmo_legal = l.every(std::array{
+              not_sys, l.inv(f.lock), l.inv(l.eq(f.burst, 0)), normal, in_line, awcmo_ok});
+          const auto wfcmo_legal =
+              l.every(std::array{not_sys, l.inv(f.lock), normal, reg_line, awcmo_ok});
+          f.coherent = l.pick(wpcmo, wpcmo_legal, *f.coherent);
+          f.coherent = l.pick(wfcmo, wfcmo_legal, *f.coherent);
+        }
+        cmo_type_val = l.pick(any_cmo, awcmo, l.num(2, 0));
+        if (a.snoop > 1) {
           write_snoop_op = l.pick(cmo, l.num(a.snoop, write_op_cmo), write_snoop_op);
+          if (ports.write_plus_cmo) {
+            write_snoop_op = l.pick(wpcmo, l.num(a.snoop, write_op_write_ptl_cmo), write_snoop_op);
+            write_snoop_op = l.pick(wfcmo, l.num(a.snoop, write_op_write_full_cmo), write_snoop_op);
+          }
+        }
       }
+      if (awcmo_nz)
+        f.coherent = l.both(*f.coherent, l.inv(*awcmo_nz));
     }
     const auto put = [&](ValueId field) { block = block ? l.b.concat(field, *block) : field; };
     if (a.cmo_type)
-      put(l.num(a.cmo_type, 0));
+      put(write && ports.write_cmo ? cmo_type_val : l.num(a.cmo_type, 0));
     if (a.stash_nid)
       put(l.num(a.stash_nid, 0));
     if (a.stash_lpid)
@@ -1730,7 +1824,7 @@ struct InitiatorLowering {
     if (a.domain)
       put(domain);
     if (a.snoop) {
-      if (write && ports.has_dataless_write()) {
+      if (write && ports.any_extended_write_op()) {
         put(write_snoop_op);
       } else {
         auto snoop_val =

@@ -78,6 +78,9 @@ packet splitting and clock domain crossings.
 | MMUFLOW_Present | `mmu_flow` gives AxMMUATST on `v1` and AxMMUFLOW on `v2` through `v4`. The network maps `v1` AxMMUATST to Stall or ATST, rejects `v2` flows to `v1`, and gates target TRANSFAULT on PRI (`11`) |
 | MTE_Support | `mte` selects `basic`, `simplified` or `standard`. The network carries tag operations and 16-byte granule groups, merges two-part target write responses and emits combined responses at `standard` initiators. See [memory tagging](axi5-mte.md) |
 | Atomic_Transactions | Initiator `axi5.atomic` admits AWATOP requests. Target `atomic` selects `none` (local SLVERR), `target` (native AWATOP) or `network` (adapter read-modify-write for Normal memory) |
+| CMO_On_Write | `cmo_on_write` enables dataless write cache maintenance operations on AW. See [extended opcodes](ace5-lite-opcodes.md#write-cache-maintenance) |
+| AWCMO_WIDTH | 2 bits when `cmo_on_write` is enabled, selecting the maintenance operation on AW |
+| Write_Plus_CMO | `write_plus_cmo` enables WritePtlCMO and WriteFullCMO with `AWCMO`. A split WriteFullCMO becomes WritePtlCMO |
 
 ## Rejected properties
 
@@ -97,9 +100,6 @@ packet splitting and clock domain crossings.
 | Cache_Stash_Transactions | A stash request can have no data and can name a stash target |
 | STASHNID_Present | The property follows Cache_Stash_Transactions |
 | STASHLPID_Present | The property follows Cache_Stash_Transactions |
-| CMO_On_Write | A cache maintenance operation on the write channels carries no data |
-| AWCMO_WIDTH | The property follows CMO_On_Write |
-| Write_Plus_CMO | The request combines a write with a cache maintenance operation |
 | Persist_CMO | The property adds a cache maintenance operation for persistent memory |
 | Storage_CMO | The property adds a cache maintenance operation to the point of physical storage |
 | Prefetch_Transaction | A Prefetch request has no data transfer |
