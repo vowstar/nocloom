@@ -1,4 +1,5 @@
 #include "width_adapter.hpp"
+#include "atomic.hpp"
 #include "decode_packet.hpp"
 #include "diagnostic.hpp"
 #include "logic.hpp"
@@ -69,6 +70,8 @@ std::vector<std::pair<std::string, unsigned>> control_fields(bool response, unsi
         fields.emplace_back("lock", 1);
       if (burst->memory_tags)
         fields.emplace_back("tag_op", 2);
+      if (burst->atomic)
+        fields.emplace_back("atomic", atomic_code_bits);
       if (burst->user_bits)
         fields.emplace_back("user", burst->user_bits);
       if (burst->record_bits)
@@ -82,6 +85,8 @@ std::vector<std::pair<std::string, unsigned>> control_fields(bool response, unsi
     }
     if (burst->tag_bits)
       fields.emplace_back("tag", burst->tag_bits);
+    if (!response && burst->pair_tag_bits)
+      fields.emplace_back("pair_tag", burst->pair_tag_bits);
     if (burst->id_bits)
       fields.emplace_back("id", burst->id_bits);
   }
@@ -302,6 +307,9 @@ Result<WidthAdapterPlan> plan_width_adapter(const WidthAdapterParameters &parame
   if (parameters.merge_gate && (!runs(parameters) || parameters.response))
     errors.push_back(adapter_error("NCL_WIDTH_ADAPTER_MERGE", "width_adapter.merge_gate",
                                    "Only burst request runs have a merge gate"));
+  if (parameters.burst && parameters.burst->pair_tag_bits && !parameters.burst->atomic)
+    errors.push_back(adapter_error("NCL_WIDTH_ADAPTER_WORD", "width_adapter.burst.pair_tag_bits",
+                                   "Pair tag field requires atomic transport support"));
   if (!errors.empty())
     return Result<WidthAdapterPlan>::failure(std::move(errors));
   if (parameters.wide_word_bytes < parameters.narrow_word_bytes)

@@ -1,4 +1,5 @@
 #include "message.hpp"
+#include "atomic.hpp"
 
 #include <bit>
 
@@ -22,6 +23,8 @@ burst_request_fields(unsigned data_bits, BurstProfile profile, unsigned source_b
     fields.emplace_back("lock", 1);
   if (profile.memory_tags)
     fields.emplace_back("tag_op", 2);
+  if (profile.atomic)
+    fields.emplace_back("atomic", atomic_code_bits);
   if (profile.user_bits)
     fields.emplace_back("user", profile.user_bits);
   if (profile.record_bits)
@@ -34,6 +37,8 @@ burst_request_fields(unsigned data_bits, BurstProfile profile, unsigned source_b
     fields.emplace_back("start_address", profile.address_bits);
   if (profile.tag_bits)
     fields.emplace_back("tag", profile.tag_bits);
+  if (profile.pair_tag_bits)
+    fields.emplace_back("pair_tag", profile.pair_tag_bits);
   if (profile.id_bits)
     fields.emplace_back("id", profile.id_bits);
   if (source_bits)

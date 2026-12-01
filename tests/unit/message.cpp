@@ -1,5 +1,6 @@
 #include "core/message.hpp"
 #include "core/ahb_outlet.hpp"
+#include "core/atomic.hpp"
 #include "core/axi4_initiator.hpp"
 #include "core/axi4_outlet.hpp"
 #include "core/axi4_packetizer.hpp"
@@ -494,4 +495,165 @@ TEST_CASE("Burst endpoints and converters carry memory tag Weft ports", "[messag
     CHECK(port_width(des.value().ir, "nl_wide_granules0") == 4);
     CHECK(port_width(des.value().ir, "nl_wide_granules1") == 4);
   }
+}
+
+TEST_CASE("Burst atomic and pair_tag fields appear only on requests when enabled", "[message]") {
+  using namespace nocloom::detail;
+  const auto has_field = [](const auto &fields, std::string_view name) {
+    return std::ranges::find(fields, name, &std::pair<std::string, unsigned>::first) !=
+           fields.end();
+  };
+  const auto field_index = [](const auto &fields, std::string_view name) {
+    const auto it = std::ranges::find(fields, name, &std::pair<std::string, unsigned>::first);
+    REQUIRE(it != fields.end());
+    return static_cast<std::size_t>(it - fields.begin());
+  };
+
+  BurstProfile base{4, 8, true, 32};
+  base.exclusive = true;
+  base.tag_bits = 3;
+  CHECK_FALSE(base.atomic);
+  CHECK(base.pair_tag_bits == 0);
+  for (const auto &fields :
+       {burst_request_fields(64, base, 2), burst_response_fields(64, base, 2),
+        fragment_fields(false, 8, 2, base), fragment_fields(true, 8, 2, base)}) {
+    CHECK_FALSE(has_field(fields, "atomic"));
+    CHECK_FALSE(has_field(fields, "pair_tag"));
+  }
+
+  BurstProfile atomic = base;
+  atomic.atomic = true;
+  atomic.pair_tag_bits = 3;
+  for (const auto &fields :
+       {burst_request_fields(64, atomic, 2), fragment_fields(false, 8, 2, atomic)}) {
+    const auto lock_idx = field_index(fields, "lock");
+    const auto atomic_idx = field_index(fields, "atomic");
+    const auto tag_idx = field_index(fields, "tag");
+    const auto pair_idx = field_index(fields, "pair_tag");
+    CHECK(atomic_idx == lock_idx + 1);
+    CHECK(fields[atomic_idx].second == atomic_code_bits);
+    CHECK(pair_idx == tag_idx + 1);
+    CHECK(fields[pair_idx].second == 3);
+  }
+  // Responses never gain atomic or pair_tag fields.
+  CHECK(burst_response_fields(64, atomic, 2) == burst_response_fields(64, base, 2));
+  CHECK(fragment_fields(true, 8, 2, atomic) == fragment_fields(true, 8, 2, base));
+
+  // Width adapters propagate atomic and pair_tag on requests only.
+  const auto req_ser = lower_width_serializer({8, 4, false, 2, atomic});
+  REQUIRE(req_ser);
+  CHECK(port_width(req_ser.value().ir, "nl_wide_atomic") == atomic_code_bits);
+  CHECK(port_width(req_ser.value().ir, "nl_narrow_atomic") == atomic_code_bits);
+  CHECK(port_width(req_ser.value().ir, "nl_wide_pair_tag") == 3);
+  CHECK(port_width(req_ser.value().ir, "nl_narrow_pair_tag") == 3);
+  const auto req_des = lower_width_deserializer({8, 4, false, 2, atomic});
+  REQUIRE(req_des);
+  CHECK(port_width(req_des.value().ir, "nl_narrow_atomic") == atomic_code_bits);
+  CHECK(port_width(req_des.value().ir, "nl_wide_atomic") == atomic_code_bits);
+  CHECK(port_width(req_des.value().ir, "nl_narrow_pair_tag") == 3);
+  CHECK(port_width(req_des.value().ir, "nl_wide_pair_tag") == 3);
+
+  BurstProfile bad = base;
+  bad.pair_tag_bits = 2;
+  CHECK_FALSE(plan_width_adapter({8, 4, false, 2, bad}));
+}
+
+TEST_CASE("Internal atomic code maps every AWATOP encoding cleanly", "[message]") {
+  using namespace nocloom::detail;
+  std::array<bool, 64> seen_codes{};
+  unsigned valid_count = 0;
+  for (unsigned awatop = 0; awatop < 64; ++awatop) {
+    CAPTURE(awatop);
+    const auto cls = awatop_class(awatop);
+    if (awatop == 0U) {
+      CHECK(cls == AwatopClass::None);
+      CHECK_FALSE(awatop_reserved(awatop));
+      CHECK_FALSE(awatop_returns_data(awatop));
+      const auto code = awatop_to_code(awatop);
+      REQUIRE(code);
+      CHECK(*code == 0U);
+      CHECK(code_to_awatop(*code) == 0U);
+      seen_codes[*code] = true;
+      ++valid_count;
+    } else if (awatop <= 0x0FU || awatop >= 0x32U) {
+      CHECK(cls == AwatopClass::Reserved);
+      CHECK(awatop_reserved(awatop));
+      CHECK_FALSE(awatop_returns_data(awatop));
+      CHECK_FALSE(awatop_to_code(awatop).has_value());
+    } else if (awatop <= 0x1FU) {
+      CHECK(cls == AwatopClass::Store);
+      CHECK_FALSE(awatop_returns_data(awatop));
+      const auto code = awatop_to_code(awatop);
+      REQUIRE(code);
+      CHECK(*code != 0U);
+      CHECK_FALSE(atomic_returns_data(*code));
+      CHECK(atomic_big_endian(*code) == (((awatop >> 3) & 1U) != 0U));
+      CHECK(atomic_is_alu(*code));
+      CHECK(code_to_awatop(*code) == awatop);
+      CHECK_FALSE(seen_codes[*code]);
+      seen_codes[*code] = true;
+      ++valid_count;
+    } else if (awatop <= 0x2FU) {
+      CHECK(cls == AwatopClass::Load);
+      CHECK(awatop_returns_data(awatop));
+      const auto code = awatop_to_code(awatop);
+      REQUIRE(code);
+      CHECK(*code != 0U);
+      CHECK(atomic_returns_data(*code));
+      CHECK(atomic_big_endian(*code) == (((awatop >> 3) & 1U) != 0U));
+      CHECK(atomic_is_alu(*code));
+      CHECK(code_to_awatop(*code) == awatop);
+      CHECK_FALSE(seen_codes[*code]);
+      seen_codes[*code] = true;
+      ++valid_count;
+    } else if (awatop == 0x30U) {
+      CHECK(cls == AwatopClass::Swap);
+      CHECK(awatop_returns_data(awatop));
+      const auto code = awatop_to_code(awatop);
+      REQUIRE(code);
+      CHECK(atomic_op(*code) == AtomicOp::Swap);
+      CHECK(atomic_returns_data(*code));
+      CHECK_FALSE(atomic_big_endian(*code));
+      CHECK(code_to_awatop(*code) == awatop);
+      CHECK_FALSE(seen_codes[*code]);
+      seen_codes[*code] = true;
+      ++valid_count;
+    } else {
+      CHECK(cls == AwatopClass::Compare);
+      CHECK(awatop_returns_data(awatop));
+      const auto low = awatop_to_code(awatop, false);
+      const auto high = awatop_to_code(awatop, true);
+      REQUIRE(low);
+      REQUIRE(high);
+      CHECK(*low != *high);
+      CHECK(atomic_op(*low) == AtomicOp::CompareLow);
+      CHECK(atomic_op(*high) == AtomicOp::CompareHigh);
+      CHECK(atomic_is_compare(*low));
+      CHECK(atomic_is_compare(*high));
+      CHECK(atomic_returns_data(*low));
+      CHECK(atomic_returns_data(*high));
+      CHECK(code_to_awatop(*low) == awatop);
+      CHECK(code_to_awatop(*high) == awatop);
+      CHECK_FALSE(seen_codes[*low]);
+      CHECK_FALSE(seen_codes[*high]);
+      seen_codes[*low] = true;
+      seen_codes[*high] = true;
+      valid_count += 2;
+    }
+  }
+  // 1 none + 16 store + 16 load + 1 swap + 2 compare = 36 distinct internal codes.
+  CHECK(valid_count == 36U);
+  for (unsigned code = 0; code < 64; ++code) {
+    if (!seen_codes[code])
+      CHECK_FALSE(code_to_awatop(code).has_value());
+  }
+  // Verify all eight Table A6.9 arithmetic encodings explicitly.
+  CHECK(atomic_op(*awatop_to_code(0x10U)) == AtomicOp::Add);
+  CHECK(atomic_op(*awatop_to_code(0x11U)) == AtomicOp::Clr);
+  CHECK(atomic_op(*awatop_to_code(0x12U)) == AtomicOp::Eor);
+  CHECK(atomic_op(*awatop_to_code(0x13U)) == AtomicOp::Set);
+  CHECK(atomic_op(*awatop_to_code(0x14U)) == AtomicOp::Smax);
+  CHECK(atomic_op(*awatop_to_code(0x15U)) == AtomicOp::Smin);
+  CHECK(atomic_op(*awatop_to_code(0x16U)) == AtomicOp::Umax);
+  CHECK(atomic_op(*awatop_to_code(0x17U)) == AtomicOp::Umin);
 }

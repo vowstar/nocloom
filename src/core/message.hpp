@@ -107,7 +107,14 @@ inline constexpr unsigned max_endpoints = 256, max_source_bits = 9, max_destinat
 //    writes together keep at most N in flight, one entry per burst, freed at its last answer.
 //    Every request packet produces exactly one response packet
 //    (one B fragment, or Length + 1 read fragments), including local
-//    completions (network miss, target timeout, sub-page remainder).
+//    completions (network miss, target timeout, sub-page remainder), with the
+//    single exception of atomic requests that return read data (point 22).
+// 12. Response steering tag. With BurstProfile::tag_bits > 0 (some source
+//    keeps more than one burst per direction) both control bundles carry
+//    `tag` of that width before id: a source with capacity N numbers its
+//    in-flight bursts per direction 0..N-1 and zero-extends the number; a
+//    source with capacity one sends zero. A target engine copies the request
+//    tag to its response; a definition without tags has no tag field.
 // 10. Reset: the common active-low reset cancels in-flight packets together
 //    with the network and the targets.
 // 11. Exclusive access (AXI A7.2). With BurstProfile::exclusive the request
@@ -174,9 +181,9 @@ inline constexpr unsigned max_endpoints = 256, max_source_bits = 9, max_destinat
 //    the target joins the two back into start_address.
 //    Field order of the control bundles, with the response steering tag of
 //    point 12 before id in both directions:
-//      request:  address write protection length size burst cache [lock] [tag_op]
-//                [user] [record] [audit] [start_address | start_offset] [tag] [id] [source]
-//                [path] [level] [target] [upgrade]
+//      request:  address write protection length size burst cache [lock] [tag_op] [atomic]
+//                [user] [record] [audit] [start_address | start_offset] [tag] [pair_tag] [id]
+//                [source] [path] [level] [target] [upgrade]
 //      response: address result [exclusive_okay] [tag_match] [user] [tag] [id] [source] [path]
 //                [level]
 //    followed by extent ends wrap_end (requests) or reach [wrap_end] (responses, point 18), then
@@ -231,6 +238,19 @@ inline constexpr unsigned max_endpoints = 256, max_source_bits = 9, max_destinat
 //    and 4 bits per group on responses (tag[3:0]). With BurstProfile::tag_match the response
 //    control bundle carries `tag_match` (2 bits, after exclusive_okay) using internal codes
 //    {0 none, 1 fail, 2 pass}. Both fields are absent when false.
+// 22. Atomic transactions (AMBA AXI5 A6.4). With BurstProfile::atomic the request control
+//    bundle carries `atomic` (6 bits, after lock and tag_op): bit 0 marks operations that return
+//    read data, bit 1 marks big-endian arithmetic, and bits 5:2 name the operation (atomic.hpp;
+//    zero for ordinary bursts). With BurstProfile::pair_tag_bits > 0 the request control bundle
+//    also carries `pair_tag` (after tag), holding the initiator's read response steering slot when
+//    atomic[0] is 1. The request payload travels as one unsplit INCR container image of the
+//    outbound bytes aligned to the total size, with the first-sent value in the low half. An
+//    atomic with atomic[0] == 0 (Store) produces one write response packet (B). An atomic with
+//    atomic[0] == 1 (Load, Swap, Compare) produces one write response packet (B) to `tag` and
+//    one read response packet (R) carrying the inbound bytes to the initiator's read flow with
+//    steering tag `pair_tag`; the two response packets travel independently in either order.
+//    Capacity sees the atomic as one unsplit burst holding a write slot, plus a read slot when
+//    atomic[0] is 1, released only after every response packet of the burst completes.
 //
 // Burst capability of one endpoint. id_bits is the AxID field width (0..16;
 // zero omits the id field and the ID ports entirely). packet_len_bits counts
@@ -289,6 +309,10 @@ struct BurstProfile {
   // response tag_match when tag_match. False keeps the layout unchanged.
   bool memory_tags = false;
   bool tag_match = false;
+  // Atomic transaction request fields (contract point 22): 6-bit internal atomic code and read
+  // response pair steering tag. False and zero keep the layout of definitions without atomics.
+  bool atomic = false;
+  unsigned pair_tag_bits = 0;
   bool operator==(const BurstProfile &) const = default;
 };
 
