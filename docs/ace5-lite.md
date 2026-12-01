@@ -37,6 +37,7 @@ protocols. Only the defaults differ.
 | `stash_nid`, `stash_lpid` | `false` | `false` | Require `cache_stash: full` |
 | `prefetch`, `write_zero` | `false` | `false` | See [Prefetch, WriteZero and InvalidateHint](ace5-lite-opcodes.md#prefetch-writezero-and-invalidatehint) |
 | `invalidate_hint` | `false` | `false` | Requires `write_snoop_width: 5` |
+| `write_no_snoop_full`, `deallocation` | `false` | `false` | See [WriteNoSnoopFull and deallocating reads](ace5-lite-opcodes.md#writenosnoopfull-and-deallocating-reads) |
 
 A value that breaks an `ace5_lite` rule gives `NCL_AXI5_PROPERTIES`. On both
 protocols, `write_snoop_width` is 0, 4 or 5 and `read_snoop_width` is 0 or 4.
@@ -193,7 +194,7 @@ every nonzero ARSNOOP as a data read, including the values in the table.
 | --- | --- |
 | `dvm`, `coherency_connection` | `NCL_AXI5_UNSUPPORTED` |
 | `storage_cmo` | `NCL_AXI5_UNSUPPORTED` |
-| `write_deferrable`, `write_no_snoop_full`, `deallocation`, `shareable_cache` | `NCL_AXI5_UNSUPPORTED` |
+| `write_deferrable`, `shareable_cache` | `NCL_AXI5_UNSUPPORTED` |
 | `protocol: ace5_lite_dvm`, `ace5_lite_acp`, `ace5`, `ace` or `ace_lite` | `NCL_UNSUPPORTED_PROTOCOL` |
 
 Configuration errors for an endpoint with `cmo_on_read` give

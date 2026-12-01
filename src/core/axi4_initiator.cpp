@@ -1966,6 +1966,14 @@ struct InitiatorLowering {
         if (a.snoop > 1)
           write_snoop_op = l.pick(ih, l.num(a.snoop, write_op_invalidate_hint), write_snoop_op);
       }
+      if (ports.write_no_snoop_full || ports.shareable_cache) {
+        const auto wnsf =
+            l.both(l.eq(opcode, write_op_to_awsnoop(write_op_no_snoop_full)), l.inv(shared));
+        const auto wnsf_legal = l.every(std::array{l.inv(f.lock), normal, reg_line});
+        f.coherent = l.pick(wnsf, wnsf_legal, *f.coherent);
+        if (a.snoop > 1)
+          write_snoop_op = l.pick(wnsf, l.num(a.snoop, write_op_no_snoop_full), write_snoop_op);
+      }
       if (awcmo_nz)
         f.coherent = l.both(*f.coherent, l.inv(*awcmo_nz));
       // IHI 0022 Issue L A8.7.4: stash target enable signals stay low on every non-stash opcode;
@@ -1998,6 +2006,20 @@ struct InitiatorLowering {
           !write && ports.read_cmo ? read_cmo(f, opcode, domain, is_cmo) : l.num(a.cmo, 0);
       if (l.width(cmo_val) != a.cmo)
         cmo_val = l.fit(cmo_val, a.cmo);
+      if (!write && ports.deallocation) {
+        const auto roci = l.eq(opcode, read_op_to_arsnoop(read_op_once_clean_invalid));
+        const auto romi = l.eq(opcode, read_op_to_arsnoop(read_op_once_make_invalid));
+        const auto dealloc = l.either(roci, romi);
+        const auto in_line =
+            shareable::inside_one_line(l, f.addr, f.len, f.size, f.burst, p.data_bits / 8);
+        const auto dealloc_legal = l.every(std::array{
+            shared, l.inv(f.lock), l.inv(l.eq(f.burst, 0)), l.b.slice(f.cache, 1, 1), in_line});
+        f.coherent = l.pick(dealloc, dealloc_legal, *f.coherent);
+        if (a.cmo >= 3) {
+          cmo_val = l.pick(roci, l.num(a.cmo, read_op_once_clean_invalid), cmo_val);
+          cmo_val = l.pick(romi, l.num(a.cmo, read_op_once_make_invalid), cmo_val);
+        }
+      }
       put(cmo_val);
     }
     if (a.domain)

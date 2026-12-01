@@ -64,6 +64,8 @@ range gives `NCL_AXI5_PROPERTIES`.
 | `prefetch` | Prefetch_Transaction | Boolean | `false` |
 | `write_zero` | WriteZero_Transaction | Boolean | `false` |
 | `invalidate_hint` | InvalidateHint_Transaction | Boolean | `false` |
+| `write_no_snoop_full` | WriteNoSnoopFull_Transaction | Boolean | `false` |
+| `deallocation` | DeAllocation_Transactions | Boolean | `false` |
 
 `prot: true` excludes `priv_inst` and `pas_width` (Issue L, A4.5.1). See
 [ACE5-Lite](ace5-lite.md), [extended opcodes](ace5-lite-opcodes.md),
@@ -86,8 +88,6 @@ These fields accept only their default value. Other values in the range give
 | `mec` | MEC_Support, MECID_WIDTH | Boolean | `false` |
 | `storage_cmo` | Storage_CMO | Boolean | `false` |
 | `write_deferrable` | WriteDeferrable_Transaction | Boolean | `false` |
-| `write_no_snoop_full` | WriteNoSnoopFull_Transaction | Boolean | `false` |
-| `deallocation` | DeAllocation_Transactions | Boolean | `false` |
 | `shareable_cache` | Shareable_Cache_Support | Boolean | `false` |
 | `dvm` | DVM_Message_Support, DVM_v8, DVM_v8.1, DVM_v8.4, DVM_v9.2 | `none`, `receiver` | `none` |
 | `coherency_connection` | Coherency_Connection_Signals | Boolean | `false` |

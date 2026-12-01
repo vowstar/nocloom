@@ -1227,10 +1227,6 @@ constexpr Axi5Refusal axi5_refusals[] = {
     {"storage_cmo", "Storage_CMO", [](const Axi5Properties &p) { return p.storage_cmo; }},
     {"write_deferrable", "WriteDeferrable_Transaction",
      [](const Axi5Properties &p) { return p.write_deferrable; }},
-    {"write_no_snoop_full", "WriteNoSnoopFull_Transaction",
-     [](const Axi5Properties &p) { return p.write_no_snoop_full; }},
-    {"deallocation", "DeAllocation_Transactions",
-     [](const Axi5Properties &p) { return p.deallocation; }},
     {"shareable_cache", "Shareable_Cache_Support",
      [](const Axi5Properties &p) { return p.shareable_cache; }},
     {"dvm", "DVM_Message_Support, DVM_v8, DVM_v8.1, DVM_v8.4 and DVM_v9.2",
@@ -1335,9 +1331,22 @@ void check_ace5_opcodes(Checks &c, const auto &endpoint, const std::string &fiel
   if (p.write_zero)
     check_write_line_op(c, endpoint, field, at, "write_zero", wsnoop, line_len_short, false,
                         nullptr);
+  if (p.write_no_snoop_full)
+    check_write_line_op(c, endpoint, field, at, "write_no_snoop_full", wsnoop, line_len_short);
   if (p.invalidate_hint)
     check_write_line_op(c, endpoint, field, at, "invalidate_hint", wsnoop, line_len_short, true,
                         "Normal Cacheable memory");
+  if (p.deallocation) {
+    const unsigned rsnoop = p.read_snoop_width.value_or(ace || p.cmo_on_read ? 4U : 0U);
+    if (!p.shareable.value_or(ace))
+      c("NCL_ACE5_LITE_OPCODES", at + ".shareable", "deallocation requires shareable: true");
+    if (rsnoop != 4)
+      c("NCL_ACE5_LITE_OPCODES", at + ".read_snoop_width", "deallocation requires an ARSNOOP port");
+    if (!p.cache)
+      c("NCL_ACE5_LITE_OPCODES", at + ".cache", "deallocation requires ARCACHE for Normal memory");
+    if (endpoint.access == Access::WriteOnly)
+      c("NCL_ACE5_LITE_OPCODES", at + ".deallocation", "deallocation requires a read channel");
+  }
 }
 // The axi5 object of an endpoint (docs/axi5.md). Field checks that span connected pairs are in
 // check_axi5_pairs.
@@ -2009,7 +2018,8 @@ void check_target_attributes(Checks &c, const Target &t, const std::string &fiel
     c("NCL_TARGET_ATTRIBUTES", field + ".attributes",
       "A target with cmo_on_read needs the amba ARCACHE mapping to keep the memory type");
   if (!ports.domain &&
-      (ports.write_cmo || ports.prefetch || ports.write_zero || ports.invalidate_hint) &&
+      (ports.write_cmo || ports.prefetch || ports.write_zero || ports.write_no_snoop_full ||
+       ports.invalidate_hint) &&
       cache_port && t.attributes->write_cache != amba.write_cache)
     c("NCL_TARGET_ATTRIBUTES", field + ".attributes",
       "A target with write cache maintenance or line-hint opcodes needs the amba AWCACHE mapping "

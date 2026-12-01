@@ -704,7 +704,41 @@ struct EngineLowering {
     if (p.axi5_ports.invalidate_hint)
       code = l.pick(shareable::eq_op(l, snoop, write_op_invalidate_hint),
                     l.num(bits, write_op_to_awsnoop(write_op_invalidate_hint)), code);
+    if (p.axi5_ports.write_no_snoop_full || p.axi5_ports.shareable_cache)
+      code = l.pick(
+          shareable::eq_op(l, snoop, write_op_no_snoop_full),
+          l.pick(full, l.num(bits, write_op_to_awsnoop(write_op_no_snoop_full)), l.num(bits, 0)),
+          code);
     return code;
+  }
+  // ARSNOOP for a read packet: two-bit CMO uses cmo_opcode verbatim; wider read_op fields
+  // decode each enabled read opcode explicitly so unsupported opcodes fall back to ReadOnce (0).
+  ValueId read_opcode(const Fields &d) {
+    if (!d.contains("cmo"))
+      return l.num(4, 0);
+    const auto code = d.at("cmo");
+    if (p.axi5_attributes.cmo <= 2)
+      return shareable::cmo_opcode(l, code);
+    ValueId snoop = l.num(4, 0);
+    const auto add = [&](const std::uint8_t op) {
+      snoop = l.pick(shareable::eq_op(l, code, op), l.num(4, read_op_to_arsnoop(op)), snoop);
+    };
+    if (p.axi5_ports.read_cmo) {
+      add(read_op_clean_shared);
+      add(read_op_clean_invalid);
+      add(read_op_make_invalid);
+      if (p.axi5_ports.persist_cmo)
+        add(read_op_clean_shared_persist);
+    }
+    if (p.axi5_ports.deallocation) {
+      add(read_op_once_clean_invalid);
+      add(read_op_once_make_invalid);
+    }
+    if (p.axi5_ports.shareable_cache) {
+      add(read_op_read_shared);
+      add(read_op_read_clean);
+    }
+    return snoop;
   }
   Fields address_signals(const std::string &prefix, const Fields &d, std::optional<ValueId> held) {
     const auto &ports = p.axi5_ports;
@@ -840,7 +874,9 @@ struct EngineLowering {
           d.contains("domain") ? d.at("domain") : shareable::default_domain(l, d.at("cache"));
       // A CMO without a domain field comes from a source without AxDOMAIN.
       if (d.contains("cmo") && !p.axi5_attributes.domain)
-        domain = l.pick(l.eq(d.at("cmo"), 0), domain, l.num(2, 0));
+        domain = l.pick(p.axi5_attributes.cmo <= 2 ? l.eq(d.at("cmo"), 0)
+                                                   : l.inv(shareable::is_read_cmo(l, d.at("cmo"))),
+                        domain, l.num(2, 0));
       if (prefix == "aw" && d.contains("snoop") && !p.axi5_attributes.domain) {
         auto nsh_op = has_dataless_write() ? write_is_dataless(d.at("snoop"), false) : zero;
         if (has_dataless_write() && ports.write_zero)
@@ -855,9 +891,7 @@ struct EngineLowering {
       out("axi", prefix + "domain", freeze("domain", domain));
     }
     if (prefix == "aw" ? ports.write_snoop : ports.read_snoop) {
-      const auto opcode = prefix == "aw"      ? write_opcode(d, sent)
-                          : d.contains("cmo") ? shareable::cmo_opcode(l, d.at("cmo"))
-                                              : l.num(4, 0);
+      const auto opcode = prefix == "aw" ? write_opcode(d, sent) : read_opcode(d);
       out("axi", prefix + "snoop",
           prefix == "aw" || d.contains("cmo") ? freeze("snoop", opcode) : opcode);
     }

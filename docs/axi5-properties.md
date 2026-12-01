@@ -71,7 +71,7 @@ packet splitting and clock domain crossings.
 | Read_Interleaving_Disabled | The property has no field in the `axi5` object. A target sets `read_interleaving_disabled`. An initiator port can interleave the read data of different IDs |
 | Shareable_Transactions | `shareable` selects the AxDOMAIN ports. AxDOMAIN goes with each packet. An initiator admits only the transactions of the [legal set](ace5-lite.md#legal-transactions) |
 | AWSNOOP_WIDTH | 0, 4 or 5. The network carries WriteUniqueFull and the enabled extended write opcodes, and gives unlisted opcodes SLVERR |
-| ARSNOOP_WIDTH | 0 or 4. The network admits `0000` and the enabled read cache maintenance opcodes |
+| ARSNOOP_WIDTH | 0 or 4. The network admits `0000`, enabled [read cache maintenance](ace5-lite.md#read-cache-maintenance) and [deallocating reads](ace5-lite-opcodes.md#writenosnoopfull-and-deallocating-reads) |
 | Cache_Line_Size | Only 64 bytes. The network checks WriteUniqueFull and read cache maintenance against this size |
 | CMO_On_Read | `cmo_on_read` enables CleanShared, CleanInvalid and MakeInvalid. The network checks the shape of each request, selects the target and sends it a whole-line INCR request. See [read cache maintenance](ace5-lite.md#read-cache-maintenance) |
 | Untranslated_Transactions | `untranslated` selects `v1`, `v2`, `v3` or `v4`. Initiators with `translation_target` route untranslated requests directly with full addresses. `v1` and `v2` initiators without `translation_target` decode through MMU target windows. See [untranslated transactions](axi5-untranslated.md) |
@@ -88,6 +88,8 @@ packet splitting and clock domain crossings.
 | Prefetch_Transaction | `prefetch` enables dataless Prefetch on AW and 3-bit RRESP PREFETCHED, with local OKAY at non-supporting targets |
 | WriteZero_Transaction | `write_zero` enables dataless WriteZero on AW and expands it to a 64-byte zero write for targets without `write_zero` |
 | InvalidateHint_Transaction | `invalidate_hint` enables 5-bit AWSNOOP InvalidateHint, with local OKAY at non-supporting targets |
+| WriteNoSnoopFull_Transaction | `write_no_snoop_full` carries WriteNoSnoopFull in NSH and SYS and downgrades to WriteNoSnoop at non-supporting targets or after a cut |
+| DeAllocation_Transactions | `deallocation` carries ReadOnceCleanInvalid and ReadOnceMakeInvalid in SH and downgrades to ReadOnce at non-supporting targets |
 
 ## Rejected properties
 
@@ -106,8 +108,6 @@ packet splitting and clock domain crossings.
 | MECID_WIDTH | The property follows MEC_Support |
 | Storage_CMO | The property adds a cache maintenance operation to the point of physical storage |
 | WriteDeferrable_Transaction | The transaction needs the DEFER response code and the 5-bit AWSNOOP |
-| WriteNoSnoopFull_Transaction | The write must be one full cache line. Packet splitting can break that shape |
-| DeAllocation_Transactions | The legal transaction set has no deallocating read |
 | Shareable_Cache_Support | The network does not carry the coherent 3-bit read response codes |
 | DVM_Message_Support | The messages use the AC and CR channels. The network has no such channels |
 | DVM_v8 | The property follows DVM_Message_Support |

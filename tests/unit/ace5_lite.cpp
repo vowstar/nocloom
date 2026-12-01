@@ -198,9 +198,6 @@ TEST_CASE("ACE5-Lite constraints and refused coherency properties", "[ace5-lite]
     refuse([](auto &p) { p.coherency_connection = true; }, "coherency_connection",
            "Coherency_Connection_Signals");
     refuse([](auto &p) { p.storage_cmo = true; }, "storage_cmo", "Storage_CMO");
-    refuse([](auto &p) { p.write_no_snoop_full = true; }, "write_no_snoop_full",
-           "WriteNoSnoopFull_Transaction");
-    refuse([](auto &p) { p.deallocation = true; }, "deallocation", "DeAllocation_Transactions");
     refuse([](auto &p) { p.shareable_cache = true; }, "shareable_cache", "Shareable_Cache_Support");
     refuse([](auto &p) { p.cache_line_bytes = 128; }, "cache_line_bytes", "Cache_Line_Size");
   }
@@ -603,5 +600,44 @@ TEST_CASE("Prefetch, WriteZero and InvalidateHint configuration, ports and ID po
     d.initiators[0].axi5.emplace().write_zero = true;
     d.initiators[0].data_width = 1024;
     CHECK(generate(d));
+  }
+}
+
+TEST_CASE("WriteNoSnoopFull and deallocating reads configuration and validation", "[ace5-lite]") {
+  using namespace nocloom;
+  for (const auto &[protocol, object] :
+       {std::pair{"ace5_lite", "{write_no_snoop_full: true, deallocation: true}"},
+        {"axi5", "{shareable: true, write_snoop_width: 4, read_snoop_width: 4, "
+                 "write_no_snoop_full: true, deallocation: true}"}}) {
+    const auto d = parsed(with(protocol, object));
+    CHECK(generate(d));
+  }
+  auto base = parsed(with("axi5", "{shareable: true, write_snoop_width: 4, read_snoop_width: 4, "
+                                  "write_no_snoop_full: true, deallocation: true}"));
+  for (const bool source : {true, false}) {
+    const std::string path = source ? "initiators[0]." : "targets[0].";
+    const auto check = [&](const auto &edit, const std::string &field, const char *fragment) {
+      auto d = base;
+      auto &p = *(source ? d.initiators[0].axi5 : d.targets[0].axi5);
+      edit(d, p);
+      CHECK(has(refused(d), "NCL_ACE5_LITE_OPCODES", path + field, fragment));
+    };
+    check([](auto &, auto &p) { p.shareable = false; }, "axi5.shareable", "deallocation");
+    check([](auto &, auto &p) { p.read_snoop_width = 0; }, "axi5.read_snoop_width", "ARSNOOP");
+    check([](auto &, auto &p) { p.write_snoop_width = 0; }, "axi5.write_snoop_width", "AWSNOOP");
+    check([](auto &, auto &p) { p.cache = false; }, "axi5.cache", "ARCACHE");
+    check(
+        [source](auto &d, auto &) {
+          (source ? d.initiators[0].access : d.targets[0].access) = Access::WriteOnly;
+        },
+        "axi5.deallocation", "read channel");
+    check(
+        [source](auto &d, auto &) {
+          (source ? d.initiators[0].access : d.targets[0].access) = Access::ReadOnly;
+        },
+        "axi5.write_no_snoop_full", "write channel");
+    check([source](auto &d,
+                   auto &) { (source ? d.initiators[0].len_width : d.targets[0].len_width) = 2; },
+          "len_width", "AWLEN");
   }
 }

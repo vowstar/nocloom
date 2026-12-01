@@ -120,3 +120,20 @@ with `AWSNOOP`, the expanded write uses `WriteUniqueFull`, or `WriteUniquePtl`
 after a cut. Both dataless and expanded `WriteZero` clear overlapping exclusive
 reservations across the 64-byte line. `Prefetch` and `InvalidateHint` clear no
 reservations.
+
+## WriteNoSnoopFull and deallocating reads
+
+| Key | Channel and opcode | Domain | Shape | At another target |
+| --- | --- | --- | --- | --- |
+| `write_no_snoop_full` | AW `WriteNoSnoopFull` (`00001`) | NSH, SYS | One Regular 64-byte line, Normal | Becomes `WriteNoSnoop` (`00000`), also after a cut |
+| `deallocation` | AR `ReadOnceCleanInvalid` (`0100`) | SH | Inside one 64-byte line, not FIXED, Normal | Becomes `ReadOnce` (`0000`) |
+| `deallocation` | AR `ReadOnceMakeInvalid` (`0101`) | SH | Inside one 64-byte line, not FIXED, Normal | Becomes `ReadOnce` (`0000`) |
+
+All three are data transactions and require `AxLOCK` low.
+`write_no_snoop_full` needs an `AWSNOOP` port, `AWCACHE`, a write channel and
+enough `AWLEN` bits for a 64-byte line. Non-shareable targets with
+`write_no_snoop_full` require the AMBA `AWCACHE` mapping
+(`NCL_TARGET_ATTRIBUTES`). `deallocation` needs `shareable: true`, an
+`ARSNOOP` port, `ARCACHE` and a read channel.
+
+When `WriteNoSnoopFull` becomes `WriteNoSnoop`, Update keeps dirty tags.
