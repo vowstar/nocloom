@@ -35,7 +35,7 @@ const Group address_groups[] = {
     {"ctlchk0", {"size", "burst", "lock", "prot"}},
     {"ctlchk1", {"region", "cache", "qos"}},
     {"ctlchk2", {"domain", "snoop"}},
-    {"ctlchk3", {"tagop"}},
+    {"ctlchk3", {"atop", "tagop"}},
     {"paschk", {"pas"}},
     {"instprivchk", {"inst", "priv"}},
     {"userchk", {"user"}, true},

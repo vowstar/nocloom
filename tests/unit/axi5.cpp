@@ -2543,3 +2543,39 @@ output: {backend: verilog, language: verilog_2001}
     CHECK(map.find("atomic_targets") != std::string::npos);
   }
 }
+
+TEST_CASE("AXI5 interface checks cover AWATOP with AWCTLCHK3", "[axi5]") {
+  using namespace nocloom;
+  auto d = parsed(with("axi5"));
+  d.initiators[0].axi5 = Axi5Properties{.atomic = true, .interface_check = Axi5InterfaceCheck::All};
+  d.initiators[1].axi5 = Axi5Properties{.interface_check = Axi5InterfaceCheck::All};
+  d.targets[0].atomic = AtomicAccess::Target;
+  d.targets[0].axi5 = Axi5Properties{.atomic = true, .interface_check = Axi5InterfaceCheck::All};
+  auto generated = generate(d);
+  REQUIRE(generated);
+  const auto &rtl = artifact(generated.value(), ".v");
+  CHECK(rtl.find("input wire nl_i_cpu_awctlchk3") != std::string::npos);
+  CHECK(rtl.find("output wire nl_t_ram_awctlchk3") != std::string::npos);
+  CHECK(rtl.find("nl_i_cpu_arctlchk3") == std::string::npos);
+  CHECK(rtl.find("nl_t_ram_arctlchk3") == std::string::npos);
+  CHECK(rtl.find("nl_i_dma_awctlchk3") == std::string::npos);
+
+  // Target with atomic: network exposes no AWATOP and omits AWCTLCHK3.
+  d.targets[0].atomic = AtomicAccess::Network;
+  d.targets[0].axi5 = Axi5Properties{.interface_check = Axi5InterfaceCheck::All};
+  generated = generate(d);
+  REQUIRE(generated);
+  const auto &eng_rtl = artifact(generated.value(), ".v");
+  CHECK(eng_rtl.find("input wire nl_i_cpu_awctlchk3") != std::string::npos);
+  CHECK(eng_rtl.find("nl_t_ram_awctlchk3") == std::string::npos);
+
+  // Data-only check mode omits AWCTLCHK3 even when AWATOP is present.
+  d.initiators[0].axi5 =
+      Axi5Properties{.atomic = true, .interface_check = Axi5InterfaceCheck::Data};
+  d.targets[0].atomic = AtomicAccess::Target;
+  d.targets[0].axi5 = Axi5Properties{.atomic = true, .interface_check = Axi5InterfaceCheck::Data};
+  generated = generate(d);
+  REQUIRE(generated);
+  const auto &data_rtl = artifact(generated.value(), ".v");
+  CHECK(data_rtl.find("awctlchk3") == std::string::npos);
+}

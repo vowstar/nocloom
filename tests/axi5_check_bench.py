@@ -15,10 +15,10 @@ CHANNELS = ('aw', 'w', 'b', 'ar', 'r')
 ADDRESS = (
     ('addrchk', 'addr', 8), ('idchk', 'id idunq', 8), ('lenchk', 'len', 0),
     ('ctlchk0', 'size burst lock prot', 0), ('ctlchk1', 'region cache qos', 0),
-    ('ctlchk2', 'domain snoop', 0), ('paschk', 'pas', 0), ('instprivchk', 'inst priv', 0),
-    ('userchk', 'user', 8), ('tracechk', 'trace', 0), ('loopchk', 'loop', 8),
-    ('pbhachk', 'pbha', 0), ('mpamchk', 'mpam', 0), ('nsaidchk', 'nsaid', 0),
-    ('subsysidchk', 'subsysid', 0),
+    ('ctlchk2', 'domain snoop', 0), ('ctlchk3', 'atop', 0), ('paschk', 'pas', 0),
+    ('instprivchk', 'inst priv', 0), ('userchk', 'user', 8), ('tracechk', 'trace', 0),
+    ('loopchk', 'loop', 8), ('pbhachk', 'pbha', 0), ('mpamchk', 'mpam', 0),
+    ('nsaidchk', 'nsaid', 0), ('subsysidchk', 'subsysid', 0),
 )
 GROUPS = {
     'aw': ADDRESS, 'ar': ADDRESS,
@@ -37,7 +37,8 @@ def configuration(mode, check):
     domains = ('fast', 'slow') if clocked else ('main',)
     props = dict(interface_check=check, unique_id=True, write_loop_width=5, read_loop_width=7,
                  trace=True, poison=True, nsaid=True, pbha=True, mpam='partid_12',
-                 subsystem_id_width=8, shareable=True, write_snoop_width=4, read_snoop_width=4)
+                 subsystem_id_width=8, shareable=True, write_snoop_width=4, read_snoop_width=4,
+                 atomic=True)
     alternative = dict(prot=False, priv_inst=True, pas_width=1, cache=False)
     source = dict(name='src', clock_domain=domains[0], protocol='axi5', data_width=128,
                   id_width=8, len_width=8, user_width=9, user_flags={'flag': 'user[8]'},
@@ -45,7 +46,7 @@ def configuration(mode, check):
     target = dict(name='dst', clock_domain=domains[-1], protocol='axi5', data_width=32,
                   id_width=9, len_width=5, user=['flag'] * 9, response_user_width=9,
                   data_user_width=4, axi5=props.copy(), attributes='amba', region_port=True,
-                  axqos_levels=[1, 2, 3, 5, 8, 9, 13, 15],
+                  atomic='target', axqos_levels=[1, 2, 3, 5, 8, 9, 13, 15],
                   mappings=[dict(base='0x10000', size='0x10000', local_address='0x10000',
                                  region=9)])
     if clocked:
@@ -125,9 +126,25 @@ def transactions(mode):
             drive.update(priv=(1, p), inst=(1, 1 - p), pas=(1, p))
         else:
             drive.update(prot=(3, i & 7), cache=(4, 3), qos=(3, i & 7))
+        if i % 2 == 0:
+            drive['atop'] = (6, 0)
         out.append(dict(index=i, source='src', target='dst', write=i % 2 == 0, addr=addr,
                         lo=addr, hi=addr + ((length + 1) << size), id=i % 4, burst=1,
                         size=size, len=length, drive=drive, expect={}))
+    for k, atop in enumerate((0x10, 0x1b)):
+        i = 12 + k
+        p = i & 1
+        addr = 0x10000 + i * 0x100
+        drive = dict(idunq=(1, p), loop=(7, i * 9), trace=(1, p), nsaid=(4, i),
+                     mpam=(14, i * 619), pbha=(4, 15 - i), subsysid=(8, i * 17),
+                     user=(9, p << 8), domain=(2, 0), snoop=(4, 0), atop=(6, atop))
+        if mode == 'clocked':
+            drive.update(priv=(1, p), inst=(1, 1 - p), pas=(1, p))
+        else:
+            drive.update(prot=(3, i & 7), cache=(4, 3), qos=(3, i & 7))
+        out.append(dict(index=i, source='src', target='dst', write=True, addr=addr,
+                        lo=addr, hi=addr + 4, id=i % 4, burst=1, size=2, len=0,
+                        drive=drive, expect=dict(atop=(6, atop))))
     return out
 
 
