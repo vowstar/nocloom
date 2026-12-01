@@ -486,6 +486,35 @@ add_test(NAME axi5_transfault_formal
     --work ${CMAKE_CURRENT_BINARY_DIR}/axi5_transfault_formal)
 set_tests_properties(axi5_transfault_formal PROPERTIES TIMEOUT 600 PROCESSORS 1
   LABELS "formal;axi5;focused" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+# AXI5 memory tagging: all width pairs on 32/64-bit networks (with strobe merge and mid-word WRAP),
+# two-part B, concurrent stress (single-context and multi-pending), non-tag targets, local errors,
+# parity checks and formal two-part B merge proof.
+foreach(axi5_mode IN ITEMS widths32 widths64 twopart stress nontag_err check)
+  add_test(NAME axi5_mte_${axi5_mode}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/axi5_mte_bench.py
+      --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/axi5_mte_${axi5_mode}
+      --mode ${axi5_mode})
+  set_tests_properties(axi5_mte_${axi5_mode} PROPERTIES TIMEOUT 600
+    LABELS "rtl;axi5;focused;ci" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+endforeach()
+# Two-part write responses: one write with a single slot and every legal order of two same-ID
+# writes in CI. Use three same-ID writes at release.
+foreach(writes IN ITEMS 1 2 3)
+  add_test(NAME axi5_mte_same_id_${writes}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/axi5_mte_same_id.py
+      --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/axi5_mte_same_id_${writes}
+      --writes ${writes})
+endforeach()
+set_tests_properties(axi5_mte_same_id_1 axi5_mte_same_id_2 PROPERTIES TIMEOUT 300
+  LABELS "rtl;axi5;focused;ci" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(axi5_mte_same_id_3 PROPERTIES TIMEOUT 900
+  LABELS "rtl;axi5;release" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+add_test(NAME axi5_mte_formal
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/axi5_mte_formal.py
+    --cli $<TARGET_FILE:nocloom_cli> --fixture $<TARGET_FILE:nocloom_verif_fixture>
+    --work ${CMAKE_CURRENT_BINARY_DIR}/axi5_mte_formal)
+set_tests_properties(axi5_mte_formal PROPERTIES TIMEOUT 600 PROCESSORS 1
+  LABELS "formal;axi5;focused" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 # AXI5 data side: every byte group bit through width conversion, packet splitting and a crossing.
 foreach(axi5_mode IN ITEMS widths split net64 maxbytes clocked ace5_lite)
   add_test(NAME axi5_data_${axi5_mode}
