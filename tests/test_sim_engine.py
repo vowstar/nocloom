@@ -23,6 +23,7 @@ NONTERMINAL_MARKERS = {
     "TREE_TOPOLOGY_CORE_PASS": {"install_examples.py", "test_sim_engine.py"},
     "API_FEATURE_CORE_PASS": {"install_examples.py", "test_sim_engine.py"},
     "ASYNC_FIFO_FORMAL_PASS": {"async_fifo_formal_driver_test.py", "test_sim_engine.py"},
+    "ATOMIC_ENGINE_FORMAL_PASS": {"atomic_engine_formal.py", "test_sim_engine.py"},
     "AXI5_ATOMIC_SELF_TEST_PASS": {"axi5_atomic_bench.py", "test_sim_engine.py"},
 }
 

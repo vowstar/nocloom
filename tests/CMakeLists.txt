@@ -123,6 +123,19 @@ foreach(kind IN ITEMS selector endpoint write)
     LABELS "formal;focused")
   nocloom_test_memory(1280 tilelink_uh_target_${kind}_formal)
 endforeach()
+add_executable(nocloom_atomic_engine_fixture atomic_engine_fixture.cpp)
+target_link_libraries(nocloom_atomic_engine_fixture PRIVATE nocloom_core)
+target_include_directories(nocloom_atomic_engine_fixture PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_compile_options(nocloom_atomic_engine_fixture PRIVATE
+  $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic>)
+add_test(NAME atomic_engine_formal
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/atomic_engine_formal.py
+    --fixture $<TARGET_FILE:nocloom_atomic_engine_fixture>
+    --work ${CMAKE_CURRENT_BINARY_DIR}/atomic_engine_formal)
+set_tests_properties(atomic_engine_formal PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 900 PROCESSORS 1
+  LABELS "formal;axi5;focused")
+nocloom_test_memory(2048 atomic_engine_formal)
 # Each pair proves its checks in sixteen groups, four at a time, with its own input directory.
 foreach(kind IN ITEMS footprint errors)
   foreach(first IN ITEMS 4 16 64 256 1024 4096)
