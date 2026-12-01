@@ -167,7 +167,8 @@ unsigned outlet_engine_bits(const NetworkPlan &plan, const std::string &target,
     const auto physical = *plan.target(target).id_bits;
     outlet.port_id_bits = std::max(1U, plan.route_index.target_id_layouts[index].bits());
     if (direction ? !outlet.write_only : !outlet.read_only) {
-      const auto sidebands = outlet.response_user_port_bits + unsigned(outlet.data_ports.trace);
+      const auto sidebands = outlet.response_user_port_bits + unsigned(outlet.data_ports.trace) +
+                             (!direction && outlet.two_part_b ? 3U : 0U);
       const auto read = outlet.data_bits + 1 + outlet.data_ports.user +
                         (outlet.data_ports.poison ? (outlet.data_bits / 8 + 7) / 8 : 0);
       pool_bits =

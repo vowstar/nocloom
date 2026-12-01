@@ -2784,7 +2784,8 @@ bool axi4_outlet_control(const std::string &name) {
          name.ends_with(".response_exclusive") || name.ends_with(".tag") ||
          name.ends_with(".exclusive_fail") || name.ends_with(".issued") ||
          name.ends_with(".received") || name == "r.local_error" || name == "r.spare_local_error" ||
-         name == "w.fixed_shown" || name.ends_with(".saved_valid") ||
+         name == "w.fixed_shown" || name.ends_with(".saved_valid") || name.ends_with(".b_excl") ||
+         name.ends_with(".b_ready") || name.ends_with(".expect_match") || name == "w.b_comp_excl" ||
          (name.find(".id_pool") != std::string::npos && !name.ends_with(".key")) ||
          name.ends_with(".id_return.full") || name.ends_with(".id_return.spare");
 }

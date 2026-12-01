@@ -243,9 +243,14 @@ struct Axi4OutletProfile {
   unsigned result_bits = 2;
   // Width of the external AXI BRESP and RRESP ports: 2, or 3 for AXI5 untranslated v2 and up.
   unsigned resp_bits = 2;
-  // Weft memory tagging fields (message.hpp point 21).
+  // Weft memory tagging fields (message.hpp point 21) and the port's MTE_Support level.
   bool memory_tags = false;
   bool tag_match = false;
+  Axi5Tagging mte = Axi5Tagging::None;
+  // Two-part write response merge (IHI 0022 Issue L A12.2.6): exposes BCOMP (1 bit) and
+  // BTAGMATCH (2 bits) at the target port, merges Completion and Match parts in either order per
+  // write context, and emits one write response packet after both arrive.
+  bool two_part_b = false;
 };
 // AXI ID width at the target port: port_id_bits, else id_bits plus the source
 // index bits when more than one burst is in flight, plus the flow bits.

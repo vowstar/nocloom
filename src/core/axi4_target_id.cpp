@@ -26,13 +26,15 @@ struct IdPool {
   std::vector<ValueId> &wires;
   std::string stem;
   const unsigned capacity, width, key_bits;
+  const bool two_part_b;
   IdPool(Logic &logic, std::vector<ValueId> &placeholders, std::string direction,
          const Axi4OutletProfile &profile)
       : l(logic), wires(placeholders), stem(std::move(direction)),
         capacity(profile.max_outstanding), width(profile.pooled_id_bits),
-        key_bits(axi4_outlet_id_bits(profile)) {}
+        key_bits(axi4_outlet_id_bits(profile)),
+        two_part_b(profile.two_part_b && !profile.read_only) {}
   struct Return {
-    ValueId valid, transfer, id, last;
+    ValueId valid, transfer, id, last, bcomp, btagmatch;
   };
   Return response_stage(const Fields &pins, const Fields &internal, const std::string &response);
   void connect(const Fields &pins, const Fields &internal, const std::string &address,
@@ -88,7 +90,7 @@ IdPool::Return IdPool::response_stage(const Fields &pins, const Fields &internal
   const auto take = l.both(room, pins.at(response + "valid"));
   const auto pop = placeholder(1);
   const auto stage = beat_stage::stage(l, full, spare, take, pop);
-  ValueId returned{}, last{};
+  ValueId returned{}, last{}, bcomp{}, btagmatch{};
   for (const auto &[signal, pin] : pins) {
     if (!signal.starts_with(response) || signal == response + "valid" ||
         signal == response + "loop" || signal == response + "idunq")
@@ -100,16 +102,21 @@ IdPool::Return IdPool::response_stage(const Fields &pins, const Fields &internal
       drive(internal.at(signal), saved);
     if (signal == "rlast")
       last = saved;
+    if (signal == "bcomp")
+      bcomp = saved;
+    if (signal == "btagmatch")
+      btagmatch = saved;
   }
   l.out("axi", response + "ready", room);
-  return {full, pop, returned, last};
+  return {full, pop, returned, last, bcomp, btagmatch};
 }
 
 void IdPool::connect(const Fields &pins, const Fields &internal, const std::string &address,
                      const std::string &response, bool read) {
   const auto slots = axi4_target_id_slots(width, capacity);
   const auto index_bits = std::bit_width(slots - 1);
-  const auto count_bits = std::bit_width(capacity);
+  const bool two_part_write = !read && two_part_b;
+  const auto count_bits = std::bit_width(two_part_write ? 2 * capacity : capacity);
   const auto key = internal.at(address + "id");
   const auto incoming = response_stage(pins, internal, response);
   std::vector<ValueId> counts, keys, indices, match, free, owner;
@@ -146,11 +153,21 @@ void IdPool::connect(const Fields &pins, const Fields &internal, const std::stri
   const auto done = read ? l.both(transfer, incoming.last) : transfer;
   drive(internal.at(response + "valid"), response_valid);
   drive(internal.at(response + "id"), l.first_hit(owner, keys, l.num(key_bits, 0)));
+  const auto combined_b =
+      two_part_write ? l.both(incoming.bcomp, l.inv(l.eq(incoming.btagmatch, 1))) : ValueId{};
   for (unsigned k = 0; k < slots; ++k) {
     const auto add = l.both(take, l.eq(selected, k));
     const auto sub = l.both(done, owner[k]);
-    l.b.update(counts[k], l.pick(l.same(add, sub), counts[k],
-                                 l.pick(add, l.inc(counts[k]), l.dec(counts[k]))));
+    if (two_part_write) {
+      const auto delta_add = l.pick(add, l.num(count_bits, 2), l.num(count_bits, 0));
+      const auto delta_sub =
+          l.pick(sub, l.pick(combined_b, l.num(count_bits, 2), l.num(count_bits, 1)),
+                 l.num(count_bits, 0));
+      l.b.update(counts[k], l.minus(l.plus(counts[k], delta_add), delta_sub));
+    } else {
+      l.b.update(counts[k], l.pick(l.same(add, sub), counts[k],
+                                   l.pick(add, l.inc(counts[k]), l.dec(counts[k]))));
+    }
     l.b.update(keys[k], l.pick(l.both(add, free[k]), key, keys[k]));
   }
 }
