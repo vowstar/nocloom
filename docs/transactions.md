@@ -2,7 +2,7 @@
 
 Related manuals: [Read response interleaving](read-responses.md),
 [Packets](packets.md), [Progress and target timeouts](timeout-and-progress.md),
-[Exclusive access](exclusive-access.md).
+[Exclusive access](exclusive-access.md), [AXI5 atomic transactions](axi5-atomic.md).
 
 ## Initiator capacity
 
@@ -20,7 +20,9 @@ including the request held before network admission. See
 For the other initiators, a burst takes one capacity entry when its first
 packet leaves and releases it when its final response packet returns. A burst
 completed locally takes no capacity entry. Each single-beat piece of a
-narrow-split burst uses its own entry.
+narrow-split burst uses its own entry. An [AXI5 atomic](axi5-atomic.md)
+transaction holds one entry until both B and R (when returned) complete. A
+data-returning atomic holds one write and one read tracker slot.
 With [separate read and write paths](read-write-paths.md#capacity) the
 two directions take entries by turns.
 
@@ -48,8 +50,10 @@ Pipelined Wishbone accepts 1 to 16 requests in flight. TileLink accepts 1 to 16
 packet contexts. The default is 1. Targets do not inherit the transport setting.
 
 Full AXI requests hold their entry until their final response leaves the
-target adapter. Their writes can overlap across target IDs. Read overlap follows
-target interleaving and width conversion constraints. AXI4-Lite changes
+target adapter. Their writes can overlap across target IDs. Read overlap
+follows target interleaving and width conversion constraints. An
+`atomic: target` adapter holds one capacity entry until both B and R (when
+returned) leave, while occupying one write and one read slot. AXI4-Lite changes
 direction only after all earlier packets have answered.
 
 Saved WRAP words do not reduce admission capacity. See
@@ -89,7 +93,8 @@ A route class that does not reach the target has no index.
 Target port widths come from `id_width` (up to 31 bits so `2^id_width` fits
 32-bit unsigned counts) or the [default width](width-conversion.md#axi-targets).
 A default width for several bursts holds all three fields when each connected
-initiator has one route class.
+initiator has one route class. An `atomic: target` port without `id_width` also
+gets a width holding all three fields.
 
 A normal key consists of the target flow, initiator route class and source AxID.
 Equal keys share a field ID and distinct keys have distinct field IDs.
@@ -108,8 +113,8 @@ On a pooled AXI4, AXI5 or ACE5-Lite target, each direction has the smaller of
 `max_outstanding` and `2^id_width` slots. A direction cannot hold more distinct
 live IDs than its target capacity or its ID port encoding allows. This dynamic
 remapping table follows open AXI ID remappers such as PULP `axi_id_remap`. Set
-a nonzero `id_width`, `max_outstanding` above 1 and one flow. Exclusives and
-timeouts are unsupported.
+a nonzero `id_width`, `max_outstanding` above 1 and one flow. Exclusives,
+timeouts and `atomic: target` are unsupported.
 
 The first request of a key takes the lowest free ID. Further requests of that
 key share the ID and complete in order. A new key waits when every ID is live.
@@ -235,13 +240,9 @@ outstanding packets before switching flow. Repeated target port names end in
 
 ## Related topics
 
-See [Target timeouts](timeout-and-progress.md#target-timeouts).
-
-See [Exclusive access](exclusive-access.md#exclusive-access).
-
-See
-[Shared request and response paths](timeout-and-progress.md#shared-request-and-response-paths).
-
-See [Bounded packets](packets.md#bounded-packets).
-
-See [Interleaved read data](read-responses.md#interleaved-read-data).
+See [Target timeouts](timeout-and-progress.md#target-timeouts),
+[Exclusive access](exclusive-access.md#exclusive-access),
+[Shared request and response paths](timeout-and-progress.md#shared-request-and-response-paths),
+[Bounded packets](packets.md#bounded-packets),
+[Interleaved read data](read-responses.md#interleaved-read-data) and
+[AXI5 atomic transactions](axi5-atomic.md).

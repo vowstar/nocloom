@@ -54,6 +54,7 @@ range gives `NCL_AXI5_PROPERTIES`.
 | `ssid_width` | SSID_WIDTH | 0 to 20 | 0 |
 | `mmu_flow` | MMUFLOW_Present | Boolean | `false` |
 | `mte` | MTE_Support | `none`, `basic`, `simplified`, `standard` | `none` |
+| `atomic` | Atomic_Transactions | Boolean | `false` on an initiator. Follows target `atomic` |
 
 `prot: true` excludes `priv_inst` and `pas_width` (Issue L, A4.5.1).
 `shareable`, `write_snoop_width` and `read_snoop_width` add the AxDOMAIN and
@@ -62,6 +63,7 @@ AxSNOOP ports of [shareable transactions](ace5-lite.md).
 See [interface checks](axi5-interface-checks.md) for check groups,
 [untranslated transactions](axi5-untranslated.md) for MMU signals and TRANSFAULT,
 and [memory tagging](axi5-mte.md) for MTE levels, ports and rules.
+See [atomic transactions](axi5-atomic.md) for `AWATOP`, target modes and limits.
 
 These fields accept only their default value. Other values in the range give
 `NCL_AXI5_UNSUPPORTED`.
@@ -73,7 +75,6 @@ These fields accept only their default value. Other values in the range give
 | `qos_accept` | QoS_Accept | Boolean | `false` |
 | `busy` | Busy_Support | Boolean | `false` |
 | `read_chunking` | Read_Data_Chunking, RCHUNKNUM_WIDTH, RCHUNKSTRB_WIDTH | Boolean | `false` |
-| `atomic` | Atomic_Transactions | Boolean | `false` |
 | `unstash_translation` | UnstashTranslation_Transaction | Boolean | `false` |
 | `rme` | RME_Support | Boolean | `false` |
 | `gdi` | GDI_Support | Boolean | `false` |

@@ -24,7 +24,7 @@ Explicit read interleaving options have these requirements.
 | Endpoints | One or two initiators and one or two targets, each with 32 or 64 data bits. The supported protocols are AXI4, AXI5 and ACE5-Lite |
 | Endpoint fields | Each initiator and each target that sets an interleaving option needs `len_width: 8` and the usual ID and capacity limits |
 | Targets | The same protocol, data width and access mode. All omit `max_outstanding`, or all set it to the same value |
-| Targets with an interleaving option | One flow and one mapping. No exclusives, timeouts, pipes, user fields or read side effects |
+| Targets with an interleaving option | One flow and one mapping. No exclusives, atomics, timeouts, pipes, user fields or read side effects |
 | Initiators | Each can use a different supported protocol. Data widths must match. All omit `max_outstanding`, or all set it to the same value. Every initiator must reach each target that sets an interleaving option |
 | Initiator exclusions | No access, narrow-burst, ID-table, default-target, translation-target, user, scheduling, route-class or pipe configuration |
 | Block size | `read_block_words` is 1, 2, 4 or 8, up to 32 bytes. With `read_interleaving_disabled: true`, it can only be 1 |

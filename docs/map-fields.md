@@ -45,9 +45,10 @@ formats. Profile-specific JSON records appear only for that profile.
 | `definition.local_decode_misses` | Initiators that answer decode misses without sending a network request |
 | `definition.outstanding` | Configured capacities by endpoint |
 | `definition.outstanding.initiator_id_tables` | Ordering-key limits for multi-burst initiators where recorded |
-| `definition.target_id_bits` | Effective target ID widths for multi-burst or target-monitor profiles |
+| `definition.target_id_bits` | Effective target ID widths for multi-burst, target-monitor or native atomic profiles |
 | `definition.target_ids` | Target ID layouts in `ports`, compact route-class and target-flow indices, and folded transaction `route_bits` and `route_fields`. See [target identifiers](transactions.md#target-identifiers) for when these fields appear |
 | `definition.exclusive_targets` | Exclusive modes and owner flag order. Network monitors also list reservation counts and granule sizes in bytes |
+| `definition.atomic_initiators`, `definition.atomic_targets` | Atomic-enabled initiators and target atomic modes (`target` or `network`) |
 | `definition.target_timeouts` | Target watchdog settings |
 | `definition.ahb_bursts`, `definition.ahb_hresp_widths` | AHB burst shaping and response widths |
 | `definition.ahb5_properties`, `definition.tilelink`, `definition.wishbone` | Protocol properties and endpoint options |
@@ -155,7 +156,7 @@ These names are relative to `definition.contract`.
 | `ahb_targets`, `ahb_targets.data_width`, `ahb_bursts`, `ahb5_properties`, `fixed_bursts`, `dedicated_dialects` | Dedicated target transformations and AHB5 sidebands |
 | `wishbone` | Wishbone cycle modes, widths, retry and read SEL handling. `outputs.initiators` gates the registered ACK and ERR with CYC, and with STB in classic mode. `outputs.targets` are registered. `registered_feedback` records burst tag termination, packet order and error rules |
 | `tilelink`, `tilelink_uh`, `tilelink_uh_target` | TileLink operations, source reuse, response order, error mapping and progress |
-| `target_timeout`, `exclusive`, `exclusive_access` | Failed target and monitor rules |
+| `target_timeout`, `exclusive`, `exclusive_access`, `atomic` | Failed target, exclusive monitor and atomic rules |
 | `reset`, `crossing`, `physical_obligations` | Reset assertion, release, crossing coordination and timing obligations |
 | `arbitration` | Effective policies, candidates, override origin, priority and waiting bounds |
 | `arbitration.service`, `arbitration.qos` | Service conditions, initiator levels, mapped levels, shapers and markers |

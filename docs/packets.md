@@ -69,6 +69,8 @@ and head runs.
 An exclusive burst stays in one packet. A shape beyond its packet or window
 boundary returns an error without target access. A tagged transaction to a
 tag-capable target also stays in one packet ([AXI5 memory tagging](axi5-mte.md)).
+An [AXI5 atomic transaction](axi5-atomic.md) also stays in one packet, and a
+container that exceeds its pair packet or window limit returns SLVERR locally.
 
 Narrow INCR transfers normally pack into the narrower endpoint word.
 `narrow_bursts: merge_modifiable` sends each narrow non-modifiable INCR beat

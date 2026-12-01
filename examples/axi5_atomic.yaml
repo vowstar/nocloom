@@ -1,0 +1,42 @@
+schema_version: 10
+name: axi5_atomic
+address_width: 32
+reset_ports: [{name: reset_n}]
+test_ports: [{name: test}]
+clock_domains:
+  - {name: main, clock_port: clk_main, reset_port: reset_n, test_port: test}
+initiators:
+  - name: cpu
+    clock_domain: main
+    protocol: axi5
+    data_width: 64
+    id_width: 4
+    len_width: 8
+    max_outstanding: 4
+    axi5:
+      atomic: true
+      interface_check: all
+targets:
+  - name: mem_native
+    clock_domain: main
+    protocol: axi5
+    data_width: 64
+    len_width: 8
+    max_outstanding: 4
+    attributes: amba
+    atomic: target
+    axi5:
+      atomic: true
+      interface_check: all
+    mappings: [{base: '0x00000000', size: '0x10000'}]
+  - name: mem_engine
+    clock_domain: main
+    protocol: axi4
+    data_width: 32
+    len_width: 8
+    max_outstanding: 4
+    attributes: amba
+    atomic: network
+    mappings: [{base: '0x10000000', size: '0x10000'}]
+connectivity: all
+output: {backend: verilog, language: verilog_2001}
