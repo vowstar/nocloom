@@ -25,6 +25,10 @@ struct Axi5Attributes {
     return nsaid + pbha + subsystem_id + mpam + trace + mmu_valid + mmu_secsid + mmu_sid +
            mmu_ssid + mmu_flow + cmo + domain + snoop;
   }
+  unsigned mmu_valid_offset() const { return nsaid + pbha + subsystem_id + mpam + trace; }
+  unsigned mmu_flow_offset() const {
+    return mmu_valid_offset() + mmu_valid + mmu_secsid + mmu_sid + mmu_ssid;
+  }
   bool operator==(const Axi5Attributes &) const = default;
 };
 // The AXI5 request ports of one endpoint (docs/axi5.md). The defaults are the AXI4 ports.

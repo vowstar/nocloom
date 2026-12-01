@@ -111,6 +111,8 @@ struct WriteSlot {
   ValueId valid, local, bad, ahead, source, id, address, size, code, lock, tag, user;
   // Network monitor: the failed exclusive flag and the range fields.
   ValueId excluded, length, burst;
+  // Multi-flow v3/v4 translation target: whether the write needs translation (flow 0).
+  ValueId untranslated;
 };
 
 // The AXI5 attributes that a target's ports read (axi5_ports.hpp), in their order: a descriptor
@@ -205,12 +207,34 @@ struct EngineLowering {
   ValueId frozen(const std::string &name, ValueId value) {
     return l.b.select(failed, l.latch(name, value, l.inv(failed)), value);
   }
-  ValueId miss(ValueId address) {
+  bool dynamic_translation() const {
+    return p.translation_target && p.axi5_ports.mmu_valid && p.axi5_attributes.mmu_valid;
+  }
+  std::optional<ValueId> untranslated_req(const Fields &f) {
+    if (!p.translation_target)
+      return std::nullopt;
+    if (dynamic_translation())
+      return l.b.slice(
+          f.at("user"),
+          p.user_bits - p.axi5_attributes.bits() + p.axi5_attributes.mmu_valid_offset(), 1);
+    return one;
+  }
+  std::optional<ValueId> untranslated_desc(const Fields &d) {
+    if (!p.translation_target)
+      return std::nullopt;
+    if (dynamic_translation())
+      return l.b.slice(d.at("axi5"), axi5_used().mmu_valid_offset(), 1);
+    return one;
+  }
+  ValueId miss(ValueId address, std::optional<ValueId> untranslated = std::nullopt) {
     if (!windowed)
       return zero;
-    return l.inv(p.mappings.front().size == address_space
-                     ? one
-                     : mapping_decode::any(l, address, address_bits, p.mappings));
+    if (untranslated && !dynamic_translation())
+      return zero;
+    const auto m = l.inv(p.mappings.front().size == address_space
+                             ? one
+                             : mapping_decode::any(l, address, address_bits, p.mappings));
+    return untranslated ? l.both(l.inv(*untranslated), m) : m;
   }
   Fields request(const std::string &face) {
     return l.arrive(l.face(face, burst_request_fields(p.data_bits, profile, p.source_bits)));
@@ -313,7 +337,8 @@ struct EngineLowering {
   }
   // Compose the value used for response matching. The outlet keeps the flow above the sequence.
   ValueId target_id(ValueId source, std::optional<ValueId> id, unsigned direction, ValueId address,
-                    std::optional<std::pair<ValueId, ValueId>> owner) {
+                    std::optional<std::pair<ValueId, ValueId>> owner,
+                    std::optional<ValueId> untranslated = std::nullopt) {
     const auto width = target_id_bits - flow_bits;
     std::optional<ValueId> sequence;
     if (width) {
@@ -321,10 +346,15 @@ struct EngineLowering {
         auto folded = fold_id(source, id, direction, width);
         if (!p.id_route->target_paths.empty()) {
           auto number = l.b.constant(width, fold_slices(p.id_route->target_paths.front(), width));
-          for (unsigned g = 1; g < p.id_route->target_paths.size(); ++g)
+          for (unsigned g = 1; g < p.id_route->target_paths.size(); ++g) {
+            auto flow = mapping_decode::flow(l, address, address_bits, p.mappings, flow_bits);
+            if (untranslated)
+              flow = dynamic_translation() ? l.pick(*untranslated, l.b.constant(flow_bits, 0), flow)
+                                           : l.b.constant(flow_bits, 0);
             number = l.b.select(
-                l.eq(mapping_decode::flow(l, address, address_bits, p.mappings, flow_bits), g),
-                l.b.constant(width, fold_slices(p.id_route->target_paths[g], width)), number);
+                l.eq(flow, g), l.b.constant(width, fold_slices(p.id_route->target_paths[g], width)),
+                number);
+          }
           folded = fold_pair(folded, number, width);
         }
         sequence = folded;
@@ -344,9 +374,12 @@ struct EngineLowering {
     }
     if (!flow_bits)
       return sequence.value_or(zero);
-    const auto flow = p.id_route || !width
-                          ? mapping_decode::flow(l, address, address_bits, p.mappings, flow_bits)
-                          : field_flow(address);
+    auto flow = p.id_route || !width
+                    ? mapping_decode::flow(l, address, address_bits, p.mappings, flow_bits)
+                    : field_flow(address);
+    if (untranslated)
+      flow = dynamic_translation() ? l.pick(*untranslated, l.b.constant(flow_bits, 0), flow)
+                                   : l.b.constant(flow_bits, 0);
     return sequence ? l.b.concat(flow, *sequence) : flow;
   }
   // The port carries the flow number in its lowest bits.
@@ -375,15 +408,19 @@ struct EngineLowering {
   ValueId descriptor_id(const Fields &d, unsigned direction) {
     if (d.contains("target_id"))
       return d.at("target_id");
-    return target_id(d.contains("source") ? d.at("source") : zero,
-                     p.id_bits ? std::optional{d.at("id")} : std::nullopt, direction,
-                     d.at("address"),
-                     owned ? std::optional{std::pair{d.at("lock"), d.at("user")}} : std::nullopt);
+    const auto tr = d.contains("axi5") ? untranslated_desc(d) : untranslated_req(d);
+    return target_id(
+        d.contains("source") ? d.at("source") : zero,
+        p.id_bits ? std::optional{d.at("id")} : std::nullopt, direction, d.at("address"),
+        owned ? std::optional{std::pair{d.at("lock"), d.at("user")}} : std::nullopt, tr);
   }
   ValueId write_slot_id(const WriteSlot &slot) {
+    const auto tr = !p.translation_target                ? std::nullopt
+                    : dynamic_translation() && flow_bits ? std::optional{slot.untranslated}
+                                                         : std::optional{one};
     return target_id(slot.source, p.id_bits ? std::optional{slot.id} : std::nullopt, 0,
                      slot.address,
-                     owned ? std::optional{std::pair{slot.lock, slot.user}} : std::nullopt);
+                     owned ? std::optional{std::pair{slot.lock, slot.user}} : std::nullopt, tr);
   }
   // A request from a source outside id_sources has no target ID: it is an
   // error request answered locally with SLVERR, never aliased to source 0.
@@ -500,8 +537,14 @@ struct EngineLowering {
       // the bufferable bit remains.
       if (field == "cache" && p.axi3 && passthrough)
         value = l.b.select(d.at("lock"), l.both(value, l.num(4, 1)), value);
-      if (field == "address" && windowed)
-        value = mapping_decode::local(l, value, address_bits, p.mappings);
+      if (field == "address" && windowed) {
+        if (const auto tr = untranslated_desc(d)) {
+          if (dynamic_translation())
+            value = l.pick(*tr, value, mapping_decode::local(l, value, address_bits, p.mappings));
+        } else {
+          value = mapping_decode::local(l, value, address_bits, p.mappings);
+        }
+      }
       if (d.contains("cmo")) {
         const unsigned bytes = p.data_bits / 8;
         const auto cmo = l.inv(l.eq(d.at("cmo"), 0));
@@ -558,13 +601,16 @@ struct EngineLowering {
     if (ports.nsaid && axi5_used().nsaid && (ports.prot || ports.pas))
       nonsecure = l.b.slice(ports.prot ? sent.at("prot") : *protection, 1, 1);
     // AxREGION from the mapping that holds the packet: a packet never crosses a mapping edge.
-    if (p.region_port)
-      out("axi", prefix + "region",
-          freeze("region", p.mappings.empty()
-                               ? l.num(4, 0)
-                               : mapping_decode::region(
-                                     l, d.at(p.start_address ? "start_address" : "address"),
-                                     address_bits, p.mappings)));
+    if (p.region_port) {
+      auto region =
+          p.mappings.empty()
+              ? l.num(4, 0)
+              : mapping_decode::region(l, d.at(p.start_address ? "start_address" : "address"),
+                                       address_bits, p.mappings);
+      if (const auto tr = untranslated_desc(d))
+        region = dynamic_translation() ? l.pick(*tr, l.num(4, 0), region) : l.num(4, 0);
+      out("axi", prefix + "region", freeze("region", region));
+    }
     // AxQOS from the scheduling level of the packet (Axi4OutletProfile::axqos_levels).
     if (!p.axqos_levels.empty()) {
       std::vector<ValueId> arms;
@@ -1038,6 +1084,8 @@ void EngineLowering::write_accept() {
       ws[k].length = l.state(at + "length", p.packet_len_bits);
       ws[k].burst = l.state(at + "burst", 2);
     }
+    if (dynamic_translation() && flow_bits)
+      ws[k].untranslated = l.state(at + "untranslated", 1);
   }
   std::ranges::transform(ws, std::back_inserter(free_slot),
                          [&](const WriteSlot &slot) { return l.inv(slot.valid); });
@@ -1176,7 +1224,7 @@ void EngineLowering::write_accept() {
 }
 
 void EngineLowering::write_reject() {
-  auto wmiss = miss(w.at("address"));
+  auto wmiss = miss(w.at("address"), untranslated_req(w));
   auto wreject = p.read_only ? one : windowed ? l.either(w.at("error"), wmiss) : w.at("error");
   wreject = domain_reject(w, wreject);
   if (indexed)
@@ -1594,6 +1642,8 @@ void EngineLowering::write_respond_several(ValueId bresp, ValueId bid, WriteFace
       l.b.update(ws[k].length, l.b.select(write, aw.at("length"), ws[k].length));
       l.b.update(ws[k].burst, l.b.select(write, aw.at("burst"), ws[k].burst));
     }
+    if (dynamic_translation() && flow_bits)
+      l.b.update(ws[k].untranslated, l.b.select(write, *untranslated_desc(aw), ws[k].untranslated));
   }
 }
 
@@ -1811,7 +1861,7 @@ void EngineLowering::read_accept() {
     l.b.update(read_first,
                l.b.select(take_r, zero,
                           l.b.select(l.both(r.at("valid"), l.inv(read_claim)), one, read_first)));
-  rmiss = miss(r.at("address"));
+  rmiss = miss(r.at("address"), untranslated_req(r));
   rreject = p.write_only ? one : windowed ? l.either(r.at("error"), rmiss) : r.at("error");
   rreject = domain_reject(r, rreject);
   if (indexed)
@@ -2931,10 +2981,13 @@ std::pair<unsigned, unsigned> axi4_outlet_outstanding_bits(const Axi4OutletProfi
       (!p.ahb5_domain_sources.empty() && !p.axi5_attributes.domain ? 2U : 0U) +
       (p.max_outstanding > 1 ? 0 : axi4_outlet_id_bits(p));
   const unsigned staging = p.result_bits + 3 + p.source_bits + p.id_bits + address;
+  const unsigned flow_bits = static_cast<unsigned>(std::bit_width(p.flows - 1));
+  const bool slot_untranslated =
+      p.translation_target && p.axi5_ports.mmu_valid && p.axi5_attributes.mmu_valid && flow_bits;
   const unsigned write_slot =
       p.source_bits + p.id_bits + address + 3 + p.result_bits +
       (p.exclusive_target.mode == ExclusiveAccess::Network ? p.packet_len_bits + 2 : 0U) +
-      (owned ? p.user_bits : 0U);
+      (owned ? p.user_bits : 0U) + (slot_untranslated ? 1U : 0U);
   // The response user field of a target with BUSER and RUSER: staged with B and each R beat,
   // and the head of a read packet.
   const unsigned user = p.response_user_port_bits ? p.response_user_bits : 0U;

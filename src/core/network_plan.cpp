@@ -598,6 +598,7 @@ void plan_source(NetworkPlan &plan, const Definition &d, const TransportOptions 
   s.read_only = initiator.access == Access::ReadOnly;
   s.write_only = initiator.access == Access::WriteOnly;
   s.default_target = initiator.default_target;
+  s.translation_target = initiator.translation_target;
   s.user_bits = initiator.user_width.value_or(0);
   s.response_user_bits = initiator.response_user_width.value_or(0);
   s.data_user_bits = initiator.data_user_width;
@@ -766,6 +767,11 @@ void plan_endpoints(NetworkPlan &plan, const Definition &d) {
   for (const auto &t : d.targets)
     plan_target(plan, d, options, layout, t);
   std::ranges::sort(plan.targets, {}, &TargetPlan::name);
+  for (const auto &s : plan.sources)
+    if (s.translation_target)
+      if (const auto it = std::ranges::find(plan.targets, *s.translation_target, &TargetPlan::name);
+          it != plan.targets.end())
+        it->translation_target = true;
   plan_axi5_attributes(plan);
   plan_byte_groups(plan);
   plan_routes(plan);

@@ -95,6 +95,12 @@ ValueId flow_in(logic::Logic &l, const std::vector<IdClassInterval> &ranges, Val
     values.push_back(l.bit((mask >> k) & 1));
   return class_value(l.b, id, ranges, values);
 }
+ValueId untranslated_request(logic::Logic &l, const Axi4InitiatorProfile &p, const Descriptor &d) {
+  if (p.translation_always)
+    return l.bit(1);
+  const auto &a = p.axi5_attributes;
+  return l.b.slice(d.user, p.user_bits - a.bits() + a.mmu_valid_offset(), 1);
+}
 ValueId cmo_route_ok(logic::Logic &l, const Axi4InitiatorProfile &p, const Descriptor &d) {
   const auto &a = p.axi5_attributes;
   const auto at = p.user_bits - a.snoop - a.domain - a.cmo;
@@ -107,7 +113,14 @@ ValueId cmo_route_ok(logic::Logic &l, const Axi4InitiatorProfile &p, const Descr
       hit = l.both(hit, flow_in(l, p.flows, d.id, w.flows));
     routes.push_back(w.shareable ? hit : l.both(hit, non_shareable));
   }
-  return l.either(l.eq(opcode, 0), l.any(routes));
+  auto allowed = l.any(routes);
+  if (p.translation_always || p.translation_by_valid) {
+    const auto trans_ok = p.translation_cmo_shareable
+                              ? (*p.translation_cmo_shareable ? l.bit(1) : non_shareable)
+                              : l.bit(0);
+    allowed = l.pick(untranslated_request(l, p, d), trans_ok, allowed);
+  }
+  return l.either(l.eq(opcode, 0), allowed);
 }
 ValueId locked_packet_ok(logic::Logic &l, const Axi4InitiatorProfile &p, const Descriptor &d,
                          const Admission &a, unsigned transport_address_bits,
@@ -124,19 +137,19 @@ ValueId locked_packet_ok(logic::Logic &l, const Axi4InitiatorProfile &p, const D
                       l.per_size(d.size, 7, [&](unsigned n) { return l.num(12, (1U << n) - 1); })),
              run);
   const auto span = l.b.slice(a.span, 0, run);
+  const auto past = [&](std::uint64_t align, std::uint64_t limit) {
+    const auto k = static_cast<unsigned>(std::countr_zero(limit));
+    if (k >= run)
+      return l.bit(0);
+    const auto reach = l.plus(l.both(beat_last, l.num(run, (align - 1) & 4095)), span);
+    return l.inv(l.eq(l.b.slice(reach, k, run - k), 0));
+  };
   // The first splitter window holding the start decides; windows of equal limits share one test.
   std::vector<AddressWindow> windows;
   std::vector<unsigned> classes;
   std::vector<ValueId> cuts;
   std::map<std::tuple<bool, std::uint64_t, std::uint64_t, std::uint64_t>, unsigned> seen;
   for (const auto &x : p.lock_windows) {
-    const auto past = [&](std::uint64_t align, std::uint64_t limit) {
-      const auto k = static_cast<unsigned>(std::countr_zero(limit));
-      if (k >= run)
-        return l.bit(0);
-      const auto reach = l.plus(l.both(beat_last, l.num(run, (align - 1) & 4095)), span);
-      return l.inv(l.eq(l.b.slice(reach, k, run - k), 0));
-    };
     windows.push_back(x.window);
     const auto [at, fresh] =
         seen.try_emplace({x.checked, x.align_bytes, x.max_bytes, x.boundary_bytes},
@@ -147,14 +160,28 @@ ValueId locked_packet_ok(logic::Logic &l, const Axi4InitiatorProfile &p, const D
                                : l.bit(0));
     classes.push_back(at->second);
   }
-  const auto cut = l.window_class(start, windows, classes, cuts, l.bit(0));
-  const bool exclusive_cut = std::ranges::any_of(p.lock_windows, [&](const auto &x) {
-    return x.checked && (x.max_bytes < 128 || x.boundary_bytes < 128) &&
-           std::ranges::any_of(p.exclusive_windows, [&](const ExclusiveWindow &e) {
-             return x.window.base - e.window.base < e.window.size ||
-                    e.window.base - x.window.base < x.window.size;
-           });
-  });
+  auto cut = l.window_class(start, windows, classes, cuts, l.bit(0));
+  if (p.translation_always || p.translation_by_valid) {
+    const auto trans_cut = p.translation_lock_window && p.translation_lock_window->checked
+                               ? l.either(past(p.translation_lock_window->align_bytes,
+                                               p.translation_lock_window->max_bytes),
+                                          past(p.translation_lock_window->boundary_bytes,
+                                               p.translation_lock_window->boundary_bytes))
+                               : l.bit(0);
+    cut = l.pick(untranslated_request(l, p, d), trans_cut, cut);
+  }
+  const bool exclusive_cut =
+      (p.translation_lock_window && p.translation_lock_window->checked &&
+       (p.translation_lock_window->max_bytes < 128 ||
+        p.translation_lock_window->boundary_bytes < 128) &&
+       p.translation_exclusive.has_value()) ||
+      std::ranges::any_of(p.lock_windows, [&](const auto &x) {
+        return x.checked && (x.max_bytes < 128 || x.boundary_bytes < 128) &&
+               std::ranges::any_of(p.exclusive_windows, [&](const ExclusiveWindow &e) {
+                 return x.window.base - e.window.base < e.window.size ||
+                        e.window.base - x.window.base < x.window.size;
+               });
+      });
   if (!exclusive_cut)
     return l.bind(prefix + ".lock_ok", l.inv(l.both(d.lock, l.both(l.eq(d.burst, 1), cut))));
   const auto lock_incr = l.either(l.eq(d.burst, 1), l.both(a.locked, l.eq(d.burst, 2)));
@@ -179,7 +206,7 @@ Admission check_admission(logic::Logic &l, const Axi4InitiatorProfile &p, const 
                          : l.b.binary(Op::UnsignedLess, d.size, l.b.constant(3, size_limit)));
   // AXI A7.2.4: at most 16 power-of-two beats, at most 128 bytes, aligned to total bytes.
   // Window limits and minimum beat sizes also apply. Outside these windows AxLOCK is ignored.
-  if (p.exclusive_windows.empty()) {
+  if (p.exclusive_windows.empty() && !p.translation_exclusive) {
     a.locked = l.bind(prefix + ".locked", l.bit(0));
     a.exclusive_ok = l.bind(prefix + ".exclusive_ok", l.bit(1));
   } else {
@@ -208,20 +235,30 @@ Admission check_admission(logic::Logic &l, const Axi4InitiatorProfile &p, const 
     const auto aligned = l.eq(l.b.binary(Op::BitAnd, d.addr, total_mask), 0);
     const auto shape = l.bind(prefix + ".exclusive_shape",
                               l.both(beats_ok, l.both(aligned, l.inv(l.eq(d.burst, 0)))));
-    std::vector<ValueId> insides, fitting;
-    for (const auto &w : p.exclusive_windows) {
-      const auto hit = l.within(d.addr, w.window.base, w.window.base + w.window.size);
+    const auto window_ok = [&](const ExclusiveWindow &w) {
       const auto limit = static_cast<unsigned>(std::bit_width(w.max_bytes) - 1);
       auto ok = l.b.binary(Op::UnsignedLess, log_total, l.b.constant(4, limit + 1));
       if (w.min_size)
         ok = l.both(ok, l.inv(l.b.binary(Op::UnsignedLess, d.size, l.b.constant(3, w.min_size))));
       if (w.single_beat)
         ok = l.both(ok, l.eq(d.len, 0));
+      return ok;
+    };
+    std::vector<ValueId> insides, fitting;
+    for (const auto &w : p.exclusive_windows) {
+      const auto hit = l.within(d.addr, w.window.base, w.window.base + w.window.size);
       insides.push_back(hit);
-      fitting.push_back(l.both(hit, ok));
+      fitting.push_back(l.both(hit, window_ok(w)));
     }
-    const auto inside = l.bind(prefix + ".exclusive_window", l.any(insides));
-    const auto fits = l.any(fitting);
+    auto inside_val = l.any(insides);
+    auto fits = l.any(fitting);
+    if (p.translation_always || p.translation_by_valid) {
+      const auto tr = untranslated_request(l, p, d);
+      inside_val = l.pick(tr, p.translation_exclusive ? l.bit(1) : l.bit(0), inside_val);
+      fits = l.pick(tr, p.translation_exclusive ? window_ok(*p.translation_exclusive) : l.bit(0),
+                    fits);
+    }
+    const auto inside = l.bind(prefix + ".exclusive_window", inside_val);
     a.locked = l.bind(prefix + ".locked", l.both(d.lock, inside));
     a.exclusive_ok =
         l.bind(prefix + ".exclusive_ok", l.either(l.inv(a.locked), l.both(shape, fits)));
@@ -309,7 +346,11 @@ Admission check_admission(logic::Logic &l, const Axi4InitiatorProfile &p, const 
       }
       maps.push_back(l.both(l.any(held), flow_in(l, p.flows, d.id, flow_mask)));
     }
-    const auto mapped = l.bind(prefix + ".route_mapped", l.any(maps));
+    const auto phys_mapped = l.any(maps);
+    const auto mapped =
+        l.bind(prefix + ".route_mapped", p.translation_always || p.translation_by_valid
+                                             ? l.either(untranslated_request(l, p, d), phys_mapped)
+                                             : phys_mapped);
     if (p.miss_window) {
       a.missing = l.bind(prefix + ".missing", l.both(admitted, l.inv(mapped)));
       a.unmapped = l.inv(mapped);
@@ -512,7 +553,14 @@ std::pair<ValueId, ValueId> destination(logic::Logic &l, const Axi4InitiatorProf
   auto other = l.b.constant(width, targets);
   if (p.miss_window)
     other = l.b.select(a.missing, l.b.constant(width, *p.miss_destination), other);
-  const auto first = l.bind(prefix + ".dest", l.b.select(a.admitted, decode(d.addr), other));
+  const auto with_translation = [&](ValueId phys) {
+    if (!(p.translation_always || p.translation_by_valid) || !p.translation_destination)
+      return phys;
+    return l.b.select(l.both(a.admitted, untranslated_request(l, p, d)),
+                      l.b.constant(width, *p.translation_destination), phys);
+  };
+  const auto first =
+      l.bind(prefix + ".dest", with_translation(l.b.select(a.admitted, decode(d.addr), other)));
   auto last_dest = first;
   if (p.crossing) {
     // The last beat: FIXED at the start, INCR span bytes past the aligned start, WRAP that within
@@ -523,9 +571,9 @@ std::pair<ValueId, ValueId> destination(logic::Logic &l, const Axi4InitiatorProf
     const auto ahead = l.both(l.plus(l.floor(start, bytes), span), mask);
     const auto last = l.pick(l.eq(d.burst, 0), start,
                              l.either(l.both(start, l.b.unary(Op::BitNot, mask, w)), ahead));
-    last_dest =
-        l.bind(prefix + ".last_dest",
-               l.pick(a.admitted, decode(l.b.slice(last, 0, transport_address_bits)), other));
+    last_dest = l.bind(prefix + ".last_dest",
+                       with_translation(l.pick(
+                           a.admitted, decode(l.b.slice(last, 0, transport_address_bits)), other)));
   }
   return {first, last_dest};
 }
@@ -778,7 +826,11 @@ void initiator_axi5_errors(const Axi4InitiatorProfile &profile, std::vector<Diag
       (ports.mmu_valid && ports.mmu_always_valid) || a.mmu_valid > 1 || a.mmu_secsid > 1 ||
       a.mmu_sid > 32 || a.mmu_ssid == 1 || a.mmu_ssid > 21 ||
       (a.mmu_flow != 0 && a.mmu_flow != 2) || (a.mmu_sid && a.mmu_sid < ports.mmu_sid) ||
-      (a.mmu_ssid && ports.mmu_ssid && a.mmu_ssid < 1U + ports.mmu_ssid))
+      (a.mmu_ssid && ports.mmu_ssid && a.mmu_ssid < 1U + ports.mmu_ssid) ||
+      (profile.translation_always && profile.translation_by_valid) ||
+      (profile.translation_by_valid && !a.mmu_valid) ||
+      (profile.translation_destination &&
+       *profile.translation_destination >= profile.destinations.size()))
     errors.push_back(initiator_error(
         "NCL_AXI4_INITIATOR_AXI5", "axi5_ports",
         "AXI5 request ports need a full AXI face and request attributes that hold them"));
@@ -1306,12 +1358,13 @@ struct InitiatorLowering {
     out.value = l.bind(dir + ".plane_now", l.b.select(out.held, out.stored, live));
     return out;
   }
-  // A global address of the burst in its plane.
-  ValueId planed(const Plane &plane, ValueId address) {
-    if (!plane.on)
+  // A global address of the burst in its plane. Untranslated requests stay in their own space.
+  ValueId planed(const Plane &plane, ValueId address, const Descriptor &d) {
+    if (!plane.on || p.translation_always)
       return address;
     const auto high = l.b.concat(plane.value, l.num(p.plane_shift, 0));
-    return l.b.binary(Op::BitOr, address, l.fit(high, transport_address_bits));
+    const auto mapped = l.b.binary(Op::BitOr, address, l.fit(high, transport_address_bits));
+    return p.translation_by_valid ? l.pick(untranslated_request(l, p, d), address, mapped) : mapped;
   }
   // The plane holds from the commit cycle until the burst leaves the issue stage.
   void hold_plane(const Plane &plane, ValueId commit, ValueId release) {
@@ -1686,7 +1739,7 @@ void InitiatorLowering::write_issue() {
                                                                : std::optional<ValueId>{fresh};
   w_cap = capture_descriptor(l, p, w_track, "wr", w_start, w_pass, multi, w_aw);
   w_plane = open_plane("wr", w_cap.d.addr, true);
-  w_cap.d.addr = planed(w_plane, w_cap.d.addr);
+  w_cap.d.addr = planed(w_plane, w_cap.d.addr, w_cap.d);
   const auto &d = w_cap.d;
   w_admission = check_admission(l, p, d, "wr");
   // A burst enters service from the AW face.
@@ -1781,7 +1834,8 @@ void InitiatorLowering::write_issue() {
                          : l.both(l.inv(w_sent), l.both(w_absorbed, l.eq(w_left, 0)));
   if (p.address_hints) {
     l.b.output("nl_hint_write_start", d.addr, "hint", "write_start");
-    l.b.output("nl_hint_write_address", planed(w_plane, w_beat_address), "hint", "write_address");
+    l.b.output("nl_hint_write_address", planed(w_plane, w_beat_address, d), "hint",
+               "write_address");
     l.b.output("nl_hint_write_length", l.fit(d.len, p.packet_bits()), "hint", "write_length");
   }
   // A write commits its plane when the network takes its first fragment or, completing locally,
@@ -1964,7 +2018,7 @@ void InitiatorLowering::write_complete() {
   // fragment; first/last derive from the beat position.
   std::map<std::string, ValueId> wrq;
   // A decode miss sends its last beat alone (with address hints every beat), no strobes, as error.
-  const auto beat_address = planed(w_plane, w_beat_address);
+  const auto beat_address = planed(w_plane, w_beat_address, d);
   wrq["address"] = missed(l, p, w_admission.unmapped, beat_address, beat_address);
   request_descriptor_fields(
       l, p, wrq, d, w_admission, one,
@@ -2074,7 +2128,7 @@ void InitiatorLowering::read_issue() {
   r_cap = capture_descriptor(l, p, r_track, "rr", r_start, r_pass, multi, r_ar);
   // A read request is one fragment: its plane follows the flags until the network takes it.
   r_plane = open_plane("rr", r_cap.d.addr, false);
-  r_cap.d.addr = planed(r_plane, r_cap.d.addr);
+  r_cap.d.addr = planed(r_plane, r_cap.d.addr, r_cap.d);
   const auto &d = r_cap.d;
   if (p.apb && p.apb_data_bits < 32)
     apb_read_address = d.addr;

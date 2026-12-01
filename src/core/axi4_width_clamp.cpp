@@ -144,9 +144,18 @@ struct WidthCutLowering {
     std::vector<unsigned> out{lw};
     for (const auto &[window, bits] : p.windows)
       out.push_back(bits);
+    if (p.translation)
+      out.push_back(p.translation->width_log2);
     std::ranges::sort(out);
     out.erase(std::unique(out.begin(), out.end()), out.end());
     return out;
+  }
+  std::optional<ValueId> untranslated_of(const Fields &f) {
+    if (!p.translation)
+      return std::nullopt;
+    if (!p.translation->valid_bit)
+      return one;
+    return l.b.slice(f.at("user"), *p.translation->valid_bit, 1);
   }
   // A held target width: one bit when width_of gives two widths.
   ValueId width_state(const std::string &name) {
@@ -195,12 +204,15 @@ struct WidthCutLowering {
     const auto start = handed ? handed->start : f.at("start_address"),
                size = handed ? handed->size : f.at("size"),
                length = handed ? handed->length : f.at("length"), kind = f.at("burst");
+    const auto untranslated = untranslated_of(f);
     r.c = width_of(start);
     if (handed) {
       r.c = width_of(handed->key);
       if (p.source_miss)
         r.c = l.pick(handed->moved, width_of(l.moved_to_miss(*p.source_miss, handed->key)), r.c);
     }
+    if (untranslated)
+      r.c = l.pick(*untranslated, l.num(3, p.translation->width_log2), r.c);
     const auto split = l.below(r.c, size);
     // Beats, and below their target words, in a width that holds len + 1 shifted by any size.
     const unsigned beat_bits = lb + 1 + lw;
@@ -233,15 +245,19 @@ struct WidthCutLowering {
     ValueId reject = l.below(l.num(3, lw), beat);
     if (by_width && !p.fixed_reject.empty())
       reject = l.either(reject, l.both(is_fixed, beat_split));
-    else if (!fixed_hits.empty())
-      reject = l.either(reject, l.both(l.both(is_fixed, beat_split), l.any(fixed_hits)));
+    else if (!fixed_hits.empty() || (p.translation && p.translation->fixed_reject)) {
+      auto fixed_hit = fixed_hits.empty() ? zero : l.any(fixed_hits);
+      if (untranslated)
+        fixed_hit = l.pick(*untranslated, p.translation->fixed_reject ? one : zero, fixed_hit);
+      reject = l.either(reject, l.both(l.both(is_fixed, beat_split), fixed_hit));
+    }
     // An exclusive burst is never cut: it fits one target burst or fails.
     if (p.exclusive) {
-      const auto cut = l.pick(
-          is_wrap, l.inv(wrap_ok),
-          l.either(
-              l.inv(page_piece(r.start_word, r.c, zero, r.wrap_words, r.end, r.start_word).fits),
-              l.both(is_fixed, l.inv(l.eq(length, 0)))));
+      const auto cut = l.pick(is_wrap, l.inv(wrap_ok),
+                              l.either(l.inv(page_piece(r.start_word, r.c, zero, r.wrap_words,
+                                                        r.end, r.start_word, untranslated)
+                                                 .fits),
+                                       l.both(is_fixed, l.inv(l.eq(length, 0)))));
       reject = l.either(reject, l.both(f.at("lock"), l.both(split, cut)));
     }
     r.reject = reject;
@@ -270,10 +286,14 @@ struct WidthCutLowering {
   }
   // A value per AxLEN width of the target holding `address`: a piece must fit the target's AxLEN,
   // which may be shorter than the network's.
-  template <class F> ValueId by_piece_len(ValueId address, F &&make) {
+  template <class F>
+  ValueId by_piece_len(ValueId address, F &&make,
+                       std::optional<ValueId> untranslated = std::nullopt) {
     std::vector<unsigned> lens{lb};
     for (const auto &[window, len] : p.piece_len_bits)
       lens.push_back(len);
+    if (p.translation && p.translation->piece_len_bits)
+      lens.push_back(*p.translation->piece_len_bits);
     std::ranges::sort(lens);
     lens.erase(std::unique(lens.begin(), lens.end()), lens.end());
     if (lens.size() == 1)
@@ -287,17 +307,20 @@ struct WidthCutLowering {
     std::vector<ValueId> values;
     for (unsigned len = 0; len <= lb; ++len)
       values.push_back(l.num(4, len));
-    const auto len_of = l.window_class(widen(address), windows, classes, values, l.num(4, lb));
+    auto len_of = l.window_class(widen(address), windows, classes, values, l.num(4, lb));
+    if (untranslated)
+      len_of = l.pick(*untranslated, l.num(4, p.translation->piece_len_bits.value_or(lb)), len_of);
     auto value = make(lens.back());
     for (std::size_t k = lens.size() - 1; k-- > 0;)
       value = l.pick(l.eq(len_of, lens[k]), make(lens[k]), value);
     return value;
   }
-  ValueId piece_words(ValueId address) {
-    return by_piece_len(address, [&](unsigned len) { return l.num(lb + 1, 1U << len); });
+  ValueId piece_words(ValueId address, std::optional<ValueId> untranslated = std::nullopt) {
+    return by_piece_len(
+        address, [&](unsigned len) { return l.num(lb + 1, 1U << len); }, untranslated);
   }
   Piece page_piece(ValueId at, ValueId c, ValueId wrap, ValueId wrap_words, ValueId end,
-                   ValueId start_word) {
+                   ValueId start_word, std::optional<ValueId> untranslated = std::nullopt) {
     const auto from = l.page_offset(at), first_word = l.page_offset(start_word);
     const auto to = l.zext(l.pick(l.below(from, first_word), first_word, end), run_bits);
     const auto wide_from = l.zext(from, run_bits);
@@ -307,16 +330,23 @@ struct WidthCutLowering {
                     }));
     };
     const auto from_next = past([](unsigned n) { return std::uint64_t{1} << n; });
-    const auto limit = by_piece_len(start_word, [&](unsigned len) {
-      return past(
-          [&](unsigned n) { return std::min(std::uint64_t{1} << (len + n), std::uint64_t{8191}); });
-    });
-    const auto most = by_piece_len(start_word, [&](unsigned len) {
-      return past([&](unsigned n) { return std::uint64_t{1} << (len + n); });
-    });
+    const auto limit = by_piece_len(
+        start_word,
+        [&](unsigned len) {
+          return past([&](unsigned n) {
+            return std::min(std::uint64_t{1} << (len + n), std::uint64_t{8191});
+          });
+        },
+        untranslated);
+    const auto most = by_piece_len(
+        start_word,
+        [&](unsigned len) {
+          return past([&](unsigned n) { return std::uint64_t{1} << (len + n); });
+        },
+        untranslated);
     const auto over = l.below(limit, to);
-    const auto longest =
-        by_piece_len(start_word, [&](unsigned len) { return l.num(lb, (1U << len) - 1); });
+    const auto longest = by_piece_len(
+        start_word, [&](unsigned len) { return l.num(lb, (1U << len) - 1); }, untranslated);
     const auto run_length =
         l.pick(over, longest, l.b.slice(shift_right(l.minus(to, from_next), c), 0, lb));
     return {l.pick(wrap, wrap_length(wrap_words), run_length),
@@ -325,8 +355,8 @@ struct WidthCutLowering {
             l.b.slice(l.pick(over, most, to), 0, 12)};
   }
   ValueId serial_request(const Fields &f, const Plan &plan) {
-    const auto piece =
-        page_piece(plan.start_word, plan.c, plan.wrap, plan.wrap_words, plan.end, plan.start_word);
+    const auto piece = page_piece(plan.start_word, plan.c, plan.wrap, plan.wrap_words, plan.end,
+                                  plan.start_word, untranslated_of(f));
     const auto last =
         l.either(plan.wrap, l.both(piece.fits, l.both(l.inv(l.both(l.eq(f.at("burst"), 0),
                                                                    l.inv(l.eq(f.at("length"), 0)))),
@@ -645,8 +675,9 @@ void WidthCutLowering::write_request() {
   // The word at vsa and the beat's size as the splitter hands it over, else its own.
   const auto cut_size = write_handed ? write_handed->size : wi.at("size");
   const auto beat_mask = low_mask(cut_size, ab);
+  const auto w_untrans = untranslated_of(wi);
   const auto head = l.bind("w.head", l.inv(l.pick(start_plan, zero, open)));
-  const auto head_piece = page_piece(vsa, vc, vwrap, vwrap_words, vend, vstart_word);
+  const auto head_piece = page_piece(vsa, vc, vwrap, vwrap_words, vend, vstart_word, w_untrans);
   // A transfer carries a run of target words (width_adapter.hpp request runs): the rest of the
   // source beat from vsa when the piece holds it all (whole), else one word; one word on a 32-bit
   // down face and in a kept WRAP. The transport ladder splits it into target words on the way.
@@ -662,11 +693,11 @@ void WidthCutLowering::write_request() {
   // waits for the plan of a burst entering now to tell whether it is a kept WRAP.
   ValueId whole = zero;
   if (!narrow_face)
-    whole =
-        l.pick(head,
-               l.both(l.eq(wi.at("burst"), 1),
-                      l.both(l.below(beat_last, vend), l.below(after, piece_words(vstart_word)))),
-               l.both(l.inv(wwrap), l.below(after, left)));
+    whole = l.pick(head,
+                   l.both(l.eq(wi.at("burst"), 1),
+                          l.both(l.below(beat_last, vend),
+                                 l.below(after, piece_words(vstart_word, w_untrans)))),
+                   l.both(l.inv(wwrap), l.below(after, left)));
   whole = l.bind("w.run_whole", whole);
   const auto next_sa = l.pick(whole, l.page_plus(floor_to(vsa, cut_size), power(cut_size, ab)),
                               l.page_plus(vsa, power(vc, ab)));
@@ -987,7 +1018,8 @@ void WidthCutLowering::read_issue() {
   auto rq_valid = io.active(
       l.both(l.pick(idle_issue, idle_take, pending), l.both(l.inv(reject_r), read_piece_room)));
   rq_fire = l.bind("r.request", l.both(rq_valid, down_r_ready));
-  const auto rpiece = page_piece(rvpiece, rvc, rvwrap, rvwrap_words, rvend, rvstart_word);
+  const auto rpiece =
+      page_piece(rvpiece, rvc, rvwrap, rvwrap_words, rvend, rvstart_word, untranslated_of(rvd));
   Fields ro = rvd;
   ro["address"] = l.pick(cut_r, rvpiece, rvd.at("address"));
   ro["start_address"] =
@@ -1636,6 +1668,7 @@ Result<NodeHardware> lower_axi4_width_clamp(const Axi4WidthClampProfile &p) {
   cut.source_miss = p.source_miss;
   cut.reassembly = p.reassembly;
   cut.result_bits = p.result_bits;
+  cut.translation = p.translation;
   return lower_axi4_width_cut(cut);
 }
 

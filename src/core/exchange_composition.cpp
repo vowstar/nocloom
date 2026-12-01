@@ -2538,7 +2538,12 @@ Status plan_composition(NetworkPlan &plan) {
   // The network ID field takes the widest source ID.
   for (const auto &source : plan.sources)
     plan.burst_id_bits = std::max(plan.burst_id_bits, source.id_bits.value_or(0));
-  plan.burst_address_bits = std::max(32U, plan.address_bits + plan.plane_bits);
+  unsigned translation_address_bits = 0;
+  for (const auto &source : plan.sources)
+    if (source.translation_target)
+      translation_address_bits = std::max(translation_address_bits, source.address_bits);
+  plan.burst_address_bits =
+      std::max({32U, plan.address_bits + plan.plane_bits, translation_address_bits});
   // The transport layout (message.hpp point 14): the widest target span and the target index.
   for (const auto &s : plan.sources)
     if (const auto d = default_target(plan, s.name))
@@ -3529,6 +3534,20 @@ private:
         const auto address = requests[d].data[c.endpoint_field_index(false, "address")];
         const auto at = key + (d ? "/read" : "/write");
         targets[d] = route_target(si, address);
+        if (sp.translation_target) {
+          const auto ti = plan.target_index(*sp.translation_target);
+          const auto tdest = b.constant(plan.target_bits, plan.flow_group(ti, 0));
+          if (axi5_request_ports(sp.axi5).mmu_valid) {
+            const auto user = requests[d].data[c.endpoint_field_index(false, "user")];
+            const auto offset = plan.burst_user_bits - plan.axi5_attributes.bits() +
+                                plan.axi5_attributes.mmu_valid_offset();
+            const auto mmu_valid = b.slice(user, offset, 1);
+            targets[d] = b.select(mmu_valid, tdest, *targets[d]);
+            c.bind(at + ".route_mmu_valid", mmu_valid);
+          } else {
+            targets[d] = tdest;
+          }
+        }
         c.bind(at + ".route_target", *targets[d]);
         c.bind(at + ".route_address", address);
       }

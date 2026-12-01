@@ -30,6 +30,13 @@ std::optional<unsigned> target_position(const NetworkPlan &plan, std::string_vie
   return static_cast<unsigned>(at - plan.targets.begin());
 }
 } // namespace
+bool admits_target(const SourcePlan &source, const TargetPlan &target) {
+  const bool v12 = source.axi5 && (source.axi5->untranslated == Axi5Untranslated::V1 ||
+                                   source.axi5->untranslated == Axi5Untranslated::V2);
+  if (v12 && !source.translation_target)
+    return target.axi5 && target.axi5->untranslated != Axi5Untranslated::None;
+  return true;
+}
 bool reaches(const NetworkPlan &plan, const std::string &source, const std::string &target) {
   const auto si = source_index(plan, source);
   const auto ti = target_position(plan, target);
@@ -381,10 +388,12 @@ static Axi4InitiatorProfile::MissKept kept_of_miss(const NetworkPlan &plan, unsi
 // The routing windows of the target flows a source reaches.
 static std::vector<AddressWindow> reached_windows_of(const NetworkPlan &plan, unsigned si) {
   std::vector<AddressWindow> out;
+  const auto &source = plan.sources[si];
   for (const auto &target : plan.targets)
-    for (const auto &mapping : target.mappings)
-      if (reaching_flows(plan, plan.sources[si].name, target.name, mapping.flow))
-        std::ranges::copy(mapping.routes, std::back_inserter(out));
+    if (admits_target(source, target))
+      for (const auto &mapping : target.mappings)
+        if (reaching_flows(plan, source.name, target.name, mapping.flow))
+          std::ranges::copy(mapping.routes, std::back_inserter(out));
   return out;
 }
 // A packet's length field holds the longest burst of a source's word.
@@ -745,35 +754,46 @@ void set_ahb5_domain_sources(Axi4OutletProfile &profile, const NetworkPlan &plan
 // field), and at an AHB target not 16 target words (the AHB packet limit: an exclusive burst is
 // never cut, and a burst past the limit would have to be). A target without write strobes (APB3,
 // APB2) takes no exclusive beat narrower than its word, whose write would fail as a partial word.
+static std::optional<ExclusiveWindow>
+target_exclusive_window(const NetworkPlan &plan, const std::string &source, const TargetPlan &t) {
+  if (t.exclusive.mode == ExclusiveAccess::None || !reaches(plan, source, t.name))
+    return std::nullopt;
+  const unsigned word = dedicated_protocol(t.protocol) && t.protocol != Protocol::AhbLite &&
+                                t.protocol != Protocol::Axi4Lite
+                            ? 4U
+                            : endpoint_word(plan, t.name);
+  unsigned limit = std::min(128U, (1U << t.axi_len_bits.value_or(plan.packet_len_bits)) * word);
+  if (t.protocol == Protocol::AhbLite || t.exclusive.mode == ExclusiveAccess::Target)
+    limit = std::min(limit, 16 * word);
+  // An AHB5 target with its own monitor takes an exclusive access as one transfer of a word.
+  const bool single = t.ahb5 && t.exclusive.mode == ExclusiveAccess::Target;
+  if (single)
+    limit = std::min(limit, word);
+  // Pair overrides constrain the whole exclusive burst, including WRAP accesses.
+  const auto si = source_index(plan, source);
+  for (const auto &pair : plan.pairs)
+    if (si && pair.source == *si && pair.target == plan.target_index(t.name)) {
+      if (pair.max_bytes)
+        limit = std::min<std::uint64_t>(limit, pair.max_bytes);
+      if (pair.boundary_bytes)
+        limit = std::min<std::uint64_t>(limit, pair.boundary_bytes);
+    }
+  const bool strobeless = t.protocol == Protocol::Apb3 || t.protocol == Protocol::Apb2;
+  return ExclusiveWindow{{}, limit, strobeless ? 2U : 0U, single};
+}
 std::vector<ExclusiveWindow> exclusive_windows(const NetworkPlan &plan, const std::string &source) {
   std::vector<ExclusiveWindow> out;
+  const auto si = source_index(plan, source);
   for (const auto &t : plan.targets) {
-    if (t.exclusive.mode == ExclusiveAccess::None || !reaches(plan, source, t.name))
+    if (si && !admits_target(plan.sources[*si], t))
       continue;
-    const unsigned word = dedicated_protocol(t.protocol) && t.protocol != Protocol::AhbLite &&
-                                  t.protocol != Protocol::Axi4Lite
-                              ? 4U
-                              : endpoint_word(plan, t.name);
-    unsigned limit = std::min(128U, (1U << t.axi_len_bits.value_or(plan.packet_len_bits)) * word);
-    if (t.protocol == Protocol::AhbLite || t.exclusive.mode == ExclusiveAccess::Target)
-      limit = std::min(limit, 16 * word);
-    // An AHB5 target with its own monitor takes an exclusive access as one transfer of a word.
-    const bool single = t.ahb5 && t.exclusive.mode == ExclusiveAccess::Target;
-    if (single)
-      limit = std::min(limit, word);
-    // Pair overrides constrain the whole exclusive burst, including WRAP accesses.
-    const auto si = source_index(plan, source);
-    for (const auto &pair : plan.pairs)
-      if (si && pair.source == *si && pair.target == plan.target_index(t.name)) {
-        if (pair.max_bytes)
-          limit = std::min<std::uint64_t>(limit, pair.max_bytes);
-        if (pair.boundary_bytes)
-          limit = std::min<std::uint64_t>(limit, pair.boundary_bytes);
-      }
-    const bool strobeless = t.protocol == Protocol::Apb3 || t.protocol == Protocol::Apb2;
+    const auto base = target_exclusive_window(plan, source, t);
+    if (!base)
+      continue;
     std::ranges::transform(t.routes(), std::back_inserter(out), [&](const AddressWindow &w) {
-      return ExclusiveWindow{w, static_cast<unsigned>(std::min<std::uint64_t>(limit, w.size)),
-                             strobeless ? 2U : 0U, single};
+      return ExclusiveWindow{
+          w, static_cast<unsigned>(std::min<std::uint64_t>(base->max_bytes, w.size)),
+          base->min_size, base->single_beat};
     });
   }
   return out;
@@ -862,6 +882,20 @@ Axi4WidthClampProfile clamp_profile(const NetworkPlan &plan, unsigned index, boo
         profile.piece_len_bits.emplace_back(route, *t.axi_len_bits);
     if (fixed_reject && width < source_log)
       std::ranges::copy(t.routes(), std::back_inserter(profile.fixed_reject));
+  }
+  if (source.translation_target) {
+    const auto &tt = plan.target(*source.translation_target);
+    const auto width = std::min(
+        source_log, static_cast<unsigned>(std::bit_width(endpoint_word(plan, tt.name)) - 1));
+    Axi4WidthCutProfile::TranslationOverride tr;
+    tr.width_log2 = width;
+    if (tt.axi_len_bits && *tt.axi_len_bits < profile.packet_len_bits)
+      tr.piece_len_bits = *tt.axi_len_bits;
+    tr.fixed_reject = fixed_reject && width < source_log;
+    if (axi5_request_ports(source.axi5).mmu_valid)
+      tr.valid_bit = plan.burst_user_bits - plan.axi5_attributes.bits() +
+                     plan.axi5_attributes.mmu_valid_offset();
+    profile.translation = tr;
   }
   // A wide read beat with a failed part returns zero data as a whole.
   profile.zero_failed_beats = true;
@@ -1121,6 +1155,8 @@ static void packet_windows(const NetworkPlan &plan, unsigned index,
     if (pair.source != index)
       continue;
     const auto &target = plan.targets[pair.target];
+    if (!admits_target(source, target))
+      continue;
     const auto limits = pair_limits(plan, pair),
                defaults = target_packet_defaults(plan, pair.target);
     const auto sources = wraps[pair.target];
@@ -1141,6 +1177,37 @@ static void packet_windows(const NetworkPlan &plan, unsigned index,
         profile.decompose_wrap_bursts || (kept < reach && largest > kept);
     const auto pack = std::min<std::uint64_t>(profile.data_bits / 8, defaults.bytes);
     const bool aligned = wrap_aligned(plan, index, pair.target);
+    if (source.translation_target && target.name == *source.translation_target) {
+      // Untranslated requests to a translation target use protocol/pair limits (no physical
+      // sub-page mapping boundaries apply to virtual addresses).
+      PacketLimits trans = defaults;
+      trans.boundary_bytes = protocol_boundary(target);
+      if (target.protocol == Protocol::Axi4 && target.axi5 &&
+          target.axi5->max_transaction_bytes < 4096)
+        trans.boundary_bytes =
+            std::min<std::uint64_t>(trans.boundary_bytes, target.axi5->max_transaction_bytes);
+      trans.bytes = std::max<std::uint64_t>(source.engine_bits / 8, trans.bytes);
+      trans.max_bytes = std::max(trans.max_bytes, trans.bytes);
+      if (pair.max_bytes)
+        trans.max_bytes = std::min(pair.max_bytes, trans.max_bytes);
+      if (pair.boundary_bytes)
+        trans.boundary_bytes = std::min(pair.boundary_bytes, trans.boundary_bytes);
+      const auto wrap =
+          !path || !source_wrap ? 1 : std::min({path, source_wrap, trans.boundary_bytes});
+      profile.translation_window = packet_window_policy(profile,
+                                                        {{},
+                                                         trans.max_bytes,
+                                                         trans.boundary_bytes,
+                                                         trans.bytes,
+                                                         wrap,
+                                                         pack,
+                                                         plan.flow_group(pair.target, 0),
+                                                         std::nullopt},
+                                                        target, false, aligned, pack);
+      if (axi5_request_ports(source.axi5).mmu_valid)
+        profile.translation_valid_bit = plan.burst_user_bits - plan.axi5_attributes.bits() +
+                                        plan.axi5_attributes.mmu_valid_offset();
+    }
     for (std::size_t m = 0; m < target.mappings.size(); ++m) {
       const auto &x = target.mappings[m];
       // A mapping of a target flow that no route class of the source reaches is a decode miss.
@@ -1394,7 +1461,8 @@ static void cmo_windows(const NetworkPlan &plan, unsigned index, Axi4InitiatorPr
   const auto &source = plan.sources[index];
   for (const auto &pair : plan.pairs) {
     const auto &target = plan.targets[pair.target];
-    if (pair.source != index || target.write_only || !target.axi5 || !target.axi5->cmo_on_read)
+    if (pair.source != index || !admits_target(source, target) || target.write_only ||
+        !target.axi5 || !target.axi5->cmo_on_read)
       continue;
     for (const auto &mapping : target.mappings) {
       const auto flows = reaching_flows(plan, source.name, target.name, mapping.flow);
@@ -1452,7 +1520,7 @@ Axi4InitiatorProfile initiator_profile(const NetworkPlan &plan, unsigned index) 
   auto &admitted = profile.admitted_windows.emplace();
   std::vector<std::uint64_t> masks;
   for (const auto &pair : plan.pairs)
-    if (pair.source == index)
+    if (pair.source == index && admits_target(sp, plan.targets[pair.target]))
       for (const auto &m : plan.targets[pair.target].mappings) {
         const auto mask = reaching_flows(plan, source, plan.targets[pair.target].name, m.flow);
         if (!mask)
@@ -1547,6 +1615,32 @@ Axi4InitiatorProfile initiator_profile(const NetworkPlan &plan, unsigned index) 
       if (std::ranges::find(reached, profile.destinations[k]) == reached.end())
         profile.hidden_destinations.push_back(k);
   }
+  if (sp.translation_target) {
+    const auto &tt = plan.target(*sp.translation_target);
+    const bool v34 = axi5_request_ports(sp.axi5).mmu_valid;
+    profile.translation_always = !v34;
+    profile.translation_by_valid = v34;
+    if (sp.outstanding > 1) {
+      const auto routes = tt.routes();
+      if (!routes.empty())
+        profile.translation_destination = static_cast<unsigned>(
+            std::ranges::find(profile.destinations, routes.front()) - profile.destinations.begin());
+    }
+    if (!profile.lite && !sp.read_only && !sp.write_only)
+      profile.translation_exclusive = target_exclusive_window(plan, source, tt);
+    if (sp.packets && !profile.lite)
+      if (const auto packets = packet_profile(plan, index); packets.translation_window) {
+        const auto &tw = *packets.translation_window;
+        profile.translation_lock_window = LockWindow{
+            {},
+            tw.max_bytes,
+            tw.boundary_bytes,
+            tw.align_bytes,
+            tw.max_bytes < 128 || tw.boundary_bytes < 128 || !profile.translation_exclusive};
+      }
+    if (profile.axi5_ports.read_cmo && !tt.write_only && tt.axi5 && tt.axi5->cmo_on_read)
+      profile.translation_cmo_shareable = tt.axi5->shareable.value_or(false);
+  }
   return profile;
 }
 // The mappings an outlet decodes, in base order.
@@ -1580,6 +1674,8 @@ static AddressBlock page_block(const NetworkPlan &plan, const TargetPlan &tp, bo
 // burst moved to the base of a default target's sub-page window may walk (Logic::moved_to_miss);
 // none when it is the whole address space. Every outlet keeps its addresses inside it.
 AddressBlock arrival_block(const NetworkPlan &plan, const TargetPlan &tp) {
+  if (tp.translation_target)
+    return {};
   const auto block = page_block(plan, tp, true);
   return block.keep < plan.burst_address_bits ? block : AddressBlock{};
 }
@@ -1588,6 +1684,8 @@ unsigned arrival_bits(const NetworkPlan &plan, const TargetPlan &tp) {
   return block.keep ? block.keep : plan.burst_address_bits;
 }
 AddressBlock transport_span(const NetworkPlan &plan, const TargetPlan &tp) {
+  if (tp.translation_target)
+    return {};
   return page_block(plan, tp, tp.fallback);
 }
 BurstProfile endpoint_burst(const NetworkPlan &plan) {
@@ -1774,6 +1872,7 @@ Axi4OutletProfile axi4_outlet_profile(const NetworkPlan &plan, unsigned index) {
   profile.axi3 = tp.axi3;
   profile.axi5_ports = axi5_request_ports(tp.axi5);
   profile.axi5_attributes = plan.axi5_attributes;
+  profile.translation_target = tp.translation_target;
   profile.id_sources = reaching_sources(plan, tp.name);
   if (profile.axi5_ports.mmu_valid && !plan.axi5_attributes.mmu_valid &&
       !profile.id_sources.empty() && std::ranges::all_of(profile.id_sources, [&](unsigned si) {

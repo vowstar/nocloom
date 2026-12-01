@@ -950,6 +950,35 @@ private:
         definition["default_targets"][s.name] = *s.default_target;
         contract()["connectivity"]["named_default_target"] = "the_listed_sources_send_misses_to_it";
       }
+    bool has_v12_translation = false, has_v34_translation = false, has_v12_address_map = false;
+    for (const auto &s : p.sources) {
+      if (s.translation_target) {
+        definition["translation_targets"][s.name] = *s.translation_target;
+        if (s.axi5 && s.axi5->untranslated >= Axi5Untranslated::V3)
+          has_v34_translation = true;
+        else
+          has_v12_translation = true;
+      } else if (s.axi5 && (s.axi5->untranslated == Axi5Untranslated::V1 ||
+                            s.axi5->untranslated == Axi5Untranslated::V2)) {
+        has_v12_address_map = true;
+      }
+    }
+    if (has_v12_translation || has_v34_translation) {
+      contract()["connectivity"]["translation_target"] =
+          has_v12_translation && has_v34_translation
+              ? "untranslated_requests_v1_v2_always_and_v3_v4_with_AxMMUVALID_high_go_to_the_"
+                "listed_target_with_full_initiator_address_bypassing_the_address_map"
+          : has_v34_translation
+              ? "requests_with_AxMMUVALID_high_go_to_the_listed_target_with_full_initiator_"
+                "address_bypassing_the_address_map_and_AxMMUVALID_low_uses_the_address_map"
+              : "every_request_from_the_listed_v1_or_v2_sources_goes_to_the_listed_target_with_"
+                "full_initiator_address_bypassing_the_address_map";
+    }
+    if (has_v12_address_map) {
+      contract()["connectivity"]["untranslated_address_map"] =
+          "v1_and_v2_sources_without_translation_target_decode_through_the_address_map_and_non_"
+          "MMU_target_windows_answer_DECERR_without_target_access";
+    }
     for (unsigned si = 0; si < p.sources.size(); ++si)
       if (local_decode_miss(p, si))
         definition["local_decode_misses"].push_back(p.sources[si].name);

@@ -578,6 +578,9 @@ struct Initiator {
   // the smallest reached aligned block that starts inside the source's address space. Equal
   // sizes take the lowest block address, then the target name.
   std::optional<std::string> default_target = std::nullopt;
+  // AXI5/ACE5-Lite untranslated transactions: requests that need translation go to this target
+  // with their complete initiator address, regardless of the physical address map.
+  std::optional<std::string> translation_target = std::nullopt;
   // AXI5, ACE5-Lite, AXI4, AXI3 and AXI4-Lite sources: the AWUSER and ARUSER port width, 1..256;
   // absent has no port. APB5 PAUSER and AHB5 HAUSER have 0..128 bits; absent or zero omits the
   // port.

@@ -1,5 +1,7 @@
 #include "core/axi4_initiator.hpp"
 #include "core/axi4_outlet.hpp"
+#include "core/axi4_packetizer.hpp"
+#include "core/axi4_width_clamp.hpp"
 #include "core/network_plan.hpp"
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
@@ -945,4 +947,81 @@ TEST_CASE("AXI5 MMU request ports and attributes follow each untranslated versio
     CHECK(absent_port(hw1.value().ir, "nl_axi_awmmuflow"));
     CHECK(absent_port(hw1.value().ir, "nl_axi_awmmuvalid"));
   }
+}
+
+TEST_CASE("Translation target routing profiles widen address carriage and lower cleanly",
+          "[axi5]") {
+  using namespace nocloom;
+  using namespace nocloom::detail;
+  const auto has_port = [](const HardwareIR &ir, std::string_view name, unsigned width) {
+    const auto it = std::ranges::find(ir.ports, name, &Port::name);
+    return it != ir.ports.end() && it->width == width;
+  };
+
+  Axi5Attributes attr;
+  attr.mmu_valid = 1;
+  attr.mmu_secsid = 1;
+  attr.mmu_sid = 16;
+  attr.mmu_flow = 2;
+
+  // v3 initiator with translation_target (40-bit address, multi-outstanding destination).
+  Axi4InitiatorProfile init{"s_v3", 64, 40, 4, 8, true, true, 0};
+  init.transport_address_bits = 40;
+  init.user_bits = attr.bits();
+  init.axi5_attributes = attr;
+  Axi5Properties v3;
+  v3.untranslated = Axi5Untranslated::V3;
+  v3.sid_width = 16;
+  v3.mmu_flow = true;
+  init.axi5_ports = axi5_request_ports(v3);
+  init.admitted_windows = std::vector<AddressWindow>{{0x0, 0x10000}};
+  init.max_outstanding = 4;
+  init.destinations = {{0x0, 0x10000}, {0x10000, 0x10000}};
+  init.translation_by_valid = true;
+  init.translation_destination = 1;
+  init.translation_exclusive = ExclusiveWindow{{}, 128, 0, false};
+  const auto init_hw = lower_axi4_initiator(init);
+  REQUIRE(init_hw);
+  CHECK(has_port(init_hw.value().ir, "nl_wreq_address", 40));
+  CHECK(has_port(init_hw.value().ir, "nl_rreq_address", 40));
+
+  // Reject contradictory translation flags on initiator profile.
+  auto bad_init = init;
+  bad_init.translation_always = true;
+  CHECK_FALSE(lower_axi4_initiator(bad_init));
+
+  // Translation target outlet preserves full 40-bit address space alongside physical mappings.
+  Axi4OutletProfile out{
+      "t_mmu", 64, 4, 8, 2, true, std::vector<AddressMapping>{{0x10000, 0x10000, 0, {}, 0, 0}}};
+  out.address_bits = 40;
+  out.transport_address_bits = 40;
+  out.user_bits = attr.bits();
+  out.axi5_attributes = attr;
+  out.axi5_ports = axi5_request_ports(v3);
+  out.translation_target = true;
+  const auto out_hw = lower_axi4_outlet(out);
+  REQUIRE(out_hw);
+  CHECK(has_port(out_hw.value().ir, "nl_axi_awaddr", 40));
+  CHECK(has_port(out_hw.value().ir, "nl_axi_araddr", 40));
+
+  // Packetizer and width clamp accept translation overrides for virtual addresses outside windows.
+  Axi4PacketizerProfile pkt;
+  pkt.name = "p_mmu";
+  pkt.data_bits = 64;
+  pkt.address_bits = 40;
+  pkt.user_bits = attr.bits();
+  pkt.windows = {{{0x0, 0x10000}, 64, 4096, 8, 64, 8, 0, std::nullopt}};
+  pkt.translation_window = Axi4PacketWindow{{}, 16, 4096, 8, 16, 4, 1, std::nullopt};
+  pkt.translation_valid_bit = attr.mmu_valid_offset();
+  REQUIRE(lower_axi4_packetizer(pkt));
+
+  Axi4WidthClampProfile clamp;
+  clamp.name = "c_mmu";
+  clamp.data_bits = 64;
+  clamp.address_bits = 40;
+  clamp.user_bits = attr.bits();
+  clamp.windows = {{{0x0, 0x10000}, 3}};
+  clamp.translation =
+      Axi4WidthCutProfile::TranslationOverride{2, std::nullopt, true, attr.mmu_valid_offset()};
+  REQUIRE(lower_axi4_width_clamp(clamp));
 }

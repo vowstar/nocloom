@@ -34,16 +34,24 @@ struct PacketizerLowering {
         misses(p.fallback ||
                std::ranges::any_of(p.windows, [](const auto &w) { return !!w.miss; })),
         refusals(p.write &&
-                 std::ranges::any_of(p.windows, [](const auto &w) { return w.refused; })),
-        exact_any(std::ranges::any_of(p.windows, [](const auto &w) { return w.exact; })),
+                 (std::ranges::any_of(p.windows, [](const auto &w) { return w.refused; }) ||
+                  (p.translation_window && p.translation_window->refused))),
+        exact_any(std::ranges::any_of(p.windows, [](const auto &w) { return w.exact; }) ||
+                  (p.translation_window && p.translation_window->exact)),
         ordered_wrap_any(
-            std::ranges::any_of(p.windows, [](const auto &w) { return w.ordered_wrap; })),
-        granule_any(std::ranges::any_of(p.windows, [](const auto &w) { return w.read_granule; })),
+            std::ranges::any_of(p.windows, [](const auto &w) { return w.ordered_wrap; }) ||
+            (p.translation_window && p.translation_window->ordered_wrap)),
+        granule_any(std::ranges::any_of(p.windows, [](const auto &w) { return w.read_granule; }) ||
+                    (p.translation_window && p.translation_window->read_granule)),
         align_any(std::ranges::any_of(p.windows, [](const auto &w) { return w.align_wrap; }) ||
-                  (p.fallback && p.fallback->align_wrap)),
-        groups(std::accumulate(
-            p.windows.begin(), p.windows.end(), p.fallback ? p.fallback->group + 1 : 0U,
-            [](unsigned most, const auto &w) { return std::max(most, w.group + 1); })),
+                  (p.fallback && p.fallback->align_wrap) ||
+                  (p.translation_window && p.translation_window->align_wrap)),
+        groups(std::max(p.translation_window ? p.translation_window->group + 1 : 0U,
+                        std::accumulate(p.windows.begin(), p.windows.end(),
+                                        p.fallback ? p.fallback->group + 1 : 0U,
+                                        [](unsigned most, const auto &w) {
+                                          return std::max(most, w.group + 1);
+                                        }))),
         gb(std::bit_width(groups)), unlimited(l.num(wide, (std::uint64_t{1} << ab) * 2 - 1)),
         contexts(multi ? std::min(p.max_outstanding, piece_count::kInFlight) : 1) {
     burst.exclusive = p.exclusive;
@@ -149,24 +157,35 @@ struct PacketizerLowering {
     return Container{base, l.minus(base, outside), l.either(a, mask)};
   }
   // What a window decode reads: the address (with source_miss the source's own one), the
-  // request's error flag and held, a register address taken while its flag is set.
+  // request's error flag, held register address, and optional translation flag.
   struct Key {
     ValueId address{};
     std::optional<ValueId> error{};
     std::optional<std::pair<ValueId, ValueId>> held{};
+    std::optional<ValueId> untranslated{};
     Key at(ValueId a, std::optional<std::pair<ValueId, ValueId>> h = std::nullopt) const {
-      return Key{a, error, h ? h : held};
+      return Key{a, error, h ? h : held, untranslated};
     }
   };
+  std::optional<ValueId> untranslated_of(const Fields &f) {
+    if (!p.translation_window)
+      return std::nullopt;
+    if (!p.translation_valid_bit)
+      return one;
+    return l.b.slice(f.at("user"), *p.translation_valid_bit, 1);
+  }
   // A value per routing window, chosen by the window holding the key's address, else the
   // fallback's (outside without one); windows with equal keys share one value (it depends only on
   // the parameters the key names).
   template <class F, class K>
   ValueId per_window(const Key &at, ValueId outside, const F &value, const K &key) {
+    if (p.translation_window && !p.translation_valid_bit)
+      return value(*p.translation_window);
     std::vector<AddressWindow> windows;
     std::vector<unsigned> classes;
     std::vector<ValueId> values;
-    std::map<decltype(key(p.windows.front())), unsigned> seen;
+    using KeyType = std::decay_t<decltype(key(std::declval<const Axi4PacketWindow &>()))>;
+    std::map<KeyType, unsigned> seen;
     for (const auto &w : p.windows) {
       windows.push_back(w.window);
       const auto [it, fresh] = seen.try_emplace(key(w), static_cast<unsigned>(values.size()));
@@ -195,7 +214,10 @@ struct PacketizerLowering {
                      : all;
     };
     const auto now = decode(at.address);
-    return at.held ? l.pick(at.held->first, decode(at.held->second), now) : now;
+    const auto phys = at.held ? l.pick(at.held->first, decode(at.held->second), now) : now;
+    return p.translation_window && at.untranslated
+               ? l.pick(*at.untranslated, value(*p.translation_window), phys)
+               : phys;
   }
   // The group of the window holding the key's address, one past the largest outside every window.
   ValueId group_of(const Key &at) {
@@ -407,7 +429,8 @@ struct PacketizerLowering {
     };
     const bool lock_can_cut = lock && p.exclusive_can_cut &&
                               (std::ranges::any_of(p.windows, cuts_exclusive) ||
-                               (p.fallback && cuts_exclusive(*p.fallback)));
+                               (p.fallback && cuts_exclusive(*p.fallback)) ||
+                               (p.translation_window && cuts_exclusive(*p.translation_window)));
     return Packet{l.pick(limited, whole, unlimited),
                   l.pick(split, l.b.slice(words, 0, lb + 1), remaining),
                   l.pick(lock_can_cut ? split : short_of, end, burst_stop),
@@ -963,8 +986,9 @@ void PacketizerLowering::write_request() {
     }
   }
   // The burst's start and the beat's address decode from the source's own addresses (Key).
-  const auto start_key = Key{start_of(wi), wi.at("error")};
-  const auto beat_key = Key{wi.at("address"), wi.at("error")};
+  const auto w_untrans = untranslated_of(wi);
+  const auto start_key = Key{start_of(wi), wi.at("error"), std::nullopt, w_untrans};
+  const auto beat_key = Key{wi.at("address"), wi.at("error"), std::nullopt, w_untrans};
   needs =
       multi ? l.bind("w.serial_class", serial_request(wi, write_lock_hint, start_key, false)) : one;
   const auto room = piece_count::room(l, w_count);
@@ -1238,7 +1262,8 @@ void PacketizerLowering::read_request() {
   first_packet = l.state("r.first_packet", 1);
   auto rstart = l.state("r.start", ab), rrem = l.state("r.remaining", lb + 1);
   r_count = piece_count::counter(l, "r.count"); // packets whose last R is out
-  rstart_key = Key{start_of(ri), ri.at("error")};
+  const auto ri_untrans = untranslated_of(ri);
+  rstart_key = Key{start_of(ri), ri.at("error"), std::nullopt, ri_untrans};
   rfold_now = folds(ri, rstart_key, true);
   // A narrow-split burst's pieces take no piece room at a multi-burst source: the shared pool at
   // the request merge counts every such piece on its own. rsplit_now stays raw for replay_now.
@@ -1326,6 +1351,9 @@ void PacketizerLowering::read_request() {
   // As on the write side, a moved request plans from the source's own addresses.
   // A held decode reads the error flag of the burst being sent.
   rstart_key.error = l.pick(ridle, ri.at("error"), d.at("error"));
+  const auto rd_untrans = untranslated_of(d);
+  if (ri_untrans)
+    rstart_key.untranslated = l.pick(ridle, *ri_untrans, *rd_untrans);
   const auto rp = read_plan(ri, rstart_key);
   read_key = rp.cur_start;
   read_moved =
@@ -1367,7 +1395,11 @@ void PacketizerLowering::read_request() {
   // r.group: the group of the packet sent last; a later packet's decodes from the r.start register.
   const auto rgroup = p.serialize ? l.state("r.group", gb) : zero;
   const auto rapart =
-      p.serialize ? l.bind("r.apart", l.inv(l.same(group_of(Key{rstart}), rgroup))) : zero;
+      p.serialize
+          ? l.bind("r.apart",
+                   l.inv(l.same(group_of(Key{rstart, std::nullopt, std::nullopt, rd_untrans}),
+                                rgroup)))
+          : zero;
   // Several bursts: the packets of the burst being sent, counted from its load until their last R.
   rsent = p.serialize && multi ? piece_count::counter(l, "r.burst_count", piece_bits) : r_count;
   // A later packet into another group waits until the earlier packets are answered.
@@ -1676,7 +1708,11 @@ Result<NodeHardware> lower_axi4_packetizer(const Axi4PacketizerProfile &p) {
                           }) ||
       (p.fallback &&
        (!p.source_miss || !p.fallback->miss || p.fallback->exact ||
-        !std::has_single_bit(p.fallback->boundary_bytes) || bad_limits(*p.fallback, bytes))))
+        !std::has_single_bit(p.fallback->boundary_bytes) || bad_limits(*p.fallback, bytes))) ||
+      (p.translation_window &&
+       (p.translation_window->miss || !std::has_single_bit(p.translation_window->boundary_bytes) ||
+        bad_limits(*p.translation_window, bytes) ||
+        (p.translation_valid_bit && *p.translation_valid_bit >= p.user_bits))))
     return Result<NodeHardware>::failure(error(
         "NCL_AXI4_PACKETIZER_PROFILE", "axi4_packetizer",
         "Expected 32..48 address bits, 0..16 ID bits, 4..10 packet length bits, 0..9 source bits, "

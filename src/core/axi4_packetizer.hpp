@@ -147,6 +147,11 @@ struct Axi4PacketizerProfile : ComponentProfileBase {
   bool miss_lag = false;
   // Width of the internal Weft response result field (message.hpp point 8): 2 or 3.
   unsigned result_bits = 2;
+  // Optional window policy for untranslated requests routed to a translation target (overrides
+  // physical window decode). translation_valid_bit names the mmu_valid bit in `user` for v3/v4;
+  // absent applies translation_window to every request (v1/v2).
+  std::optional<Axi4PacketWindow> translation_window;
+  std::optional<unsigned> translation_valid_bit;
 };
 
 Result<NodeHardware> lower_axi4_packetizer(const Axi4PacketizerProfile &profile);

@@ -128,6 +128,9 @@ struct Axi4OutletProfile {
   // (axi5_ports.hpp, the top axi5_attributes.bits() of user_bits).
   Axi5RequestPorts axi5_ports{};
   Axi5Attributes axi5_attributes{};
+  // True when some initiator routes untranslated requests here via translation_target: untranslated
+  // requests bypass physical mapping checks and keep their full initiator address verbatim.
+  bool translation_target = false;
   // Sources with seven-bit HPROT reaching the target's AxDOMAIN ports. The
   // metadata offset points to HPROT[6] in the request user field.
   std::vector<unsigned> ahb5_domain_sources{};

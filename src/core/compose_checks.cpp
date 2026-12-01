@@ -52,7 +52,8 @@ std::optional<unsigned> owning(const std::vector<unsigned> &owner,
 // decodes (message.hpp point 16) and the switches' own logic on that index.
 std::optional<unsigned> decision(const ExchangeHardware &h, ConeEvaluator &evaluate,
                                  const SwitchGraphPlan &g, const std::string &source,
-                                 std::uint64_t address, unsigned flow, bool read) {
+                                 std::uint64_t address, unsigned flow, bool read,
+                                 std::uint64_t mmu_valid = 0) {
   const auto entry = std::ranges::find(g.graph.entries, source, &SwitchAttachment::endpoint);
   if (entry == g.graph.entries.end())
     return std::nullopt;
@@ -63,7 +64,10 @@ std::optional<unsigned> decision(const ExchangeHardware &h, ConeEvaluator &evalu
     const auto t = h.bindings.find(at + "target"), a = h.bindings.find(at + "address");
     if (t == h.bindings.end() || a == h.bindings.end())
       return std::nullopt;
-    const auto index = evaluate(t->second.index, {}, {}, {{a->second.index, address}});
+    ConeEvaluator::Words pinned{{a->second.index, address}};
+    if (const auto mv = h.bindings.find(at + "mmu_valid"); mv != h.bindings.end())
+      pinned[mv->second.index] = mmu_valid;
+    const auto index = evaluate(t->second.index, {}, {}, pinned);
     if (!index)
       return std::nullopt;
     route = *index;
@@ -119,9 +123,11 @@ struct Decisions {
   const ExchangeHardware &h;
   ConeEvaluator &select;
   const SourcePlan &sp;
-  std::map<std::pair<std::uint64_t, std::uint64_t>, std::optional<unsigned>> decided = {};
-  std::optional<unsigned> operator()(std::uint64_t address, std::uint64_t flows) {
-    const auto [it, fresh] = decided.try_emplace({address, flows});
+  std::map<std::tuple<std::uint64_t, std::uint64_t, std::uint64_t>, std::optional<unsigned>>
+      decided = {};
+  std::optional<unsigned> operator()(std::uint64_t address, std::uint64_t flows,
+                                     std::uint64_t mmu_valid = 0) {
+    const auto [it, fresh] = decided.try_emplace({address, flows, mmu_valid});
     if (!fresh)
       return it->second;
     std::optional<std::optional<unsigned>> out;
@@ -130,11 +136,11 @@ struct Decisions {
       for (unsigned flow = 0;
            !g->graph.response && flow < std::max<std::size_t>(1, sp.flows.size()); ++flow)
         if (flows >> flow & 1) {
-          const auto here =
-              decision(h, select, *g, sp.name, address, flow, g->graph.carried == Carried::Reads);
+          const auto here = decision(h, select, *g, sp.name, address, flow,
+                                     g->graph.carried == Carried::Reads, mmu_valid);
           out = !out || *out == here ? here : std::nullopt;
           if (h.plan.exchange.mixed &&
-              decision(h, select, *g, sp.name, address, flow, true) != here)
+              decision(h, select, *g, sp.name, address, flow, true, mmu_valid) != here)
             out = std::nullopt;
         }
     return it->second = out.value_or(std::nullopt);
@@ -145,7 +151,7 @@ std::vector<std::pair<AddressWindow, std::uint64_t>> reached_windows(const Netwo
                                                                      const SourcePlan &sp) {
   std::vector<std::pair<AddressWindow, std::uint64_t>> out;
   for (const auto &r : plan.exchange.request.routes)
-    if (r.entry == sp.name) {
+    if (r.entry == sp.name && admits_target(sp, plan.target(r.exit))) {
       const auto flows = reaching_flows(plan, sp.name, r.exit, r.target_path.value_or(0));
       std::ranges::transform(plan.target(r.exit).routes(r.target_path), std::back_inserter(out),
                              [&](const AddressWindow &w) { return std::pair{w, flows}; });
@@ -227,18 +233,31 @@ Status verify_network_decode(const ExchangeHardware &h) {
       const auto id = state_of(base + p + ".desc.id");
       // A source with AxDOMAIN or AxSNOOP ports holds whether the pair was admitted.
       const auto coherent = state_of(base + p + ".desc.coherent");
+      const auto user_state = state_of(base + p + ".desc.user");
       if (!dest || !addr || !burst || !len || !lock || !size || !engine || (by_flow && !id))
         return fail("Source " + source + ": missing the " + p + " destination decode anchors");
       // A decode with conditional mappings takes the plane of the transport address (mode_planes).
       const auto plane = bound(base + p + ".plane_now");
+      const bool trans_always =
+          sp.translation_target.has_value() && !axi5_request_ports(sp.axi5).mmu_valid;
+      const bool trans_by_valid =
+          sp.translation_target.has_value() && axi5_request_ports(sp.axi5).mmu_valid;
+      const unsigned mmu_valid_bit = trans_by_valid
+                                         ? plan.burst_user_bits - plan.axi5_attributes.bits() +
+                                               plan.axi5_attributes.mmu_valid_offset()
+                                         : 0U;
+      const unsigned trans_target =
+          sp.translation_target ? plan.target_index(*sp.translation_target) : 0U;
       std::uint64_t ident = 0;
       auto decode = [&](std::uint64_t address, std::uint64_t length, std::uint64_t kind,
-                        std::uint64_t locked, std::uint64_t pair = 1) {
+                        std::uint64_t locked, std::uint64_t pair = 1, bool untranslated = false) {
         ConeEvaluator::Words words{{*addr, address}, {*burst, kind}, {*len, length},
                                    {*lock, locked},  {*size, 2},     {*engine, 1}},
             pinned;
         if (coherent)
           words[*coherent] = pair;
+        if (user_state && trans_by_valid)
+          words[*user_state] = untranslated ? (std::uint64_t{1} << mmu_valid_bit) : 0ULL;
         if (by_flow)
           words[*id] = ident;
         if (plane) {
@@ -253,22 +272,38 @@ Status verify_network_decode(const ExchangeHardware &h) {
           ++ident;
         for (const auto address : probes) {
           const auto value = decode(address, 0, 1, 0);
-          const auto held = std::ranges::find_if(reached, [&](const auto &x) {
-            return address >= x.first.base && address < x.first.base + x.first.size &&
-                   (!by_flow || x.second >> flow & 1);
-          });
-          const bool admitted = held != reached.end();
-          // An unlisted pair or a miss goes to the default target at its miss window, where the
-          // switches must take it on its miss route; otherwise the switches decide.
-          if (!admitted && !missed)
-            missed = miss_destination(plan, sp, network);
-          const auto want =
-              admitted ? network(address, by_flow ? std::uint64_t{1} << flow : held->second)
-                       : *missed;
+          std::optional<unsigned> want;
+          if (trans_always) {
+            want = network(address, by_flow ? std::uint64_t{1} << flow : all_flows(sp), 1);
+            if (!want || *want != trans_target)
+              return fail("Source " + source + ": untranslated switches did not select " +
+                          *sp.translation_target);
+          } else {
+            const auto held = std::ranges::find_if(reached, [&](const auto &x) {
+              return address >= x.first.base && address < x.first.base + x.first.size &&
+                     (!by_flow || x.second >> flow & 1);
+            });
+            const bool admitted = held != reached.end();
+            // An unlisted pair or a miss goes to the default target at its miss window, where the
+            // switches must take it on its miss route; otherwise the switches decide.
+            if (!admitted && !missed)
+              missed = miss_destination(plan, sp, network);
+            want = admitted ? network(address, by_flow ? std::uint64_t{1} << flow : held->second)
+                            : *missed;
+          }
           const auto got = owning(owner, value);
           if (!got || !want || *got != *want)
             return fail("Source " + source + ": the " + p + " destination decode of address " +
                         decimal(address) + " differs from the switches' selection");
+          if (trans_by_valid) {
+            const auto tgot = owning(owner, decode(address, 0, 1, 0, 1, true));
+            const auto twant =
+                network(address, by_flow ? std::uint64_t{1} << flow : all_flows(sp), 1);
+            if (!tgot || !twant || *tgot != trans_target || *twant != trans_target)
+              return fail("Source " + source + ": untranslated " + p + " decode of address " +
+                          decimal(address) + " differs from translation target " +
+                          *sp.translation_target);
+          }
           // Admission failures complete locally whatever the address: an INCR
           // crossing 4 KiB, an illegal WRAP length, an illegal AxDOMAIN and AxSNOOP pair.
           const auto page_end = (address | 4095) - 3;
@@ -283,9 +318,12 @@ Status verify_network_decode(const ExchangeHardware &h) {
                         decimal(address) + " does not decode to local completion");
           // A FIXED exclusive access fails admission inside an exclusive
           // window; elsewhere AxLOCK is ignored and it decodes as a normal one.
-          const bool exclusive = std::ranges::any_of(windows, [&](const ExclusiveWindow &w) {
-            return address >= w.window.base && address < w.window.base + w.window.size;
-          });
+          const bool exclusive =
+              trans_always
+                  ? plan.targets[trans_target].exclusive.mode != ExclusiveAccess::None
+                  : std::ranges::any_of(windows, [&](const ExclusiveWindow &w) {
+                      return address >= w.window.base && address < w.window.base + w.window.size;
+                    });
           const auto locked = decode(address, 0, 0, 1), plain = decode(address, 0, 0, 0);
           if (!locked || !plain || *locked != (exclusive ? local_destination : *plain))
             return fail("Source " + source + ": an exclusive access at address " +

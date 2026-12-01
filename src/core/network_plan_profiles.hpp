@@ -12,6 +12,9 @@ namespace nocloom::detail {
 inline std::string flow_id(const std::string &source, const std::string &operation) {
   return "source/" + source + "/" + operation;
 }
+// Whether a source's address-map decode admits a target's windows (false for a v1/v2 initiator
+// without translation_target reaching a non-MMU target).
+bool admits_target(const SourcePlan &source, const TargetPlan &target);
 bool reaches(const NetworkPlan &plan, const std::string &source, const std::string &target);
 std::optional<unsigned> default_target(const NetworkPlan &plan, const std::string &source);
 bool local_decode_miss(const NetworkPlan &plan, unsigned source);

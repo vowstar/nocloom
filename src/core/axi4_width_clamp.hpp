@@ -99,6 +99,15 @@ struct Axi4WidthCutProfile : ComponentProfileBase {
   std::optional<AddressWindow> source_miss;
   // Width of the internal Weft response result field (message.hpp point 8): 2 or 3.
   unsigned result_bits = 2;
+  // Optional width/length/fixed-reject override for untranslated requests routed to a translation
+  // target. valid_bit names the mmu_valid bit in `user` for v3/v4; absent applies to every request.
+  struct TranslationOverride {
+    unsigned width_log2 = 2;
+    std::optional<unsigned> piece_len_bits;
+    bool fixed_reject = false;
+    std::optional<unsigned> valid_bit;
+  };
+  std::optional<TranslationOverride> translation;
 };
 Result<NodeHardware> lower_axi4_width_cut(const Axi4WidthCutProfile &profile);
 
@@ -139,6 +148,7 @@ struct Axi4WidthClampProfile : ComponentProfileBase {
   bool write_hints = false, read_hints = false;
   std::optional<AddressWindow> source_miss;
   unsigned result_bits = 2;
+  std::optional<Axi4WidthCutProfile::TranslationOverride> translation;
 };
 
 Result<NodeHardware> lower_axi4_width_clamp(const Axi4WidthClampProfile &profile);

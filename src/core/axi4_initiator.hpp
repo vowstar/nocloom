@@ -219,6 +219,16 @@ struct Axi4InitiatorProfile {
   // Destination index of a network miss: the miss_window's target, or without admission windows
   // the target a miss reaches with its own address.
   std::optional<unsigned> miss_destination = std::nullopt;
+  // AXI5 untranslated routing to a translation target: translation_always routes every request
+  // (v1/v2); translation_by_valid routes requests with AxMMUVALID set (v3/v4). When set,
+  // untranslated requests bypass physical admission windows and mode planes, use
+  // translation_destination for ID tracking, and follow translation_exclusive /
+  // translation_lock_window instead of physical windows.
+  bool translation_always = false, translation_by_valid = false;
+  std::optional<unsigned> translation_destination = std::nullopt;
+  std::optional<ExclusiveWindow> translation_exclusive = std::nullopt;
+  std::optional<LockWindow> translation_lock_window = std::nullopt;
+  std::optional<bool> translation_cmo_shareable = std::nullopt;
   // A burst may cross destination windows (an admitted page shared by targets): an ID is bound to
   // the destination of its last burst's last beat, and a burst issues under it when it starts
   // there.

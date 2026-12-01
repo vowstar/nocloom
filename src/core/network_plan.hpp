@@ -106,7 +106,8 @@ struct SourcePlan {
   unsigned outstanding = 1, outstanding_ids = 0, id_keys = 0, id_table = 0;
   // Scheduling levels, the shaper and the marker.
   InitiatorQos qos{};
-  std::optional<std::string> default_target; // Initiator::default_target
+  std::optional<std::string> default_target;     // Initiator::default_target
+  std::optional<std::string> translation_target; // Initiator::translation_target
   // AxUSER port width and the driver of every network user flag, in flag order.
   unsigned user_bits = 0, response_user_bits = 0;
   unsigned data_user_bits = 0;
@@ -185,6 +186,8 @@ struct TargetPlan {
        fixed_length = false, read_side_effects = false;
   // Some source sends its decode misses here (default_target); planning sets it.
   bool fallback = false;
+  // Some source names this target as its translation_target; planning sets it.
+  bool translation_target = false;
   std::optional<TargetAttributes> attributes;
   // AxUSER bit i: a constant or AttributeSource::User naming a network user flag by its index.
   std::vector<AttributeBit> user;
