@@ -263,9 +263,10 @@ struct Axi4InitiatorProfile {
   unsigned result_bits = 2;
   // Width of the external AXI BRESP and RRESP ports: 2, or 3 for AXI5 untranslated v2 and up.
   unsigned resp_bits = 2;
-  // Weft memory tagging fields (message.hpp point 21).
+  // Weft memory tagging fields (message.hpp point 21) and the port's MTE_Support level.
   bool memory_tags = false;
   bool tag_match = false;
+  Axi5Tagging mte = Axi5Tagging::None;
   unsigned packet_bits() const { return packet_len_bits.value_or(axi_len_bits); }
   bool operator==(const Axi4InitiatorProfile &) const = default;
 };

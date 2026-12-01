@@ -190,6 +190,8 @@ struct EngineLowering {
   const bool single_entry;
   // Two-part write response merge active on this target's write channel.
   const bool two_part;
+  // Target port has MTE signals (MTE_Support != None).
+  const bool target_mte;
   const std::uint64_t address_space;
   const unsigned index_bits, count_bits, sources;
   const bool network;
@@ -685,9 +687,25 @@ struct EngineLowering {
       out("axi", prefix + "snoop",
           prefix == "aw" || d.contains("cmo") ? freeze("snoop", opcode) : opcode);
     }
-    // The network keeps its own echoes, so a target sees AxIDUNQ and AxLOOP zero.
+    // The network keeps its own echoes, so a target sees AxLOOP zero. With MTE, AxIDUNQ is 1 for
+    // tagged operations and 0 for Invalid (IHI 0022 Issue L A12.2.4).
+    if (target_mte) {
+      ValueId axtagop = l.num(2, 0);
+      if (p.memory_tags) {
+        const auto op = d.at("tag_op");
+        axtagop = prefix == "aw"
+                      ? l.pick(l.eq(op, tag_op_transfer), l.num(2, 1),
+                               l.pick(l.eq(op, tag_op_update), l.num(2, 2),
+                                      l.pick(l.eq(op, tag_op_match), l.num(2, 3), l.num(2, 0))))
+                      : l.pick(l.eq(op, tag_op_transfer), l.num(2, 1),
+                               l.pick(l.eq(op, tag_op_fetch), l.num(2, 3), l.num(2, 0)));
+      }
+      out("axi", prefix + "tagop", freeze("tagop", axtagop));
+    }
     if (p.echo.unique)
-      out("axi", prefix + "idunq", zero);
+      out("axi", prefix + "idunq",
+          target_mte && p.memory_tags ? freeze("idunq", l.inv(l.eq(d.at("tag_op"), tag_op_none)))
+                                      : zero);
     if (const auto loop = p.echo.loop(prefix == "aw"))
       out("axi", prefix + "loop", l.num(loop, 0));
     const auto lock = passthrough ? d.at("lock") : zero;
@@ -706,7 +724,8 @@ struct EngineLowering {
                      ValueId code, ValueId first, ValueId last, ValueId data,
                      ValueId exclusive_okay, std::optional<ValueId> user,
                      std::optional<ValueId> data_groups = std::nullopt,
-                     std::optional<ValueId> tag_match_val = std::nullopt) {
+                     std::optional<ValueId> tag_match_val = std::nullopt,
+                     std::optional<ValueId> granules_val = std::nullopt) {
     out(face, "valid", active(full));
     out(face, "address", address);
     out(face, "result", code);
@@ -730,7 +749,8 @@ struct EngineLowering {
       out(face, "data_user",
           data_groups.value_or(l.num(p.data_bits / 8 * p.data_user_bits_per_byte, 0)));
     if (p.memory_tags)
-      out(face, "granules", l.num(tag_granules_width(p.data_bits / 8, true), 0));
+      out(face, "granules",
+          granules_val.value_or(l.num(tag_granules_width(p.data_bits / 8, true), 0)));
     if (p.tag_bits)
       out(face, "tag", d.at("tag"));
     if (p.id_bits)
@@ -944,7 +964,7 @@ struct EngineLowering {
   ValueId response_offered{}, response_cut{}, block_count{};
   // A tagged length word belongs only to a locally rejected miss.
   ValueId local_error_on{}, local_error_now{}, aw_shown{};
-  std::optional<ValueId> stored_user, bstored_user, stored_groups;
+  std::optional<ValueId> stored_user, bstored_user, stored_groups, stored_granules;
   ValueId complete{};
   Fields front, recv;
   // Several bursts: per entry allocated (valid), passed to the target or over (issued) and
@@ -1063,7 +1083,7 @@ EngineLowering::EngineLowering(const Axi4OutletProfile &p, unsigned address_bits
     : p(p), address_bits(address_bits), sizes(sizes), depth(p.max_outstanding), several(depth > 1),
       ilv(p.interleave && (several || p.response_direct)), segment(p.interleave),
       single_entry(p.merged && !p.interleave), two_part(p.two_part_b && !p.read_only),
-      address_space(std::uint64_t{1} << address_bits),
+      target_mte(p.mte != Axi5Tagging::None), address_space(std::uint64_t{1} << address_bits),
       index_bits(static_cast<unsigned>(std::bit_width(depth - 1))),
       count_bits(static_cast<unsigned>(std::bit_width(depth))),
       sources(
@@ -1172,7 +1192,7 @@ void EngineLowering::write_accept() {
     descriptor.emplace_back("id");
   if (passthrough || network)
     descriptor.emplace_back("lock");
-  if (p.mte != Axi5Tagging::None && p.memory_tags)
+  if (target_mte && p.memory_tags)
     descriptor.emplace_back("tag_op");
   if ((!p.user.empty() && p.user_bits) || (owned && several))
     descriptor.emplace_back("user");
@@ -1381,6 +1401,12 @@ void EngineLowering::write_data() {
                       l.b.select(void_beat, l.num(p.data_bits / 8 * p.data_user_bits_per_byte, 0),
                                  w.at("data_user")),
                       load);
+  std::optional<ValueId> wgranules;
+  if (target_mte && p.memory_tags)
+    wgranules = l.latch("w.granules",
+                        l.b.select(void_beat, l.num(tag_granules_width(p.data_bits / 8, false), 0),
+                                   w.at("granules")),
+                        load);
   l.b.update(wlast, l.b.select(w_load, in_last, wlast));
   l.b.update(wdrop, l.b.select(load, drop, wdrop));
   aw_id = target_id_bits ? descriptor_id(aw, 0) : zero;
@@ -1393,6 +1419,23 @@ void EngineLowering::write_data() {
   out("axi", "wvalid", write_timer ? l.b.select(failed, held_w, wvalid) : wvalid);
   out("axi", "wdata", wdata);
   out("axi", "wstrb", wstrb);
+  if (target_mte) {
+    const unsigned gcount = tag_granule_count(p.data_bits / 8);
+    if (wgranules) {
+      std::optional<ValueId> wtag, wtagupdate;
+      for (unsigned g = 0; g < gcount; ++g) {
+        const auto nibble = l.b.slice(*wgranules, g * 5, 4);
+        const auto upd = l.b.slice(*wgranules, g * 5 + 4, 1);
+        wtag = wtag ? l.b.concat(nibble, *wtag) : nibble;
+        wtagupdate = wtagupdate ? l.b.concat(upd, *wtagupdate) : upd;
+      }
+      out("axi", "wtag", *wtag);
+      out("axi", "wtagupdate", *wtagupdate);
+    } else {
+      out("axi", "wtag", l.num(gcount * 4, 0));
+      out("axi", "wtagupdate", l.num(gcount, 0));
+    }
+  }
   out("axi", "wlast", write_timer ? frozen("timeout.wlast", wlast) : wlast);
   if (p.axi3 && target_id_bits) {
     // With one burst the W entry beat belongs to the main entry, so WID is its AWID; with several
@@ -2490,6 +2533,13 @@ void EngineLowering::read_receive() {
                     l.either(l.eq(rresp, 0),
                              passthrough ? l.both(recv.at("lock"), l.eq(rresp, 1)) : zero)));
   auto rdata = in("axi", "rdata", p.data_bits);
+  std::optional<ValueId> rgranules;
+  if (target_mte) {
+    const auto gbits = tag_granules_width(p.data_bits / 8, true);
+    const auto rtag = in("axi", "rtag", gbits);
+    if (p.memory_tags)
+      rgranules = l.b.select(read_payload(data_ok), rtag, l.num(gbits, 0));
+  }
   echo_inputs();
   const auto rgroups = read_groups(data_ok);
   const auto groups_of = [&](ValueId mask) {
@@ -2598,6 +2648,8 @@ void EngineLowering::read_receive() {
                             l.both(moving, groups_of(l.b.unary(Op::BitNot, below, p.data_bits))),
                             moving);
         });
+  if (rgranules)
+    stored_granules = entry("r.granules", "r.spare_granules", *rgranules);
   stored_first = entry("r.response_first", "r.spare_first", first, zero);
   // An aligned read's last target beat is not its packet's last word: the held answer is.
   stored_last = entry("r.response_last", "r.spare_last", rlast, one,
@@ -2671,12 +2723,16 @@ void EngineLowering::read_update() {
   auto face_groups = stored_groups;
   if (face_groups && p.failure_classes)
     face_groups = l.b.select(local_error_on, l.num(l.width(*face_groups), 0), *face_groups);
+  auto face_granules = stored_granules;
+  if (face_granules && p.failure_classes)
+    face_granules = l.b.select(local_error_on, l.num(l.width(*face_granules), 0), *face_granules);
   // exclusive_okay of each beat: a network exclusive read beat without
   // error, or the target's own EXOKAY.
   if (network)
     rexclusive = l.both(front.at("lock"), l.eq(coded, 0));
   response_face("rrsp", front, segment ? response_offered : rf, face_address, coded, face_first,
-                stored_last, coded_data, rexclusive, stored_user, face_groups);
+                stored_last, coded_data, rexclusive, stored_user, face_groups, std::nullopt,
+                face_granules);
   if (segment)
     l.b.output("nl_hint_cut", l.both(response_offered, response_cut), "hint", "cut");
   if (p.response_run_bits)
@@ -2824,6 +2880,14 @@ void EngineLowering::read_receive_joined() {
                     l.either(l.eq(rresp, 0),
                              passthrough ? l.both(recv.at("lock"), l.eq(rresp, 1)) : zero)));
   const auto rdata = in("axi", "rdata", p.data_bits);
+  std::optional<ValueId> rgranules;
+  if (target_mte) {
+    const auto gbits = tag_granules_width(p.data_bits / 8, true);
+    const auto rtag = in("axi", "rtag", gbits);
+    if (p.memory_tags)
+      rgranules = l.b.select(read_payload(p.failure_classes ? l.eq(rcode, 0) : data_ok), rtag,
+                             l.num(gbits, 0));
+  }
   echo_inputs();
   const auto rgroups = read_groups(p.failure_classes && p.carry_groups ? l.eq(rcode, 0) : data_ok);
   const auto first = l.eq(beat_now, 0);
@@ -2839,6 +2903,8 @@ void EngineLowering::read_receive_joined() {
               {"address", l.global(current)}};
   if (rgroups)
     live["data_user"] = *rgroups;
+  if (rgranules)
+    live["granules"] = *rgranules;
   if (several)
     live["index"] = rsel;
   if (p.failure_classes)
@@ -3093,6 +3159,9 @@ void EngineLowering::join_responses() {
   std::optional<ValueId> data_groups;
   if (rq.word.contains("data_user"))
     data_groups = stage_of("r.data_user", rq.word.at("data_user"), r_taken);
+  std::optional<ValueId> r_granules;
+  if (rq.word.contains("granules"))
+    r_granules = stage_of("r.granules", rq.word.at("granules"), r_taken);
   ValueId exclusive = zero;
   if (rq.word.contains("exclusive"))
     exclusive = both_ways("r.response_exclusive", "exclusive", b_field("response_exclusive"));
@@ -3128,8 +3197,10 @@ void EngineLowering::join_responses() {
   local_error_face(front, face_code, face_data, face_first, face_address);
   if (data_groups && p.failure_classes)
     data_groups = l.b.select(local_error_on, l.num(l.width(*data_groups), 0), *data_groups);
+  if (r_granules && p.failure_classes)
+    r_granules = l.b.select(local_error_on, l.num(l.width(*r_granules), 0), *r_granules);
   response_face("rrsp", front, l.both(offered, l.inv(jwrite)), face_address, face_code, face_first,
-                jlast, face_data, exclusive, user, data_groups);
+                jlast, face_data, exclusive, user, data_groups, std::nullopt, r_granules);
   if (!p.separate)
     response_face("wrsp", wfields, l.both(offered, jwrite), address, code, one, one,
                   l.b.constant(p.data_bits, 0), exclusive, user, b_groups(btrace), b_tag_match);
@@ -3382,12 +3453,17 @@ std::pair<unsigned, unsigned> axi4_outlet_outstanding_bits(const Axi4OutletProfi
   // Write: the main entry's descriptor and the W entry's data and strobes; one burst keeps its B
   // result, several the two staged responses (code, size, source[, id], address) and per slot the
   // source, [id,] address, size and local code.
+  const bool has_mte = p.mte != Axi5Tagging::None;
+  const unsigned w_granules =
+      has_mte && p.memory_tags ? tag_granules_width(p.data_bits / 8, false) : 0U;
+  const unsigned r_granules =
+      has_mte && p.memory_tags ? tag_granules_width(p.data_bits / 8, true) : 0U;
   const unsigned descriptor =
       address * (p.start_address ? 2 : 1) + p.packet_len_bits + 12 + p.id_bits + p.source_bits +
       (p.user.empty() && !(owned && p.max_outstanding > 1) ? 0 : p.user_bits) +
       axi5_target_fields(p).bits() - axi5_target_fields(p).cmo + p.level_bits +
       (!p.ahb5_domain_sources.empty() && !p.axi5_attributes.domain ? 2U : 0U) +
-      (p.max_outstanding > 1 ? 0 : axi4_outlet_id_bits(p));
+      (p.max_outstanding > 1 ? 0 : axi4_outlet_id_bits(p)) + (has_mte && p.memory_tags ? 2U : 0U);
   const bool two_part = p.two_part_b && !p.read_only;
   const unsigned tag_match_stage = two_part && p.tag_match ? 2U : 0U;
   const unsigned staging =
@@ -3437,9 +3513,9 @@ std::pair<unsigned, unsigned> axi4_outlet_outstanding_bits(const Axi4OutletProfi
   const unsigned single_two_part = two_part ? 2U + p.result_bits + user + tag_match_stage : 0U;
   const unsigned write =
       btrace + (p.max_outstanding < 2
-                    ? descriptor + p.data_bits + groups + p.data_bits / 8 + p.result_bits + user +
-                          single_two_part
-                    : descriptor + p.data_bits + groups + p.data_bits / 8 + b_staged +
+                    ? descriptor + p.data_bits + groups + w_granules + p.data_bits / 8 +
+                          p.result_bits + user + single_two_part
+                    : descriptor + p.data_bits + groups + w_granules + p.data_bits / 8 + b_staged +
                           p.max_outstanding * write_slot + b_users * user +
                           (p.axi3 ? axi4_outlet_id_bits(p) : 0U) + parked +
                           (owned ? p.source_bits + p.id_bits + 1 : 0U));
@@ -3453,12 +3529,12 @@ std::pair<unsigned, unsigned> axi4_outlet_outstanding_bits(const Axi4OutletProfi
       !p.align_wrap
           ? 0U
           : p.max_outstanding *
-                    (p.data_bits + groups + p.result_bits + address + several + user +
+                    (p.data_bits + groups + r_granules + p.result_bits + address + several + user +
                      (joined && p.exclusive_target.mode != ExclusiveAccess::None ? 1 : 0)) +
                 1 + std::max(1U, index) +
                 (joined || p.response_direct ? 0 : p.data_bits / 8 + 3 + several);
   const unsigned beats = (p.response_direct || (p.merged && !p.interleave) ? 1 : 2) *
-                         (p.result_bits + p.data_bits + groups + address + user);
+                         (p.result_bits + p.data_bits + groups + r_granules + address + user);
   const auto axi5 = axi5_target_fields(p);
   const unsigned read_descriptor = descriptor - axi5.snoop + axi5.cmo;
   const unsigned read = (joined ? p.max_outstanding * (read_descriptor + user) + beats

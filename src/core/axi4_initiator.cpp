@@ -57,7 +57,8 @@ struct Descriptor {
   ValueId level; // the scheduling level from the AxQOS map
   // Whether AxSNOOP and AxDOMAIN form an admitted transaction, with AxDOMAIN or AxSNOOP ports.
   std::optional<ValueId> coherent;
-  ValueId echo; // the response echoes (Axi4InitiatorProfile::echo)
+  ValueId tag_op; // internal tag_op code, with Axi4InitiatorProfile::mte
+  ValueId echo;   // the response echoes (Axi4InitiatorProfile::echo)
 };
 
 // The face inputs of one address channel (AW or AR), in port order.
@@ -67,6 +68,7 @@ struct AddressFace {
   ValueId audit;                   // the audit flags, with Axi4InitiatorProfile::audit_bits
   ValueId level;                   // the AxQOS map's level, with Axi4InitiatorProfile::level_bits
   std::optional<ValueId> coherent; // Descriptor::coherent
+  ValueId tag_op;                  // internal tag_op code, with Axi4InitiatorProfile::mte
   ValueId echo;                    // AxIDUNQ low, AxLOOP above it, with Axi4InitiatorProfile::echo
 };
 
@@ -311,6 +313,21 @@ Admission check_admission(logic::Logic &l, const Axi4InitiatorProfile &p, const 
   // The shareable pair check joins the size check, the shallowest one, so that no other check
   // gets a deeper path to the admission.
   auto size_ok = d.coherent ? l.both(a.size_ok, *d.coherent) : a.size_ok;
+  if (p.mte != Axi5Tagging::None) {
+    // IHI 0022 Issue L A12.2.4: a tagged transaction must be cache line sized (64 bytes) or
+    // smaller and must not cross a cache line boundary. For INCR, (addr[5:0] | (2^size - 1)) +
+    // len * 2^size < 64. For WRAP (aligned to (len + 1) * 2^size), (2^size - 1) + len * 2^size <
+    // 64.
+    constexpr unsigned line_run = 14;
+    const auto size_mask =
+        l.per_size(d.size, 5, [&](unsigned n) { return l.num(6, (1U << n) - 1); });
+    const auto base_off =
+        l.pick(l.eq(d.burst, 2), size_mask, l.either(l.b.slice(d.addr, 0, 6), size_mask));
+    const auto tag_reach = l.plus(l.zext(base_off, line_run), l.b.slice(a.span, 0, line_run));
+    const auto line_ok =
+        l.either(l.eq(d.tag_op, tag_op_none), l.eq(l.b.slice(tag_reach, 6, line_run - 6), 0));
+    size_ok = l.both(size_ok, line_ok);
+  }
   if (p.axi5_ports.read_cmo && prefix == "rr")
     size_ok = l.both(size_ok, cmo_route_ok(l, p, d));
   const std::array checks{size_ok,   lock_ok,    a.exclusive_ok, a.burst_ok,
@@ -607,7 +624,7 @@ struct CapturedDescriptor {
   Descriptor d{};
   // The AxID register of the burst in service (the face value while `pass` holds is in d.id).
   ValueId id_reg{};
-  ValueId addr32{}, tag{}, addr_reg{}, burst_reg{}, echo_reg{};
+  ValueId addr32{}, tag{}, addr_reg{}, burst_reg{}, echo_reg{}, tag_op_reg{};
 };
 CapturedDescriptor capture_descriptor(logic::Logic &l, const Axi4InitiatorProfile &p,
                                       const Tracker &track, const std::string &dir, ValueId fire,
@@ -648,6 +665,8 @@ CapturedDescriptor capture_descriptor(logic::Logic &l, const Axi4InitiatorProfil
       cap.burst_reg = reg;
     if (field == "echo")
       cap.echo_reg = reg;
+    if (field == "tag_op")
+      cap.tag_op_reg = reg;
     l.b.update(reg, l.b.select(fire, value, reg));
     return pass ? l.b.select(*pass, value, reg) : value;
   };
@@ -670,6 +689,8 @@ CapturedDescriptor capture_descriptor(logic::Logic &l, const Axi4InitiatorProfil
     cap.d.level = p.axqos_map.empty() ? face.level : capture("level", p.level_bits, face.level);
   if (face.coherent)
     cap.d.coherent = capture("coherent", 1, *face.coherent);
+  if (p.mte != Axi5Tagging::None)
+    cap.d.tag_op = capture("tag_op", 2, face.tag_op);
   if (const auto bits = p.echo.bits(dir == "wr"))
     cap.d.echo = capture("echo", bits, face.echo);
   return cap;
@@ -969,8 +990,9 @@ struct InitiatorLowering {
   // ByteGroups::user bits per byte.
   ValueId apb_access{}, apb_read_address{}, face_wuser{}, face_ruser{};
   // The AXI5 W data side ports and the staged R beat's byte groups (Axi4InitiatorProfile::
-  // carry_groups).
+  // carry_groups), plus MTE WTAG/WTAGUPDATE and staged R granules.
   std::optional<ValueId> w_wuser, w_wpoison, w_wtrace, r_rsp_groups;
+  std::optional<ValueId> w_wtag, w_wtagupdate, w_b_tagmatch, r_rsp_granules;
   void data_side_inputs() {
     if (p.data_ports.user)
       w_wuser = axi_input("wuser", p.data_ports.user);
@@ -978,6 +1000,19 @@ struct InitiatorLowering {
       w_wpoison = axi_input("wpoison", (be_bits + 7) / 8);
     if (p.data_ports.trace)
       w_wtrace = axi_input("wtrace", 1);
+    if (p.mte != Axi5Tagging::None) {
+      w_wtag = axi_input("wtag", tag_granules_width(be_bits, true));
+      w_wtagupdate = axi_input("wtagupdate", tag_granule_count(be_bits));
+    }
+  }
+  ValueId write_granules() {
+    const unsigned gcount = tag_granule_count(be_bits);
+    std::optional<ValueId> out;
+    for (unsigned g = 0; g < gcount; ++g) {
+      const auto grp = l.b.concat(l.b.slice(*w_wtagupdate, g, 1), l.b.slice(*w_wtag, g * 4, 4));
+      out = out ? l.b.concat(grp, *out) : grp;
+    }
+    return *out;
   }
   // A W beat's byte groups from its data side ports: zero for an unstrobed byte, and for a part
   // the network does not carry or the face does not have.
@@ -987,11 +1022,20 @@ struct InitiatorLowering {
                            g.poison ? w_wpoison : std::nullopt, g.trace ? w_wtrace : std::nullopt,
                            w_wstrb);
   }
-  // RUSER (the response user field low, the data user bits of the beat's groups above), RPOISON
-  // and RTRACE of the R face. A failed or local beat (rresp[1]) returns zero groups.
+  // RUSER (the response user field low, the data user bits of the beat's groups above), RPOISON,
+  // RTRACE and RTAG of the R face. A failed or local beat (rresp[1]) returns zero groups and RTAG.
   void read_group_outputs(ValueId local, ValueId rresp, ValueId request = {}) {
     if (!p.data_ports.any()) {
       user_output("ruser", r_rsp_user, local);
+      if (p.mte != Axi5Tagging::None) {
+        const auto fail = l.either(
+            local, p.resp_bits == 2 ? l.b.slice(rresp, 1, 1)
+                                    : l.either(l.b.slice(rresp, 1, 1), l.b.slice(rresp, 2, 1)));
+        axi_output("rtag",
+                   r_rsp_granules
+                       ? l.pick(fail, l.num(tag_granules_width(be_bits, true), 0), *r_rsp_granules)
+                       : l.num(tag_granules_width(be_bits, true), 0));
+      }
       return;
     }
     const auto &g = p.byte_groups;
@@ -1025,6 +1069,10 @@ struct InitiatorLowering {
                               ? groups::any_bit(l, staged, be_bits, g.bits(), g.trace_bit())
                               : zero,
                           p.echo.trace ? request : zero));
+    if (p.mte != Axi5Tagging::None)
+      axi_output("rtag", r_rsp_granules ? l.pick(fail, l.num(tag_granules_width(be_bits, true), 0),
+                                                 *r_rsp_granules)
+                                        : l.num(tag_granules_width(be_bits, true), 0));
   }
   void apb_data_user_face(ValueId address, ValueId strobes);
   void apb_data_user_tail(ValueId answer, ValueId read_valid);
@@ -1266,15 +1314,64 @@ struct InitiatorLowering {
     }
     // The AXI5 request ports, and their attributes above the other user bits. AxTRACE is also
     // stored with the request.
-    std::optional<ValueId> trace_port;
+    std::optional<ValueId> trace_port, mmu_valid_port;
     auto block = axi5::source_attributes(l, p.axi5_attributes, p.axi5_ports, f.prot,
                                          [&](const std::string &signal, unsigned bits) {
                                            const auto port = axi_input(ch + signal, bits);
                                            if (signal == "trace")
                                              trace_port = port;
+                                           if (signal == "mmuvalid")
+                                             mmu_valid_port = port;
                                            return port;
                                          });
-    shareable_face(ch, f, block);
+    std::optional<ValueId> is_cmo, is_shared;
+    shareable_face(ch, f, block, is_cmo, is_shared);
+    if (p.mte != Axi5Tagging::None) {
+      const bool write = ch == "aw";
+      const auto raw = axi_input(ch + "tagop", 2);
+      f.tag_op =
+          write
+              ? l.pick(l.eq(raw, 1), l.num(2, tag_op_transfer),
+                       l.pick(l.eq(raw, 2), l.num(2, tag_op_update),
+                              l.pick(l.eq(raw, 3), l.num(2, tag_op_match), l.num(2, tag_op_none))))
+              : l.pick(l.eq(raw, 1), l.num(2, tag_op_transfer),
+                       l.pick(l.eq(raw, 3), l.num(2, tag_op_fetch), l.num(2, tag_op_none)));
+      const auto tagged = l.inv(l.eq(raw, 0));
+      const auto mmu_high = p.axi5_ports.mmu_always_valid ? one
+                            : mmu_valid_port              ? *mmu_valid_port
+                                                          : zero;
+      // IHI 0022 Issue L A12.2.4: Normal Write-Back requires AxCACHE[3:2] != 0b00 and
+      // AxCACHE[1:0] == 0b11.
+      const auto wb_cache =
+          l.both(l.inv(l.eq(l.b.slice(f.cache, 2, 2), 0)), l.eq(l.b.slice(f.cache, 0, 2), 3));
+      auto tag_bad = l.both(tagged, l.any(std::array{mmu_high, l.eq(f.burst, 0), l.inv(wb_cache)}));
+      if (write) {
+        // IHI 0022 Issue L Table A12.13: basic and simplified forbid Transfer and Match on every
+        // admitted write opcode (WriteNoSnoop, WriteExclusive, WriteUnique*); WriteUnique* forbids
+        // Transfer and Match at every level; Match is forbidden on exclusive writes (note 2).
+        if (p.mte != Axi5Tagging::Standard)
+          tag_bad = l.either(tag_bad, l.either(l.eq(raw, 1), l.eq(raw, 3)));
+        if (is_shared)
+          tag_bad = l.either(tag_bad, l.both(*is_shared, l.either(l.eq(raw, 1), l.eq(raw, 3))));
+        tag_bad = l.either(tag_bad, l.both(l.eq(raw, 3), f.lock));
+      } else {
+        // IHI 0022 Issue L Table A12.10: ARTAGOP 0b10 is reserved, and Fetch must be cache line
+        // sized and Regular. Table A12.11: basic forbids Fetch, shareable ReadOnce forbids Fetch
+        // at every level, and read CMOs forbid tagged operations.
+        tag_bad = l.either(tag_bad, l.eq(raw, 2));
+        if (p.mte == Axi5Tagging::Basic)
+          tag_bad = l.either(tag_bad, l.eq(raw, 3));
+        if (is_shared)
+          tag_bad = l.either(tag_bad, l.both(*is_shared, l.eq(raw, 3)));
+        tag_bad = l.either(
+            tag_bad, l.both(l.eq(raw, 3), l.inv(shareable::cmo_line(l, f.addr, f.len, f.size,
+                                                                    f.burst, p.data_bits / 8))));
+        if (is_cmo)
+          tag_bad = l.either(tag_bad, l.both(tagged, *is_cmo));
+      }
+      const auto tag_ok = l.inv(tag_bad);
+      f.coherent = f.coherent ? l.both(*f.coherent, tag_ok) : tag_ok;
+    }
     if (block)
       f.user = p.user_bits == p.axi5_attributes.bits() ? *block : l.b.concat(*block, f.user);
     if (p.audit_bits)
@@ -1299,7 +1396,8 @@ struct InitiatorLowering {
   // pair, and the domain and snoop fields on top of the attribute block. Without AxDOMAIN ports a
   // request takes the domain of its AxCACHE. A WriteUniqueFull keeps its snoop bit only as one
   // Regular cache line of this face; otherwise it travels as a WriteUniquePtl.
-  void shareable_face(const std::string &ch, AddressFace &f, std::optional<ValueId> &block) {
+  void shareable_face(const std::string &ch, AddressFace &f, std::optional<ValueId> &block,
+                      std::optional<ValueId> &is_cmo, std::optional<ValueId> &is_shared) {
     const auto &ports = p.axi5_ports;
     const auto &a = p.axi5_attributes;
     const bool write = ch == "aw";
@@ -1309,6 +1407,8 @@ struct InitiatorLowering {
     auto domain =
         ports.domain ? axi_input(ch + "domain", 2) : shareable::default_domain(l, f.cache);
     const auto shared = shareable::shareable(l, domain);
+    if (ports.domain)
+      is_shared = shared;
     const auto opcode = snoop_port ? axi_input(ch + "snoop", 4) : l.num(4, 0);
     const auto unique_full = write ? l.both(l.eq(opcode, 1), shared) : zero;
     if (coherence_checked(ports)) {
@@ -1319,7 +1419,7 @@ struct InitiatorLowering {
     }
     const auto put = [&](ValueId field) { block = block ? l.b.concat(field, *block) : field; };
     if (a.cmo)
-      put(!write && ports.read_cmo ? read_cmo(f, opcode, domain) : l.num(a.cmo, 0));
+      put(!write && ports.read_cmo ? read_cmo(f, opcode, domain, is_cmo) : l.num(a.cmo, 0));
     if (a.domain)
       put(domain);
     if (a.snoop)
@@ -1329,10 +1429,12 @@ struct InitiatorLowering {
   // A line has one R completion (A9.7). Validate the original envelope, then
   // count one transfer at the face and throughout the read path. The outlet
   // expands the AR envelope using its own data width.
-  ValueId read_cmo(AddressFace &f, ValueId opcode, ValueId &domain) {
+  ValueId read_cmo(AddressFace &f, ValueId opcode, ValueId &domain,
+                   std::optional<ValueId> &is_cmo) {
     const auto code = shareable::cmo_code(l, opcode);
     const auto supported = l.inv(l.eq(code, 0));
     const auto maintenance = l.either(supported, l.eq(opcode, 10));
+    is_cmo = maintenance;
     if (!p.axi5_ports.domain)
       domain = l.pick(maintenance, l.num(2, 0), domain);
     const auto line = shareable::cmo_line(l, f.addr, f.len, f.size, f.burst, p.data_bits / 8);
@@ -1714,6 +1816,8 @@ void InitiatorLowering::write_issue() {
     w_buser_reg = l.state("wr.b_user", p.response_user_bits);
   if (p.echo.trace && p.carry_groups && p.byte_groups.trace)
     w_b_trace = l.state("wr.b_trace", 1);
+  if (p.mte == Axi5Tagging::Standard)
+    w_b_tagmatch = l.state("wr.b_tagmatch", 2);
 
   w_idle = l.eq(w_wr_state, 0);
   const auto beats = l.eq(w_wr_state, 1);
@@ -1725,6 +1829,8 @@ void InitiatorLowering::write_issue() {
   std::vector<std::pair<std::string, unsigned>> slot_fields{{"poison", 1}};
   if (const auto bits = p.echo.bits(true))
     slot_fields.emplace_back("echo", bits);
+  if (p.mte == Axi5Tagging::Standard)
+    slot_fields.emplace_back("match", 1);
   w_track = multi ? open_tracker(l, "wr", p.max_outstanding, id_entries, p.id_bits, dest_bits,
                                  slot_fields)
                   : Tracker{};
@@ -1981,9 +2087,28 @@ void InitiatorLowering::write_complete() {
     }
     local_code = local_response(miss);
   }
+  std::optional<ValueId> wrsp_tm, local_tm;
+  if (w_b_tagmatch) {
+    const auto slot_match = multi ? slot_field(l, w_track, "match", slot_of(w_wrsp_in, w_track))
+                                  : l.eq(w_cap.tag_op_reg, tag_op_match);
+    const auto wrsp_poison = multi  ? slot_field(l, w_track, "poison", slot_of(w_wrsp_in, w_track))
+                             : held ? w_poisoned
+                                    : zero;
+    const auto wrsp_pass =
+        p.tag_match
+            ? l.every(std::array{l.eq(w_wrsp_in.at("tag_match"), tag_match_pass),
+                                 l.inv(w_wrsp_in.at("error")), l.inv(rsp_bad), l.inv(wrsp_poison)})
+            : zero;
+    wrsp_tm = l.pick(slot_match, l.pick(wrsp_pass, l.num(2, 3), l.num(2, 2)), l.num(2, 0));
+    const auto local_match = l.eq(staged ? w_cap.tag_op_reg : d.tag_op, tag_op_match);
+    local_tm = l.pick(local_match, l.num(2, 2), l.num(2, 0));
+  }
   if (staged) {
     l.b.update(w_bresp_reg,
                l.b.select(wrsp_fire, wrsp_mapped, l.b.select(local_fill, local_code, w_bresp_reg)));
+    if (w_b_tagmatch)
+      l.b.update(*w_b_tagmatch,
+                 l.b.select(wrsp_fire, *wrsp_tm, l.b.select(local_fill, *local_tm, *w_b_tagmatch)));
     if (w_buser_reg)
       l.b.update(
           *w_buser_reg,
@@ -2007,6 +2132,9 @@ void InitiatorLowering::write_complete() {
   } else {
     l.b.update(w_bresp_reg, l.b.select(wrsp_fire, wrsp_mapped,
                                        l.b.select(w_last_absorb, local_code, w_bresp_reg)));
+    if (w_b_tagmatch)
+      l.b.update(*w_b_tagmatch, l.b.select(wrsp_fire, *wrsp_tm,
+                                           l.b.select(w_last_absorb, *local_tm, *w_b_tagmatch)));
     if (w_buser_reg)
       l.b.update(*w_buser_reg,
                  l.b.select(wrsp_fire, w_wrsp_in.at("user"),
@@ -2022,6 +2150,8 @@ void InitiatorLowering::write_complete() {
     std::map<std::string, ValueId> captured{{"poison", zero}};
     if (p.echo.bits(true))
       captured["echo"] = w_aw.echo;
+    if (p.mte == Axi5Tagging::Standard)
+      captured["match"] = l.eq(w_aw.tag_op, tag_op_match);
     close_tracker(
         l, w_track, w_start, captured, l.bind("wr.push", l.either(w_last_transfer, w_last_absorb)),
         w_issue_tag, {{"poison", push_poison}}, d.id, w_dest.second, p.crossing,
@@ -2059,8 +2189,12 @@ void InitiatorLowering::write_complete() {
   wrq["be"] = l.b.select(w_admission.unmapped, l.b.constant(be_bits, 0),
                          buffered ? l.b.select(w_beat_full, w_beat_be, w_wstrb) : w_wstrb);
   if (p.memory_tags) {
-    wrq["tag_op"] = l.num(2, tag_op_none);
-    wrq["granules"] = l.num(tag_granules_width(be_bits, false), 0);
+    wrq["tag_op"] = p.mte != Axi5Tagging::None ? d.tag_op : l.num(2, tag_op_none);
+    wrq["granules"] =
+        p.mte != Axi5Tagging::None
+            ? l.b.select(w_admission.unmapped, l.num(tag_granules_width(be_bits, false), 0),
+                         write_granules())
+            : l.num(tag_granules_width(be_bits, false), 0);
   }
   l.b.output("nl_wreq_valid", w_wrq_valid, "wreq", "valid");
   for (const auto &[field, width] : burst_request_fields(p.data_bits, burst, p.source_bits))
@@ -2074,6 +2208,10 @@ void InitiatorLowering::write_complete() {
   if (staged) {
     axi_output("bvalid", w_bvalid);
     axi_output("bresp", w_bresp_reg);
+    if (w_b_tagmatch) {
+      axi_output("bcomp", one);
+      axi_output("btagmatch", *w_b_tagmatch);
+    }
     if (p.id_bits && !p.lite)
       axi_output("bid", w_b_id);
     user_output("buser", w_buser_reg, zero);
@@ -2081,6 +2219,11 @@ void InitiatorLowering::write_complete() {
   } else {
     axi_output("bvalid", w_bvalid);
     axi_output("bresp", l.b.select(w_poisoned, l.b.constant(p.resp_bits, 2), w_bresp_reg));
+    if (w_b_tagmatch) {
+      axi_output("bcomp", one);
+      axi_output("btagmatch", l.b.select(l.both(w_poisoned, l.eq(w_cap.tag_op_reg, tag_op_match)),
+                                         l.num(2, 2), *w_b_tagmatch));
+    }
     if (p.id_bits && !p.lite)
       axi_output("bid", d.id);
     user_output("buser", w_buser_reg, zero);
@@ -2109,6 +2252,8 @@ void InitiatorLowering::read_issue() {
     face_ruser = l.state("rr.rsp_data_user", be_bits * p.byte_groups.user);
   if (p.carry_groups)
     r_rsp_groups = l.state("rr.rsp_data_user", be_bits * p.data_user_bits_per_byte);
+  if (p.mte != Axi5Tagging::None && p.memory_tags)
+    r_rsp_granules = l.state("rr.rsp_granules", tag_granules_width(be_bits, true));
   r_rsp_result = l.state("rr.rsp_result", p.result_bits);
   r_rsp_error = l.state("rr.rsp_error", 1);
   r_rsp_last = l.state("rr.rsp_last", 1);
@@ -2181,7 +2326,7 @@ void InitiatorLowering::read_issue() {
     rrq["data_user"] = l.num(be_bits * p.data_user_bits_per_byte, 0);
   rrq["be"] = l.b.constant(be_bits, 0);
   if (p.memory_tags) {
-    rrq["tag_op"] = l.num(2, tag_op_none);
+    rrq["tag_op"] = p.mte != Axi5Tagging::None ? d.tag_op : l.num(2, tag_op_none);
     rrq["granules"] = l.num(tag_granules_width(be_bits, false), 0);
   }
   // The descriptor registers load on the same edge that leaves IDLE, so the admission decision is
@@ -2236,6 +2381,8 @@ void InitiatorLowering::stage_beat(ValueId load) {
     staged.emplace_back(*r_rsp_user, "user");
   if (r_rsp_groups)
     staged.emplace_back(*r_rsp_groups, "data_user");
+  if (r_rsp_granules)
+    staged.emplace_back(*r_rsp_granules, "granules");
   // The first INCR beat has no requested bytes below the captured start. Later beats may replay
   // earlier bytes of a gathered word, so only the first one clears this prefix, in its data and
   // its byte groups.
@@ -2294,7 +2441,7 @@ void InitiatorLowering::stage_beat(ValueId load) {
         value = l.pick(*tf_force, zero, value);
       } else if (field == "data") {
         value = l.pick(*tf_force, l.num(p.data_bits, 0), value);
-      } else if (field == "data_user") {
+      } else if (field == "data_user" || field == "granules") {
         value = l.pick(*tf_force, l.num(l.width(value), 0), value);
       }
     }

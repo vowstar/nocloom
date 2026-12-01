@@ -4114,6 +4114,8 @@ private:
         fields.push_back(payload);
       if (states.contains(at + "echo"))
         fields.push_back(at + "echo");
+      if (states.contains(at + "match"))
+        fields.push_back(at + "match");
       if (states.contains(at + "tf"))
         controls.push_back(at + "tf");
       controls.push_back(at + "valid");
@@ -4186,7 +4188,11 @@ private:
       const bool mapped = !sp.qos.axqos_map.empty();
       if (!sp.apb)
         add_descriptor(fields, dir + ".desc.", id, plan.burst_user_bits, mapped,
-                       plan.burst_audit_bits != 0, coherence_checked(axi5_request_ports(sp.axi5)));
+                       plan.burst_audit_bits != 0,
+                       coherence_checked(axi5_request_ports(sp.axi5)) ||
+                           (sp.axi5 && sp.axi5->mte != Axi5Tagging::None));
+      if (states.contains(dir + ".desc.tag_op"))
+        fields.push_back(dir + ".desc.tag_op");
       if (states.contains(dir + ".desc.echo"))
         fields.push_back(dir + ".desc.echo");
       add_source_progress(words, side.ep, sp, read);
@@ -4239,12 +4245,16 @@ private:
           staging.first.push_back("wr.rsp_echo");
         if (states.contains("wr.b_trace"))
           staging.first.push_back("wr.b_trace");
+        if (states.contains("wr.b_tagmatch"))
+          staging.first.push_back("wr.b_tagmatch");
         if (staged_one)
           staging.second.push_back("wr.b_full");
       } else {
         staging.first = {"rr.rsp_data", "rr.rsp_result", "rr.rsp_error", "rr.rsp_last"};
         if (sp.data_user_bits || data_side(plan, sp.axi5, sp.data_user_bits))
           staging.first.push_back("rr.rsp_data_user");
+        if (states.contains("rr.rsp_granules"))
+          staging.first.push_back("rr.rsp_granules");
         if (plan.exclusive)
           staging.first.push_back("rr.rsp_exclusive_okay");
         if (plan.burst_response_user_bits)

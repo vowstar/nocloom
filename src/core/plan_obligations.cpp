@@ -154,6 +154,10 @@ unsigned outlet_engine_bits(const NetworkPlan &plan, const std::string &target,
   outlet.decode_flag = decode_flag(plan);
   outlet.exclusive = plan.exclusive;
   outlet.result_bits = plan.result_bits();
+  outlet.memory_tags = plan.memory_tags;
+  outlet.tag_match = plan.tag_match;
+  outlet.mte = plan.target(target).axi5 ? plan.target(target).axi5->mte : Axi5Tagging::None;
+  outlet.two_part_b = outlet.mte == Axi5Tagging::Standard && !outlet.read_only;
   outlet.resp_bits =
       (plan.target(target).axi5 && plan.target(target).axi5->untranslated >= Axi5Untranslated::V2)
           ? 3U
@@ -169,8 +173,10 @@ unsigned outlet_engine_bits(const NetworkPlan &plan, const std::string &target,
     if (direction ? !outlet.write_only : !outlet.read_only) {
       const auto sidebands = outlet.response_user_port_bits + unsigned(outlet.data_ports.trace) +
                              (!direction && outlet.two_part_b ? 3U : 0U);
-      const auto read = outlet.data_bits + 1 + outlet.data_ports.user +
-                        (outlet.data_ports.poison ? (outlet.data_bits / 8 + 7) / 8 : 0);
+      const auto read =
+          outlet.data_bits + 1 + outlet.data_ports.user +
+          (outlet.data_ports.poison ? (outlet.data_bits / 8 + 7) / 8 : 0) +
+          (outlet.mte != Axi5Tagging::None ? tag_granules_width(outlet.data_bits / 8, true) : 0U);
       pool_bits =
           axi4_target_id_payload_bits(physical, outlet.max_outstanding, *outlet.port_id_bits) +
           2 * (physical + outlet.resp_bits + sidebands + (direction ? read : 0));
@@ -358,15 +364,21 @@ struct Obligations {
       }
       const unsigned source_resp_bits =
           sp.axi5 && sp.axi5->untranslated >= Axi5Untranslated::V2 ? 3U : 2U;
+      const auto source_mte = sp.axi5 ? sp.axi5->mte : Axi5Tagging::None;
+      const bool has_mte = source_mte != Axi5Tagging::None;
+      const bool has_match = source_mte == Axi5Tagging::Standard;
       auto source_state = axi4_burst_state_bits(
           plan.burst_id_bits, std::min(8U, plan.packet_len_bits), plan.burst_address_bits,
           sp.engine_bits, sp.engine_slots, plan.exclusive, sp.protocol == Protocol::Axi4Lite,
           plan.burst_user_bits + plan.burst_audit_bits +
-              (coherence_checked(axi5_request_ports(sp.axi5)) ? 1U : 0U),
+              (coherence_checked(axi5_request_ports(sp.axi5)) || has_mte ? 1U : 0U) +
+              (has_mte ? 2U : 0U),
           plan.burst_response_user_bits, sp.qos.axqos_map.empty() ? 0U : plan.burst_level_bits,
           lite_beat_size(sp), plan.result_bits(), source_resp_bits);
       if (sp.engine_slots > 1 && sp.protocol != Protocol::Axi4Lite && !sp.apb && !sp.ahb)
         source_state.source_engine[1] += sp.engine_slots * std::countr_zero(sp.engine_bits / 8);
+      if (has_match && sp.engine_slots > 1)
+        source_state.source_engine[0] += sp.engine_slots;
       // An APB face holds its transfer: no descriptor, beat or count in the engine.
       if (sp.apb)
         source_state.source_engine[0] = source_state.source_engine[1] = 0;
@@ -378,6 +390,10 @@ struct Obligations {
               echo * (1 + (sp.engine_slots > 1 ? sp.engine_slots : 0));
           source_state.source_return[direction] += echo;
         }
+      if (has_match)
+        source_state.source_return[0] += 2;
+      if (has_mte && plan.memory_tags)
+        source_state.source_return[1] += tag_granules_width(sp.engine_bits / 8, true);
       // The staged B's trace bit of an AXI5 face with trace in a network that carries it.
       if (axi5_echo_ports(sp.axi5).trace && plan.byte_groups.trace &&
           data_side(plan, sp.axi5, sp.data_user_bits))

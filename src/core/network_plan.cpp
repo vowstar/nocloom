@@ -40,6 +40,26 @@ bool has_translation_fault_path(const Definition &d) {
            });
   });
 }
+void plan_memory_tags(NetworkPlan &plan, const Definition &d) {
+  const auto mte_of = [](const auto &endpoint) {
+    return axi5_port(endpoint.protocol) && endpoint.axi5 ? endpoint.axi5->mte : Axi5Tagging::None;
+  };
+  for (const auto &s : d.initiators) {
+    const auto sm = mte_of(s);
+    if (sm == Axi5Tagging::None)
+      continue;
+    for (const auto &t : d.targets) {
+      if (t.log_registers || !connects(d, s.name, t.name))
+        continue;
+      const auto tm = mte_of(t);
+      if (tm == Axi5Tagging::None)
+        continue;
+      plan.memory_tags = true;
+      if (sm == Axi5Tagging::Standard && tm == Axi5Tagging::Standard)
+        plan.tag_match = true;
+    }
+  }
+}
 std::set<std::tuple<std::string, std::string, unsigned, unsigned>>
 unconnected_flows(const Definition &d) {
   std::set<std::tuple<std::string, std::string, unsigned, unsigned>> out;
@@ -785,6 +805,7 @@ void plan_endpoints(NetworkPlan &plan, const Definition &d) {
         it->translation_target = true;
   plan_axi5_attributes(plan);
   plan.extended_result = has_translation_fault_path(d);
+  plan_memory_tags(plan, d);
   plan_byte_groups(plan);
   plan_routes(plan);
 }

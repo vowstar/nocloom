@@ -35,6 +35,7 @@ const Group address_groups[] = {
     {"ctlchk0", {"size", "burst", "lock", "prot"}},
     {"ctlchk1", {"region", "cache", "qos"}},
     {"ctlchk2", {"domain", "snoop"}},
+    {"ctlchk3", {"tagop"}},
     {"paschk", {"pas"}},
     {"instprivchk", {"inst", "priv"}},
     {"userchk", {"user"}, true},
@@ -51,7 +52,7 @@ const Group write_groups[] = {{"datachk", {"data"}, true},     {"strbchk", {"str
                               {"lastchk", {"last"}},           {"userchk", {"user"}, true},
                               {"poisonchk", {"poison"}, true}, {"tracechk", {"trace"}}};
 const Group write_response_groups[] = {{"idchk", {"id", "idunq"}, true},
-                                       {"respchk", {"resp"}, false, "comp"},
+                                       {"respchk", {"resp", "comp", "tagmatch"}, false, "comp"},
                                        {"userchk", {"user"}, true},
                                        {"tracechk", {"trace"}},
                                        {"loopchk", {"loop"}, true}};
@@ -154,6 +155,28 @@ private:
     return check(std::string(ch.name) + group.check,
                  {parity(*payload, group.bytes, absent_one), input});
   }
+  // IHI 0022 Issue L Table A16.4: WTAGCHK[n] is odd parity of {WTAGUPDATE[n], WTAG[4n+3:4n]},
+  // and RTAGCHK[n] is odd parity of RTAG[4n+3:4n], one bit per 16-byte granule (minimum 1).
+  std::optional<ValueId> tag_check(const Channel &ch, bool input) {
+    const std::string name = ch.name;
+    if (name != "w" && name != "r")
+      return std::nullopt;
+    const auto tag_it = face_.find(name + "tag");
+    if (tag_it == face_.end())
+      return std::nullopt;
+    const auto tag = tag_it->second.value;
+    const auto groups = width(tag) / 4;
+    const auto upd_it = name == "w" ? face_.find("wtagupdate") : face_.end();
+    std::optional<ValueId> expected;
+    for (unsigned g = 0; g < groups; ++g) {
+      auto bits = b.slice(tag, g * 4, 4);
+      if (upd_it != face_.end())
+        bits = b.concat(b.slice(upd_it->second.value, g, 1), bits);
+      const auto odd = inv(xor_bits(bits));
+      expected = expected ? b.concat(odd, *expected) : odd;
+    }
+    return check(name + "tagchk", {*expected, input});
+  }
   // VALID and READY are checked independently of the payload. One continuous control mismatch
   // reports once. A payload can become bad on any cycle of an offered beat, including a stall.
   ValueId channel(const Channel &ch, Axi5InterfaceCheck mode) {
@@ -177,6 +200,10 @@ private:
       if (mode == Axi5InterfaceCheck::All || std::string_view(group.check) == "datachk")
         if (const auto bad = payload_check(ch, group, valid.input))
           payload_bad = payload_bad ? either(*payload_bad, *bad) : *bad;
+    if (mode == Axi5InterfaceCheck::All) {
+      if (const auto bad = tag_check(ch, valid.input))
+        payload_bad = payload_bad ? either(*payload_bad, *bad) : *bad;
+    }
     if (payload_bad) {
       const auto seen = state(name + ".payload_seen");
       const auto bad = both(valid.value, *payload_bad);

@@ -3,6 +3,7 @@
 #include "core/axi4_packetizer.hpp"
 #include "core/axi4_width_clamp.hpp"
 #include "core/error_logger.hpp"
+#include "core/ir_cone.hpp"
 #include "core/network_plan.hpp"
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
@@ -1596,5 +1597,429 @@ output: {backend: verilog, language: verilog_2001}
 )";
     const auto def = parse_yaml(no_pri_log);
     CHECK(has_code(validate(def), "NCL_UNSUPPORTED_TOPOLOGY"));
+  }
+}
+
+namespace {
+struct Axi5Stepper {
+  const nocloom::detail::HardwareIR &ir;
+  std::map<std::size_t, std::uint64_t> state, in;
+  explicit Axi5Stepper(const nocloom::detail::HardwareIR &h) : ir(h) {
+    for (std::size_t s = 0; s < ir.states.size(); ++s)
+      state[s] = ir.states[s].reset ? ir.states[s].reset->value : 0;
+    for (std::size_t p = 0; p < ir.ports.size(); ++p)
+      in[p] = 0;
+    set("nl_reset_n", 1);
+  }
+  std::size_t index(const std::string &name) const {
+    const auto it = std::ranges::find(ir.ports, name, &nocloom::detail::Port::name);
+    REQUIRE(it != ir.ports.end());
+    return static_cast<std::size_t>(it - ir.ports.begin());
+  }
+  void set(const std::string &name, std::uint64_t value) { in[index(name)] = value; }
+  std::uint64_t out(const std::string &name) {
+    const auto at = index(name);
+    const auto d = std::ranges::find_if(
+        ir.drivers, [&](const nocloom::detail::Driver &x) { return x.port.index == at; });
+    REQUIRE(d != ir.drivers.end());
+    const auto v = nocloom::detail::evaluate_cone(ir, d->value.index, state, in);
+    REQUIRE(v);
+    return *v;
+  }
+  void tick() {
+    std::map<std::size_t, std::uint64_t> next;
+    for (std::size_t s = 0; s < ir.states.size(); ++s) {
+      const auto w = ir.values[ir.states[s].output.index].width;
+      if (w > 64)
+        continue;
+      const auto v = nocloom::detail::evaluate_cone(ir, ir.states[s].next.index, state, in);
+      REQUIRE(v);
+      next[s] = w >= 64 ? *v : *v & ((std::uint64_t{1} << w) - 1);
+    }
+    state = std::move(next);
+  }
+};
+} // namespace
+
+TEST_CASE("AXI5 MTE initiator and target ports, local rules and AxIDUNQ", "[axi5]") {
+  using namespace nocloom;
+  using namespace nocloom::detail;
+  const auto has_port = [](const HardwareIR &ir, std::string_view name, unsigned width) {
+    const auto it = std::ranges::find(ir.ports, name, &Port::name);
+    return it != ir.ports.end() && it->width == width;
+  };
+
+  SECTION("Initiator port widths follow MTE level and word width") {
+    for (const auto &[bits, g] : {std::pair{64U, 1U}, std::pair{128U, 1U}, std::pair{256U, 2U}}) {
+      for (const auto level :
+           {Axi5Tagging::Basic, Axi5Tagging::Simplified, Axi5Tagging::Standard}) {
+        Axi4InitiatorProfile init{"s0", bits, 32, 4, 8, true, true, 0};
+        init.memory_tags = true;
+        init.tag_match = level == Axi5Tagging::Standard;
+        init.mte = level;
+        const auto hw = lower_axi4_initiator(init);
+        REQUIRE(hw);
+        const auto &ir = hw.value().ir;
+        CHECK(has_port(ir, "nl_axi_awtagop", 2));
+        CHECK(has_port(ir, "nl_axi_artagop", 2));
+        CHECK(has_port(ir, "nl_axi_wtag", g * 4));
+        CHECK(has_port(ir, "nl_axi_wtagupdate", g));
+        CHECK(has_port(ir, "nl_axi_rtag", g * 4));
+        CHECK(has_port(ir, "nl_axi_bcomp", 1) == (level == Axi5Tagging::Standard));
+        CHECK(has_port(ir, "nl_axi_btagmatch", 2) == (level == Axi5Tagging::Standard));
+      }
+    }
+  }
+
+  SECTION("Initiator enforces local SLVERR rules and combined BTAGMATCH") {
+    Axi4InitiatorProfile init{"s0", 64, 32, 4, 8, true, true, 0};
+    init.memory_tags = true;
+    init.tag_match = true;
+    init.mte = Axi5Tagging::Standard;
+    Axi5Properties v3;
+    v3.untranslated = Axi5Untranslated::V3;
+    v3.sid_width = 8;
+    init.axi5_ports = axi5_request_ports(v3);
+    init.axi5_attributes = {0, 0, 0, 0, 0, 1, 1, 8, 0, 0, 0, 0, 0};
+    init.user_bits = init.axi5_attributes.bits();
+    init.translation_by_valid = true;
+    const auto hw = lower_axi4_initiator(init);
+    REQUIRE(hw);
+
+    // 1. Exclusive Match write (AWLOCK=1, AWTAGOP=3) completes locally with SLVERR + Fail.
+    {
+      Axi5Stepper s(hw.value().ir);
+      s.set("nl_wreq_ready", 1);
+      s.set("nl_axi_bready", 1);
+      s.set("nl_axi_awvalid", 1);
+      s.set("nl_axi_awaddr", 0x100);
+      s.set("nl_axi_awsize", 3);
+      s.set("nl_axi_awburst", 1);
+      s.set("nl_axi_awcache", 0xf);
+      s.set("nl_axi_awlock", 1);
+      s.set("nl_axi_awtagop", 3);
+      s.set("nl_axi_wvalid", 1);
+      s.set("nl_axi_wlast", 1);
+      CHECK(s.out("nl_wreq_valid") == 0);
+      s.tick();
+      s.set("nl_axi_awvalid", 0);
+      s.set("nl_axi_wvalid", 0);
+      CHECK(s.out("nl_axi_bvalid") == 1);
+      CHECK(s.out("nl_axi_bresp") == 2);
+      CHECK(s.out("nl_axi_bcomp") == 1);
+      CHECK(s.out("nl_axi_btagmatch") == 2);
+    }
+
+    // 2. Tagged write with AWMMUVALID=1 completes locally with SLVERR + Fail.
+    {
+      Axi5Stepper s(hw.value().ir);
+      s.set("nl_wreq_ready", 1);
+      s.set("nl_axi_bready", 1);
+      s.set("nl_axi_awvalid", 1);
+      s.set("nl_axi_awaddr", 0x100);
+      s.set("nl_axi_awsize", 3);
+      s.set("nl_axi_awburst", 1);
+      s.set("nl_axi_awcache", 0xf);
+      s.set("nl_axi_awmmuvalid", 1);
+      s.set("nl_axi_awtagop", 3);
+      s.set("nl_axi_wvalid", 1);
+      s.set("nl_axi_wlast", 1);
+      CHECK(s.out("nl_wreq_valid") == 0);
+      s.tick();
+      s.set("nl_axi_awvalid", 0);
+      s.set("nl_axi_wvalid", 0);
+      CHECK(s.out("nl_axi_bvalid") == 1);
+      CHECK(s.out("nl_axi_bresp") == 2);
+      CHECK(s.out("nl_axi_btagmatch") == 2);
+    }
+
+    // 3. Reserved ARTAGOP=2 completes locally with SLVERR and RTAG=0.
+    {
+      Axi5Stepper s(hw.value().ir);
+      s.set("nl_rreq_ready", 1);
+      s.set("nl_axi_rready", 1);
+      s.set("nl_axi_arvalid", 1);
+      s.set("nl_axi_araddr", 0x100);
+      s.set("nl_axi_arsize", 3);
+      s.set("nl_axi_arburst", 1);
+      s.set("nl_axi_arcache", 0xf);
+      s.set("nl_axi_artagop", 2);
+      CHECK(s.out("nl_rreq_valid") == 0);
+      s.tick();
+      s.set("nl_axi_arvalid", 0);
+      s.tick();
+      CHECK(s.out("nl_axi_rvalid") == 1);
+      CHECK(s.out("nl_axi_rresp") == 2);
+      CHECK(s.out("nl_axi_rtag") == 0);
+    }
+
+    // 4. Legal Match write carries WTAG/WTAGUPDATE with WSTRB=0 and answers Pass on tag_match_pass,
+    //    even on an error response, and Fail on tag_match_none (non-MTE target).
+    for (const auto &[weft_result, axi_resp, weft_tm, axi_tm] :
+         {std::tuple{result_target_error, 2U, tag_match_pass, 3U},
+          std::tuple{result_ok, 0U, tag_match_none, 2U}}) {
+      Axi5Stepper s(hw.value().ir);
+      s.set("nl_wreq_ready", 1);
+      s.set("nl_axi_bready", 1);
+      s.set("nl_axi_awvalid", 1);
+      s.set("nl_axi_awaddr", 0x100);
+      s.set("nl_axi_awsize", 3);
+      s.set("nl_axi_awburst", 1);
+      s.set("nl_axi_awcache", 0xf);
+      s.set("nl_axi_awtagop", 3);
+      s.set("nl_axi_wvalid", 1);
+      s.set("nl_axi_wstrb", 0);
+      s.set("nl_axi_wlast", 1);
+      s.set("nl_axi_wtag", 0xa);
+      s.set("nl_axi_wtagupdate", 1);
+      CHECK(s.out("nl_wreq_valid") == 1);
+      CHECK(s.out("nl_wreq_tag_op") == tag_op_match);
+      CHECK(s.out("nl_wreq_granules") == 0x1a);
+      s.tick();
+      s.set("nl_axi_awvalid", 0);
+      s.set("nl_axi_wvalid", 0);
+      s.set("nl_wrsp_valid", 1);
+      s.set("nl_wrsp_first", 1);
+      s.set("nl_wrsp_last", 1);
+      s.set("nl_wrsp_result", weft_result);
+      s.set("nl_wrsp_tag_match", weft_tm);
+      s.tick();
+      s.set("nl_wrsp_valid", 0);
+      CHECK(s.out("nl_axi_bvalid") == 1);
+      CHECK(s.out("nl_axi_bresp") == axi_resp);
+      CHECK(s.out("nl_axi_bcomp") == 1);
+      CHECK(s.out("nl_axi_btagmatch") == axi_tm);
+    }
+
+    // 5. A12.2.4 Normal Write-Back AxCACHE check (AxCACHE[3:2] != 0 and AxCACHE[1:0] == 3).
+    for (const unsigned cache : {0x0U, 0x1U, 0x2U, 0x3U, 0x6U, 0xaU, 0xeU}) {
+      Axi5Stepper s(hw.value().ir);
+      s.set("nl_wreq_ready", 1);
+      s.set("nl_axi_bready", 1);
+      s.set("nl_axi_awvalid", 1);
+      s.set("nl_axi_awaddr", 0x100);
+      s.set("nl_axi_awsize", 3);
+      s.set("nl_axi_awburst", 1);
+      s.set("nl_axi_awcache", cache);
+      s.set("nl_axi_awtagop", 3);
+      s.set("nl_axi_wvalid", 1);
+      s.set("nl_axi_wlast", 1);
+      CHECK(s.out("nl_wreq_valid") == 0);
+      s.tick();
+      s.set("nl_axi_awvalid", 0);
+      s.set("nl_axi_wvalid", 0);
+      CHECK(s.out("nl_axi_bvalid") == 1);
+      CHECK(s.out("nl_axi_bresp") == 2);
+      CHECK(s.out("nl_axi_btagmatch") == 2);
+    }
+    for (const unsigned cache : {0x7U, 0xbU, 0xfU}) {
+      Axi5Stepper s(hw.value().ir);
+      s.set("nl_wreq_ready", 1);
+      s.set("nl_axi_awvalid", 1);
+      s.set("nl_axi_awaddr", 0x100);
+      s.set("nl_axi_awsize", 3);
+      s.set("nl_axi_awburst", 1);
+      s.set("nl_axi_awcache", cache);
+      s.set("nl_axi_awtagop", 2);
+      s.set("nl_axi_wvalid", 1);
+      s.set("nl_axi_wlast", 1);
+      CHECK(s.out("nl_wreq_valid") == 1);
+    }
+
+    // 6. A12.2.4 cache-line size and non-crossing rules (INCR and WRAP).
+    for (const auto &[addr, len, burst, tag_op, ok] : {
+             std::tuple{0x100U, 7U, 1U, 2U, true},   // exact 64B INCR
+             std::tuple{0x100U, 8U, 1U, 2U, false},  // 72B INCR > 64B
+             std::tuple{0x138U, 1U, 1U, 3U, false},  // 16B INCR crossing 0x140
+             std::tuple{0x138U, 7U, 2U, 3U, true},   // 64B WRAP starting at +0x38
+             std::tuple{0x100U, 15U, 2U, 2U, false}, // 128B WRAP > 64B
+             std::tuple{0x100U, 8U, 1U, 0U, true},   // untagged 72B INCR allowed
+         }) {
+      Axi5Stepper s(hw.value().ir);
+      s.set("nl_wreq_ready", 1);
+      s.set("nl_axi_awvalid", 1);
+      s.set("nl_axi_awaddr", addr);
+      s.set("nl_axi_awlen", len);
+      s.set("nl_axi_awsize", 3);
+      s.set("nl_axi_awburst", burst);
+      s.set("nl_axi_awcache", 0xf);
+      s.set("nl_axi_awtagop", tag_op);
+      s.set("nl_axi_wvalid", 1);
+      s.set("nl_axi_wlast", len == 0 ? 1 : 0);
+      CHECK(s.out("nl_wreq_valid") == (ok ? 1U : 0U));
+    }
+
+    // 7. Table A12.13: basic and simplified reject write Transfer (partial and full line) on
+    //    WriteNoSnoop, while accepting Update.
+    for (const auto level : {Axi5Tagging::Basic, Axi5Tagging::Simplified}) {
+      Axi4InitiatorProfile lim{"s_lim", 64, 32, 4, 8, true, true, 0};
+      lim.memory_tags = true;
+      lim.mte = level;
+      const auto lhw = lower_axi4_initiator(lim);
+      REQUIRE(lhw);
+      for (const auto &[len, tag_op, ok] : {std::tuple{0U, 1U, false}, std::tuple{7U, 1U, false},
+                                            std::tuple{0U, 2U, true}, std::tuple{0U, 3U, false}}) {
+        Axi5Stepper s(lhw.value().ir);
+        s.set("nl_wreq_ready", 1);
+        s.set("nl_axi_awvalid", 1);
+        s.set("nl_axi_awaddr", 0x100);
+        s.set("nl_axi_awlen", len);
+        s.set("nl_axi_awsize", 3);
+        s.set("nl_axi_awburst", 1);
+        s.set("nl_axi_awcache", 0xf);
+        s.set("nl_axi_awtagop", tag_op);
+        s.set("nl_axi_wvalid", 1);
+        s.set("nl_axi_wlast", len == 0 ? 1 : 0);
+        CHECK(s.out("nl_wreq_valid") == (ok ? 1U : 0U));
+      }
+    }
+
+    // 8. Tables A12.10, A12.11, A12.13 on a shareable initiator: ReadOnce + Fetch rejected,
+    //    sub-line ReadNoSnoop + Fetch rejected, WriteUnique* + Transfer/Match rejected,
+    //    while ReadOnce + Transfer, 64B ReadNoSnoop + Fetch, and WriteUnique* + Update pass.
+    {
+      Axi4InitiatorProfile ace{"s_ace", 64, 32, 4, 8, true, true, 0};
+      ace.memory_tags = true;
+      ace.tag_match = true;
+      ace.mte = Axi5Tagging::Standard;
+      Axi5Properties ap;
+      ap.shareable = true;
+      ap.write_snoop_width = 4;
+      ap.read_snoop_width = 4;
+      ace.axi5_ports = axi5_request_ports(ap);
+      ace.axi5_attributes = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 1};
+      ace.user_bits = ace.axi5_attributes.bits();
+      const auto ahw = lower_axi4_initiator(ace);
+      REQUIRE(ahw);
+
+      for (const auto &[domain, len, tag_op, ok] : {
+               std::tuple{1U, 7U, 3U, false}, // ReadOnce (SH) + 64B Fetch -> SLVERR
+               std::tuple{0U, 0U, 3U, false}, // ReadNoSnoop (NSH) + 8B Fetch -> SLVERR
+               std::tuple{0U, 7U, 3U, true},  // ReadNoSnoop (NSH) + 64B Fetch -> OK
+               std::tuple{1U, 0U, 1U, true},  // ReadOnce (SH) + Transfer -> OK
+           }) {
+        Axi5Stepper s(ahw.value().ir);
+        s.set("nl_rreq_ready", 1);
+        s.set("nl_axi_arvalid", 1);
+        s.set("nl_axi_araddr", 0x100);
+        s.set("nl_axi_arlen", len);
+        s.set("nl_axi_arsize", 3);
+        s.set("nl_axi_arburst", 1);
+        s.set("nl_axi_arcache", 0xf);
+        s.set("nl_axi_ardomain", domain);
+        s.set("nl_axi_arsnoop", 0);
+        s.set("nl_axi_artagop", tag_op);
+        CHECK(s.out("nl_rreq_valid") == (ok ? 1U : 0U));
+      }
+      for (const auto &[domain, snoop, len, tag_op, ok] : {
+               std::tuple{1U, 0U, 0U, 1U, false}, // WriteUniquePtl + Transfer -> SLVERR
+               std::tuple{1U, 0U, 0U, 3U, false}, // WriteUniquePtl + Match -> SLVERR
+               std::tuple{1U, 1U, 7U, 1U, false}, // WriteUniqueFull + Transfer -> SLVERR
+               std::tuple{1U, 1U, 7U, 3U, false}, // WriteUniqueFull + Match -> SLVERR
+               std::tuple{1U, 0U, 0U, 2U, true},  // WriteUniquePtl + Update -> OK
+               std::tuple{1U, 1U, 7U, 2U, true},  // WriteUniqueFull + Update -> OK
+               std::tuple{0U, 0U, 0U, 1U, true},  // WriteNoSnoop + Transfer -> OK
+               std::tuple{0U, 0U, 0U, 3U, true},  // WriteNoSnoop + Match -> OK
+           }) {
+        Axi5Stepper s(ahw.value().ir);
+        s.set("nl_wreq_ready", 1);
+        s.set("nl_axi_awvalid", 1);
+        s.set("nl_axi_awaddr", 0x100);
+        s.set("nl_axi_awlen", len);
+        s.set("nl_axi_awsize", 3);
+        s.set("nl_axi_awburst", 1);
+        s.set("nl_axi_awcache", 0xf);
+        s.set("nl_axi_awdomain", domain);
+        s.set("nl_axi_awsnoop", snoop);
+        s.set("nl_axi_awtagop", tag_op);
+        s.set("nl_axi_wvalid", 1);
+        s.set("nl_axi_wlast", len == 0 ? 1 : 0);
+        CHECK(s.out("nl_wreq_valid") == (ok ? 1U : 0U));
+      }
+    }
+  }
+
+  SECTION("Target drives AWIDUNQ/ARIDUNQ for tagged operations and unpacks WTAG/WTAGUPDATE/RTAG") {
+    Axi4OutletProfile out{"t0", 256, 4, 8, 2, true};
+    out.memory_tags = true;
+    out.tag_match = true;
+    out.mte = Axi5Tagging::Standard;
+    out.two_part_b = true;
+    out.echo.unique = true;
+    const auto hw = lower_axi4_outlet(out);
+    REQUIRE(hw);
+    const auto &ir = hw.value().ir;
+    CHECK(has_port(ir, "nl_axi_awtagop", 2));
+    CHECK(has_port(ir, "nl_axi_artagop", 2));
+    CHECK(has_port(ir, "nl_axi_wtag", 8));
+    CHECK(has_port(ir, "nl_axi_wtagupdate", 2));
+    CHECK(has_port(ir, "nl_axi_rtag", 8));
+    CHECK(has_port(ir, "nl_axi_bcomp", 1));
+    CHECK(has_port(ir, "nl_axi_btagmatch", 2));
+
+    Axi5Stepper s(ir);
+    s.set("nl_axi_awready", 1);
+    s.set("nl_axi_wready", 1);
+    s.set("nl_axi_arready", 1);
+    s.set("nl_wrsp_ready", 1);
+    s.set("nl_rrsp_ready", 1);
+    // Tagged write (Update): AWIDUNQ = 1, AWTAGOP = 2, WTAG = {0x9, 0x5}, WTAGUPDATE = 2'b10.
+    s.set("nl_wreq_valid", 1);
+    s.set("nl_wreq_address", 0x100);
+    s.set("nl_wreq_start_address", 0x100);
+    s.set("nl_wreq_length", 0);
+    s.set("nl_wreq_size", 5);
+    s.set("nl_wreq_burst", 1);
+    s.set("nl_wreq_count", 32);
+    s.set("nl_wreq_first", 1);
+    s.set("nl_wreq_last", 1);
+    s.set("nl_wreq_tag_op", tag_op_update);
+    s.set("nl_wreq_granules", (0x19U << 5) | 0x05U);
+    s.tick();
+    s.set("nl_wreq_valid", 0);
+    CHECK(s.out("nl_axi_awvalid") == 1);
+    CHECK(s.out("nl_axi_awtagop") == 2);
+    CHECK(s.out("nl_axi_awidunq") == 1);
+    CHECK(s.out("nl_axi_wvalid") == 1);
+    CHECK(s.out("nl_axi_wtag") == 0x95);
+    CHECK(s.out("nl_axi_wtagupdate") == 0x2);
+    s.tick();
+    s.set("nl_axi_bvalid", 1);
+    s.set("nl_axi_bcomp", 1);
+    s.set("nl_axi_btagmatch", 0);
+    s.tick();
+    s.set("nl_axi_bvalid", 0);
+    s.tick();
+
+    // Untapped read (Invalid): ARIDUNQ = 0, ARTAGOP = 0; tagged read (Fetch): ARIDUNQ = 1,
+    // ARTAGOP = 3, RTAG forwarded to rrsp_granules.
+    for (const auto &[op, expected_ax, expected_unq] :
+         {std::tuple{tag_op_none, 0U, 0U}, std::tuple{tag_op_fetch, 3U, 1U}}) {
+      s.set("nl_rreq_valid", 1);
+      s.set("nl_rreq_address", 0x200);
+      s.set("nl_rreq_start_address", 0x200);
+      s.set("nl_rreq_length", 0);
+      s.set("nl_rreq_size", 5);
+      s.set("nl_rreq_burst", 1);
+      s.set("nl_rreq_count", 32);
+      s.set("nl_rreq_first", 1);
+      s.set("nl_rreq_last", 1);
+      s.set("nl_rreq_tag_op", op);
+      s.tick();
+      s.set("nl_rreq_valid", 0);
+      CHECK(s.out("nl_axi_arvalid") == 1);
+      CHECK(s.out("nl_axi_artagop") == expected_ax);
+      CHECK(s.out("nl_axi_aridunq") == expected_unq);
+      s.tick();
+      s.set("nl_axi_rvalid", 1);
+      s.set("nl_axi_rlast", 1);
+      s.set("nl_axi_rresp", 0);
+      s.set("nl_axi_rtag", 0xc3);
+      s.tick();
+      s.set("nl_axi_rvalid", 0);
+      CHECK(s.out("nl_rrsp_valid") == 1);
+      CHECK(s.out("nl_rrsp_granules") == 0xc3);
+      s.tick();
+    }
   }
 }

@@ -1543,6 +1543,7 @@ Axi4InitiatorProfile initiator_profile(const NetworkPlan &plan, unsigned index) 
   profile.result_bits = plan.result_bits();
   profile.memory_tags = plan.memory_tags;
   profile.tag_match = plan.tag_match;
+  profile.mte = sp.axi5 ? sp.axi5->mte : Axi5Tagging::None;
   profile.resp_bits = sp.axi5 && sp.axi5->untranslated >= Axi5Untranslated::V2 ? 3U : 2U;
   profile.address_bits = sp.address_bits;
   profile.transport_address_bits = plan.burst_address_bits;
@@ -1943,6 +1944,8 @@ Axi4OutletProfile axi4_outlet_profile(const NetworkPlan &plan, unsigned index) {
   profile.data_ports = axi5_data_ports(tp.axi5, tp.data_user_bits);
   profile.carry_groups = data_side(plan, tp.axi5, tp.data_user_bits);
   profile.echo = axi5_echo_ports(tp.axi5);
+  profile.mte = tp.axi5 ? tp.axi5->mte : Axi5Tagging::None;
+  profile.two_part_b = profile.mte == Axi5Tagging::Standard && !profile.read_only;
   profile.region_port = tp.region_port;
   profile.axqos_levels = tp.axqos_levels;
   profile.level_bits = tp.axqos_levels.empty() ? 0 : plan.burst_level_bits;
