@@ -73,7 +73,7 @@ AXI4-Lite requests to APB `uart`.
 | `test_ports` | `test` is an input that opens the clock gates during testing. Domains have clock gates by default |
 | `id_width` | The example does not set it. The AXI ID ports then have the default width of 4 bits |
 | `len_width` | The width of the AxLEN ports. The default is 4 bits. A standard AXI4 port has 8 bits |
-| `attributes` | `axi5`, `ace5_lite`, `axi4`, `axi3`, `axi4_lite`, `apb5`, `apb4`, `ahb_lite` and `ahb5` targets must set it. With `amba`, the CACHE, PROT or HPROT outputs of the target follow the Arm® AMBA® attributes of the request. AHB5 requires `amba`, as does a target with AxDOMAIN and AxCACHE ports or with `cmo_on_read`. Other targets can use `zero` for constant outputs |
+| `attributes` | `axi5`, `ace5_lite`, `axi4`, `axi3`, `axi4_lite`, `apb5`, `apb4`, `ahb_lite` and `ahb5` targets must set it. With `amba`, the CACHE, PROT or HPROT outputs of the target follow the Arm® AMBA® attributes of the request. AHB5 requires `amba`, as do targets with AxDOMAIN and AxCACHE, `cmo_on_read`, or write maintenance and line-hint opcodes with AWCACHE. Other targets can use `zero` for constant outputs |
 
 Validate the definition. Then generate the output files into a new directory.
 
@@ -118,7 +118,7 @@ burst tags) and `tilelink_uh_target.yaml` (TL-UH packet contexts).
 | Target protocols | `axi5`, `ace5_lite`, `axi4`, `axi3`, `axi4_lite`, `apb5`, `apb4`, `apb3`, `apb2`, `ahb_lite` (AHB-Lite), `ahb5`, `wishbone`, `tl_ul` and `tl_uh` |
 | [Wishbone cycles](docs/wishbone.md) | 32-bit or 64-bit classic and pipelined reads and writes, byte SEL, ERR, optional target RTY as error, explicit byte or word addresses. Classic targets can send registered feedback bursts with CTI and BTE. Classic initiators accept these ports and ignore their values |
 | [TileLink](docs/tilelink.md) | 32-bit or 64-bit ports. TL-UL supports single-beat Get and Put with multiple sources in flight. TL-UH supports multibeat Get and Put up to 4096 bytes and completes Intent locally. TL-UH initiators with `atomic: true` and targets with `atomic: target` support ArithmeticData and LogicalData up to 8 bytes. Targets share 1 to 16 packet contexts across reads and writes. TL-UL defaults to one context |
-| AXI5, AHB5 and APB5 properties | [AXI5](docs/axi5.md) extends AXI4 and supports [untranslated transactions](docs/axi5-untranslated.md), [memory tagging](docs/axi5-mte.md) and [atomic transactions](docs/axi5-atomic.md). [ACE5-Lite](docs/ace5-lite.md) adds shareable transactions and optional read cache maintenance. AHB5 uses [4 HPROT bits by default or 7, and optional HNONSEC and HMASTER](docs/ahb.md#ahb5-basic-properties). See [AHB5 exclusive transfers and user signals](docs/ahb5.md) for HEXCL, HEXOKAY and user field limits. [APB5](docs/user-signals.md#apb5-user-ports) carries PAUSER, PBUSER and per-byte PWUSER and PRUSER groups of 1 to 4 bits |
+| AXI5, AHB5 and APB5 properties | [AXI5](docs/axi5.md) extends AXI4 and supports [untranslated transactions](docs/axi5-untranslated.md), [memory tagging](docs/axi5-mte.md) and [atomic transactions](docs/axi5-atomic.md). [ACE5-Lite](docs/ace5-lite.md) adds shareable transactions, read cache maintenance and [extended opcodes](docs/ace5-lite-opcodes.md). AHB5 uses [4 HPROT bits by default or 7, and optional HNONSEC and HMASTER](docs/ahb.md#ahb5-basic-properties). See [AHB5 exclusive transfers and user signals](docs/ahb5.md) for HEXCL, HEXOKAY and user field limits. [APB5](docs/user-signals.md#apb5-user-ports) carries PAUSER, PBUSER and per-byte PWUSER and PRUSER groups of 1 to 4 bits |
 | Endpoint count | 1 to 256 initiators, 1 to 256 targets |
 | Topology | One generated request switch and one generated response switch, or declared request and response graphs of 1 to 128 switches each. Reads and writes share the graphs, or take [separate paths](docs/read-write-paths.md) |
 | Endpoint data width | AXI5, ACE5-Lite, AXI4, AXI3, AHB-Lite and AHB5: 32, 64, 128, 256, 512 or 1024 bits. AXI4-Lite, Wishbone and TileLink: 32 or 64 bits. APB: 8, 16 or 32 bits |
@@ -143,7 +143,7 @@ burst tags) and `tilelink_uh_target.yaml` (TL-UH packet contexts).
 | Not supported | Detail |
 | --- | --- |
 | Wishbone options | No LOCK or user tags. Burst tags require classic cycles. Pipelined targets reject `max_outstanding` above 16. See [Wishbone](docs/wishbone.md) |
-| Other protocols | For example ACE, ACE5-LiteDVM, AXI5-Lite and APB2 initiators. ACE5-Lite DVM messages and write cache maintenance. The rejected properties of the [AXI5 property table](docs/axi5-properties.md) |
+| Other protocols | For example ACE, ACE5-LiteDVM, AXI5-Lite and APB2 initiators. ACE5-Lite DVM messages and the rejected properties of the [AXI5 property table](docs/axi5-properties.md) |
 | AXI5 data side widths | Poison, trace and data user ports on AXI5 and ACE5-Lite ports wider than 128 bits. Data user ports on ACE5-Lite. Memory tagging on ports narrower than 64 bits or wider than 256 bits. See [AXI5 data side](docs/axi5.md#data-side) |
 | TileLink | TL-UL and TL-UH targets support one flow. Coherent channels are unsupported. Without `atomic: true`, TL-UH initiators deny atomic messages and do not conform to TL-UH. Atomic messages above 8 bytes are always denied. See [TileLink](docs/tilelink.md#errors-and-progress) for progress rules |
 | AHB5 parity check signals | Unsupported |
@@ -169,7 +169,7 @@ field path, a message, the file line and column when known, and a [diagnostic co
 | [Network](docs/network.md) | Connectivity, graphs, routes, route classes, target flows, arbitration, pipes, [read and write paths](docs/read-write-paths.md) and [link parity](docs/link-parity.md). [External components](docs/external-components.md) declare waits outside the network |
 | [Address map](docs/address-map.md) | Mappings, address inputs, decode misses and error responses |
 | [Protocols](docs/protocols.md) | Initiator and target protocols, width conversion and packets |
-| [AXI5](docs/axi5.md) | Properties, [ACE5-Lite](docs/ace5-lite.md), [untranslated transactions](docs/axi5-untranslated.md), [memory tagging](docs/axi5-mte.md), [data side](docs/axi5-data.md) and [interface checks](docs/axi5-interface-checks.md) |
+| [AXI5](docs/axi5.md) | Properties, [ACE5-Lite](docs/ace5-lite.md), [extended opcodes](docs/ace5-lite-opcodes.md), [untranslated transactions](docs/axi5-untranslated.md), [memory tagging](docs/axi5-mte.md), [atomic transactions](docs/axi5-atomic.md), [data side](docs/axi5-data.md) and [interface checks](docs/axi5-interface-checks.md) |
 | [TileLink](docs/tilelink.md) | Shared fields and integration, [TL-UL](docs/tilelink-ul.md), [TL-UH initiators](docs/tilelink-uh-initiators.md) and [TL-UH targets](docs/tilelink-uh-targets.md) |
 | [Wishbone](docs/wishbone.md) | Shared fields and signals, [classic cycles](docs/wishbone-classic.md), [pipelined cycles](docs/wishbone-pipelined.md) and [registered feedback bursts](docs/wishbone-registered-feedback.md) |
 | [Transactions](docs/transactions.md) | Bursts in flight, target IDs, read interleaving, [AXI5 atomic transactions](docs/axi5-atomic.md), exclusive access and timeouts |
