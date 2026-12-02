@@ -13,3 +13,7 @@ lean_lib «NetlistCheck» where
 
 lean_exe «netlist_check» where
   root := `NetlistCheck.Main
+
+-- The netlist run cycle by cycle against a simulator (NetlistCheck/Trace.lean).
+lean_exe «netlist_trace» where
+  root := `NetlistCheck.TraceMain
