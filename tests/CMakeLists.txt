@@ -430,6 +430,27 @@ set_tests_properties(rtl_second_parser PROPERTIES TIMEOUT 1800 LABELS "formal;re
   PROCESSORS 1)
 # The elaborated tree of the largest design takes about 2.5 GB to read.
 nocloom_test_memory(3072 rtl_second_parser)
+# The pinned open formal tools: CaDiCaL 2.1 (Lean 4.24 rejects the LRAT of 3.0) and rIC3 1.5.2.
+# CaDiCaL not found or another version fails the tests that use it. rIC3 is checked when found or
+# set (formal_tools.py).
+find_program(NOCLOOM_CADICAL cadical)
+find_program(NOCLOOM_RIC3 rIC3)
+foreach(tool IN ITEMS NOCLOOM_CADICAL NOCLOOM_RIC3)
+  set(nocloom_version "not found")
+  if(${tool})
+    execute_process(COMMAND ${${tool}} --version OUTPUT_VARIABLE nocloom_version
+      OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+  endif()
+  message(STATUS "${tool}: ${${tool}} (${nocloom_version})")
+endforeach()
+set(nocloom_ric3_check)
+if(NOCLOOM_RIC3)
+  set(nocloom_ric3_check --ric3 ${NOCLOOM_RIC3})
+endif()
+add_test(NAME formal_tools
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/formal_tools.py
+    --cadical ${NOCLOOM_CADICAL} ${nocloom_ric3_check})
+set_tests_properties(formal_tools PROPERTIES TIMEOUT 30 LABELS "formal;focused")
 add_test(NAME netlist_split
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_netlist_split.py
     --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/netlist_split

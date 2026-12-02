@@ -53,6 +53,16 @@ is no `x` or `z`, and the cell models are the ones that NocLoom writes.
 The three tests are in tier `release`. `rtl_differential_small` runs four small
 designs and the signed order change, with label `focused`.
 
+CMake takes CaDiCaL and rIC3 from `NOCLOOM_CADICAL` and `NOCLOOM_RIC3`, or
+finds `cadical` and `rIC3` on the path, and prints their versions. Test
+`formal_tools` fails unless Lean is the version in `formal/lean/lean-toolchain`
+and CaDiCaL is 2.1. Lean 4.24 rejects the LRAT proofs of CaDiCaL 3.0. The Lean
+release includes CaDiCaL 2.1.
+
+No test invokes rIC3 as a solver. The `formal_tools` version check requires
+1.5.2 when CMake finds rIC3 or `NOCLOOM_RIC3` names it. A test that needs a
+missing tool fails.
+
 ## Verify manifest
 
 `--verify-manifest` writes the netlist and `nocloom_<name>.verify_manifest.json`.

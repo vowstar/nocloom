@@ -36,19 +36,15 @@ A build with `NOCLOOM_BUILD_TESTS` also needs these tools.
 | A second C++20 compiler | Clang when the main compiler is GCC, GCC when it is Clang. No version check. `NOCLOOM_DETERMINISM_COMPILERS=OFF` removes this requirement |
 
 Tests with the `formal` label also need SymbiYosys (`sby`) with the Z3 solver,
-slang, and Lean 4.24.0 with `lake`. CMake does not check these tools. The tests
-fail without them. The `quick` label needs none of them.
+slang, and Lean 4.24.0 with `lake`. They also need CaDiCaL 2.1, which the Lean
+release includes. rIC3 1.5.2 is optional.
 
-Test `atomic_alu_lean` also needs CaDiCaL version 2. Lean 4.24.0 does not
-accept the proofs that CaDiCaL 3 writes.
+CMake finds CaDiCaL and rIC3 and prints their versions. It does not check the
+other formal tools. The tests fail without the tools they need. The `quick`
+label needs none of them.
 
-| Order | Where the test looks for CaDiCaL 2 |
-| --- | --- |
-| 1 | The path in `NOCLOOM_SAT_SOLVER`. When this variable is set, the test looks nowhere else |
-| 2 | `cadical` next to `lean`. The Lean 4.24.0 release has CaDiCaL 2.1.2 |
-| 3 | `cadical` on the path |
-
-The test fails before it writes any file when it finds no CaDiCaL 2.
+Test `atomic_alu_lean` uses CaDiCaL 2. It takes `NOCLOOM_SAT_SOLVER` when
+set, or looks beside `lean` and then on `PATH`. It fails without a solver.
 
 ## Build and install
 
@@ -98,6 +94,8 @@ a complete definition.
 | `NOCLOOM_DETERMINISM_COMPILERS` | `ON` | Registers the test that needs a second C++20 compiler |
 | `NOCLOOM_OTHER_CXX` | Empty | Path of that second compiler. Empty searches `PATH`. A path that fails the configure check stops configuration |
 | `NOCLOOM_IPXACT_SCHEMA_DIR` | Empty | IEEE 1685-2009 schema directory. Registers the IP-XACT schema test, which also needs `xmllint` |
+| `NOCLOOM_CADICAL` | `cadical` on `PATH` | CaDiCaL 2.1 for the Lean SAT checks. Test `formal_tools` checks the version |
+| `NOCLOOM_RIC3` | `rIC3` on `PATH` | rIC3. When set or found, test `formal_tools` requires version 1.5.2 |
 
 A top-level build defaults to the `Release` build type. A build with tests
 requires clang-format and cppcheck. CMake checks the stated dependency versions.
