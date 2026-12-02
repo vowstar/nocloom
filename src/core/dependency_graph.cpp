@@ -344,9 +344,12 @@ private:
   }
 
   // The stages of a link in flow order, chained toward the word before them; the node a stall
-  // enters at, which is `word` itself without stages.
-  std::uint32_t link_stages(const LinkPlan &link, std::uint32_t word) {
+  // enters at, which is `word` itself without stages. When mirror is set (a split source's
+  // continuation node), the link's first stage stalls it alongside word.
+  std::uint32_t link_stages(const LinkPlan &link, std::uint32_t word,
+                            std::optional<std::uint32_t> mirror = std::nullopt) {
     auto at = word;
+    bool first = true;
     for (const auto &stage : link.stages) {
       const auto kind = stage.kind == StageKind::Pipe      ? "occupancy.pipe"
                         : stage.kind == StageKind::Adapter ? "occupancy.adapter"
@@ -354,6 +357,9 @@ private:
       const auto next = node(kind, stage.name, scope_of(link.name) + stage.domain, stage.name);
       nodes[next].domain = stage.domain;
       edge(next, at, DependencyRule::Occupancy);
+      if (first && mirror && *mirror != word)
+        edge(next, *mirror, DependencyRule::Occupancy);
+      first = false;
       at = next;
     }
     return at;
@@ -385,31 +391,64 @@ private:
     return !link.from_split && link.stages.empty() &&
            link_named(path_lane(link.name, true)).stages.empty();
   }
-  // A join can block the other path while it holds a packet. Its grant waits
-  // for the downstream slot and for any continuation of that packet.
+  // A join can block the other path while it holds a packet. Its grant waits for the downstream
+  // slot and for any continuation of that packet. On a split source entry, continuation is the
+  // in-packet fragment node rather than the unit-taking head.
   std::uint32_t join_wait(const LinkPlan &link, bool receiver, bool read, std::uint32_t input,
-                          const SwitchRoute &route) {
+                          std::uint32_t continuation, const SwitchRoute &route,
+                          std::vector<std::uint32_t> *joins_out = nullptr) {
     if (!link.joins(receiver))
       return input;
     const auto id = link.join_id(receiver);
     const auto &owner = receiver ? link.to : link.from;
     const auto held = node("join.held", id + (read ? "/read" : "/write"), owner, id);
     const auto other = node("join.held", id + (read ? "/write" : "/read"), owner, id);
-    if (!one_stream(link))
+    if (!one_stream(link)) {
       edge(other, input, DependencyRule::Contention);
+      if (continuation != input)
+        edge(other, continuation, DependencyRule::Contention);
+    }
     if (link.response ? read && holds_across(route.exit) : !read)
-      edge(input, held, DependencyRule::Continuation);
+      edge(continuation, held, DependencyRule::Continuation);
     if (!link.response && !read)
       edge(node("env.source_data", route.entry, "source/" + route.entry), held,
            DependencyRule::SourceData);
+    if (joins_out)
+      joins_out->push_back(held);
     return held;
   }
   std::uint32_t link_wait(const std::string &name, std::uint32_t input, bool read,
-                          const SwitchRoute &route) {
+                          const SwitchRoute &route,
+                          std::optional<std::uint32_t> mirror = std::nullopt,
+                          std::vector<std::uint32_t> *entry_joins = nullptr) {
     const auto &link = link_named(name);
-    auto at = join_wait(link, false, read, input, route);
-    at = link_stages(link.split && read ? link_named(path_lane(name, true)) : link, at);
-    return join_wait(link, true, read, at, route);
+    const auto cont = mirror.value_or(input);
+    auto at = join_wait(link, false, read, input, cont, route, entry_joins);
+    const auto &staged = link.split && read ? link_named(path_lane(name, true)) : link;
+    const bool had_sender_join = link.joins(false);
+    at = link_stages(staged, at, had_sender_join ? std::nullopt : mirror);
+    const bool no_stages = staged.stages.empty();
+    return join_wait(link, true, read, at, (had_sender_join || !no_stages) ? at : cont, route,
+                     no_stages ? entry_joins : nullptr);
+  }
+  // Connects the first wait of a link after an output (its first stage, a join, or the next word
+  // when the link has no stage) to the word in front of that output (and its continuation mirror
+  // when that word is a split source's entry).
+  void follow(std::size_t mark, std::uint32_t input, const std::vector<std::uint32_t> &joins_at,
+              std::uint32_t word, std::optional<std::uint32_t> word_mirror = std::nullopt) {
+    std::set<std::uint32_t> at{input};
+    at.insert(joins_at.begin(), joins_at.end());
+    std::set<std::uint32_t> firsts;
+    for (std::size_t k = mark; k < edges.size(); ++k)
+      if (at.contains(edges[k].to) && !at.contains(edges[k].from) &&
+          nodes[edges[k].from].kind != "env.source_data")
+        firsts.insert(edges[k].from);
+    for (const auto f : firsts) {
+      if (f != word)
+        edge(f, word, DependencyRule::Downstream);
+      if (word_mirror && *word_mirror != word && f != *word_mirror)
+        edge(f, *word_mirror, DependencyRule::Downstream);
+    }
   }
   // One route's stream through its stages and outputs, once per distinct path. A word stands in a
   // slot: the endpoint's stream, then the word of each link between outputs (link.word). A stall
@@ -428,8 +467,13 @@ private:
     const auto scope = g.scope();
     const std::string way = plan.exchange.mixed ? (read ? "/read" : "/write") : carried(g);
     const auto entry_way = endpoint_way(route.entry, !response, way);
+    const bool split_req = !response && !entry_way.empty();
     auto slot = response ? response_start(route, entry_way) : request_start(route, entry_way);
-    auto stall = response ? response_pipe(route, slot) : slot;
+    auto frag = split_req ? request_fragment(route, entry_way) : slot;
+    auto stall = response ? response_pipe(route, slot) : request_pipe(route, slot);
+    auto word = stall;
+    std::optional<std::uint32_t> word_mirror =
+        (split_req && word == slot) ? std::optional{frag} : std::nullopt;
     auto input = "endpoint/" + route.entry;
     auto from = route.entry;
     auto slot_name = entry_slot(route, response) + entry_way;
@@ -438,15 +482,29 @@ private:
       const auto &to = i < route.nodes.size() ? route.nodes[i] : route.exit;
       const auto name = scope + from + ">" + to;
       if (i == 0) {
-        stall = link_wait(name, stall, read, route);
+        const auto entry_mark = edges.size();
+        std::vector<std::uint32_t> entry_joins;
+        const auto before_entry = stall;
+        stall = link_wait(name, stall, read, route, word_mirror, &entry_joins);
+        if (!entry_joins.empty())
+          follow(entry_mark, before_entry, entry_joins, before_entry, word_mirror);
+        word = stall;
+        if (word != slot)
+          word_mirror.reset();
         slot_links.try_emplace(slot_name, path_lane(name, read && link_named(name).split));
       }
       if (i == route.nodes.size()) {
         const auto exit_way = endpoint_way(route.exit, response, way);
         const auto end = response ? response_end(route, exit_way) : request_end(route, exit_way);
         const auto &last = passes.back();
-        edge(end, link_wait(name, last.held, read, route), DependencyRule::Downstream);
+        const auto mark = edges.size();
+        std::vector<std::uint32_t> exit_joins;
+        edge(end, link_wait(name, last.held, read, route, std::nullopt, &exit_joins),
+             DependencyRule::Downstream);
+        follow(mark, last.held, exit_joins, word, word_mirror);
         edge(end, last.slot, DependencyRule::Downstream);
+        if (last.frag != last.slot)
+          edge(end, last.frag, DependencyRule::Downstream);
         edge(end, last.held, DependencyRule::Downstream);
         break;
       }
@@ -458,14 +516,18 @@ private:
                               ? std::optional{source_index(route.exit)}
                               : std::nullopt;
       if (outputs.at(key)->inputs.size() > 1)
-        contend(key, input, slot, stall, single);
+        contend(key, input, slot, stall, single, word_mirror);
       if (i > 0) {
         edge(slot, passes.back().slot, DependencyRule::Downstream);
+        if (passes.back().frag != passes.back().slot)
+          edge(slot, passes.back().frag, DependencyRule::Downstream);
         edge(slot, passes.back().held, DependencyRule::Downstream);
         next_slots[next_key(passes.back())] = slot_name;
       }
-      passes.push_back({route.entry, route.exit, key, slot_name, previous, slot, held, response,
-                        path,
+      if (i == 0 && split_req)
+        entry_fragments.emplace(path, frag);
+      passes.push_back({route.entry, route.exit, key, slot_name, previous, slot, frag, held,
+                        response, path,
                         !response && per_flow_target(plan.target(route.exit))
                             ? "/flow" + std::to_string(route.target_path.value_or(0))
                             : std::string(),
@@ -473,13 +535,22 @@ private:
       previous = slot_name;
       if (i + 1 < route.nodes.size()) {
         const auto physical = scope + to + ">" + route.nodes[i + 1];
-        const auto linkname = path_lane(physical, read && link_named(physical).split);
+        const auto &link = link_named(physical);
+        const auto &staged = link.split && read ? link_named(path_lane(physical, true)) : link;
+        const auto linkname = path_lane(physical, read && link.split);
         slot = node("link.word", linkname, scope + to, "link/" + linkname);
+        frag = slot;
         slot_name = linkname;
         slot_links.try_emplace(slot_name, linkname);
-        stall = link_wait(physical, held, read, route);
-        edge(slot, stall, DependencyRule::Occupancy);
-        stall = slot;
+        const auto mark = edges.size();
+        std::vector<std::uint32_t> hop_joins;
+        auto at = join_wait(link, false, read, held, held, route, &hop_joins);
+        at = link_stages(staged, at);
+        edge(slot, at, DependencyRule::Occupancy);
+        follow(mark, held, hop_joins, word, word_mirror);
+        stall = join_wait(link, true, read, slot, slot, route);
+        word = stall;
+        word_mirror = (stall != slot) ? std::optional{slot} : std::nullopt;
       }
       input = "node/" + to;
       from = to;
@@ -488,7 +559,8 @@ private:
   // Another input holds the output this word needs (M1), unless this source has one target
   // answering it at a time (exclusion X1) while some grant may be held across a read.
   void contend(const std::string &key, const std::string &input, std::uint32_t slot,
-               std::uint32_t stall, std::optional<unsigned> single) {
+               std::uint32_t stall, std::optional<unsigned> single,
+               std::optional<std::uint32_t> mirror = std::nullopt) {
     if (single && holds_anywhere && !separate() && !answered_by_two(*single)) {
       ++suppressed[*single];
       return;
@@ -497,11 +569,13 @@ private:
     edge(other, slot, DependencyRule::Contention);
     if (stall != slot)
       edge(other, stall, DependencyRule::Contention);
+    if (mirror && *mirror != slot && *mirror != stall)
+      edge(other, *mirror, DependencyRule::Contention);
   }
   std::map<unsigned, std::uint64_t> suppressed;
   struct Pass {
     std::string entry, exit, key, slot_name, previous;
-    std::uint32_t slot = 0, held = 0;
+    std::uint32_t slot = 0, frag = 0, held = 0;
     bool response = false;
     std::string path;
     std::string flow; // Of a per-flow target: which of its interfaces.
@@ -545,23 +619,66 @@ private:
            (per_flow_target(t) ? "/flow" + std::to_string(route.target_path.value_or(0)) : "");
   }
   std::vector<Pass> passes;
+  // The in-packet fragment node of a split source, by the path it enters.
+  std::map<std::string, std::uint32_t> entry_fragments;
   std::map<const Pass *, std::uint32_t> pass_dest;
   bool holds_anywhere = false;
 
-  // A source's merged requests, or with separate paths the requests of one direction.
+  // A source's merged requests, or with separate paths the unit-taking request head of one
+  // direction.
   std::uint32_t request_start(const SwitchRoute &route, const std::string &way) {
     const auto component = "source/" + route.entry;
     return node(way.empty() ? "source.merge" : "source.entry", route.entry + way, component,
                 component + "/request" + way);
   }
-  // The target's pool, or the word of one direction at the packet arbiter joining both paths
-  // (joins()).
+  // In-packet continuation fragments of one direction of a split source: they pass without
+  // taking a new unit or waiting on the unit turn.
+  std::uint32_t request_fragment(const SwitchRoute &route, const std::string &way) {
+    const auto component = "source/" + route.entry;
+    return node("source.fragment", route.entry + way, component, component + "/request" + way);
+  }
+  // Stages between a source's merger and its request entry link (marker packets pipe, then issue
+  // pipe).
+  std::uint32_t request_pipe(const SwitchRoute &route, std::uint32_t merge) {
+    const auto &s = plan.sources[source_index(route.entry)];
+    const auto component = "source/" + s.name;
+    auto at = merge;
+    for (const char *suffix : {"/pipe/packets", "/pipe/issue"}) {
+      const auto pipe =
+          std::ranges::find_if(s.pipes, [&](const auto &p) { return p.name.ends_with(suffix); });
+      if (pipe == s.pipes.end())
+        continue;
+      const auto next = node("occupancy.endpoint_pipe", pipe->name, component, pipe->name);
+      edge(next, at, DependencyRule::Occupancy);
+      at = next;
+    }
+    return at;
+  }
+  // Stages between a request exit link and a target's context pool (arrival, then dispatch).
+  std::uint32_t target_request_pipe(const TargetPlan &t, std::uint32_t pool) {
+    const auto component = "target/" + t.name;
+    auto at = pool;
+    for (const char *suffix : {"/pipe/dispatch", "/pipe/arrival"}) {
+      const auto pipe =
+          std::ranges::find_if(t.pipes, [&](const auto &p) { return p.name.ends_with(suffix); });
+      if (pipe == t.pipes.end())
+        continue;
+      const auto next = node("occupancy.endpoint_pipe", pipe->name, component, pipe->name);
+      edge(at, next, DependencyRule::Occupancy);
+      at = next;
+    }
+    return at;
+  }
+  // The target's front request stage (arrival/dispatch pipe or pool), or the word of one direction
+  // at the packet arbiter joining both paths (joins()).
   std::uint32_t request_end(const SwitchRoute &route, const std::string &way) {
-    if (joins_paths(plan, plan.target(route.exit)))
+    const auto &t = plan.target(route.exit);
+    if (joins_paths(plan, t))
       return node("target.join", route.exit + way, "target/" + route.exit,
                   "burst_service/" + route.exit + "/join" + way);
-    return node("target.pool", route.exit, "target/" + route.exit,
-                "burst_service/" + route.exit + "/pool");
+    const auto pool = node("target.pool", route.exit, "target/" + route.exit,
+                           "burst_service/" + route.exit + "/pool");
+    return target_request_pipe(t, pool);
   }
   // The target's own word for this source, of one direction with separate paths.
   std::uint32_t response_start(const SwitchRoute &route, const std::string &way) {
@@ -574,9 +691,9 @@ private:
   // Separate paths into a target of one transfer at a time: a word at the join and the packet
   // holding the join wait while the target pool is full. The packet of one direction holding the
   // join keeps the other direction's word out (M1), unless both arrive on one undivided link. A
-  // write packet holds it to its last fragment and so waits for its own next word (M3): the last
-  // slot of its path, its grant there and the source's data. A read request is one fragment and
-  // holds the join for that fragment only.
+  // write packet holds it to its last fragment and so waits for its own next in-packet fragment
+  // (M3): the last slot (source.fragment at hop 0, or link.word), its grant there and the source's
+  // data. A read request is one fragment and holds the join for that fragment only.
   void joins() {
     for (const auto &pass : passes) {
       if (pass.response || pass.way.empty() || !joins_paths(plan, plan.target(pass.exit)) ||
@@ -596,7 +713,10 @@ private:
              DependencyRule::Contention);
       if (pass.way != "/write")
         continue;
-      edge(pass.slot, holder, DependencyRule::Continuation);
+      edge(pass.frag, holder, DependencyRule::Continuation);
+      if (const auto first = entry_fragments.find(pass.path);
+          first != entry_fragments.end() && first->second != pass.frag)
+        edge(first->second, holder, DependencyRule::Continuation);
       edge(pass.held, holder, DependencyRule::Continuation);
       edge(node("env.source_data", pass.entry, "source/" + pass.entry), holder,
            DependencyRule::SourceData);
@@ -733,18 +853,47 @@ private:
       edge(returns, table, DependencyRule::SourceUnit);
     }
     edge(node("env.source_data", s.name, component), merge, DependencyRule::Environment);
-    edge(node("env.consumer", s.name, component),
-         node("source.staging", s.name, component, component + "/staging"),
-         DependencyRule::Environment);
+    const auto staging = node("source.staging", s.name, component, component + "/staging");
+    edge(node("env.consumer", s.name, component), staging, DependencyRule::Environment);
     if (s.qos.picks())
       marker_waits(s, merge);
-    for (const auto &pipe : s.pipes)
-      edge(merge, node("occupancy.endpoint_pipe", pipe.name, component, pipe.name),
-           DependencyRule::Occupancy);
+    const bool tilelink_face =
+        s.external_protocol == Protocol::TlUl || s.external_protocol == Protocol::TlUh;
+    std::optional<std::uint32_t> pkt_write, pkt_read;
+    for (const auto &pipe : s.pipes) {
+      const auto place = pipe.name.substr(pipe.name.rfind("/pipe/") + 6);
+      if (place == "packets/write") {
+        pkt_write = node("occupancy.endpoint_pipe", pipe.name, component, pipe.name);
+        edge(merge, *pkt_write, DependencyRule::Occupancy);
+      } else if (place == "packets/read") {
+        pkt_read = node("occupancy.endpoint_pipe", pipe.name, component, pipe.name);
+        edge(merge, *pkt_read, DependencyRule::Occupancy);
+      }
+    }
+    for (const auto &pipe : s.pipes) {
+      const auto place = pipe.name.substr(pipe.name.rfind("/pipe/") + 6);
+      if (place == "packets" || place == "issue" || place == "packets/write" ||
+          place == "packets/read")
+        continue;
+      const auto at = node("occupancy.endpoint_pipe", pipe.name, component, pipe.name);
+      if (tilelink_face &&
+          (place == "aw" || place == "w" || place == "ar" || place == "r" || place == "b"))
+        continue;
+      if (place == "r" || place == "b") {
+        edge(at, staging, DependencyRule::Occupancy);
+        edge(node("env.consumer", s.name, component), at, DependencyRule::Environment);
+      } else if (place == "aw" || place == "w") {
+        edge(pkt_write.value_or(merge), at, DependencyRule::Occupancy);
+      } else if (place == "ar") {
+        edge(pkt_read.value_or(merge), at, DependencyRule::Occupancy);
+      } else {
+        edge(merge, at, DependencyRule::Occupancy);
+      }
+    }
   }
-  // source_side with separate read and write paths: each direction's entry waits for the shared
-  // unit pool and ID table, the write entry for the source's data, each staging for its consumer,
-  // and each entry stalls the pipes of its own channels.
+  // source_side with separate read and write paths: each direction splits into a unit-taking head
+  // (source.entry) and in-packet continuation fragments (source.fragment). Only the head waits for
+  // the shared unit pool, the ID table, and (for the unit turn) the other direction's downstream.
   void split_side(const SourcePlan &s) {
     const auto component = "source/" + s.name;
     const auto pool = node("source.pool", s.name, component, component + "/pool");
@@ -757,22 +906,69 @@ private:
     for (const std::string way : {"/write", "/read"}) {
       const auto entry =
           node("source.entry", s.name + way, component, component + "/request" + way);
+      const auto frag =
+          node("source.fragment", s.name + way, component, component + "/request" + way);
       edge(pool, entry, DependencyRule::SourceUnit);
       if (table)
         edge(node("source.id_table", s.name, component, component + "/id_table"), entry,
              DependencyRule::SourceUnit);
-      if (way == "/write")
+      if (way == "/write") {
         edge(node("env.source_data", s.name, component), entry, DependencyRule::Environment);
-      edge(node("env.consumer", s.name + way, component),
-           node("source.staging", s.name + way, component, component + "/staging" + way),
-           DependencyRule::Environment);
+        edge(node("env.source_data", s.name, component), frag, DependencyRule::Environment);
+      }
+      const auto staging =
+          node("source.staging", s.name + way, component, component + "/staging" + way);
+      edge(node("env.consumer", s.name + way, component), staging, DependencyRule::Environment);
+      std::optional<std::uint32_t> pkt_pipe;
+      for (const auto &pipe : s.pipes) {
+        const auto place = pipe.name.substr(pipe.name.rfind("/pipe/") + 6);
+        if ((way == "/write" && place == "packets/write") ||
+            (way == "/read" && place == "packets/read")) {
+          pkt_pipe = node("occupancy.endpoint_pipe", pipe.name, component, pipe.name);
+          edge(entry, *pkt_pipe, DependencyRule::Occupancy);
+          edge(frag, *pkt_pipe, DependencyRule::Occupancy);
+        }
+      }
       for (const auto &pipe : s.pipes) {
         const auto place = pipe.name.substr(pipe.name.rfind("/pipe/") + 6);
         const bool reads = place == "ar" || place == "r" || place == "packets/read";
-        if (reads == (way == "/read"))
-          edge(entry, node("occupancy.endpoint_pipe", pipe.name, component, pipe.name),
-               DependencyRule::Occupancy);
+        if (reads != (way == "/read") || place == "packets/write" || place == "packets/read")
+          continue;
+        const auto at = node("occupancy.endpoint_pipe", pipe.name, component, pipe.name);
+        if (place == "r" || place == "b") {
+          edge(at, staging, DependencyRule::Occupancy);
+          edge(node("env.consumer", s.name + way, component), at, DependencyRule::Environment);
+        } else if (place == "aw" || place == "w" || place == "ar") {
+          if (pkt_pipe) {
+            edge(*pkt_pipe, at, DependencyRule::Occupancy);
+          } else {
+            edge(entry, at, DependencyRule::Occupancy);
+            edge(frag, at, DependencyRule::Occupancy);
+          }
+        } else {
+          edge(pkt_pipe.value_or(entry), at, DependencyRule::Occupancy);
+        }
       }
+    }
+    // The unit turn (split_requests): while the other direction holds the turn, a unit-taking
+    // head waits for the owner's downstream. In-packet fragments (source.fragment) pass without
+    // taking a unit and never wait on the turn.
+    if (s.pooled) {
+      const auto w =
+          node("source.entry", s.name + "/write", component, component + "/request/write");
+      const auto r = node("source.entry", s.name + "/read", component, component + "/request/read");
+      const auto wf =
+          node("source.fragment", s.name + "/write", component, component + "/request/write");
+      const auto rf =
+          node("source.fragment", s.name + "/read", component, component + "/request/read");
+      std::vector<std::pair<std::uint32_t, std::uint32_t>> add;
+      for (const auto &e : edges)
+        if ((e.to == w || e.to == r) && e.rule != DependencyRule::SourceUnit &&
+            e.rule != DependencyRule::Environment && e.rule != DependencyRule::SourceData &&
+            e.from != w && e.from != r && e.from != wf && e.from != rf)
+          add.emplace_back(e.from, e.to == w ? r : w);
+      for (const auto &[from, to] : add)
+        edge(from, to, DependencyRule::SourceUnit);
     }
   }
   void marker_waits(const SourcePlan &s, std::uint32_t merge) {
@@ -843,27 +1039,44 @@ private:
         edge(node("env.bank_done", t.name, component), output, DependencyRule::Occupancy);
         edge(output, pool, DependencyRule::Occupancy);
       }
-    for (const auto &pipe : t.pipes)
-      if (!pipe.name.ends_with("/pipe/response"))
-        edge(pool, node("occupancy.endpoint_pipe", pipe.name, component, pipe.name),
-             DependencyRule::Occupancy);
+    (void)target_request_pipe(t, pool);
+    for (const auto &pipe : t.pipes) {
+      const auto place = pipe.name.substr(pipe.name.rfind("/pipe/") + 6);
+      if (place == "response" || place == "arrival" || place == "dispatch" || place == "b")
+        continue;
+      const auto at = node("occupancy.endpoint_pipe", pipe.name, component, pipe.name);
+      if (place == "aw" || place == "w" || place == "ar") {
+        edge(at, pool, DependencyRule::Occupancy);
+        edge(done, at, DependencyRule::Environment);
+      } else {
+        edge(pool, at, DependencyRule::Occupancy);
+      }
+    }
   }
   // A word still at a target blocks its pool entry, and the source's unit behind it.
   void answer_of(const TargetPlan &t, std::uint32_t head, const std::string &source) {
     const auto component = "target/" + t.name;
     const auto service = "burst_service/" + t.name;
+    const auto pool = node("target.pool", t.name, component, service + "/pool");
     // A bank's bus is always done: its serial path answers one packet with no wait of its own.
     if (t.log_bank && serial_crossed(t))
       crossing_wait(t, "response", node("env.bank_done", t.name, component), head);
     else
       edge(node(t.log_bank ? "env.bank_done" : "env.target_response", t.name, component), head,
            DependencyRule::Environment);
-    edge(head, node("target.pool", t.name, component, service + "/pool"), DependencyRule::PoolWait);
+    edge(head, pool, DependencyRule::PoolWait);
     edge(head, node("source.return", source, "source/" + source, "source/" + source + "/return"),
          DependencyRule::SourceUnit);
-    if (t.upsize)
-      edge(head, node("merge.single", t.name, component, service + "/merge"),
-           DependencyRule::MergeOrder);
+    if (t.upsize) {
+      const auto merge = node("merge.single", t.name, component, service + "/merge");
+      edge(head, merge, DependencyRule::MergeOrder);
+      edge(merge, pool, DependencyRule::Occupancy);
+    }
+    if (const auto pipe = std::ranges::find_if(
+            t.pipes, [](const auto &p) { return p.name.ends_with("/pipe/b"); });
+        pipe != t.pipes.end())
+      edge(head, node("occupancy.endpoint_pipe", pipe->name, component, pipe->name),
+           DependencyRule::Occupancy);
   }
   // Each read descriptor owns its saved word. Saved beats wait for their return path and keep
   // their descriptor occupied. While they drain, the return stage blocks other read words and,
@@ -932,7 +1145,7 @@ private:
     const auto kind = !plan.sources[si].clamp ? "source.staging"
                       : facts.reassembles[si] ? "gather.tag"
                                               : "gather.single";
-    const auto way = plan.exchange.mixed ? endpoint_way(pass.exit, true, pass.way) : "";
+    const auto way = endpoint_way(pass.exit, true, pass.way);
     edge(node(kind, pass.exit + way, source,
               source + (plan.sources[si].clamp ? "/gather" : "/staging") + way),
          stored, DependencyRule::Downstream);
@@ -1960,7 +2173,11 @@ std::string hardware_node_name(const DependencyGraph &g, std::uint32_t id) {
     return "request merger of initiator " + std::string(key);
   if (k == "source.entry") {
     const auto [base, way] = split_way(key);
-    return "request entry of initiator " + std::string(base) + way;
+    return "request head of initiator " + std::string(base) + way;
+  }
+  if (k == "source.fragment") {
+    const auto [base, way] = split_way(key);
+    return "request fragment of initiator " + std::string(base) + way;
   }
   if (k == "source.pool")
     return "unit pool of initiator " + std::string(key);

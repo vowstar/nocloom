@@ -1833,6 +1833,8 @@ std::vector<ValueId> hardware_binding_anchors(const ExchangeHardware &h, const D
   } else if (n.kind == "source.entry") {
     add("dep/" + b + ".in.ready");
     add("dep/" + b + ".out.ready");
+  } else if (n.kind == "source.fragment") {
+    add("dep/" + b + ".out.ready");
   } else if (n.kind == "source.pool") {
     add("dep/" + b + ".count");
     add("dep/" + b + ".write_state");
@@ -1983,7 +1985,7 @@ TEST_CASE("Every hardware dependency node binds to lowered logic", "[dependency]
                      " entries: [{endpoint: csr, node: p}, {endpoint: t0, node: p}],"
                      " exits: [{endpoint: cfg, node: p}, {endpoint: data, node: p}]}},"
                      " output: {backend: verilog, language: verilog_2001}}"));
-  // All 24 hardware resource node kinds must be bound and exercised.
+  // All 28 hardware resource node kinds must be bound and exercised.
   for (const char *expected_kind : {"grant.held",
                                     "output.wire",
                                     "join.held",
@@ -1994,6 +1996,7 @@ TEST_CASE("Every hardware dependency node binds to lowered logic", "[dependency]
                                     "link.word",
                                     "source.merge",
                                     "source.entry",
+                                    "source.fragment",
                                     "source.pool",
                                     "source.id_table",
                                     "source.return",
@@ -2013,5 +2016,150 @@ TEST_CASE("Every hardware dependency node binds to lowered logic", "[dependency]
                                     "observe.head"}) {
     INFO("expected kind: " << expected_kind);
     CHECK(seen_hardware_kinds.contains(expected_kind));
+  }
+}
+
+TEST_CASE("Link stages, endpoint pipes, upsize merges and split heads match hardware waits",
+          "[dependency]") {
+  const auto find_node = [](const DependencyGraph &g, std::string_view kind,
+                            std::string_view key) -> std::optional<std::uint32_t> {
+    for (std::uint32_t i = 0; i < g.nodes.size(); ++i)
+      if (g.nodes[i].kind == kind && g.nodes[i].key == key)
+        return i;
+    return std::nullopt;
+  };
+  const auto has_edge = [](const DependencyGraph &g, std::uint32_t from, std::uint32_t to,
+                           DependencyRule rule) {
+    return std::ranges::any_of(g.edges, [&](const DependencyEdge &e) {
+      return e.from == from && e.to == to && e.rule == rule;
+    });
+  };
+
+  // Classes 1 & 2: inter-switch staged link connects its first stage to the previous word, and on a
+  // mixed separate pipelined link with a receiver join the order is join.held -> link.word -> pipe.
+  {
+    const auto plan = plan_of(
+        "{schema_version: 10, name: mixed_pipe, address_width: 32, clock_gating: false,"
+        " arbitration: {policy: round_robin}, reset_ports: [{name: reset_n}],"
+        " test_ports: [{name: test}], clock_domains: [{name: main, clock_port: clk_main,"
+        " reset_port: reset_n, test_port: test}], initiators: [{name: s0, clock_domain: main,"
+        " protocol: axi4, data_width: 32, id_width: 1, len_width: 4, max_outstanding: 2},"
+        " {name: s1, clock_domain: main, protocol: axi4, data_width: 32, id_width: 1,"
+        " len_width: 4, max_outstanding: 2}], targets: [{name: t0, clock_domain: main,"
+        " protocol: axi4, data_width: 32, attributes: amba, id_width: 4, len_width: 4,"
+        " max_outstanding: 2, mappings: [{base: '0x0', size: '0x1000'}]}], connectivity: all,"
+        " topology: {request: {nodes: [{name: qa}, {name: qb}],"
+        " links: [{from: qa, to: qb, read_write: separate, pipeline: {slice: full}}],"
+        " entries: [{endpoint: s0, node: qa}, {endpoint: s1, node: qa}],"
+        " exits: [{endpoint: t0, node: qb}]}, response: mirror},"
+        " output: {backend: verilog, language: verilog_2001}}");
+    CHECK(plan.dependency_report.findings.empty());
+    const auto &g = plan.dependency;
+    const auto s0 = find_node(g, "source.merge", "s0");
+    const auto pipe = find_node(g, "occupancy.pipe", "pipeline/req/req_node0>req_node1");
+    const auto word = find_node(g, "link.word", "req/req_node0>req_node1");
+    const auto j_read = find_node(g, "join.held", "join/req/req_node0>req_node1/receiver/read");
+    REQUIRE((s0 && pipe && word && j_read));
+    CHECK(has_edge(g, *pipe, *s0, DependencyRule::Downstream));
+    CHECK(has_edge(g, *word, *pipe, DependencyRule::Occupancy));
+    CHECK(has_edge(g, *j_read, *word, DependencyRule::Contention));
+  }
+
+  // Class 3: endpoint pipes follow hardware backpressure direction with no reversed fake edges.
+  {
+    const auto plan = plan_of(
+        "{schema_version: 10, name: ep_pipes, address_width: 32, clock_gating: false,"
+        " reset_ports: [{name: reset_n}], test_ports: [{name: test}],"
+        " clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n,"
+        " test_port: test}], initiators: [{name: s0, clock_domain: main, protocol: axi4,"
+        " data_width: 32, id_width: 2, len_width: 4, max_outstanding: 2,"
+        " pipes: {issue: true, response: {slice: full}}}], targets: [{name: t0,"
+        " clock_domain: main, protocol: axi4, data_width: 32, attributes: amba, id_width: 4,"
+        " len_width: 4, max_outstanding: 2, pipes: {arrival: {slice: full}, dispatch: true,"
+        " request: {slice: full}, response: {slice: full}},"
+        " mappings: [{base: '0x0', size: '0x1000'}]}], connectivity: all,"
+        " output: {backend: verilog, language: verilog_2001}}");
+    CHECK(plan.dependency_report.findings.empty());
+    const auto &g = plan.dependency;
+    const auto s_merge = find_node(g, "source.merge", "s0");
+    const auto s_stage = find_node(g, "source.staging", "s0");
+    const auto s_issue = find_node(g, "occupancy.endpoint_pipe", "source/s0/pipe/issue");
+    const auto s_pipe_r = find_node(g, "occupancy.endpoint_pipe", "source/s0/pipe/r");
+    const auto s_env = find_node(g, "env.consumer", "s0");
+    const auto t_pool = find_node(g, "target.pool", "t0");
+    const auto t_arr = find_node(g, "occupancy.endpoint_pipe", "target/t0/pipe/arrival");
+    const auto t_disp = find_node(g, "occupancy.endpoint_pipe", "target/t0/pipe/dispatch");
+    const auto t_aw = find_node(g, "occupancy.endpoint_pipe", "target/t0/pipe/aw");
+    const auto t_env = find_node(g, "env.target_request", "t0");
+    REQUIRE((s_merge && s_stage && s_issue && s_pipe_r && s_env && t_pool && t_arr && t_disp &&
+             t_aw && t_env));
+    CHECK(has_edge(g, *s_issue, *s_merge, DependencyRule::Occupancy));
+    CHECK(has_edge(g, *s_env, *s_pipe_r, DependencyRule::Environment));
+    CHECK(has_edge(g, *s_pipe_r, *s_stage, DependencyRule::Occupancy));
+    CHECK_FALSE(has_edge(g, *s_merge, *s_pipe_r, DependencyRule::Occupancy));
+    CHECK(has_edge(g, *t_pool, *t_disp, DependencyRule::Occupancy));
+    CHECK(has_edge(g, *t_disp, *t_arr, DependencyRule::Occupancy));
+    CHECK(has_edge(g, *t_env, *t_aw, DependencyRule::Environment));
+    CHECK(has_edge(g, *t_aw, *t_pool, DependencyRule::Occupancy));
+    CHECK_FALSE(has_edge(g, *t_pool, *t_aw, DependencyRule::Occupancy));
+  }
+
+  // Class 4: upsized target merge.single feeds target.pool under M15.
+  {
+    const auto plan =
+        plan_of("{schema_version: 10, name: upsize_merge, address_width: 32, clock_gating: false,"
+                " reset_ports: [{name: reset_n}], test_ports: [{name: test}],"
+                " clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n,"
+                " test_port: test}], initiators: [{name: s0, clock_domain: main, protocol: axi4,"
+                " data_width: 32, id_width: 2, len_width: 4, max_outstanding: 2}],"
+                " targets: [{name: t0, clock_domain: main, protocol: axi4, data_width: 64,"
+                " attributes: amba, id_width: 4, len_width: 4, max_outstanding: 2,"
+                " mappings: [{base: '0x0', size: '0x1000'}]}], connectivity: all,"
+                " output: {backend: verilog, language: verilog_2001}}");
+    CHECK(plan.dependency_report.findings.empty());
+    const auto &g = plan.dependency;
+    const auto merge = find_node(g, "merge.single", "t0");
+    const auto pool = find_node(g, "target.pool", "t0");
+    REQUIRE((merge && pool));
+    CHECK(has_edge(g, *merge, *pool, DependencyRule::Occupancy));
+  }
+
+  // Class 5: separate read/write paths split source.entry (head) and source.fragment
+  // (in-packet continuation); only heads wait on the shared pool and on the other direction's
+  // downstream, while join.held continuation reads source.fragment, keeping the join acyclic.
+  {
+    const auto plan = plan_of(
+        "{schema_version: 10, name: sep_split_heads, address_width: 32, clock_gating: false,"
+        " read_write: separate, reset_ports: [{name: reset_n}], test_ports: [{name: test}],"
+        " clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n,"
+        " test_port: test}], initiators: [{name: s0, clock_domain: main, protocol: axi4,"
+        " data_width: 32, id_width: 1, len_width: 4, max_outstanding: 2}, {name: s1,"
+        " clock_domain: main, protocol: axi4, data_width: 32, id_width: 1, len_width: 4,"
+        " max_outstanding: 2}], targets: [{name: t0, clock_domain: main, protocol: axi4,"
+        " data_width: 32, attributes: amba, id_width: 4, len_width: 4, max_outstanding: 2,"
+        " mappings: [{base: '0x0', size: '0x1000'}]}, {name: t1, clock_domain: main,"
+        " protocol: axi4_lite, data_width: 32, attributes: amba, max_outstanding: 2,"
+        " mappings: [{base: '0x1000', size: '0x1000'}]}], connectivity: all,"
+        " output: {backend: verilog, language: verilog_2001}}");
+    CHECK(plan.dependency_report.findings.empty());
+    const auto &g = plan.dependency;
+    const auto pool = find_node(g, "source.pool", "s0");
+    const auto w_head = find_node(g, "source.entry", "s0/write");
+    const auto r_head = find_node(g, "source.entry", "s0/read");
+    const auto w_frag = find_node(g, "source.fragment", "s0/write");
+    const auto r_frag = find_node(g, "source.fragment", "s0/read");
+    const auto t1_join_w = find_node(g, "join.held", "t1/write");
+    const auto t1_r = find_node(g, "target.join", "t1/read");
+    REQUIRE((pool && w_head && r_head && w_frag && r_frag && t1_join_w && t1_r));
+    CHECK(has_edge(g, *pool, *w_head, DependencyRule::SourceUnit));
+    CHECK(has_edge(g, *pool, *r_head, DependencyRule::SourceUnit));
+    CHECK_FALSE(has_edge(g, *pool, *w_frag, DependencyRule::SourceUnit));
+    CHECK_FALSE(has_edge(g, *pool, *r_frag, DependencyRule::SourceUnit));
+    // Owner's downstream (t1/read) stalls s0/write head under M8, never s0/write fragment.
+    CHECK(has_edge(g, *t1_r, *w_head, DependencyRule::SourceUnit));
+    CHECK_FALSE(has_edge(g, *t1_r, *w_frag, DependencyRule::SourceUnit));
+    // Join continuation comes from source.fragment, not from source.entry.
+    CHECK(has_edge(g, *w_frag, *t1_join_w, DependencyRule::Continuation));
+    CHECK_FALSE(has_edge(g, *w_head, *t1_join_w, DependencyRule::Continuation));
   }
 }
