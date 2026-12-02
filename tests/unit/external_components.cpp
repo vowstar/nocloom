@@ -79,6 +79,43 @@ NetworkPlan plan_of(const Bridge &b) {
   REQUIRE(plan);
   return std::move(plan).value();
 }
+// Builds a dependency graph with b's declared components through the builder API, so report
+// checks can inspect cyclic graphs that planning now rejects.
+std::pair<DependencyGraph, DependencyReport> graph_of(const Bridge &b) {
+  const auto full = parsed(bridge_text(b)).definition;
+  auto plain = b;
+  plain.components.clear();
+  const auto base = plan_of(plain);
+  auto facts = dependency_facts(base);
+  facts.components = full.external_components;
+  auto g = build_dependency_graph(base, facts);
+  auto report = check_dependency_graph(g);
+  return {std::move(g), std::move(report)};
+}
+std::vector<Diagnostic> rejected_yaml(const std::string &text,
+                                      const ValidationOptions &limits = {}) {
+  const auto definition = parsed(text);
+  auto options = definition.options;
+  options.validation = limits;
+  const auto status = validate(definition.definition, options, &definition.sources);
+  REQUIRE_FALSE(status);
+  const auto generated = generate(definition.definition, options, &definition.sources);
+  REQUIRE_FALSE(generated);
+  REQUIRE(generated.diagnostics().size() == status.diagnostics().size());
+  for (std::size_t i = 0; i < status.diagnostics().size(); ++i) {
+    const auto &a = generated.diagnostics()[i], &b = status.diagnostics()[i];
+    CHECK(a.code == b.code);
+    CHECK(a.field == b.field);
+    CHECK(a.message == b.message);
+    CHECK(a.notes == b.notes);
+    CHECK(a.location.has_value() == b.location.has_value());
+    if (a.location && b.location) {
+      CHECK(a.location->line == b.location->line);
+      CHECK(a.location->column == b.location->column);
+    }
+  }
+  return status.diagnostics();
+}
 std::uint32_t node_of(const DependencyGraph &g, const std::string &kind, const std::string &key) {
   const auto it = std::ranges::find_if(
       g.nodes, [&](const DependencyNode &n) { return n.kind == kind && n.key == key; });
@@ -211,12 +248,18 @@ TEST_CASE("One channel can wait for two channels", "[external-components]") {
 TEST_CASE("A bridge that reaches its own target closes a cycle", "[external-components]") {
   Bridge b;
   b.loops = true;
-  const auto plan = plan_of(b);
-  REQUIRE(plan.dependency_report.findings.size() == 1);
-  const auto &finding = plan.dependency_report.findings.front();
+  const auto diagnostics = rejected_yaml(bridge_text(b));
+  REQUIRE(diagnostics.size() == 1);
+  CHECK(diagnostics.front().code == "NCL_COMPONENT_WAIT_CYCLE");
+  CHECK(diagnostics.front().field == "external_components[0].waits[0]");
+  CHECK(diagnostics.front().message == "Declared waits and network routes form a cycle");
+  CHECK(diagnostics.front().location);
+  const auto [graph, report] = graph_of(b);
+  REQUIRE(report.findings.size() == 1);
+  const auto &finding = report.findings.front();
   CHECK(finding.level == "endpoint");
   CHECK(std::ranges::find(finding.rules, DependencyRule::External) != finding.rules.end());
-  CHECK(std::ranges::all_of(plan.dependency.nodes, [](const auto &n) { return n.rank == 0; }));
+  CHECK(std::ranges::all_of(graph.nodes, [](const auto &n) { return n.rank == 0; }));
   // The routes alone have no cycle.
   b.components.clear();
   CHECK(plan_of(b).dependency_report.findings.empty());
@@ -225,10 +268,14 @@ TEST_CASE("A bridge that reaches its own target closes a cycle", "[external-comp
 TEST_CASE("A declared wait closes a cycle through a shared link", "[external-components]") {
   Bridge b;
   b.shared = true;
-  const auto plan = plan_of(b);
-  const auto &g = plan.dependency;
-  REQUIRE(plan.dependency_report.findings.size() == 1);
-  const auto &finding = plan.dependency_report.findings.front();
+  const auto request_diags = rejected_yaml(bridge_text(b));
+  REQUIRE(request_diags.size() == 1);
+  CHECK(request_diags.front().code == "NCL_COMPONENT_WAIT_CYCLE");
+  CHECK(request_diags.front().field == "external_components[0].waits[0]");
+  CHECK(request_diags.front().location);
+  const auto [g, report] = graph_of(b);
+  REQUIRE(report.findings.size() == 1);
+  const auto &finding = report.findings.front();
   CHECK(finding.level == "endpoint");
   // The cycle passes the declared wait and the link that both request routes take.
   const auto on_cycle = [&](const std::string &kind, const std::string &key) {
@@ -241,12 +288,34 @@ TEST_CASE("A declared wait closes a cycle through a shared link", "[external-com
   CHECK(std::ranges::count(finding.rules, DependencyRule::External) == 1);
   // The response wait closes the same kind of cycle on the shared response link.
   b.components = component(response_wait);
-  const auto response = plan_of(b);
-  REQUIRE(response.dependency_report.findings.size() == 1);
-  const auto &cycle = response.dependency_report.findings.front().cycle;
-  CHECK(std::ranges::find(cycle, node_of(response.dependency, "endpoint.link",
-                                         "rsp/rsp_node0>rsp_node1")) != cycle.end());
-  // Either change removes it: no declaration, or routes without a common link.
+  const auto response_diags = rejected_yaml(bridge_text(b));
+  REQUIRE(response_diags.size() == 1);
+  CHECK(response_diags.front().code == "NCL_COMPONENT_WAIT_CYCLE");
+  CHECK(response_diags.front().field == "external_components[0].waits[0]");
+  const auto [response_g, response_report] = graph_of(b);
+  REQUIRE(response_report.findings.size() == 1);
+  const auto &cycle = response_report.findings.front().cycle;
+  CHECK(std::ranges::find(cycle, node_of(response_g, "endpoint.link", "rsp/rsp_node0>rsp_node1")) !=
+        cycle.end());
+  // Moving one route off the shared request link qa -> qb removes the request cycle.
+  auto moved = bridge_text(Bridge{.shared = true});
+  const std::string req_nodes = "nodes: [{name: qa}, {name: qb}]";
+  moved.replace(moved.find(req_nodes), req_nodes.size(),
+                "nodes: [{name: qa}, {name: qb}, {name: qc}]");
+  const std::string req_links = "links: [{from: qa, to: qb}]";
+  moved.replace(moved.find(req_links), req_links.size(),
+                "links: [{from: qa, to: qb}, {from: qa, to: qc}, {from: qc, to: qb}]");
+  const std::string rsp_section = "  response:";
+  moved.replace(moved.find(rsp_section), rsp_section.size(),
+                "  routes:\n"
+                "    - {initiator: cpu, target: bridge_in, request: [qa, qc, qb], response: [ra, "
+                "rb]}\n"
+                "    - {initiator: bridge_out, target: mem, request: [qa, qb], response: [ra, "
+                "rb]}\n" +
+                    rsp_section);
+  const auto moved_def = parsed(moved);
+  CHECK(validate(moved_def.definition, moved_def.options, &moved_def.sources));
+  // Either other change removes it too: no declaration, or automatic separate routes.
   b.components.clear();
   CHECK(plan_of(b).dependency_report.findings.empty());
   CHECK(plan_of(Bridge{}).dependency_report.findings.empty());
@@ -256,10 +325,9 @@ TEST_CASE("The report of a declared cycle names the routes and the declaration o
           "[external-components]") {
   Bridge b;
   b.shared = true;
-  const auto plan = plan_of(b);
-  REQUIRE(plan.dependency_report.findings.size() == 1);
-  const auto lines =
-      dependency_explanation(plan.dependency, plan.dependency_report.findings.front());
+  const auto request_diags = rejected_yaml(bridge_text(b));
+  REQUIRE(request_diags.size() == 1);
+  CHECK(request_diags.front().code == "NCL_COMPONENT_WAIT_CYCLE");
   // One line for each wait of the cycle, from the declared wait in cycle order, then the fix.
   const std::vector<std::string> expected{
       "target bridge_in request waits for initiator bridge_out request in external component "
@@ -278,13 +346,12 @@ TEST_CASE("The report of a declared cycle names the routes and the declaration o
       "bridge_out to mem",
       "Fix: take every listed route of one wait off its link or output, or change the component "
       "so that a declared wait of this cycle does not exist."};
-  CHECK(lines == expected);
+  CHECK(request_diags.front().notes == expected);
   // The response side names response routes, the initiator first.
   b.components = component(response_wait);
-  const auto response = plan_of(b);
-  REQUIRE(response.dependency_report.findings.size() == 1);
-  const auto answer =
-      dependency_explanation(response.dependency, response.dependency_report.findings.front());
+  const auto response_diags = rejected_yaml(bridge_text(b));
+  REQUIRE(response_diags.size() == 1);
+  const auto &answer = response_diags.front().notes;
   const auto has = [&](const std::string &line) {
     INFO(line);
     return std::ranges::find(answer, line) != answer.end();
@@ -297,9 +364,9 @@ TEST_CASE("The report of a declared cycle names the routes and the declaration o
   // links and output, so moving the route to another link cannot break the cycle.
   Bridge loop;
   loop.loops = true;
-  const auto direct = plan_of(loop);
-  REQUIRE(direct.dependency_report.findings.size() == 1);
-  CHECK(dependency_explanation(direct.dependency, direct.dependency_report.findings.front()) ==
+  const auto direct_diags = rejected_yaml(bridge_text(loop));
+  REQUIRE(direct_diags.size() == 1);
+  CHECK(direct_diags.front().notes ==
         std::vector<std::string>{
             "target bridge_in request waits for initiator bridge_out request in external "
             "component bridge at external_components[0].waits[0]",
@@ -315,15 +382,15 @@ TEST_CASE("The report of a declared cycle names the routes and the declaration o
             "component so that a declared wait of this cycle does not exist."});
 }
 
-TEST_CASE("A wait of a declared cycle lists eight routes and counts the others",
+TEST_CASE("A wait of a declared cycle lists routes up to contributor_limit and counts the others",
           "[external-components]") {
   Bridge b;
   b.shared = true;
   b.more = 9;
-  const auto plan = plan_of(b);
-  REQUIRE(plan.dependency_report.findings.size() == 1);
-  const auto lines =
-      dependency_explanation(plan.dependency, plan.dependency_report.findings.front());
+  const auto text = bridge_text(b);
+  const auto def_diags = rejected_yaml(text);
+  REQUIRE(def_diags.size() == 1);
+  const auto &lines = def_diags.front().notes;
   // Eleven routes take the shared link: ten into the bridge and the one out of it.
   const std::string all = "request output qa -> qb waits for request link qa -> qb in 11 request "
                           "routes: bridge_out to mem, cpu to bridge_in, cpu1 to bridge_in, cpu2 "
@@ -336,23 +403,46 @@ TEST_CASE("A wait of a declared cycle lists eight routes and counts the others",
                           "bridge_in, cpu3 to bridge_in, cpu4 to bridge_in, cpu5 to bridge_in, "
                           "cpu6 to bridge_in, cpu7 to bridge_in and 2 more";
   CHECK(std::ranges::find(lines, ten) != lines.end());
+  // contributor_limit cuts the listed routes and counts the rest; 0 lists every route.
+  const auto two = rejected_yaml(text, ValidationOptions{.cycle_limit = 4, .contributor_limit = 2});
+  REQUIRE(two.size() == 1);
+  CHECK(std::ranges::find(two.front().notes,
+                          "request output qa -> qb waits for request link qa -> qb in 11 request "
+                          "routes: bridge_out to mem, cpu to bridge_in and 9 more") !=
+        two.front().notes.end());
+  const auto every =
+      rejected_yaml(text, ValidationOptions{.cycle_limit = 4, .contributor_limit = 0});
+  REQUIRE(every.size() == 1);
+  CHECK(std::ranges::find(every.front().notes,
+                          "request output qa -> qb waits for request link qa -> qb in 11 request "
+                          "routes: bridge_out to mem, cpu to bridge_in, cpu1 to bridge_in, cpu2 "
+                          "to bridge_in, cpu3 to bridge_in, cpu4 to bridge_in, cpu5 to bridge_in, "
+                          "cpu6 to bridge_in, cpu7 to bridge_in, cpu8 to bridge_in, cpu9 to "
+                          "bridge_in") != every.front().notes.end());
 }
 
-TEST_CASE("The read lane of a mixed link is named for reads", "[external-components]") {
-  // The shared request link qa to qb has a read lane and a write lane. The report shows the
-  // write lane, which comes first; the same cycle through the read lane names that lane.
+TEST_CASE("The read path of a mixed link is named for reads", "[external-components]") {
+  // The shared request link qa to qb has a read path and a write path. Validation rejects the
+  // cycle; the builder API lets us swap the write path for the read path and check its name.
   Bridge b;
   b.shared = true;
   auto text = bridge_text(b);
   const std::string link = "links: [{from: qa, to: qb}]";
   text.replace(text.find(link), link.size(), "links: [{from: qa, to: qb, read_write: separate}]");
-  auto plan = build_network_plan(parsed(text).definition);
+  const auto rejected_mixed = rejected_yaml(text);
+  REQUIRE(rejected_mixed.size() == 1);
+  CHECK(rejected_mixed.front().code == "NCL_COMPONENT_WAIT_CYCLE");
+  const auto full = parsed(text).definition;
+  auto plain_def = full;
+  plain_def.external_components.clear();
+  auto plan = build_network_plan(plain_def);
   REQUIRE(plan);
-  const auto &g = plan.value().dependency;
-  const auto &findings = plan.value().dependency_report.findings;
-  const auto declared = std::ranges::find(findings, "endpoint", &DependencyFinding::level);
-  REQUIRE(declared != findings.end());
-  auto finding = *declared;
+  auto facts = dependency_facts(plan.value());
+  facts.components = full.external_components;
+  const auto g = build_dependency_graph(plan.value(), facts);
+  const auto view_report = check_endpoint_view(g);
+  REQUIRE(view_report.cycles.size() == 1);
+  auto finding = view_report.cycles.front().finding;
   const auto write = node_of(g, "endpoint.link", "req/req_node0>req_node1");
   const auto read = node_of(g, "endpoint.link", "req/req_node0>req_node1/read");
   const auto at = std::ranges::find(finding.cycle, write);
@@ -374,7 +464,6 @@ TEST_CASE("The read lane of a mixed link is named for reads", "[external-compone
 
 TEST_CASE("The routes of an edge are kept only with a declaration", "[external-components]") {
   Bridge b;
-  b.shared = true;
   const auto with = plan_of(b).dependency;
   CHECK_FALSE(with.causes.empty());
   CHECK_FALSE(with.shown.empty());
@@ -393,7 +482,9 @@ TEST_CASE("A buffer of whole responses takes the wait off the response", "[exter
   Bridge b;
   b.shared = true;
   b.components = component(response_wait);
-  REQUIRE(plan_of(b).dependency_report.findings.size() == 1);
+  const auto unbuffered = rejected_yaml(bridge_text(b));
+  REQUIRE(unbuffered.size() == 1);
+  CHECK(unbuffered.front().code == "NCL_COMPONENT_WAIT_CYCLE");
   b.components = component(buffered_wait);
   const auto plan = plan_of(b);
   CHECK(plan.dependency_report.findings.empty());
@@ -409,17 +500,50 @@ TEST_CASE("A buffer of whole responses takes the wait off the response", "[exter
   CHECK(g.unmet.empty());
   // A buffer on the response leaves the request wait: the shared request link still closes it.
   b.components = component(request_wait + ", " + buffered_wait);
-  const auto both = plan_of(b);
-  REQUIRE(both.dependency_report.findings.size() == 1);
-  const auto lines =
-      dependency_explanation(both.dependency, both.dependency_report.findings.front());
-  CHECK(lines.front() == "target bridge_in request waits for initiator bridge_out request in "
-                         "external component bridge at external_components[0].waits[0]");
-  CHECK(std::ranges::none_of(
-      lines, [](const std::string &line) { return line.find("response") != std::string::npos; }));
+  const auto both = rejected_yaml(bridge_text(b));
+  REQUIRE(both.size() == 1);
+  CHECK(both.front().code == "NCL_COMPONENT_WAIT_CYCLE");
+  CHECK(both.front().field == "external_components[0].waits[0]");
+  CHECK(both.front().notes.front() ==
+        "target bridge_in request waits for initiator bridge_out request in external component "
+        "bridge at external_components[0].waits[0]");
+  CHECK(std::ranges::none_of(both.front().notes, [](const std::string &line) {
+    return line.find("response") != std::string::npos;
+  }));
   // On separate links both waits leave no cycle.
   b.shared = false;
   CHECK(plan_of(b).dependency_report.findings.empty());
+}
+
+TEST_CASE("A declared cycle reports the cyclic wait even after a buffered wait",
+          "[external-components]") {
+  // waits[0] is a buffered response wait (bridge_in.rsp -> bridge_out.req): its waiting node
+  // bridge_out.req is on the request cycle while its awaited node bridge_in.rsp is not.
+  // waits[1] is the request wait (bridge_out.req -> bridge_in.req) that closes the cycle.
+  Bridge b;
+  b.shared = true;
+  b.components = "{name: bridge, initiators: [bridge_out], targets: [bridge_in], waits: [\n"
+                 "      " +
+                 buffered_wait + ",\n      " + request_wait + "]}";
+  const auto text = bridge_text(b);
+  const auto diagnostics = rejected_yaml(text);
+  REQUIRE(diagnostics.size() == 1);
+  CHECK(diagnostics.front().code == "NCL_COMPONENT_WAIT_CYCLE");
+  CHECK(diagnostics.front().field == "external_components[0].waits[1]");
+  REQUIRE(diagnostics.front().location);
+  const auto req_pos = text.find(request_wait);
+  REQUIRE(req_pos != std::string::npos);
+  const auto req_line = static_cast<unsigned>(
+      std::count(text.begin(), text.begin() + static_cast<long>(req_pos), '\n') + 1);
+  CHECK(diagnostics.front().location->line == req_line);
+  REQUIRE_FALSE(diagnostics.front().notes.empty());
+  CHECK(diagnostics.front().notes.front() ==
+        "target bridge_in request waits for initiator bridge_out request in external component "
+        "bridge at external_components[0].waits[1]");
+  CHECK(std::ranges::none_of(diagnostics.front().notes, [](const std::string &line) {
+    return line.find("response") != std::string::npos ||
+           line.find("outside the network") != std::string::npos;
+  }));
 }
 
 TEST_CASE("The wait that a buffer leaves on the request can close a cycle",
@@ -431,14 +555,204 @@ TEST_CASE("The wait that a buffer leaves on the request can close a cycle",
   b.components = component(buffered_wait + ", {channel: {target: bridge_in, direction: response}, "
                                            "waits_for: {initiator: bridge_out, direction: "
                                            "request}}");
-  const auto plan = plan_of(b);
-  REQUIRE(plan.dependency_report.findings.size() == 1);
+  const auto diagnostics = rejected_yaml(bridge_text(b));
+  REQUIRE(diagnostics.size() == 1);
+  CHECK(diagnostics.front().code == "NCL_COMPONENT_WAIT_CYCLE");
+  CHECK(diagnostics.front().field == "external_components[0].waits[0]");
   const std::string at = " in external component bridge at external_components[0].waits[";
-  CHECK(dependency_explanation(plan.dependency, plan.dependency_report.findings.front()) ==
+  CHECK(diagnostics.front().notes ==
         std::vector<std::string>{
             "initiator bridge_out request waits for target bridge_in response" + at + "0]",
             "target bridge_in response waits for initiator bridge_out request" + at + "1]",
             "Fix: change the component so that a declared wait of this cycle does not exist."});
+}
+
+TEST_CASE("Disjoint component wait cycles are all reported and respect cycle_limit",
+          "[external-components]") {
+  // Three independent loops on separate pairs: each forms its own strongly connected set, and the
+  // shortest cycle of the first does not touch the second or third declared wait.
+  const std::string text =
+      "schema_version: 10\nname: three_cycles\naddress_width: 32\n"
+      "reset_ports: [{name: reset_n}]\ntest_ports: [{name: test}]\n"
+      "clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n, test_port: test}]\n"
+      "initiators:\n"
+      "  - {name: s0, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, len_width: "
+      "8}\n"
+      "  - {name: s1, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, len_width: "
+      "8}\n"
+      "  - {name: s2, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, len_width: "
+      "8}\n"
+      "targets:\n"
+      "  - {name: t0, clock_domain: main, protocol: axi4, data_width: 32, attributes: amba, "
+      "id_width: 4, len_width: 8, mappings: [{base: '0x0', size: '0x1000'}]}\n"
+      "  - {name: t1, clock_domain: main, protocol: axi4, data_width: 32, attributes: amba, "
+      "id_width: 4, len_width: 8, mappings: [{base: '0x1000', size: '0x1000'}]}\n"
+      "  - {name: t2, clock_domain: main, protocol: axi4, data_width: 32, attributes: amba, "
+      "id_width: 4, len_width: 8, mappings: [{base: '0x2000', size: '0x1000'}]}\n"
+      "connectivity:\n  s0: [t0]\n  s1: [t1]\n  s2: [t2]\n"
+      "external_components:\n"
+      "  - {name: b0, initiators: [s0], targets: [t0], waits: [{channel: {target: t0, direction: "
+      "request}, waits_for: {initiator: s0, direction: request}}]}\n"
+      "  - {name: b1, initiators: [s1], targets: [t1], waits: [{channel: {target: t1, direction: "
+      "request}, waits_for: {initiator: s1, direction: request}}]}\n"
+      "  - {name: b2, initiators: [s2], targets: [t2], waits: [{channel: {target: t2, direction: "
+      "request}, waits_for: {initiator: s2, direction: request}}]}\n"
+      "output: {backend: verilog, language: verilog_2001}\n";
+  const auto all = rejected_yaml(text);
+  REQUIRE(all.size() == 3);
+  for (std::size_t i = 0; i < 3; ++i) {
+    CHECK(all[i].code == "NCL_COMPONENT_WAIT_CYCLE");
+    CHECK(all[i].field == "external_components[" + std::to_string(i) + "].waits[0]");
+    CHECK(all[i].location);
+  }
+  CHECK(all[0].location->line < all[1].location->line);
+  CHECK(all[1].location->line < all[2].location->line);
+  CHECK(std::ranges::none_of(all[0].notes, [](const std::string &line) {
+    return line.find("external_components[1]") != std::string::npos ||
+           line.find("external_components[2]") != std::string::npos;
+  }));
+  const auto one = rejected_yaml(text, ValidationOptions{.cycle_limit = 1, .contributor_limit = 8});
+  REQUIRE(one.size() == 1);
+  CHECK(one.front().field == "external_components[0].waits[0]");
+  CHECK(one.front().notes.back() == "and 2 more cycles of declared waits");
+  const auto two = rejected_yaml(text, ValidationOptions{.cycle_limit = 2, .contributor_limit = 8});
+  REQUIRE(two.size() == 2);
+  CHECK(two[1].field == "external_components[1].waits[0]");
+  CHECK(two[1].notes.back() == "and 1 more cycle of declared waits");
+}
+
+TEST_CASE("A shared-link cycle through response_blocks_accept is rejected",
+          "[external-components]") {
+  // bridge_in answers only after bridge_out sends its request, while bridge_in's pending response
+  // blocks bridge_in from taking the next request on the shared request link qa -> qb.
+  Bridge b;
+  b.shared = true;
+  b.components = component("{channel: {target: bridge_in, direction: response}, "
+                           "waits_for: {initiator: bridge_out, direction: request}}");
+  const auto diagnostics = rejected_yaml(bridge_text(b));
+  REQUIRE(diagnostics.size() == 1);
+  CHECK(diagnostics.front().code == "NCL_COMPONENT_WAIT_CYCLE");
+  CHECK(diagnostics.front().field == "external_components[0].waits[0]");
+  CHECK(std::ranges::find(diagnostics.front().notes,
+                          "target bridge_in request waits for target bridge_in response in 1 "
+                          "request route: cpu to bridge_in") != diagnostics.front().notes.end());
+}
+
+TEST_CASE("Component wait cycles are checked across separate paths, route classes and target flows",
+          "[external-components]") {
+  // Separate read and write paths: shared request link closes a cycle; separating routes removes
+  // it.
+  Bridge separate;
+  separate.shared = true;
+  const auto sep_text = "read_write: separate\n" + bridge_text(separate);
+  const auto sep_diags = rejected_yaml(sep_text);
+  REQUIRE(sep_diags.size() == 1);
+  CHECK(sep_diags.front().code == "NCL_COMPONENT_WAIT_CYCLE");
+  Bridge sep_open;
+  const auto sep_open_def = parsed("read_write: separate\n" + bridge_text(sep_open));
+  CHECK(validate(sep_open_def.definition, sep_open_def.options, &sep_open_def.sources));
+
+  // Two route classes on cpu: class 0 takes qa -> qc -> qb, class 1 shares qa -> qb with
+  // bridge_out -> mem.
+  const std::string route_class_yaml =
+      "schema_version: 10\nname: rc_cycle\naddress_width: 32\n"
+      "reset_ports: [{name: reset_n}]\ntest_ports: [{name: test}]\n"
+      "clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n, test_port: test}]\n"
+      "initiators:\n"
+      "  - {name: cpu, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, len_width: "
+      "8, route_classes: [lo, hi], default_class: hi, id_ranges: [{first: 0, last: 1, class: "
+      "lo}]}\n"
+      "  - {name: bridge_out, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, "
+      "len_width: 8}\n"
+      "targets:\n"
+      "  - {name: bridge_in, clock_domain: main, protocol: axi4, data_width: 32, attributes: amba, "
+      "id_width: 4, len_width: 8, mappings: [{base: '0x0', size: '0x10000'}]}\n"
+      "  - {name: mem, clock_domain: main, protocol: axi4, data_width: 32, attributes: amba, "
+      "id_width: 4, len_width: 8, mappings: [{base: '0x10000', size: '0x10000'}]}\n"
+      "connectivity:\n  cpu: [bridge_in]\n  bridge_out: [mem]\n"
+      "topology:\n"
+      "  request:\n    nodes: [{name: qa}, {name: qb}, {name: qc}]\n"
+      "    links: [{from: qa, to: qb}, {from: qa, to: qc}, {from: qc, to: qb}]\n"
+      "    entries: [{endpoint: cpu, node: qa}, {endpoint: bridge_out, node: qa}]\n"
+      "    exits: [{endpoint: bridge_in, node: qb}, {endpoint: mem, node: qb}]\n"
+      "  response:\n    nodes: [{name: ra}, {name: rb}]\n    links: [{from: ra, to: rb}]\n"
+      "    entries: [{endpoint: bridge_in, node: ra}, {endpoint: mem, node: ra}]\n"
+      "    exits: [{endpoint: cpu, node: rb}, {endpoint: bridge_out, node: rb}]\n"
+      "  routes:\n"
+      "    - {initiator: cpu, source_path: 0, target: bridge_in, request: [qa, qc, qb], response: "
+      "[ra, rb]}\n"
+      "    - {initiator: cpu, source_path: 1, target: bridge_in, request: [qa, qb], response: [ra, "
+      "rb]}\n"
+      "    - {initiator: bridge_out, target: mem, request: [qa, qb], response: [ra, rb]}\n"
+      "external_components:\n  - " +
+      component(request_wait) + "\noutput: {backend: verilog, language: verilog_2001}\n";
+  const auto rc_diags = rejected_yaml(route_class_yaml);
+  REQUIRE(rc_diags.size() == 1);
+  CHECK(rc_diags.front().code == "NCL_COMPONENT_WAIT_CYCLE");
+  CHECK(std::ranges::any_of(rc_diags.front().notes, [](const std::string &line) {
+    return line.find("cpu flow 1 to bridge_in") != std::string::npos;
+  }));
+
+  // Two target flows on bridge_in: flow 0 takes qa -> qc -> qb, flow 1 shares qa -> qb with
+  // bridge_out -> mem.
+  const std::string target_flow_yaml =
+      "schema_version: 10\nname: tf_cycle\naddress_width: 32\n"
+      "reset_ports: [{name: reset_n}]\ntest_ports: [{name: test}]\n"
+      "clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n, test_port: test}]\n"
+      "initiators:\n"
+      "  - {name: cpu, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, len_width: "
+      "8}\n"
+      "  - {name: bridge_out, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, "
+      "len_width: 8}\n"
+      "targets:\n"
+      "  - {name: bridge_in, clock_domain: main, protocol: axi4, data_width: 32, attributes: amba, "
+      "id_width: 4, len_width: 8, flows: 2, mappings: [{base: '0x0', size: '0x8000'}, {base: "
+      "'0x8000', size: '0x8000', flow: 1}]}\n"
+      "  - {name: mem, clock_domain: main, protocol: axi4, data_width: 32, attributes: amba, "
+      "id_width: 4, len_width: 8, mappings: [{base: '0x10000', size: '0x10000'}]}\n"
+      "connectivity:\n  cpu: [bridge_in]\n  bridge_out: [mem]\n"
+      "topology:\n"
+      "  request:\n    nodes: [{name: qa}, {name: qb}, {name: qc}]\n"
+      "    links: [{from: qa, to: qb}, {from: qa, to: qc}, {from: qc, to: qb}]\n"
+      "    entries: [{endpoint: cpu, node: qa}, {endpoint: bridge_out, node: qa}]\n"
+      "    exits: [{endpoint: bridge_in, node: qb}, {endpoint: mem, node: qb}]\n"
+      "  response:\n    nodes: [{name: ra}, {name: rb}]\n    links: [{from: ra, to: rb}]\n"
+      "    entries: [{endpoint: bridge_in, node: ra}, {endpoint: mem, node: ra}]\n"
+      "    exits: [{endpoint: cpu, node: rb}, {endpoint: bridge_out, node: rb}]\n"
+      "  routes:\n"
+      "    - {initiator: cpu, target: bridge_in, target_path: 0, request: [qa, qc, qb], response: "
+      "[ra, rb]}\n"
+      "    - {initiator: cpu, target: bridge_in, target_path: 1, request: [qa, qb], response: [ra, "
+      "rb]}\n"
+      "    - {initiator: bridge_out, target: mem, request: [qa, qb], response: [ra, rb]}\n"
+      "external_components:\n  - " +
+      component(request_wait) + "\noutput: {backend: verilog, language: verilog_2001}\n";
+  const auto tf_diags = rejected_yaml(target_flow_yaml);
+  REQUIRE(tf_diags.size() == 1);
+  CHECK(tf_diags.front().code == "NCL_COMPONENT_WAIT_CYCLE");
+  CHECK(std::ranges::any_of(tf_diags.front().notes, [](const std::string &line) {
+    return line.find("cpu to bridge_in flow 1") != std::string::npos;
+  }));
+}
+
+TEST_CASE("An undeclared cycle in the endpoint view fails as an internal plan fault",
+          "[external-components]") {
+  Bridge plain;
+  plain.components.clear();
+  auto g = plan_of(plain).dependency;
+  g.edges.push_back({node_of(g, "endpoint.source.req", "cpu"),
+                     node_of(g, "endpoint.target.req", "bridge_in"), DependencyRule::RequestPath,
+                     0});
+  const auto view_report = check_endpoint_view(g);
+  REQUIRE(view_report.cycles.size() == 1);
+  CHECK_FALSE(view_report.cycles.front().declared_wait);
+  const auto gated = endpoint_view_gate(g, view_report);
+  REQUIRE_FALSE(gated);
+  REQUIRE(gated.diagnostics().size() == 1);
+  CHECK(gated.diagnostics().front().code == "NCL_INTERNAL_PLAN");
+  CHECK(gated.diagnostics().front().field == "network.dependency");
+  CHECK(gated.diagnostics().front().message ==
+        "Route waits form a cycle that the route check did not reject");
 }
 
 TEST_CASE("The dependency file states a buffer and the wait that it removes",

@@ -1,6 +1,6 @@
 """Check external components through the CLI: a declared wait changes the dependency file only,
-a cycle through it is reported with its routes and its declaration, and a wrong declaration is
-rejected at its line."""
+a cycle through it is rejected at its line with its routes and no output directory, and a wrong
+declaration is rejected at its line."""
 
 import argparse
 import json
@@ -101,40 +101,87 @@ def main():
     assert [*wait["edge"], "external_wait", 0] in graph["edges"], wait
     assert generate(args.cli, work, "again", HEAD + BRIDGE + TAIL)[1] == declared
 
-    # A shared link: the cycle is reported with the declaration and the routes of each wait.
-    stdout, shared = generate(args.cli, work, "shared", HEAD + SHARED + BRIDGE + TAIL)
-    lines = stdout.splitlines()
-    assert lines[1] == "Dependency cycle reported in " + dependency, stdout
-    finding = json.loads(shared[dependency])["result"]["findings"][0]
-    assert lines[2:] == ["note: " + line for line in finding["explanation"]], stdout
-    assert DECLARED in lines and SHARED_LINK in lines, stdout
-    assert lines[-1].startswith("note: Fix: "), stdout
-    # The limits of the route cycle report change neither the file nor these lines.
-    limited, files = generate(args.cli, work, "limited", HEAD + SHARED + BRIDGE + TAIL,
-                              "--contributor-limit", "1", "--cycle-limit", "1")
-    assert limited == stdout and files == shared
-    # The same routes without the declaration have no cycle.
+    # A shared link: validate and generate reject the cycle, write nothing, and list notes in
+    # cycle order without a "Dependency cycle reported" line.
+    shared_yaml = work / "shared.yaml"
+    shared_yaml.write_text(HEAD + SHARED + BRIDGE + TAIL)
+    wait_line = shared_yaml.read_text().splitlines().index(
+        "      - channel: {target: bridge_in, direction: request}") + 1
+    expected_head = (
+        f"{shared_yaml}:{wait_line}:9: NCL_COMPONENT_WAIT_CYCLE "
+        "[external_components[0].waits[0]]: Declared waits and network routes form a cycle"
+    )
+    for command, flags in (("validate", ()), ("generate", ("--out-dir", str(work / "shared")))):
+        failed = run(args.cli, command, shared_yaml, *flags)
+        assert failed.returncode == 1 and not failed.stdout, failed
+        assert "Dependency cycle reported" not in failed.stderr, failed.stderr
+        lines = failed.stderr.splitlines()
+        assert lines[0] == expected_head, lines
+        assert lines[1] == DECLARED, lines
+        assert SHARED_LINK in lines, lines
+        assert lines[-1].startswith("note: Fix: "), lines
+    assert not (work / "shared").exists()
+    # --contributor-limit cuts the listed routes of a wait; 0 lists every route.
+    limited = run(args.cli, "validate", shared_yaml, "--contributor-limit", "1")
+    assert limited.returncode == 1 and (
+        "note: request output qa -> qb waits for request link qa -> qb in 2 request routes: "
+        "bridge_out to mem and 1 more"
+    ) in limited.stderr.splitlines(), limited.stderr
+    unlimited = run(args.cli, "validate", shared_yaml, "--contributor-limit", "0")
+    assert unlimited.returncode == 1 and SHARED_LINK in unlimited.stderr.splitlines(), (
+        unlimited.stderr
+    )
+    # --cycle-limit caps the reported component wait sets and counts the omitted ones.
+    two_sets = work / "two_sets.yaml"
+    two_sets.write_text(
+        "schema_version: 10\nname: two_sets\naddress_width: 32\n"
+        "reset_ports: [{name: reset_n}]\ntest_ports: [{name: test}]\n"
+        "clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n, test_port: test}]\n"
+        "initiators:\n"
+        "  - {name: s0, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, len_width: 8}\n"
+        "  - {name: s1, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, len_width: 8}\n"
+        "targets:\n"
+        "  - {name: t0, clock_domain: main, protocol: axi4, data_width: 32, attributes: amba, "
+        "id_width: 4, len_width: 8, mappings: [{base: '0x0', size: '0x1000'}]}\n"
+        "  - {name: t1, clock_domain: main, protocol: axi4, data_width: 32, attributes: amba, "
+        "id_width: 4, len_width: 8, mappings: [{base: '0x1000', size: '0x1000'}]}\n"
+        "connectivity:\n  s0: [t0]\n  s1: [t1]\n"
+        "external_components:\n"
+        "  - {name: b0, initiators: [s0], targets: [t0], waits: [{channel: {target: t0, direction: request}, "
+        "waits_for: {initiator: s0, direction: request}}]}\n"
+        "  - {name: b1, initiators: [s1], targets: [t1], waits: [{channel: {target: t1, direction: request}, "
+        "waits_for: {initiator: s1, direction: request}}]}\n" + TAIL
+    )
+    capped = run(args.cli, "validate", two_sets, "--cycle-limit", "1")
+    assert capped.returncode == 1, capped
+    assert capped.stderr.count("NCL_COMPONENT_WAIT_CYCLE") == 1, capped.stderr
+    assert capped.stderr.splitlines()[-1] == "note: and 1 more cycle of declared waits", (
+        capped.stderr
+    )
+    # The same shared routes without the declaration have no cycle.
     stdout, _ = generate(args.cli, work, "routes", HEAD + SHARED + TAIL)
     assert "cycle" not in stdout, stdout
-    checked = run(args.cli, "validate", work / "shared.yaml")
-    assert checked.returncode == 0 and checked.stdout == "Definition is valid\n", checked.stderr
-    # A read lane on the shared link adds no cycle by itself. With the declaration the CLI
-    # prints the waits of the declared cycle.
+    # A read path on the shared link adds no cycle by itself. With the declaration both validate
+    # and generate reject it.
     mixed = SHARED.replace("links: [{from: qa, to: qb}]",
                            "links: [{from: qa, to: qb, read_write: separate}]")
     stdout, _ = generate(args.cli, work, "mixed", HEAD + mixed + TAIL)
     assert "cycle" not in stdout, stdout
-    stdout, files = generate(args.cli, work, "mixed_declared", HEAD + mixed + BRIDGE + TAIL)
-    findings = json.loads(files[dependency])["result"]["findings"]
-    declared = [f for f in findings if "external_wait" in f["rules"]]
-    assert len(findings) == 1 and len(declared) == 1, findings
-    notes = ["note: " + line for line in declared[0]["explanation"]]
-    assert stdout.splitlines()[2:] == notes, stdout
+    mixed_declared = work / "mixed_declared.yaml"
+    mixed_declared.write_text(HEAD + mixed + BRIDGE + TAIL)
+    failed = run(args.cli, "generate", mixed_declared, "--out-dir", str(work / "mixed_declared"))
+    assert failed.returncode == 1 and not failed.stdout, failed
+    assert "NCL_COMPONENT_WAIT_CYCLE [external_components[0].waits[0]]" in failed.stderr, failed
+    assert not (work / "mixed_declared").exists()
 
     # The response wait closes a cycle on the shared response link. A buffer removes that wait.
-    stdout, _ = generate(args.cli, work, "response", HEAD + SHARED + RESPONSE + TAIL)
+    response_yaml = work / "response.yaml"
+    response_yaml.write_text(HEAD + SHARED + RESPONSE + TAIL)
+    failed = run(args.cli, "generate", response_yaml, "--out-dir", str(work / "response"))
+    assert failed.returncode == 1 and not failed.stdout, failed
     assert ("note: initiator bridge_out response waits for target bridge_in response in "
-            "external component bridge at external_components[0].waits[0]") in stdout, stdout
+            "external component bridge at external_components[0].waits[0]") in failed.stderr, failed
+    assert not (work / "response").exists()
     stdout, files = generate(args.cli, work, "buffered", HEAD + SHARED + BUFFERED + TAIL)
     assert "cycle" not in stdout, stdout
     wait = json.loads(files[dependency])["external_components"][0]["waits"][0]

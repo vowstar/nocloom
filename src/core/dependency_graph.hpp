@@ -177,14 +177,19 @@ DependencyReport check_dependency_graph(DependencyGraph &graph);
 EndpointView endpoint_view(const DependencyGraph &graph);
 // Checks every strongly connected cycle set of the endpoint view without changing graph ranks.
 EndpointViewReport check_endpoint_view(const DependencyGraph &graph);
-// What a cycle means and what the user can change, one line each.
+// What a cycle means and what the user can change, one line each. Zero lists every route.
 std::vector<std::string> dependency_explanation(const DependencyGraph &graph,
-                                                const DependencyFinding &finding);
+                                                const DependencyFinding &finding,
+                                                std::size_t contributor_limit = 8);
 std::string dependency_graph_json(const DependencyGraph &graph, const DependencyReport &report,
                                   std::string_view module, std::string_view generator,
                                   std::string_view rtl_fingerprint,
                                   std::string_view plan_fingerprint);
 std::string fnv1a64(std::string_view text);
+// Rejects cycles in the endpoint wait view: declared waits produce NCL_COMPONENT_WAIT_CYCLE
+// subject to limits, and undeclared view cycles produce NCL_INTERNAL_PLAN.
+Status endpoint_view_gate(const DependencyGraph &graph, const EndpointViewReport &report,
+                          const ValidationOptions &limits = {});
 // The one rollout switch: a report that fails planning once rejecting is on.
 Status dependency_gate(const DependencyGraph &graph, const DependencyReport &report,
                        bool rejecting);

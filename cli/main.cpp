@@ -1,7 +1,6 @@
 #include "diff.hpp"
 #include "nocloom/io.hpp"
 #include <CLI/CLI.hpp>
-#include <algorithm>
 #include <exception>
 #include <iostream>
 #include <new>
@@ -116,9 +115,10 @@ int run(int argc, char **argv) {
       }
     }
     command->add_option("--cycle-limit", limits.cycle_limit,
-                        "Route cycles reported per direction, 1 to 1024 (default 4)");
+                        "Cycles reported per direction or component wait check, 1 to 1024 "
+                        "(default 4)");
     command->add_option("--contributor-limit", limits.contributor_limit,
-                        "Routes listed per wait of a route cycle, 0 for all (default 8)");
+                        "Routes listed per wait of a cycle, 0 for all (default 8)");
   }
   std::string before;
   std::string after;
@@ -196,19 +196,12 @@ int run(int argc, char **argv) {
   if (!written)
     return report(written.diagnostics());
   std::cout << "Generated " << written.value().written_paths.size() << " files\n";
-  // Reported, not rejected: the dependency graph's check (docs/outputs.md#dependency-graph).
+  // Reported, not rejected: hardware findings of the dependency graph
+  // (docs/outputs.md#dependency-graph).
   for (const auto &artifact : artifacts.value())
     if (artifact.path.ends_with(".dependency.json") &&
-        artifact.text.find("\"status\": \"cycle\"") != std::string::npos) {
+        artifact.text.find("\"status\": \"cycle\"") != std::string::npos)
       std::cout << "Dependency cycle reported in " << artifact.path << "\n";
-      // A cycle through a declared wait of an external component: its waits, one for each line.
-      const auto file = nlohmann::json::parse(artifact.text);
-      for (const auto &finding : file.at("result").at("findings"))
-        if (std::ranges::any_of(finding.at("rules"),
-                                [](const auto &r) { return r == "external_wait"; }))
-          for (const auto &line : finding.at("explanation"))
-            std::cout << "note: " << line.get<std::string>() << "\n";
-    }
   // The path report lists the limits its plan does not meet (docs/path-report.md).
   for (const auto &artifact : artifacts.value())
     if (artifact.path.ends_with(".path_report.json")) {

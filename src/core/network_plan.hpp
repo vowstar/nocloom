@@ -937,5 +937,6 @@ struct InternalNetwork {
   AuditFlagsRequest audit;
 };
 Result<NetworkPlan> build_network_plan(const Definition &definition,
-                                       const InternalNetwork &internal = {});
+                                       const InternalNetwork &internal = {},
+                                       const ValidationOptions &limits = {});
 } // namespace nocloom::detail

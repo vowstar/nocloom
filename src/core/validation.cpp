@@ -2984,7 +2984,7 @@ Result<PlanData> plan_definition(const Definition &d, const ValidationOptions &l
   }
   if (!c.errors.empty())
     return Result<PlanData>::failure(std::move(c.errors));
-  auto built = detail::build_network_plan(d);
+  auto built = detail::build_network_plan(d, {}, limits);
   if (!built)
     return Result<PlanData>::failure(built.diagnostics());
   return Result<PlanData>::success(

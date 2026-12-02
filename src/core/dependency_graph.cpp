@@ -1664,15 +1664,14 @@ EndpointViewReport check_endpoint_view(const DependencyGraph &graph) {
 }
 
 namespace {
-// The routes listed for one wait of a cycle through a declared wait: the default contributor
-// limit of the route cycle report. A file does not depend on the limits of a run.
-constexpr std::size_t listed_routes = 8;
 // "in 3 request routes: a to b, c to d and 1 more"
-std::string route_cause(const std::vector<std::string> &routes, DependencyRule rule) {
+std::string route_cause(const std::vector<std::string> &routes, DependencyRule rule,
+                        std::size_t contributor_limit) {
   const bool response = rule == DependencyRule::ResponsePath;
   auto text = std::to_string(routes.size()) + (response ? " response" : " request") +
               (routes.size() == 1 ? " route" : " routes");
-  const auto listed = std::min(routes.size(), listed_routes);
+  const auto listed =
+      contributor_limit == 0 ? routes.size() : std::min(routes.size(), contributor_limit);
   for (std::size_t k = 0; k < listed; ++k)
     text += (k ? ", " : ": ") + routes[k];
   if (listed < routes.size())
@@ -1695,7 +1694,8 @@ std::string declared_fix(bool steps, bool routed, bool self_loop) {
 // The report of a cycle through a declared wait (docs/external-components.md#cycle-report): one
 // line for each wait in cycle order, with the routes or the declarations that give it. Empty for
 // a cycle without a declared wait.
-std::vector<std::string> declared_cycle(const DependencyGraph &g, const DependencyFinding &f) {
+std::vector<std::string> declared_cycle(const DependencyGraph &g, const DependencyFinding &f,
+                                        std::size_t contributor_limit) {
   const auto declarations = [&](std::uint32_t from, std::uint32_t to) {
     std::string text;
     for (const auto &w : g.declared)
@@ -1723,7 +1723,7 @@ std::vector<std::string> declared_cycle(const DependencyGraph &g, const Dependen
               std::ranges::lower_bound(g.causes, std::pair{from, to}, {},
                                        [](const auto &c) { return std::pair{c.from, c.to}; });
           at != g.causes.end() && at->from == from && at->to == to) {
-        cause = route_cause(at->routes, f.rules[i]);
+        cause = route_cause(at->routes, f.rules[i], contributor_limit);
         if (!routed) {
           common_routes = at->routes;
         } else {
@@ -1750,8 +1750,9 @@ std::vector<std::string> declared_cycle(const DependencyGraph &g, const Dependen
 } // namespace
 
 std::vector<std::string> dependency_explanation(const DependencyGraph &graph,
-                                                const DependencyFinding &finding) {
-  if (auto lines = declared_cycle(graph, finding); !lines.empty())
+                                                const DependencyFinding &finding,
+                                                std::size_t contributor_limit) {
+  if (auto lines = declared_cycle(graph, finding, contributor_limit); !lines.empty())
     return lines;
   std::vector<std::string> lines;
   auto has = [&](DependencyRule rule) {
@@ -1996,6 +1997,44 @@ std::string dependency_graph_json(const DependencyGraph &graph, const Dependency
   emit_result(o, graph, report);
   o += "}\n";
   return o;
+}
+
+Status endpoint_view_gate(const DependencyGraph &graph, const EndpointViewReport &report,
+                          const ValidationOptions &limits) {
+  if (report.cycles.empty())
+    return Status::success({});
+  const std::size_t limit = std::max(limits.cycle_limit, 1U);
+  std::vector<Diagnostic> out;
+  std::size_t declared_reported = 0, declared_omitted = 0;
+  for (const auto &entry : report.cycles) {
+    if (!entry.declared_wait)
+      continue;
+    if (declared_reported >= limit) {
+      ++declared_omitted;
+      continue;
+    }
+    const auto &w = graph.declared[*entry.declared_wait];
+    const auto field = "external_components[" + std::to_string(w.component) + "].waits[" +
+                       std::to_string(w.wait) + "]";
+    auto diagnostic =
+        error("NCL_COMPONENT_WAIT_CYCLE", field, "Declared waits and network routes form a cycle");
+    diagnostic.notes = dependency_explanation(graph, entry.finding, limits.contributor_limit);
+    out.push_back(std::move(diagnostic));
+    ++declared_reported;
+  }
+  if (declared_omitted > 0)
+    out.back().notes.push_back("and " + std::to_string(declared_omitted) +
+                               (declared_omitted == 1 ? " more cycle of declared waits"
+                                                      : " more cycles of declared waits"));
+  for (const auto &entry : report.cycles) {
+    if (entry.declared_wait)
+      continue;
+    auto diagnostic = error("NCL_INTERNAL_PLAN", "network.dependency",
+                            "Route waits form a cycle that the route check did not reject");
+    diagnostic.notes = dependency_explanation(graph, entry.finding, limits.contributor_limit);
+    out.push_back(std::move(diagnostic));
+  }
+  return Status::failure(std::move(out));
 }
 
 Status dependency_gate(const DependencyGraph &graph, const DependencyReport &report,
