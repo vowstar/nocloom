@@ -2163,3 +2163,1611 @@ TEST_CASE("Link stages, endpoint pipes, upsize merges and split heads match hard
     CHECK_FALSE(has_edge(g, *w_head, *t1_join_w, DependencyRule::Continuation));
   }
 }
+
+namespace {
+struct HardwareConeSummary {
+  std::size_t hw_nodes = 0;
+  std::size_t f1_checked = 0;
+  std::size_t f2_hits = 0;
+  std::size_t f3_hits = 0;
+  std::map<std::string, std::size_t> rev_ok;
+  std::map<std::string, std::size_t> rev_miss;
+  std::vector<std::string> mismatches;
+};
+
+bool is_helper_dependency_node(const DependencyNode &n) {
+  return n.kind == "grant.before" || n.kind == "grant.after" || n.kind == "grant.other" ||
+         n.kind == "target.behind";
+}
+
+// Bidirectional hardware wait netlist cone check:
+// Forward: every hardware wait in the lowered netlist (stage propagation F1, combinational ready
+// fan-in F2, endpoint/unit-turn/continuation state fan-in F3) has a path in the hardware graph.
+// Reverse: every direct hardware edge (after expanding linear helper chains) has a netlist witness
+// matching its rule (M1 to M18).
+HardwareConeSummary hardware_cone_check(const ExchangeHardware &h, const DependencyGraph &g) {
+  using ResKey = std::pair<std::string, std::string>;
+  HardwareConeSummary res;
+  const auto &ir = h.ir;
+
+  std::vector<std::vector<std::uint32_t>> adj(g.nodes.size());
+  std::vector<std::vector<std::pair<std::uint32_t, DependencyRule>>> typed_adj(g.nodes.size());
+  for (const auto &e : g.edges) {
+    if (g.nodes[e.from].kind.starts_with("endpoint.") ||
+        g.nodes[e.to].kind.starts_with("endpoint."))
+      continue;
+    adj[e.from].push_back(e.to);
+    typed_adj[e.from].push_back({e.to, e.rule});
+  }
+
+  std::map<ResKey, std::vector<std::uint32_t>> res_nodes;
+  std::map<ResKey, std::string> res_component;
+  for (std::uint32_t i = 0; i < g.nodes.size(); ++i) {
+    const auto &n = g.nodes[i];
+    if (!is_hardware_dependency_node(n)) {
+      if (!n.binding.empty())
+        res.mismatches.push_back("BIND non-hardware node has binding: " + n.kind + " " + n.key);
+      continue;
+    }
+    ++res.hw_nodes;
+    if (n.binding.empty()) {
+      res.mismatches.push_back("BIND empty binding: " + n.kind + " " + n.key);
+      continue;
+    }
+    const auto anchors = hardware_binding_anchors(h, n);
+    if (anchors.empty()) {
+      res.mismatches.push_back("BIND unresolved binding: " + n.kind + " " + n.key + " -> " +
+                               n.binding);
+      continue;
+    }
+    for (const auto v : anchors)
+      if (v.index >= ir.values.size())
+        res.mismatches.push_back("BIND out-of-range value: " + n.kind + " " + n.key);
+    const ResKey rk{n.kind, n.binding};
+    res_nodes[rk].push_back(i);
+    res_component.try_emplace(rk, n.component);
+  }
+
+  std::set<std::pair<std::string, std::string>> active_exclusions;
+  for (const auto &x : g.excluded)
+    active_exclusions.insert({x.rule, x.subject});
+
+  std::vector<std::uint32_t> gmark(g.nodes.size(), 0);
+  std::uint32_t gstamp = 0;
+  std::vector<std::uint32_t> gqueue;
+  const auto graph_reaches_any = [&](const std::vector<std::uint32_t> &froms,
+                                     const std::vector<std::uint32_t> &tos) {
+    ++gstamp;
+    gqueue.clear();
+    std::set<std::uint32_t> targets(tos.begin(), tos.end());
+    for (const auto f : froms) {
+      if (targets.contains(f))
+        return true;
+      gmark[f] = gstamp;
+      gqueue.push_back(f);
+    }
+    for (std::size_t qi = 0; qi < gqueue.size(); ++qi) {
+      for (const auto nxt : adj[gqueue[qi]]) {
+        if (targets.contains(nxt))
+          return true;
+        if (gmark[nxt] != gstamp) {
+          gmark[nxt] = gstamp;
+          gqueue.push_back(nxt);
+        }
+      }
+    }
+    return false;
+  };
+
+  std::map<std::size_t, std::string> state_owner;
+  std::map<std::string, std::vector<std::size_t>> storage_by_res;
+  for (const auto &s : h.storage) {
+    auto &vec = storage_by_res[s.resource];
+    for (const auto q : s.payload) {
+      state_owner.try_emplace(q.index, s.resource);
+      vec.push_back(q.index);
+    }
+    for (const auto q : s.control) {
+      state_owner.try_emplace(q.index, s.resource);
+      vec.push_back(q.index);
+    }
+  }
+  for (const auto &[k, v] : h.bindings)
+    if (v.index < ir.values.size() && ir.values[v.index].op == Op::State)
+      state_owner.try_emplace(v.index, k);
+
+  std::set<std::size_t> request_hold_vals;
+  for (const auto &[k, v] : h.bindings)
+    if (k.starts_with("source/") && k.ends_with("/request.hold"))
+      request_hold_vals.insert(v.index);
+
+  std::set<std::size_t> marker_control_vals;
+  for (const auto &[rk, nids] : res_nodes) {
+    (void)nids;
+    if (rk.first == "marker.control")
+      if (const auto it = h.bindings.find(rk.second); it != h.bindings.end())
+        marker_control_vals.insert(it->second.index);
+  }
+
+  std::set<std::size_t> forward_barriers;
+  for (const auto &[k, v] : h.bindings) {
+    if (marker_control_vals.contains(v.index))
+      continue;
+    if (k.ends_with(".valid") || k.ends_with("_valid") || k.ends_with(".select") ||
+        k.ends_with(".route_target") || k.ends_with(".route_address") ||
+        k.ends_with("/offer_write") || k.ends_with("/offer_error") || k.ends_with("/offer_valid") ||
+        k.ends_with("/emit_valid") || k.ends_with("/emit_result") || k.ends_with("/emit_route") ||
+        k.ends_with(".packet_write") || k.ends_with(".packet_error") ||
+        k.ends_with(".packet_level") || k.ends_with(".packet_upgrade") || k.ends_with(".pending") ||
+        k.ends_with(".busy") || k.ends_with(".burst_final_packet") || k.ends_with(".input_last") ||
+        k.ends_with(".refused") || k.ends_with(".return_result") || k.ends_with(".return_error") ||
+        k.find(".field") != std::string::npos || k.ends_with("/ser.is_last") ||
+        k.ends_with("/ser.low_used") || k.ends_with("/ser.group") || k.ends_with(".owner") ||
+        k.ends_with(".winner") ||
+        (k.starts_with("graph/") &&
+         (k.find(".valid") != std::string::npos || k.find(".last") != std::string::npos ||
+          k.find(".level") != std::string::npos))) {
+      forward_barriers.insert(v.index);
+    }
+  }
+
+  std::map<std::size_t, std::vector<ResKey>> stall_of;
+  std::map<ResKey, std::vector<std::size_t>> res_stalls;
+  const auto reg_rev = [&](const std::string &bind_key, const ResKey &rk) {
+    if (const auto it = h.bindings.find(bind_key); it != h.bindings.end()) {
+      auto &sv = res_stalls[rk];
+      if (std::ranges::find(sv, it->second.index) == sv.end())
+        sv.push_back(it->second.index);
+    }
+  };
+  const auto reg_stall = [&](const std::string &bind_key, const ResKey &rk) {
+    if (const auto it = h.bindings.find(bind_key); it != h.bindings.end()) {
+      auto &vec = stall_of[it->second.index];
+      if (std::ranges::find(vec, rk) == vec.end())
+        vec.push_back(rk);
+      reg_rev(bind_key, rk);
+    }
+  };
+
+  for (const auto &[rk, nids] : res_nodes) {
+    const auto &[kind, b] = rk;
+    if (kind == "occupancy.pipe" || kind == "occupancy.endpoint_pipe") {
+      reg_stall(b + ".input.ready", rk);
+    } else if (kind == "occupancy.adapter") {
+      reg_stall("dep/" + b + ".input.ready", rk);
+    } else if (kind == "occupancy.crossing") {
+      reg_stall(b + "/input.ready", rk);
+    } else if (kind == "link.word") {
+      reg_stall("view/" + b + ".out.ready", rk);
+      reg_rev("view/" + b + ".in.ready", rk);
+    } else if (kind == "grant.held") {
+      reg_stall(b + ".held", rk);
+      for (const auto nid : nids) {
+        const auto &key = g.nodes[nid].key;
+        const auto slash = key.find("/endpoint/");
+        const auto nslash = key.find("/node/");
+        const auto pos = slash != std::string::npos ? slash : nslash;
+        if (pos != std::string::npos)
+          reg_stall(b + ".hop/" + key.substr(pos + 1) + ".ready", rk);
+      }
+    } else if (kind == "output.wire") {
+      reg_rev(b + ".ready", rk);
+    } else if (kind == "join.held") {
+      reg_stall(b + ".held", rk);
+      reg_stall("dep/" + b + ".write.ready", rk);
+      reg_stall("dep/" + b + ".read.ready", rk);
+    } else if (kind == "source.merge") {
+      reg_stall("dep/" + b + ".write.ready", rk);
+      reg_stall("dep/" + b + ".read.ready", rk);
+    } else if (kind == "source.entry") {
+      reg_stall("dep/" + b + ".in.ready", rk);
+    } else if (kind == "source.fragment") {
+      reg_stall("dep/" + b + ".out.ready", rk);
+    } else if (kind == "source.pool") {
+      reg_stall("dep/" + b + ".count", rk);
+      reg_stall("dep/" + b + ".write_state", rk);
+      reg_stall("dep/" + b + ".read_state", rk);
+    } else if (kind == "source.id_table") {
+      reg_stall("dep/" + b + ".count0", rk);
+      const auto prefix = b.substr(0, b.rfind("/id_table")) + "/request.ids.e";
+      for (const auto &[k, v] : h.bindings) {
+        (void)v;
+        if (k.starts_with(prefix) && k.ends_with(".count"))
+          reg_stall(k, rk);
+      }
+    } else if (kind == "source.return") {
+      for (const char *suf :
+           {".write.ready", ".read.ready", ".release", ".release_write", ".release_read",
+            ".wrsp.valid", ".rrsp.valid", ".write.valid", ".read.valid"})
+        reg_rev("dep/" + b + suf, rk);
+    } else if (kind == "source.staging") {
+      reg_stall("dep/" + b + ".ready", rk);
+      reg_stall("dep/" + b + ".write.ready", rk);
+      reg_stall("dep/" + b + ".read.ready", rk);
+    } else if (kind == "gather.single" || kind == "gather.tag") {
+      reg_stall("dep/" + b + ".in.ready", rk);
+      reg_stall("dep/" + b + ".write.in.ready", rk);
+      reg_stall("dep/" + b + ".read.in.ready", rk);
+    } else if (kind == "marker.control" || kind == "marker.packet") {
+      reg_stall(b, rk);
+    } else if (kind == "target.join") {
+      reg_stall("dep/" + b + ".ready", rk);
+    } else if (kind == "target.pool") {
+      for (const char *suf :
+           {".ready", ".write.ready", ".read.ready", ".wreq.ready", ".rreq.ready", ".count"})
+        reg_stall("dep/" + b + suf, rk);
+    } else if (kind == "target.head") {
+      reg_stall("dep/" + b + ".ready", rk);
+      reg_stall("dep/" + b + ".wrsp.ready", rk);
+      reg_stall("dep/" + b + ".rrsp.ready", rk);
+    } else if (kind == "merge.single") {
+      for (const char *suf :
+           {".up_wreq.ready", ".up_rreq.ready", ".down_wrsp.ready", ".down_rrsp.ready"})
+        reg_stall("dep/" + b + suf, rk);
+    } else if (kind == "merge.stored") {
+      reg_stall("dep/" + b + ".state", rk);
+      reg_rev("dep/" + b + ".rrsp.ready", rk);
+      reg_rev("dep/" + b + ".wrsp.ready", rk);
+    } else if (kind == "log_bank.output") {
+      reg_stall("dep/" + b + ".in.ready", rk);
+    } else if (kind == "logger.slot") {
+      reg_stall(b + ".hold", rk);
+      reg_stall(b + ".valid", rk);
+    } else if (kind == "logger.assembly") {
+      reg_rev(b, rk);
+      reg_rev(b + "_last", rk);
+      const auto pref = "dep/" + b + ".word";
+      for (const auto &[k, v] : h.bindings) {
+        (void)v;
+        if (k.starts_with(pref) && k.ends_with(".ready"))
+          reg_stall(k, rk);
+      }
+    } else if (kind == "observe.head") {
+      reg_stall(b + "/ready", rk);
+      reg_stall("dep/" + b + ".ready", rk);
+    }
+  }
+
+  std::vector<std::uint32_t> mark(ir.values.size(), 0);
+  std::uint32_t stamp = 0;
+  std::vector<std::size_t> stack;
+
+  const auto walk_ready_multi = [&](const std::vector<std::size_t> &starts, bool follow_state,
+                                    auto &&visit) {
+    ++stamp;
+    stack.clear();
+    for (const auto s : starts) {
+      if (mark[s] == stamp)
+        continue;
+      mark[s] = stamp;
+      if (!visit(s, 0U))
+        stack.push_back(s);
+    }
+    while (!stack.empty()) {
+      const auto at = stack.back();
+      stack.pop_back();
+      const auto &v = ir.values[at];
+      const auto push = [&](std::size_t nxt) {
+        if (mark[nxt] == stamp)
+          return;
+        mark[nxt] = stamp;
+        if (!visit(nxt, 1U))
+          stack.push_back(nxt);
+      };
+      if (v.op == Op::State) {
+        if (follow_state)
+          push(ir.states[v.state.index].next.index);
+        continue;
+      }
+      if (v.op == Op::Input || v.op == Op::Constant || v.op == Op::ClockGate)
+        continue;
+      if (!follow_state && (v.op == Op::Equal || v.op == Op::UnsignedLess)) {
+        for (unsigned k = 0; k < operand_count(v.op); ++k) {
+          const auto nxt = v.operands[k].index;
+          if (stall_of.contains(nxt))
+            push(nxt);
+        }
+        continue;
+      }
+      if (!follow_state && v.width > 1)
+        continue;
+      for (unsigned k = 0; k < operand_count(v.op); ++k) {
+        const auto nxt = v.operands[k].index;
+        if (!follow_state && ir.values[nxt].width > 1 && !stall_of.contains(nxt))
+          continue;
+        push(nxt);
+      }
+    }
+    return stamp;
+  };
+  const auto walk_ready = [&](std::size_t start, bool follow_state, auto &&visit) {
+    return walk_ready_multi({start}, follow_state, visit);
+  };
+  const auto walk_all_multi = [&](const std::vector<std::size_t> &starts, bool follow_state,
+                                  auto &&visit) {
+    ++stamp;
+    stack.clear();
+    for (const auto s : starts) {
+      if (mark[s] == stamp)
+        continue;
+      mark[s] = stamp;
+      if (!visit(s, 0U))
+        stack.push_back(s);
+    }
+    while (!stack.empty()) {
+      const auto at = stack.back();
+      stack.pop_back();
+      const auto &v = ir.values[at];
+      const auto push = [&](std::size_t nxt) {
+        if (mark[nxt] == stamp)
+          return;
+        mark[nxt] = stamp;
+        if (!visit(nxt, 1U))
+          stack.push_back(nxt);
+      };
+      if (v.op == Op::State) {
+        if (follow_state)
+          push(ir.states[v.state.index].next.index);
+        continue;
+      }
+      if (v.op == Op::Input || v.op == Op::Constant || v.op == Op::ClockGate)
+        continue;
+      for (unsigned k = 0; k < operand_count(v.op); ++k)
+        push(v.operands[k].index);
+    }
+    return stamp;
+  };
+  const auto any_marked = [&](const std::vector<std::size_t> &vals, std::uint32_t st) {
+    return std::ranges::any_of(vals, [&](std::size_t id) { return mark[id] == st; });
+  };
+
+  std::set<std::tuple<std::string, ResKey, ResKey>> reported;
+  const auto report = [&](const std::string &dir, const ResKey &A, const ResKey &B,
+                          const std::string &via) {
+    if (!reported.insert({dir, A, B}).second)
+      return;
+    res.mismatches.push_back(dir + ": " + B.first + " (" + B.second + ", via " + via + ") reads " +
+                             A.first + " (" + A.second + "), no graph path A ->* B");
+  };
+  const auto x1_suppressed = [&](const ResKey &A) {
+    if (A.first != "grant.held" ||
+        (!A.second.starts_with("graph/rsp/") && !A.second.starts_with("graph/rsp_read/") &&
+         !A.second.starts_with("graph/rsp_write/")))
+      return false;
+    const auto ep = A.second.find(">endpoint/");
+    if (ep == std::string::npos)
+      return false;
+    auto src = A.second.substr(ep + 10);
+    if (const auto slash = src.find('/'); slash != std::string::npos)
+      src.resize(slash);
+    return active_exclusions.contains({"X1", "source/" + src});
+  };
+  const auto same_split_phase = [](const ResKey &A, const ResKey &B) {
+    return A.second == B.second && ((A.first == "source.entry" && B.first == "source.fragment") ||
+                                    (A.first == "source.fragment" && B.first == "source.entry"));
+  };
+
+  // Forward F1 & F2.
+  const auto check_comb_ready = [&](const ResKey &B, const std::string &root_key) {
+    const auto it = h.bindings.find(root_key);
+    if (it == h.bindings.end())
+      return;
+    walk_ready(it->second.index, false, [&](std::size_t id, unsigned depth) {
+      if (depth > 0 && forward_barriers.contains(id))
+        return true;
+      if (const auto sit = stall_of.find(id); sit != stall_of.end()) {
+        bool hit_other = false;
+        for (const auto &A : sit->second) {
+          if (A == B || same_split_phase(A, B))
+            continue;
+          if (depth == 0 && graph_reaches_any(res_nodes.at(B), res_nodes.at(A)))
+            continue;
+          if (A.first == "source.fragment" && B.first != "occupancy.endpoint_pipe")
+            continue;
+          hit_other = true;
+          ++res.f2_hits;
+          if (!graph_reaches_any(res_nodes.at(A), res_nodes.at(B)) && !x1_suppressed(A))
+            report("F2", A, B, root_key);
+        }
+        if (hit_other)
+          return true;
+      }
+      return false;
+    });
+  };
+
+  for (const auto &[B, nids] : res_nodes) {
+    (void)nids;
+    const auto &[kind, b] = B;
+    if (kind == "occupancy.pipe" || kind == "occupancy.endpoint_pipe") {
+      ++res.f1_checked;
+      const auto in_it = h.bindings.find(b + ".input.ready");
+      const auto out_it = h.bindings.find(b + ".output.ready");
+      if (in_it != h.bindings.end() && out_it != h.bindings.end()) {
+        bool reached = false;
+        walk_ready(in_it->second.index, true, [&](std::size_t id, unsigned depth) {
+          if (id == out_it->second.index) {
+            reached = true;
+            return true;
+          }
+          if (depth == 0)
+            return false;
+          if (forward_barriers.contains(id) || request_hold_vals.contains(id))
+            return true;
+          if (const auto so = state_owner.find(id); so != state_owner.end() && so->second != b)
+            return true;
+          return false;
+        });
+        if (!reached)
+          res.mismatches.push_back("F1: pipe " + b + " input.ready does not reach output.ready");
+      }
+      check_comb_ready(B, b + ".output.ready");
+    } else if (kind == "occupancy.adapter") {
+      ++res.f1_checked;
+      const auto in_it = h.bindings.find("dep/" + b + ".input.ready");
+      const auto out_it = h.bindings.find("dep/" + b + ".output.ready");
+      if (in_it != h.bindings.end() && out_it != h.bindings.end()) {
+        bool reached = false;
+        walk_ready(in_it->second.index, true, [&](std::size_t id, unsigned depth) {
+          if (id == out_it->second.index) {
+            reached = true;
+            return true;
+          }
+          if (depth == 0)
+            return false;
+          if (forward_barriers.contains(id) || request_hold_vals.contains(id))
+            return true;
+          if (const auto so = state_owner.find(id); so != state_owner.end() && so->second != b)
+            return true;
+          return false;
+        });
+        if (!reached)
+          res.mismatches.push_back("F1: adapter " + b + " input.ready does not reach output.ready");
+      }
+      check_comb_ready(B, "dep/" + b + ".output.ready");
+    } else if (kind == "occupancy.crossing") {
+      ++res.f1_checked;
+      const auto in_it = h.bindings.find(b + "/input.ready");
+      const auto out_it = h.bindings.find(b + "/output.ready");
+      if (in_it != h.bindings.end() && out_it != h.bindings.end()) {
+        bool reached = false;
+        walk_ready(in_it->second.index, true, [&](std::size_t id, unsigned depth) {
+          if (id == out_it->second.index) {
+            reached = true;
+            return true;
+          }
+          if (depth == 0)
+            return false;
+          if (forward_barriers.contains(id) || request_hold_vals.contains(id))
+            return true;
+          if (const auto so = state_owner.find(id);
+              so != state_owner.end() && so->second != b && so->second != b + "/receive")
+            return true;
+          return false;
+        });
+        if (!reached)
+          res.mismatches.push_back("F1: crossing " + b +
+                                   " input.ready does not reach output.ready");
+      }
+      check_comb_ready(B, b + "/output.ready");
+    } else if (kind == "grant.held" || kind == "output.wire") {
+      check_comb_ready(B, b + ".ready");
+    } else if (kind == "join.held") {
+      check_comb_ready(B, "dep/" + b + ".out.ready");
+    } else if (kind == "link.word") {
+      check_comb_ready(B, "view/" + b + ".out.ready");
+    } else if (kind == "source.merge") {
+      for (const char *suf : {".write.ready", ".read.ready", ".sink.ready", ".out.ready"})
+        check_comb_ready(B, "dep/" + b + suf);
+    } else if (kind == "source.entry") {
+      check_comb_ready(B, "dep/" + b + ".in.ready");
+      check_comb_ready(B, "dep/" + b + ".out.ready");
+    } else if (kind == "source.fragment") {
+      check_comb_ready(B, "dep/" + b + ".out.ready");
+    } else if (kind == "gather.single" || kind == "gather.tag") {
+      for (const char *suf : {".out.ready", ".write.out.ready", ".read.out.ready"})
+        check_comb_ready(B, "dep/" + b + suf);
+    } else if (kind == "target.join" || kind == "target.head") {
+      check_comb_ready(B, "dep/" + b + ".ready");
+    } else if (kind == "log_bank.output") {
+      check_comb_ready(B, "dep/" + b + ".out.ready");
+    } else if (kind == "logger.assembly") {
+      const auto pref = "dep/" + b + ".word";
+      for (const auto &[k, v] : h.bindings) {
+        (void)v;
+        if (k.starts_with(pref) && k.ends_with(".ready"))
+          check_comb_ready(B, k);
+      }
+    } else if (kind == "observe.head") {
+      check_comb_ready(B, b + "/ready");
+      check_comb_ready(B, "dep/" + b + ".ready");
+    }
+  }
+
+  // Forward F3 (endpoint-local state, unit-turn hold, and M3 continuation).
+  const auto owns_prefix = [](std::string_view resource, std::string_view prefix,
+                              std::string_view name) {
+    return resource.starts_with(prefix) && resource.substr(prefix.size()).starts_with(name) &&
+           (resource.size() == prefix.size() + name.size() ||
+            resource[prefix.size() + name.size()] == '/');
+  };
+  std::map<std::size_t, ResKey> valid_source_of;
+  for (const auto &[rk, nids] : res_nodes) {
+    (void)nids;
+    if (rk.first == "source.fragment") {
+      if (const auto it = h.bindings.find("dep/" + rk.second + ".out.valid");
+          it != h.bindings.end())
+        valid_source_of.try_emplace(it->second.index, rk);
+    } else if (rk.first == "link.word") {
+      if (const auto it = h.bindings.find("view/" + rk.second + ".out.valid");
+          it != h.bindings.end())
+        valid_source_of.try_emplace(it->second.index, rk);
+    }
+  }
+
+  for (const auto &[B, nids] : res_nodes) {
+    (void)nids;
+    const auto &[kind, b] = B;
+    if (kind == "target.pool") {
+      const auto comp = res_component.at(B);
+      const auto tname = comp.substr(7);
+      for (const char *suf :
+           {".ready", ".write.ready", ".read.ready", ".wreq.ready", ".rreq.ready"}) {
+        const auto root_key = "dep/" + b + suf;
+        const auto it = h.bindings.find(root_key);
+        if (it == h.bindings.end())
+          continue;
+        walk_ready(it->second.index, true, [&](std::size_t id, unsigned depth) {
+          if (depth == 0)
+            return false;
+          if (forward_barriers.contains(id) || request_hold_vals.contains(id))
+            return true;
+          if (const auto sit = stall_of.find(id); sit != stall_of.end()) {
+            bool hit = false;
+            for (const auto &A : sit->second) {
+              if (A == B)
+                continue;
+              const auto &kA = A.first;
+              if (kA != "target.head" && kA != "occupancy.endpoint_pipe" &&
+                  kA != "occupancy.crossing" && kA != "log_bank.output" && kA != "merge.stored" &&
+                  kA != "merge.single")
+                continue;
+              if (res_component.at(A) != comp)
+                continue;
+              if (kA == "occupancy.endpoint_pipe" &&
+                  (A.second.ends_with("/pipe/arrival") || A.second.ends_with("/pipe/dispatch"))) {
+                hit = true;
+                continue;
+              }
+              hit = true;
+              ++res.f3_hits;
+              if (!graph_reaches_any(res_nodes.at(A), res_nodes.at(B)))
+                report("F3", A, B, root_key);
+            }
+            if (hit)
+              return true;
+          }
+          if (const auto so = state_owner.find(id); so != state_owner.end()) {
+            const bool mine = owns_prefix(so->second, "target/", tname) ||
+                              owns_prefix(so->second, "burst_service/", tname) ||
+                              owns_prefix(so->second, "log_bank/", tname) ||
+                              owns_prefix(so->second, "cut/log_bank/", tname);
+            if (!mine)
+              return true;
+          }
+          return false;
+        });
+      }
+    } else if (kind == "source.staging") {
+      const auto comp = res_component.at(B);
+      const auto sname = comp.substr(7);
+      for (const char *suf : {".ready", ".write.ready", ".read.ready"}) {
+        const auto root_key = "dep/" + b + suf;
+        const auto it = h.bindings.find(root_key);
+        if (it == h.bindings.end())
+          continue;
+        walk_ready(it->second.index, true, [&](std::size_t id, unsigned depth) {
+          if (depth == 0)
+            return false;
+          if (forward_barriers.contains(id) || request_hold_vals.contains(id))
+            return true;
+          if (const auto sit = stall_of.find(id); sit != stall_of.end()) {
+            bool stop = false;
+            for (const auto &A : sit->second) {
+              if (A == B)
+                continue;
+              if (res_component.at(A) == comp &&
+                  (A.first == "source.merge" || A.first == "source.entry" ||
+                   A.first == "source.pool" || A.first == "source.id_table")) {
+                stop = true;
+                continue;
+              }
+              if (A.first == "occupancy.endpoint_pipe" && res_component.at(A) == comp) {
+                ++res.f3_hits;
+                if (!graph_reaches_any(res_nodes.at(A), res_nodes.at(B)))
+                  report("F3", A, B, root_key);
+                return true;
+              }
+            }
+            if (stop)
+              return true;
+          }
+          if (const auto so = state_owner.find(id); so != state_owner.end()) {
+            if (!owns_prefix(so->second, "source/", sname))
+              return true;
+          }
+          return false;
+        });
+      }
+    } else if (kind == "source.entry") {
+      const auto comp = res_component.at(B);
+      const auto sname = comp.substr(7);
+      const auto hold_it = h.bindings.find("source/" + sname + "/request.hold");
+      const auto in_it = h.bindings.find("dep/" + b + ".in.ready");
+      if (hold_it != h.bindings.end() && in_it != h.bindings.end()) {
+        bool reads_hold = false;
+        walk_ready(in_it->second.index, false, [&](std::size_t id, unsigned) {
+          if (id == hold_it->second.index) {
+            reads_hold = true;
+            return true;
+          }
+          return false;
+        });
+        if (reads_hold) {
+          const auto hold_next = ir.states[ir.values[hold_it->second.index].state.index].next.index;
+          walk_ready(hold_next, false, [&](std::size_t id, unsigned depth) {
+            if (depth > 0 && forward_barriers.contains(id))
+              return true;
+            if (const auto sit = stall_of.find(id); sit != stall_of.end()) {
+              bool hit = false;
+              for (const auto &A : sit->second) {
+                if (A == B || same_split_phase(A, B))
+                  continue;
+                if (A.first == "source.fragment")
+                  continue;
+                if (A.first == "source.entry" && res_component.at(A) == comp)
+                  continue;
+                hit = true;
+                ++res.f3_hits;
+                if (!graph_reaches_any(res_nodes.at(A), res_nodes.at(B)))
+                  report("F3", A, B, "source/" + sname + "/request.hold");
+              }
+              if (hit)
+                return true;
+            }
+            return false;
+          });
+        }
+      }
+    } else if (kind == "occupancy.endpoint_pipe") {
+      const auto comp = res_component.at(B);
+      const bool is_target = comp.starts_with("target/");
+      const auto ename = comp.substr(7);
+      if (const auto out_it = h.bindings.find(b + ".output.ready"); out_it != h.bindings.end()) {
+        walk_ready(out_it->second.index, true, [&](std::size_t id, unsigned depth) {
+          if (depth == 0)
+            return false;
+          if (forward_barriers.contains(id) || request_hold_vals.contains(id))
+            return true;
+          if (const auto sit = stall_of.find(id); sit != stall_of.end()) {
+            bool hit = false;
+            for (const auto &A : sit->second) {
+              if (A == B || res_component.at(A) != comp)
+                continue;
+              const auto &kA = A.first;
+              if (kA == "source.pool" || kA == "source.id_table" || kA == "marker.control") {
+                hit = true;
+                continue;
+              }
+              if (kA != "target.head" && kA != "target.pool" && kA != "source.merge" &&
+                  kA != "source.entry" && kA != "source.fragment" && kA != "source.staging" &&
+                  kA != "occupancy.endpoint_pipe")
+                continue;
+              hit = true;
+              ++res.f3_hits;
+              if (!graph_reaches_any(res_nodes.at(A), res_nodes.at(B)))
+                report("F3", A, B, b + ".output.ready");
+            }
+            if (hit)
+              return true;
+          }
+          if (const auto so = state_owner.find(id); so != state_owner.end()) {
+            bool mine = false;
+            if (is_target) {
+              mine = owns_prefix(so->second, "target/", ename) ||
+                     owns_prefix(so->second, "burst_service/", ename);
+            } else {
+              const auto place = b.substr(b.rfind("/pipe/") + 6);
+              const bool write_ch =
+                  place == "aw" || place == "w" || place == "b" || place == "packets/write";
+              const bool read_ch = place == "ar" || place == "r" || place == "packets/read";
+              if (write_ch && owns_prefix(so->second, "source/" + ename + "/", "read"))
+                mine = false;
+              else if (read_ch && owns_prefix(so->second, "source/" + ename + "/", "write"))
+                mine = false;
+              else
+                mine = owns_prefix(so->second, "source/", ename);
+            }
+            if (!mine)
+              return true;
+          }
+          return false;
+        });
+      }
+    } else if (kind == "marker.control") {
+      const auto comp = res_component.at(B);
+      const ResKey pkt{"marker.packet", comp + "/marker.data_held"};
+      if (res_nodes.contains(pkt)) {
+        if (const auto ci = h.bindings.find(b), pi = h.bindings.find(pkt.second);
+            ci != h.bindings.end() && pi != h.bindings.end()) {
+          const auto st = walk_all_multi({ci->second.index}, true, [&](std::size_t id, unsigned d) {
+            if (d == 0)
+              return false;
+            if (const auto so = state_owner.find(id); so != state_owner.end())
+              return !owns_prefix(so->second, "source/", comp.substr(7));
+            return false;
+          });
+          if (mark[pi->second.index] == st) {
+            ++res.f3_hits;
+            if (!graph_reaches_any(res_nodes.at(pkt), res_nodes.at(B)))
+              report("F3", pkt, B, b);
+          }
+        }
+      }
+    } else if (kind == "join.held") {
+      // Write-packet continuation into a target join (M3): write.valid traces to source.fragment
+      // or link.word.
+      if (const auto wi = h.bindings.find("dep/" + b + "/write.valid"); wi != h.bindings.end()) {
+        walk_all_multi({wi->second.index}, false, [&](std::size_t id, unsigned depth) {
+          if (const auto vit = valid_source_of.find(id); vit != valid_source_of.end()) {
+            ++res.f3_hits;
+            if (!graph_reaches_any(res_nodes.at(vit->second), res_nodes.at(B)))
+              report("F3", vit->second, B, "dep/" + b + "/write.valid");
+            return true;
+          }
+          return depth > 0 && ir.values[id].op == Op::State;
+        });
+      }
+    }
+  }
+
+  // Reverse direction: expand linear helpers (grant.{before,after,other}, target.behind) and check
+  // every direct hardware edge per rule (batched by destination (kind, binding)).
+  struct DestGroup {
+    std::uint32_t rep_vid = 0;
+    std::vector<std::tuple<std::uint32_t, std::uint32_t, DependencyRule>> edges;
+  };
+  std::map<ResKey, DestGroup> incoming_by_v;
+  const auto add_direct = [&](std::uint32_t from, std::uint32_t to, DependencyRule r) {
+    const auto &vn = g.nodes[to];
+    auto &grp = incoming_by_v[{vn.kind, vn.binding}];
+    if (grp.edges.empty())
+      grp.rep_vid = to;
+    grp.edges.push_back({from, to, r});
+  };
+  for (const auto &e : g.edges) {
+    const auto &u = g.nodes[e.from], &v = g.nodes[e.to];
+    if (u.kind.starts_with("endpoint.") || v.kind.starts_with("endpoint."))
+      continue;
+    if (is_helper_dependency_node(u))
+      continue;
+    if (!is_helper_dependency_node(v)) {
+      add_direct(e.from, e.to, e.rule);
+      continue;
+    }
+    std::set<std::uint32_t> seen{e.to};
+    std::vector<std::uint32_t> q{e.to};
+    for (std::size_t qi = 0; qi < q.size(); ++qi) {
+      for (const auto &[nxt, r] : typed_adj[q[qi]]) {
+        if (is_helper_dependency_node(g.nodes[nxt])) {
+          if (seen.insert(nxt).second)
+            q.push_back(nxt);
+        } else {
+          add_direct(e.from, nxt, r);
+        }
+      }
+    }
+  }
+
+  const auto ready_roots = [&](const DependencyNode &n) {
+    std::vector<std::size_t> roots;
+    const auto add = [&](const std::string &k) {
+      if (const auto it = h.bindings.find(k); it != h.bindings.end())
+        roots.push_back(it->second.index);
+    };
+    const auto &b = n.binding;
+    if (n.kind == "occupancy.pipe" || n.kind == "occupancy.endpoint_pipe") {
+      add(b + ".output.ready");
+    } else if (n.kind == "occupancy.adapter") {
+      add("dep/" + b + ".output.ready");
+    } else if (n.kind == "occupancy.crossing") {
+      add(b + "/output.ready");
+    } else if (n.kind == "grant.held" || n.kind == "output.wire") {
+      add(b + ".ready");
+    } else if (n.kind == "join.held") {
+      add("dep/" + b + ".out.ready");
+    } else if (n.kind == "link.word") {
+      add("view/" + b + ".out.ready");
+      add("view/" + b + ".in.ready");
+    } else if (n.kind == "source.merge") {
+      for (const char *suf : {".out.ready", ".sink.ready", ".write.ready", ".read.ready"})
+        add("dep/" + b + suf);
+    } else if (n.kind == "source.entry") {
+      add("dep/" + b + ".in.ready");
+      add("dep/" + b + ".out.ready");
+    } else if (n.kind == "source.fragment") {
+      add("dep/" + b + ".out.ready");
+    } else if (n.kind == "source.pool") {
+      add("dep/" + b + ".count");
+      add("dep/" + b + ".write_state");
+      add("dep/" + b + ".read_state");
+    } else if (n.kind == "source.id_table") {
+      add("dep/" + b + ".count0");
+      const auto prefix = b.substr(0, b.rfind("/id_table")) + "/request.ids.e";
+      for (const auto &[k, v] : h.bindings)
+        if (k.starts_with(prefix) && k.ends_with(".count"))
+          roots.push_back(v.index);
+    } else if (n.kind == "source.return") {
+      for (const char *suf :
+           {".write.ready", ".read.ready", ".release", ".release_write", ".release_read"})
+        add("dep/" + b + suf);
+    } else if (n.kind == "source.staging") {
+      add("dep/" + b + ".ready");
+      add("dep/" + b + ".write.ready");
+      add("dep/" + b + ".read.ready");
+    } else if (n.kind == "gather.single" || n.kind == "gather.tag") {
+      for (const char *suf : {".out.ready", ".write.out.ready", ".read.out.ready"})
+        add("dep/" + b + suf);
+    } else if (n.kind == "marker.control" || n.kind == "marker.packet") {
+      const auto base = n.component + "/marker";
+      add("dep/" + base + ".out.ready");
+      add("dep/" + base + ".in.ready");
+      add(b);
+    } else if (n.kind == "target.join") {
+      add("dep/" + b + ".ready");
+      add("dep/" + b.substr(0, b.rfind("/join")) + "/join.out.ready");
+    } else if (n.kind == "target.pool") {
+      for (const char *suf :
+           {".ready", ".write.ready", ".read.ready", ".wreq.ready", ".rreq.ready", ".count"})
+        add("dep/" + b + suf);
+    } else if (n.kind == "target.head") {
+      add("dep/" + b + ".ready");
+      add("dep/" + b + ".wrsp.ready");
+      add("dep/" + b + ".rrsp.ready");
+    } else if (n.kind == "merge.single") {
+      for (const char *suf : {".up_wreq.ready", ".up_rreq.ready", ".up_wrsp.ready",
+                              ".up_rrsp.ready", ".down_wrsp.ready", ".down_rrsp.ready"})
+        add("dep/" + b + suf);
+    } else if (n.kind == "merge.stored") {
+      add("dep/" + b + ".rrsp.ready");
+      add("dep/" + b + ".wrsp.ready");
+      add("dep/" + b + ".state");
+    } else if (n.kind == "log_bank.output") {
+      add("dep/" + b + ".out.ready");
+    } else if (n.kind == "logger.slot") {
+      add(b + ".hold");
+      add(b + ".valid");
+    } else if (n.kind == "logger.assembly") {
+      add(b);
+      add(b + "_last");
+      const auto pref = "dep/" + b + ".word";
+      for (const auto &[k, v] : h.bindings)
+        if (k.starts_with(pref) && k.ends_with(".ready"))
+          roots.push_back(v.index);
+    } else if (n.kind == "observe.head") {
+      add(b + "/ready");
+      add("dep/" + b + ".ready");
+      add(b + "/pending");
+      add("dep/" + b + ".pending");
+    }
+    return roots;
+  };
+
+  std::map<std::string, std::size_t> input_ports;
+  for (std::size_t i = 0; i < ir.values.size(); ++i)
+    if (ir.values[i].op == Op::Input)
+      input_ports.try_emplace(ir.ports[ir.values[i].input_port.index].name, i);
+
+  const auto allow_comp = [&](const std::string &comp, std::size_t id) {
+    const auto so = state_owner.find(id);
+    if (so == state_owner.end())
+      return true;
+    if (comp.starts_with("target/")) {
+      const auto tname = comp.substr(7);
+      return owns_prefix(so->second, "target/", tname) ||
+             owns_prefix(so->second, "burst_service/", tname) ||
+             owns_prefix(so->second, "log_bank/", tname) ||
+             owns_prefix(so->second, "cut/log_bank/", tname);
+    }
+    if (comp.starts_with("source/"))
+      return owns_prefix(so->second, "source/", comp.substr(7));
+    if (comp.starts_with("observe/")) {
+      const auto oname = comp.substr(8);
+      return owns_prefix(so->second, "observe/", oname) ||
+             owns_prefix(so->second, "log_bank/", oname) ||
+             so->second.find("/" + oname + "/") != std::string::npos;
+    }
+    return so->second == comp;
+  };
+  const auto get_stalls = [&](const DependencyNode &n) -> const std::vector<std::size_t> & {
+    static const std::vector<std::size_t> empty;
+    const auto it = res_stalls.find({n.kind, n.binding});
+    return it == res_stalls.end() ? empty : it->second;
+  };
+
+  for (auto &[rk_v, grp] : incoming_by_v) {
+    (void)rk_v;
+    auto &edges_in = grp.edges;
+    std::ranges::sort(edges_in);
+    edges_in.erase(std::unique(edges_in.begin(), edges_in.end()), edges_in.end());
+    const auto &v = g.nodes[grp.rep_vid];
+    const auto v_roots = ready_roots(v);
+    std::vector<bool> ok(edges_in.size(), false);
+
+    if (!v_roots.empty()) {
+      const auto st_comb = walk_ready_multi(v_roots, false, [&](std::size_t id, unsigned depth) {
+        return depth > 0 && forward_barriers.contains(id);
+      });
+      for (std::size_t idx = 0; idx < edges_in.size(); ++idx) {
+        const auto uid = std::get<0>(edges_in[idx]);
+        const auto rule = std::get<2>(edges_in[idx]);
+        if (rule == DependencyRule::Contention || rule == DependencyRule::Downstream ||
+            rule == DependencyRule::ReturnStage || rule == DependencyRule::Occupancy ||
+            rule == DependencyRule::SourceUnit) {
+          if (any_marked(get_stalls(g.nodes[uid]), st_comb))
+            ok[idx] = true;
+        }
+      }
+    }
+
+    bool need_comp = false;
+    for (std::size_t idx = 0; idx < edges_in.size(); ++idx) {
+      if (ok[idx])
+        continue;
+      const auto rule = std::get<2>(edges_in[idx]);
+      if (rule == DependencyRule::PoolWait || rule == DependencyRule::SourceUnit ||
+          rule == DependencyRule::ReturnStage || rule == DependencyRule::MergeOrder ||
+          rule == DependencyRule::Occupancy || rule == DependencyRule::StoredRequest ||
+          rule == DependencyRule::StoredWord || rule == DependencyRule::Contention)
+        need_comp = true;
+    }
+    if (need_comp && !v_roots.empty()) {
+      const auto st_comp = walk_ready_multi(v_roots, true, [&](std::size_t id, unsigned depth) {
+        if (depth == 0)
+          return false;
+        if (forward_barriers.contains(id))
+          return true;
+        return ir.values[id].op == Op::State && !allow_comp(v.component, id);
+      });
+      for (std::size_t idx = 0; idx < edges_in.size(); ++idx) {
+        if (ok[idx])
+          continue;
+        const auto uid = std::get<0>(edges_in[idx]);
+        const auto rule = std::get<2>(edges_in[idx]);
+        const auto &u = g.nodes[uid];
+        if ((rule == DependencyRule::PoolWait && v.kind == "target.pool") ||
+            (rule == DependencyRule::SourceUnit && u.kind != "target.head" &&
+             u.kind != "source.return" &&
+             !(v.kind == "source.entry" && u.kind != "source.pool" && u.kind != "source.id_table" &&
+               u.kind != "marker.control")) ||
+            rule == DependencyRule::ReturnStage || rule == DependencyRule::MergeOrder ||
+            rule == DependencyRule::StoredRequest || rule == DependencyRule::StoredWord ||
+            (rule == DependencyRule::Contention && v.kind == "merge.stored") ||
+            (rule == DependencyRule::Occupancy && !u.kind.starts_with("env.") &&
+             u.component == v.component)) {
+          if (any_marked(get_stalls(u), st_comp))
+            ok[idx] = true;
+        }
+      }
+    }
+
+    bool need_full_ready = false;
+    for (std::size_t idx = 0; idx < edges_in.size(); ++idx) {
+      if (ok[idx])
+        continue;
+      const auto rule = std::get<2>(edges_in[idx]);
+      if (rule == DependencyRule::Contention || rule == DependencyRule::Downstream ||
+          (rule == DependencyRule::PoolWait && v.kind != "target.pool") ||
+          rule == DependencyRule::Occupancy || rule == DependencyRule::Environment)
+        need_full_ready = true;
+    }
+    if (need_full_ready && !v_roots.empty()) {
+      const auto st_full = walk_ready_multi(v_roots, true, [&](std::size_t id, unsigned depth) {
+        return depth > 0 && forward_barriers.contains(id);
+      });
+      for (std::size_t idx = 0; idx < edges_in.size(); ++idx) {
+        if (ok[idx])
+          continue;
+        const auto uid = std::get<0>(edges_in[idx]);
+        const auto rule = std::get<2>(edges_in[idx]);
+        const auto &u = g.nodes[uid];
+        if (rule == DependencyRule::Contention || rule == DependencyRule::Downstream ||
+            (rule == DependencyRule::PoolWait && v.kind != "target.pool")) {
+          if (any_marked(get_stalls(u), st_full))
+            ok[idx] = true;
+        } else if (rule == DependencyRule::Occupancy) {
+          if (!u.kind.starts_with("env.")) {
+            if (any_marked(get_stalls(u), st_full))
+              ok[idx] = true;
+          } else if (u.kind == "env.target_request" || u.kind == "env.consumer") {
+            const auto ename = u.key.substr(0, u.key.find('/'));
+            const std::string pref =
+                u.kind == "env.consumer" ? "nl_i_" + ename + "_" : "nl_t_" + ename + "_";
+            std::vector<std::size_t> eports;
+            for (const auto &[pname, pid] : input_ports)
+              if (pname.starts_with(pref) && pname.ends_with("ready"))
+                eports.push_back(pid);
+            ok[idx] = eports.empty() || any_marked(eports, st_full);
+          } else {
+            ok[idx] = true;
+          }
+        } else if (rule == DependencyRule::Environment) {
+          const auto ename = u.key.substr(0, u.key.find('/'));
+          if (u.kind == "env.consumer") {
+            std::vector<std::size_t> eports;
+            for (const auto &[pname, pid] : input_ports)
+              if (pname.starts_with("nl_i_" + ename + "_") &&
+                  (pname.ends_with("rready") || pname.ends_with("bready") ||
+                   pname.ends_with("d_ready")))
+                eports.push_back(pid);
+            if (eports.empty()) {
+              ok[idx] = std::ranges::any_of(input_ports, [&](const auto &kv) {
+                return kv.first.starts_with("nl_i_" + ename + "_");
+              });
+            } else {
+              ok[idx] = any_marked(eports, st_full);
+            }
+          } else if (u.kind == "env.target_request") {
+            std::vector<std::size_t> eports;
+            for (const auto &[pname, pid] : input_ports)
+              if (pname.starts_with("nl_t_" + ename + "_") &&
+                  (pname.ends_with("ready") || pname.ends_with("ack_i") ||
+                   pname.ends_with("err_i") || pname.ends_with("stall_i")))
+                eports.push_back(pid);
+            ok[idx] = eports.empty() || any_marked(eports, st_full);
+          } else if (u.kind == "env.source_data") {
+            ok[idx] = std::ranges::any_of(input_ports, [&](const auto &kv) {
+              return kv.first.starts_with("nl_i_" + ename + "_");
+            });
+          } else if (u.kind == "env.bank_done" || u.kind == "env.logger_wait") {
+            ok[idx] = true;
+          }
+        }
+      }
+    }
+
+    bool need_held_all = false;
+    for (std::size_t idx = 0; idx < edges_in.size(); ++idx)
+      if (!ok[idx] && (std::get<2>(edges_in[idx]) == DependencyRule::Continuation ||
+                       std::get<2>(edges_in[idx]) == DependencyRule::SourceData))
+        need_held_all = true;
+    if (need_held_all) {
+      std::vector<std::size_t> hroots;
+      if (v.kind == "grant.held" || v.kind == "join.held") {
+        if (const auto hi = h.bindings.find(v.binding + ".held"); hi != h.bindings.end())
+          hroots.push_back(ir.states[ir.values[hi->second.index].state.index].next.index);
+      } else if (v.kind == "output.wire") {
+        if (const auto vi = h.bindings.find(v.binding + ".valid"); vi != h.bindings.end())
+          hroots.push_back(vi->second.index);
+        else
+          hroots = v_roots;
+      } else if (v.kind == "marker.control" || v.kind == "marker.packet") {
+        if (const auto mi = h.bindings.find(v.binding); mi != h.bindings.end())
+          hroots.push_back(mi->second.index);
+      } else {
+        hroots = v_roots;
+      }
+      if (!hroots.empty()) {
+        const auto st_all =
+            walk_all_multi(hroots, true, [&](std::size_t, unsigned) { return false; });
+        for (std::size_t idx = 0; idx < edges_in.size(); ++idx) {
+          if (ok[idx])
+            continue;
+          const auto uid = std::get<0>(edges_in[idx]);
+          const auto rule = std::get<2>(edges_in[idx]);
+          const auto &u = g.nodes[uid];
+          if (rule == DependencyRule::SourceData) {
+            const auto &sname = u.key;
+            for (const char *suf :
+                 {"_wvalid", "_wlast", "_awvalid", "_arvalid", "_pwrite", "_psel", "_hwrite",
+                  "_htrans", "_we", "_stb", "_cyc", "_a_valid", "_a_opcode"})
+              if (const auto it = input_ports.find("nl_i_" + sname + suf);
+                  it != input_ports.end() && mark[it->second] == st_all) {
+                ok[idx] = true;
+                break;
+              }
+          } else if (rule == DependencyRule::Continuation) {
+            if (v.kind == "marker.control" && u.kind == "marker.packet") {
+              if (const auto pi = h.bindings.find(u.binding);
+                  pi != h.bindings.end() && mark[pi->second.index] == st_all)
+                ok[idx] = true;
+            } else {
+              std::vector<std::size_t> u_sigs = get_stalls(u);
+              const auto add_u = [&](const std::string &k) {
+                if (const auto it = h.bindings.find(k); it != h.bindings.end())
+                  u_sigs.push_back(it->second.index);
+              };
+              const auto &ub = u.binding;
+              if (u.kind == "source.merge" || u.kind == "source.entry" ||
+                  u.kind == "source.fragment")
+                add_u("dep/" + ub + ".out.valid");
+              else if (u.kind == "target.head")
+                add_u("dep/" + ub + ".valid");
+              else if (u.kind == "occupancy.pipe" || u.kind == "occupancy.endpoint_pipe")
+                add_u(ub + ".output.valid");
+              else if (u.kind == "occupancy.adapter")
+                add_u("dep/" + ub + ".output.valid");
+              else if (u.kind == "occupancy.crossing")
+                add_u(ub + "/output.valid");
+              if (any_marked(u_sigs, st_all))
+                ok[idx] = true;
+              else if (const auto sit = storage_by_res.find(ub);
+                       sit != storage_by_res.end() && any_marked(sit->second, st_all))
+                ok[idx] = true;
+              else if (u.kind == "link.word") {
+                const auto slash = u.key.find('/');
+                const auto gt = u.key.find('>');
+                if (slash != std::string::npos && gt != std::string::npos) {
+                  const auto from_node = u.key.substr(slash + 1, gt - slash - 1);
+                  if (h.bindings.contains(v.binding + ".hop/node/" + from_node + ".ready") ||
+                      h.bindings.contains(v.binding + ".hop/endpoint/" + from_node + ".ready"))
+                    ok[idx] = true;
+                }
+              } else if (u.kind == "grant.held" || u.kind == "output.wire") {
+                const auto st_u =
+                    walk_ready_multi(ready_roots(u), true, [&](std::size_t id, unsigned depth) {
+                      return depth > 0 && forward_barriers.contains(id);
+                    });
+                if (any_marked(get_stalls(v), st_u))
+                  ok[idx] = true;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (v.kind == "source.return") {
+      std::vector<std::size_t> v_sigs;
+      for (const char *suf : {".release", ".release_write", ".release_read", ".wrsp.valid",
+                              ".rrsp.valid", ".write.valid", ".read.valid"})
+        if (const auto it = h.bindings.find("dep/" + v.binding + suf); it != h.bindings.end())
+          v_sigs.push_back(it->second.index);
+      if (!v_sigs.empty()) {
+        const auto st_ret =
+            walk_all_multi(v_sigs, true, [&](std::size_t, unsigned) { return false; });
+        for (std::size_t idx = 0; idx < edges_in.size(); ++idx) {
+          if (ok[idx])
+            continue;
+          const auto uid = std::get<0>(edges_in[idx]);
+          const auto rule = std::get<2>(edges_in[idx]);
+          const auto &u = g.nodes[uid];
+          if (rule == DependencyRule::SourceUnit && u.kind == "target.head") {
+            if (const auto it = h.bindings.find("dep/" + u.binding + ".valid");
+                it != h.bindings.end() && mark[it->second.index] == st_ret)
+              ok[idx] = true;
+          }
+        }
+      }
+    }
+
+    if (v.kind == "source.pool" || v.kind == "source.id_table" || v.kind == "source.merge") {
+      bool need_pool_all = false;
+      for (std::size_t idx = 0; idx < edges_in.size(); ++idx)
+        if (!ok[idx] && std::get<2>(edges_in[idx]) == DependencyRule::SourceUnit)
+          need_pool_all = true;
+      if (need_pool_all && !v_roots.empty()) {
+        const auto st_pa = walk_all_multi(v_roots, true, [&](std::size_t id, unsigned depth) {
+          return depth > 0 && ir.values[id].op == Op::State && !allow_comp(v.component, id);
+        });
+        for (std::size_t idx = 0; idx < edges_in.size(); ++idx)
+          if (!ok[idx] && std::get<2>(edges_in[idx]) == DependencyRule::SourceUnit &&
+              any_marked(get_stalls(g.nodes[std::get<0>(edges_in[idx])]), st_pa))
+            ok[idx] = true;
+      }
+    }
+
+    if (v.kind == "source.entry") {
+      bool need_c5 = false, need_unpooled = false;
+      for (std::size_t idx = 0; idx < edges_in.size(); ++idx)
+        if (!ok[idx] && std::get<2>(edges_in[idx]) == DependencyRule::SourceUnit) {
+          if (g.nodes[std::get<0>(edges_in[idx])].kind == "source.pool")
+            need_unpooled = true;
+          else
+            need_c5 = true;
+        }
+      if (need_unpooled) {
+        if (const auto vi = h.bindings.find("dep/" + v.binding + ".out.valid");
+            vi != h.bindings.end()) {
+          const auto st_uv =
+              walk_all_multi({vi->second.index}, true, [&](std::size_t id, unsigned depth) {
+                return depth > 0 && ir.values[id].op == Op::State && !allow_comp(v.component, id);
+              });
+          for (std::size_t idx = 0; idx < edges_in.size(); ++idx)
+            if (!ok[idx] && std::get<2>(edges_in[idx]) == DependencyRule::SourceUnit &&
+                g.nodes[std::get<0>(edges_in[idx])].kind == "source.pool" &&
+                any_marked(get_stalls(g.nodes[std::get<0>(edges_in[idx])]), st_uv))
+              ok[idx] = true;
+        }
+      }
+      if (need_c5) {
+        const auto sname = v.component.substr(7);
+        const auto hi = h.bindings.find("source/" + sname + "/request.hold");
+        const auto ii = h.bindings.find("dep/" + v.binding + ".in.ready");
+        if (hi != h.bindings.end() && ii != h.bindings.end()) {
+          const auto st_in = walk_ready(ii->second.index, false, [&](std::size_t id, unsigned d) {
+            return d > 0 && forward_barriers.contains(id);
+          });
+          if (mark[hi->second.index] == st_in) {
+            const auto hnext = ir.states[ir.values[hi->second.index].state.index].next.index;
+            const auto st_hn = walk_ready(hnext, true, [&](std::size_t id, unsigned d) {
+              return d > 0 && forward_barriers.contains(id);
+            });
+            for (std::size_t idx = 0; idx < edges_in.size(); ++idx)
+              if (!ok[idx] && std::get<2>(edges_in[idx]) == DependencyRule::SourceUnit &&
+                  any_marked(get_stalls(g.nodes[std::get<0>(edges_in[idx])]), st_hn))
+                ok[idx] = true;
+          }
+        }
+      }
+    }
+
+    std::optional<std::uint32_t> st_tr_cache, st_lg_cache;
+    for (std::size_t idx = 0; idx < edges_in.size(); ++idx) {
+      if (ok[idx])
+        continue;
+      const auto uid = std::get<0>(edges_in[idx]);
+      const auto rule = std::get<2>(edges_in[idx]);
+      const auto &u = g.nodes[uid];
+      if (rule == DependencyRule::QueueOrder && u.kind == "target.head" &&
+          v.kind == "target.head" && u.component == v.component) {
+        const auto tname = u.component.substr(7);
+        ok[idx] = h.bindings.contains("burst_service/" + tname + "/r.slot1.valid") &&
+                  h.bindings.contains("dep/" + u.binding + ".ready");
+      } else if (rule == DependencyRule::Environment && u.kind == "env.target_response") {
+        const auto ename = u.key.substr(0, u.key.find('/'));
+        std::vector<std::size_t> eports;
+        for (const auto &[pname, pid] : input_ports)
+          if (pname.starts_with("nl_t_" + ename + "_") &&
+              (pname.ends_with("valid") || pname.ends_with("ready") || pname.ends_with("ack_i") ||
+               pname.ends_with("err_i")))
+            eports.push_back(pid);
+        if (eports.empty()) {
+          ok[idx] = !v_roots.empty();
+        } else {
+          if (!st_tr_cache) {
+            std::vector<std::size_t> vs;
+            if (const auto it = h.bindings.find("dep/" + v.binding + ".valid");
+                it != h.bindings.end())
+              vs.push_back(it->second.index);
+            st_tr_cache = walk_all_multi(vs.empty() ? v_roots : vs, true,
+                                         [&](std::size_t, unsigned) { return false; });
+          }
+          ok[idx] = any_marked(eports, *st_tr_cache);
+        }
+      } else if (rule == DependencyRule::Occupancy && u.kind == "occupancy.crossing" &&
+                 v.kind == "target.head") {
+        if (!st_tr_cache) {
+          std::vector<std::size_t> vs;
+          if (const auto it = h.bindings.find("dep/" + v.binding + ".valid");
+              it != h.bindings.end())
+            vs.push_back(it->second.index);
+          st_tr_cache = walk_all_multi(vs.empty() ? v_roots : vs, true,
+                                       [&](std::size_t, unsigned) { return false; });
+        }
+        if (const auto it = h.bindings.find(u.binding + "/output.valid"); it != h.bindings.end())
+          ok[idx] = mark[it->second.index] == *st_tr_cache;
+      } else if (rule == DependencyRule::Occupancy &&
+                 (v.kind == "logger.slot" || v.kind == "logger.assembly" ||
+                  v.kind == "observe.head" || u.kind == "logger.slot" ||
+                  u.kind == "logger.assembly")) {
+        if (!st_lg_cache)
+          st_lg_cache = walk_all_multi(v_roots, true, [&](std::size_t, unsigned) { return false; });
+        ok[idx] = any_marked(get_stalls(u), *st_lg_cache);
+      }
+    }
+
+    for (std::size_t idx = 0; idx < edges_in.size(); ++idx) {
+      const auto &[uid, vid_cur, rule] = edges_in[idx];
+      const auto &u = g.nodes[uid];
+      const auto &vn = g.nodes[vid_cur];
+      const std::string rname(dependency_rule(rule).id);
+      if (ok[idx]) {
+        ++res.rev_ok[rname];
+      } else {
+        ++res.rev_miss[rname];
+        res.mismatches.push_back("REV " + rname + ": " + u.kind + " (" + u.key + ") -> " + vn.kind +
+                                 " (" + vn.key + ") has no netlist witness");
+      }
+    }
+  }
+  return res;
+}
+} // namespace
+
+TEST_CASE("Hardware wait graph matches lowered netlist cones in both directions",
+          "[.dependency-hw-cone]") {
+  HardwareConeSummary total;
+  const auto check_one = [&](const std::string &label, const NetworkPlan &plan) {
+    INFO(label);
+    const auto hardware = lower_axi4_exchange_composition(plan);
+    REQUIRE(hardware);
+    const auto r = hardware_cone_check(hardware.value(), plan.dependency);
+    total.hw_nodes += r.hw_nodes;
+    total.f1_checked += r.f1_checked;
+    total.f2_hits += r.f2_hits;
+    total.f3_hits += r.f3_hits;
+    for (const auto &[k, c] : r.rev_ok)
+      total.rev_ok[k] += c;
+    for (const auto &[k, c] : r.rev_miss)
+      total.rev_miss[k] += c;
+    for (const auto &m : r.mismatches)
+      INFO(m);
+    CHECK(r.mismatches.empty());
+  };
+
+  for (const auto &file : example_files())
+    if (!file.filename().string().starts_with("scale_"))
+      check_one(file.filename().string(), plan_of(read_text(file)));
+  for (const auto &shape : model_shapes())
+    check_one("model_shape", plan_of(shape));
+  for (const auto &yaml : liveness_shapes())
+    check_one("liveness_shape", plan_of(yaml));
+
+  // Extra shapes exercising endpoint pipes, upsize merges, stored words, separate paths with
+  // joins, mixed separate pipelined links, and error loggers.
+  check_one("endpoint_pipes_all",
+            plan_of("{schema_version: 10, name: ep_all, address_width: 32, clock_gating: false,"
+                    " reset_ports: [{name: reset_n}], test_ports: [{name: test}],"
+                    " clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n,"
+                    " test_port: test}], initiators: [{name: s0, clock_domain: main,"
+                    " protocol: axi4, data_width: 32, id_width: 2, len_width: 4,"
+                    " max_outstanding: 2, pipes: {issue: true, response: {slice: full}}}],"
+                    " targets: [{name: t0, clock_domain: main, protocol: axi4, data_width: 32,"
+                    " attributes: amba, id_width: 4, len_width: 4, max_outstanding: 2,"
+                    " pipes: {arrival: {slice: full}, dispatch: true, request: {slice: full},"
+                    " response: {slice: full}}, mappings: [{base: '0x0', size: '0x1000'}]}],"
+                    " connectivity: all, output: {backend: verilog, language: verilog_2001}}"));
+  check_one("separate_lite_join",
+            plan_of("{schema_version: 10, name: sep_join, address_width: 32, clock_gating: false,"
+                    " read_write: separate, reset_ports: [{name: reset_n}],"
+                    " test_ports: [{name: test}], clock_domains: [{name: main,"
+                    " clock_port: clk_main, reset_port: reset_n, test_port: test}],"
+                    " initiators: [{name: s0, clock_domain: main, protocol: axi4, data_width: 32,"
+                    " id_width: 1, len_width: 4, max_outstanding: 2}, {name: s1,"
+                    " clock_domain: main, protocol: axi4, data_width: 32, id_width: 1,"
+                    " len_width: 4, max_outstanding: 2}], targets: [{name: t0,"
+                    " clock_domain: main, protocol: axi4, data_width: 32, attributes: amba,"
+                    " id_width: 4, len_width: 4, max_outstanding: 2,"
+                    " mappings: [{base: '0x0', size: '0x1000'}]}, {name: t1, clock_domain: main,"
+                    " protocol: axi4_lite, data_width: 32, attributes: amba, max_outstanding: 2,"
+                    " mappings: [{base: '0x1000', size: '0x1000'}]}], connectivity: all,"
+                    " output: {backend: verilog, language: verilog_2001}}"));
+  check_one("mixed_separate_pipe",
+            plan_of("{schema_version: 10, name: mix_pipe, address_width: 32, clock_gating: false,"
+                    " arbitration: {policy: round_robin}, reset_ports: [{name: reset_n}],"
+                    " test_ports: [{name: test}], clock_domains: [{name: main,"
+                    " clock_port: clk_main, reset_port: reset_n, test_port: test}],"
+                    " initiators: [{name: s0, clock_domain: main, protocol: axi4, data_width: 32,"
+                    " id_width: 1, len_width: 4, max_outstanding: 2}, {name: s1,"
+                    " clock_domain: main, protocol: axi4, data_width: 32, id_width: 1,"
+                    " len_width: 4, max_outstanding: 2}], targets: [{name: t0,"
+                    " clock_domain: main, protocol: axi4, data_width: 32, attributes: amba,"
+                    " id_width: 4, len_width: 4, max_outstanding: 2,"
+                    " mappings: [{base: '0x0', size: '0x1000'}]}], connectivity: all,"
+                    " topology: {request: {nodes: [{name: qa}, {name: qb}],"
+                    " links: [{from: qa, to: qb, read_write: separate, pipeline: {slice: full}}],"
+                    " entries: [{endpoint: s0, node: qa}, {endpoint: s1, node: qa}],"
+                    " exits: [{endpoint: t0, node: qb}]}, response: mirror},"
+                    " output: {backend: verilog, language: verilog_2001}}"));
+
+  check_one("merged_reads_stored_word",
+            plan_of("{schema_version: 10, name: merged_reads, address_width: 32,"
+                    " clock_gating: false, arbitration: {policy: round_robin},"
+                    " reset_ports: [{name: reset_n}], test_ports: [{name: test}],"
+                    " clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n,"
+                    " test_port: test}], initiators: [{name: s0, clock_domain: main,"
+                    " protocol: axi4, data_width: 32, id_width: 1, len_width: 4,"
+                    " max_outstanding: 2}, {name: s1, clock_domain: main, protocol: axi4,"
+                    " data_width: 32, id_width: 1, len_width: 4, max_outstanding: 2}],"
+                    " targets: [{name: t0, clock_domain: main, protocol: axi4, data_width: 64,"
+                    " attributes: amba, id_width: 4, len_width: 4, max_outstanding: 2,"
+                    " mappings: [{base: '0x0', size: '0x1000'}]}], connectivity: all,"
+                    " output: {backend: verilog, language: verilog_2001}}"));
+
+  // Check M4 QueueOrder witness on the holding-grant faulted graph (interleaving target).
+  {
+    const auto held_plan = plan_of(single_id);
+    const auto hardware = lower_axi4_exchange_composition(held_plan);
+    REQUIRE(hardware);
+    DependencyGraph held_graph;
+    checked(held_plan, held(held_plan), &held_graph);
+    std::size_t m4_edges = 0;
+    for (const auto &e : held_graph.edges)
+      if (e.rule == DependencyRule::QueueOrder && held_graph.nodes[e.from].kind == "target.head") {
+        const auto tname = held_graph.nodes[e.from].component.substr(7);
+        CHECK(hardware.value().bindings.contains("burst_service/" + tname + "/r.slot1.valid"));
+        ++m4_edges;
+      }
+    CHECK(m4_edges > 0);
+  }
+
+  CHECK(total.f1_checked > 0);
+  CHECK(total.f2_hits > 1000);
+  CHECK(total.f3_hits > 500);
+  for (const char *rule_id :
+       {"M1", "M2", "M3", "M6", "M7", "M8", "M11", "M14", "M15", "M16", "M17", "M18"}) {
+    INFO("rule: " << rule_id);
+    CHECK(total.rev_ok[rule_id] > 0);
+    CHECK(total.rev_miss[rule_id] == 0);
+  }
+}
+
+TEST_CASE("Hardware netlist cone check covers the matrix and scale networks",
+          "[.dependency-hw-cone-matrix]") {
+  const auto check_file = [](const std::filesystem::path &file) {
+    INFO(file.filename().string());
+    const auto plan = plan_of(read_text(file));
+    const auto hardware = lower_axi4_exchange_composition(plan);
+    REQUIRE(hardware);
+    const auto r = hardware_cone_check(hardware.value(), plan.dependency);
+    for (const auto &m : r.mismatches)
+      INFO(m);
+    CHECK(r.mismatches.empty());
+  };
+  const auto matrix_dir =
+      std::filesystem::path(NOCLOOM_SOURCE_DIR) / "tests/data/dependency_matrix";
+  std::vector<std::filesystem::path> matrix_files;
+  for (const auto &entry : std::filesystem::directory_iterator(matrix_dir))
+    if (entry.path().extension() == ".yaml")
+      matrix_files.push_back(entry.path());
+  std::ranges::sort(matrix_files);
+  REQUIRE(matrix_files.size() == 10);
+  for (const auto &file : matrix_files)
+    check_file(file);
+  for (const auto &file : example_files())
+    if (file.filename().string().starts_with("scale_"))
+      check_file(file);
+}
+
+TEST_CASE("Dropped edges, wrong bindings and reversed pipes fail the hardware cone check",
+          "[dependency]") {
+  // 1. Drop M3 continuation edges (marker.control and join.held).
+  {
+    const auto plan = plan_of(
+        read_text(std::filesystem::path(NOCLOOM_SOURCE_DIR) / "examples/axi4_qos_profiles.yaml"));
+    const auto hw = lower_axi4_exchange_composition(plan);
+    REQUIRE(hw);
+    REQUIRE(hardware_cone_check(hw.value(), plan.dependency).mismatches.empty());
+    auto dropped = plan.dependency;
+    const auto n = std::erase_if(dropped.edges, [](const DependencyEdge &e) {
+      return e.rule == DependencyRule::Continuation;
+    });
+    REQUIRE(n > 0);
+    CHECK_FALSE(hardware_cone_check(hw.value(), dropped).mismatches.empty());
+  }
+
+  // 2. Drop M15 crossing occupancy edges on a clocked network.
+  {
+    const auto plan = plan_of(
+        read_text(std::filesystem::path(NOCLOOM_SOURCE_DIR) / "examples/axi4_graph_clocked.yaml"));
+    const auto hw = lower_axi4_exchange_composition(plan);
+    REQUIRE(hw);
+    REQUIRE(hardware_cone_check(hw.value(), plan.dependency).mismatches.empty());
+    auto dropped = plan.dependency;
+    const auto n = std::erase_if(dropped.edges, [&](const DependencyEdge &e) {
+      return e.rule == DependencyRule::Occupancy &&
+             (dropped.nodes[e.from].kind == "occupancy.crossing" ||
+              dropped.nodes[e.to].kind == "occupancy.crossing");
+    });
+    REQUIRE(n > 0);
+    CHECK_FALSE(hardware_cone_check(hw.value(), dropped).mismatches.empty());
+  }
+
+  // 3. Drop M6 pool wait edges.
+  {
+    const auto plan = plan_of(Ends{32, 2, 2, 2});
+    const auto hw = lower_axi4_exchange_composition(plan);
+    REQUIRE(hw);
+    REQUIRE(hardware_cone_check(hw.value(), plan.dependency).mismatches.empty());
+    auto dropped = plan.dependency;
+    const auto n = std::erase_if(
+        dropped.edges, [](const DependencyEdge &e) { return e.rule == DependencyRule::PoolWait; });
+    REQUIRE(n > 0);
+    CHECK_FALSE(hardware_cone_check(hw.value(), dropped).mismatches.empty());
+
+    // 4. Point a hardware node binding at the wrong value.
+    auto bad_bind = plan.dependency;
+    const auto target_node =
+        std::ranges::find(bad_bind.nodes, "target.pool", &DependencyNode::kind);
+    REQUIRE(target_node != bad_bind.nodes.end());
+    target_node->binding = "burst_service/no_such/pool";
+    CHECK_FALSE(hardware_cone_check(hw.value(), bad_bind).mismatches.empty());
+  }
+
+  // 5. Reversed M15 endpoint pipe edge (source.merge -> source/s0/pipe/r) caught by reverse check.
+  {
+    const auto plan = plan_of(
+        "{schema_version: 10, name: rev_pipe, address_width: 32, clock_gating: false,"
+        " reset_ports: [{name: reset_n}], test_ports: [{name: test}],"
+        " clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n,"
+        " test_port: test}], initiators: [{name: s0, clock_domain: main, protocol: axi4,"
+        " data_width: 32, id_width: 2, len_width: 4, max_outstanding: 2,"
+        " pipes: {response: {slice: full}}}], targets: [{name: t0, clock_domain: main,"
+        " protocol: axi4, data_width: 32, attributes: amba, id_width: 4, len_width: 4,"
+        " max_outstanding: 2, mappings: [{base: '0x0', size: '0x1000'}]}], connectivity: all,"
+        " output: {backend: verilog, language: verilog_2001}}");
+    const auto hw = lower_axi4_exchange_composition(plan);
+    REQUIRE(hw);
+    REQUIRE(hardware_cone_check(hw.value(), plan.dependency).mismatches.empty());
+    auto forged = plan.dependency;
+    const auto find_id = [&](std::string_view kind, std::string_view key) {
+      const auto it = std::ranges::find_if(
+          forged.nodes, [&](const DependencyNode &n) { return n.kind == kind && n.key == key; });
+      REQUIRE(it != forged.nodes.end());
+      return static_cast<std::uint32_t>(it - forged.nodes.begin());
+    };
+    forged.edges.push_back({find_id("source.merge", "s0"),
+                            find_id("occupancy.endpoint_pipe", "source/s0/pipe/r"),
+                            DependencyRule::Occupancy, 0});
+    CHECK_FALSE(hardware_cone_check(hw.value(), forged).mismatches.empty());
+  }
+
+  // 6. Drop Class 4 merge.single -> target.pool edge.
+  {
+    const auto plan = plan_of(
+        "{schema_version: 10, name: mut_merge, address_width: 32, clock_gating: false,"
+        " reset_ports: [{name: reset_n}], test_ports: [{name: test}],"
+        " clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n,"
+        " test_port: test}], initiators: [{name: s0, clock_domain: main, protocol: axi4,"
+        " data_width: 32, id_width: 2, len_width: 4, max_outstanding: 2}], targets: [{name: t0,"
+        " clock_domain: main, protocol: axi4, data_width: 64, attributes: amba, id_width: 4,"
+        " len_width: 4, max_outstanding: 2, mappings: [{base: '0x0', size: '0x1000'}]}],"
+        " connectivity: all, output: {backend: verilog, language: verilog_2001}}");
+    const auto hw = lower_axi4_exchange_composition(plan);
+    REQUIRE(hw);
+    REQUIRE(hardware_cone_check(hw.value(), plan.dependency).mismatches.empty());
+    auto dropped = plan.dependency;
+    const auto n = std::erase_if(dropped.edges, [&](const DependencyEdge &e) {
+      return e.rule == DependencyRule::Occupancy && dropped.nodes[e.from].kind == "merge.single" &&
+             dropped.nodes[e.to].kind == "target.pool";
+    });
+    REQUIRE(n > 0);
+    CHECK_FALSE(hardware_cone_check(hw.value(), dropped).mismatches.empty());
+  }
+
+  // 7. Drop Class 5 owner-downstream SourceUnit edges and M3 join continuation on separate paths.
+  {
+    const auto plan =
+        plan_of("{schema_version: 10, name: mut_sep, address_width: 32, clock_gating: false,"
+                " read_write: separate, reset_ports: [{name: reset_n}], test_ports: [{name: test}],"
+                " clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n,"
+                " test_port: test}], initiators: [{name: s0, clock_domain: main, protocol: axi4,"
+                " data_width: 32, id_width: 1, len_width: 4, max_outstanding: 2}, {name: s1,"
+                " clock_domain: main, protocol: axi4, data_width: 32, id_width: 1, len_width: 4,"
+                " max_outstanding: 2}], targets: [{name: t0, clock_domain: main, protocol: axi4,"
+                " data_width: 32, attributes: amba, id_width: 4, len_width: 4, max_outstanding: 2,"
+                " mappings: [{base: '0x0', size: '0x1000'}]}, {name: t1, clock_domain: main,"
+                " protocol: axi4_lite, data_width: 32, attributes: amba, max_outstanding: 2,"
+                " mappings: [{base: '0x1000', size: '0x1000'}]}], connectivity: all,"
+                " output: {backend: verilog, language: verilog_2001}}");
+    const auto hw = lower_axi4_exchange_composition(plan);
+    REQUIRE(hw);
+    REQUIRE(hardware_cone_check(hw.value(), plan.dependency).mismatches.empty());
+    auto dropped_c5 = plan.dependency;
+    const auto n_c5 = std::erase_if(dropped_c5.edges, [&](const DependencyEdge &e) {
+      return e.rule == DependencyRule::SourceUnit &&
+             dropped_c5.nodes[e.to].kind == "source.entry" &&
+             dropped_c5.nodes[e.from].kind != "source.pool" &&
+             dropped_c5.nodes[e.from].kind != "source.id_table";
+    });
+    REQUIRE(n_c5 > 0);
+    CHECK_FALSE(hardware_cone_check(hw.value(), dropped_c5).mismatches.empty());
+    auto dropped_m3 = plan.dependency;
+    const auto n_m3 = std::erase_if(dropped_m3.edges, [](const DependencyEdge &e) {
+      return e.rule == DependencyRule::Continuation;
+    });
+    REQUIRE(n_m3 > 0);
+    CHECK_FALSE(hardware_cone_check(hw.value(), dropped_m3).mismatches.empty());
+  }
+}
