@@ -354,6 +354,9 @@ set_tests_properties(connectivity_structure PROPERTIES TIMEOUT 120 LABELS "unit;
 add_test(NAME dependency_release_cone COMMAND nocloom_unit "[.dependency-cone]")
 set_tests_properties(dependency_release_cone PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/unit
   TIMEOUT 900 LABELS "unit;focused")
+add_test(NAME dependency_view_cone COMMAND nocloom_unit "[.dependency-view-cone]")
+set_tests_properties(dependency_view_cone PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/unit
+  TIMEOUT 300 LABELS "unit;quick")
 add_test(NAME dependency_declarations
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_dependency_declarations.py
     --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/dependency_declarations)

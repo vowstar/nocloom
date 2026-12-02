@@ -2084,6 +2084,8 @@ public:
   // With link parity, a generator at the link start and after each adapter, and a checker before
   // each adapter and at the link end, bound under parity/<link>/<segment>.
   Channel lower_link(const LinkPlan &link, Channel current) {
+    bind("view/link/" + link.name + ".in.valid", current.valid);
+    bind("view/link/" + link.name + ".in.ready", current.ready);
     const bool parity = out.plan.link_parity.enabled();
     unsigned segment = 0;
     const auto segment_id = [&] { return "parity/" + link.name + "/" + decimal(segment); };
@@ -2163,6 +2165,8 @@ public:
       out.parity_checks.push_back(
           {segment_id(), link.name, link.to_domain, false, link.to_bytes, kept});
     }
+    bind("view/link/" + link.name + ".out.valid", current.valid);
+    bind("view/link/" + link.name + ".out.ready", current.ready);
     return current;
   }
 
@@ -3940,6 +3944,9 @@ private:
     // write justification (verify_axi4_exchange_composition).
     c.bind(key + "/write.response_ready", side.wrsp_ep.ready);
     c.bind(key + "/read.response_ready", side.rrsp_ep.ready);
+    c.bind("view/source/" + plan.sources[si].name + ".req.ready", side.req_tr.ready);
+    if (side.read_tr)
+      c.bind("view/source/" + plan.sources[si].name + ".req_read.ready", side.read_tr->ready);
     if (convert)
       bind_response_head(si, key, side);
     bind_decode_head(key, side, convert);
@@ -4941,6 +4948,8 @@ private:
     // A source takes its responses without arbitration: their inherited level ends at the exit.
     if (response && output.endpoint)
       sink.inherited_level.reset();
+    c.bind("view/output/" + path_lane(prefix + node + ">" + output.output, read) + ".ready",
+           sink.ready);
     return sink;
   }
 
@@ -5543,6 +5552,8 @@ private:
       c.producers[sent.valid.index] = "target/" + target;
     }
     attach_engine(o, t, sent);
+    c.bind("view/target/" + target + ".req.ready", arriving.ready);
+    c.bind("view/target/" + target + ".rsp.ready", sent.ready);
     return sent;
   }
   // attach_target with separate read and write paths: the write request path arrives at the
@@ -5629,6 +5640,10 @@ private:
         c.producers[leaving.valid.index] = "target/" + target;
     }
     attach_engine(o, t, sent[0]);
+    c.bind("view/target/" + target + ".req.ready", write_offered.ready);
+    c.bind("view/target/" + target + ".req_read.ready", read_offered.ready);
+    c.bind("view/target/" + target + ".rsp.ready", sent[0].ready);
+    c.bind("view/target/" + target + ".rsp_read.ready", sent[1].ready);
     return sent;
   }
   // The engine on a target's faces, by what the target is.

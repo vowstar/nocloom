@@ -1227,3 +1227,426 @@ TEST_CASE("check_endpoint_view reports every strongly connected set in declarati
   for (const auto &e : split_plan.dependency.edges)
     CHECK(split_plan.dependency.nodes[e.from].rank < split_plan.dependency.nodes[e.to].rank);
 }
+
+namespace {
+struct ViewConeCount {
+  std::size_t links = 0, staged_links = 0, view_edges = 0, hw_edges = 0;
+};
+using ViewEdgeKey = std::tuple<std::string, std::string, std::string, std::string>;
+std::string format_view_edge(const ViewEdgeKey &e) {
+  return std::get<0>(e) + "(" + std::get<1>(e) + ") -> " + std::get<2>(e) + "(" + std::get<3>(e) +
+         ")";
+}
+// Bidirectional check between endpoint_view(graph) and the lowered ExchangeHardware netlist:
+// 1. Every planned link (including links with pipes, width adapters and clock crossings) connects
+//    its input ready to its output ready through its stages.
+// 2. Every local hop ready dependence (link/output/endpoint) and target response-to-request
+//    dependence in the netlist matches endpoint_view(graph) in both directions.
+std::vector<std::string> view_cone_mismatches(const ExchangeHardware &h,
+                                              const DependencyGraph &graph,
+                                              ViewConeCount *count = nullptr) {
+  const auto &ir = h.ir;
+  const auto &plan = h.plan;
+  std::vector<std::string> out;
+
+  // Map every view boundary ValueId to the object(s) it represents.
+  std::map<std::size_t, std::vector<std::string>> link_in_of, link_out_of, output_of;
+  std::map<std::size_t, std::vector<std::string>> target_req_of, target_rsp_of, source_rsp_of;
+  std::set<std::size_t> link_in_valids, link_out_valids;
+  std::set<std::size_t> link_in_readies, link_out_readies, output_readies;
+  std::set<std::size_t> target_req_readies, target_rsp_readies, source_rsp_readies;
+
+  struct LinkBindings {
+    std::string name;
+    std::size_t in_valid = 0, in_ready = 0, out_valid = 0, out_ready = 0;
+    bool staged = false;
+  };
+  std::vector<LinkBindings> links;
+  for (const auto &link : plan.links) {
+    const auto iv = h.bindings.find("view/link/" + link.name + ".in.valid");
+    const auto ir_b = h.bindings.find("view/link/" + link.name + ".in.ready");
+    const auto ov = h.bindings.find("view/link/" + link.name + ".out.valid");
+    const auto or_b = h.bindings.find("view/link/" + link.name + ".out.ready");
+    if (iv == h.bindings.end() || ir_b == h.bindings.end() || ov == h.bindings.end() ||
+        or_b == h.bindings.end()) {
+      out.push_back("link " + link.name + " lacks view ready/valid binding");
+      continue;
+    }
+    LinkBindings lb{link.name,        iv->second.index,   ir_b->second.index,
+                    ov->second.index, or_b->second.index, !link.stages.empty()};
+    link_in_valids.insert(lb.in_valid);
+    link_out_valids.insert(lb.out_valid);
+    link_in_readies.insert(lb.in_ready);
+    link_out_readies.insert(lb.out_ready);
+    link_in_of[lb.in_ready].push_back(link.name);
+    link_out_of[lb.out_ready].push_back(link.name);
+    links.push_back(std::move(lb));
+  }
+
+  std::vector<std::pair<std::string, std::size_t>> outputs;
+  for (const auto &[key, id] : h.bindings) {
+    if (!key.starts_with("view/output/") || !key.ends_with(".ready"))
+      continue;
+    const auto name = key.substr(12, key.size() - 18);
+    outputs.emplace_back(name, id.index);
+    output_readies.insert(id.index);
+    output_of[id.index].push_back(name);
+  }
+
+  std::map<std::string, std::vector<std::size_t>> source_reqs, target_reqs, target_rsps;
+  for (const auto &s : plan.sources) {
+    for (const auto *suffix : {".req.ready", ".req_read.ready"})
+      if (const auto it = h.bindings.find("view/source/" + s.name + suffix); it != h.bindings.end())
+        source_reqs[s.name].push_back(it->second.index);
+    for (const auto *suffix : {"/write.response_ready", "/read.response_ready"})
+      if (const auto it = h.bindings.find("source/" + s.name + suffix); it != h.bindings.end()) {
+        source_rsp_readies.insert(it->second.index);
+        source_rsp_of[it->second.index].push_back(s.name);
+      }
+  }
+  for (const auto &t : plan.targets) {
+    for (const auto *suffix : {".req.ready", ".req_read.ready"})
+      if (const auto it = h.bindings.find("view/target/" + t.name + suffix);
+          it != h.bindings.end()) {
+        target_reqs[t.name].push_back(it->second.index);
+        target_req_readies.insert(it->second.index);
+        target_req_of[it->second.index].push_back(t.name);
+      }
+    for (const auto *suffix : {".rsp.ready", ".rsp_read.ready"})
+      if (const auto it = h.bindings.find("view/target/" + t.name + suffix);
+          it != h.bindings.end()) {
+        target_rsps[t.name].push_back(it->second.index);
+        target_rsp_readies.insert(it->second.index);
+        target_rsp_of[it->second.index].push_back(t.name);
+      }
+  }
+
+  std::vector<std::uint32_t> mark(ir.values.size(), 0);
+  std::uint32_t stamp = 0;
+  std::vector<std::size_t> stack;
+
+  // Walk from start through combinational ops (and Op::State::next when follow_state is true).
+  // `stop(id, depth)` returns true to stop expanding past `id` (after recording any hit).
+  const auto walk = [&](std::size_t start, bool follow_state, auto &&stop) {
+    ++stamp;
+    stack.clear();
+    mark[start] = stamp;
+    if (stop(start, 0U))
+      return;
+    stack.push_back(start);
+    while (!stack.empty()) {
+      const auto at = stack.back();
+      stack.pop_back();
+      const auto &v = ir.values[at];
+      const auto push = [&](std::size_t next) {
+        if (mark[next] == stamp)
+          return;
+        mark[next] = stamp;
+        if (!stop(next, 1U))
+          stack.push_back(next);
+      };
+      if (v.op == Op::State) {
+        if (follow_state)
+          push(ir.states[v.state.index].next.index);
+        continue;
+      }
+      if (v.op == Op::Input || v.op == Op::Constant || v.op == Op::ClockGate)
+        continue;
+      for (unsigned k = 0; k < operand_count(v.op); ++k)
+        push(v.operands[k].index);
+    }
+  };
+
+  // 1. Every planned link connects in.ready to out.ready (combinationally or through stage states).
+  for (const auto &lb : links) {
+    if (count) {
+      ++count->links;
+      if (lb.staged)
+        ++count->staged_links;
+    }
+    bool reached = false;
+    walk(lb.in_ready, true, [&](std::size_t id, unsigned depth) {
+      if (id == lb.out_ready) {
+        reached = true;
+        return true;
+      }
+      if (depth == 0)
+        return false;
+      return id == lb.in_valid || link_out_readies.contains(id) || output_readies.contains(id) ||
+             target_req_readies.contains(id) || target_rsp_readies.contains(id) ||
+             source_rsp_readies.contains(id);
+    });
+    if (!reached)
+      out.push_back("link " + lb.name + " in.ready does not depend on out.ready");
+  }
+
+  std::set<ViewEdgeKey> hw_edges;
+  // 2. Output -> outgoing link (`endpoint.link` blocks `endpoint.output`).
+  for (const auto &[name, ready_id] : outputs) {
+    walk(ready_id, false, [&](std::size_t id, unsigned) {
+      if (const auto it = link_in_of.find(id); it != link_in_of.end()) {
+        for (const auto &link_name : it->second)
+          hw_edges.insert({"endpoint.link", link_name, "endpoint.output", name});
+        return true;
+      }
+      return false;
+    });
+  }
+
+  // 3. Incoming link -> switch output / target.req / source.rsp.
+  // A wire link leaving an output shares its ValueId with that output, so outputs are matched only
+  // after at least one combinational step (through the switch's readies / hop merge). When a wire
+  // exit link shares its ValueId with the output that feeds it, matching the output first keeps
+  // the hop local and does not skip across the exit link to the target.
+  for (const auto &lb : links) {
+    walk(lb.out_ready, false, [&](std::size_t id, unsigned depth) {
+      if (depth > 0) {
+        if (const auto it = output_of.find(id); it != output_of.end()) {
+          for (const auto &o_name : it->second)
+            hw_edges.insert({"endpoint.output", o_name, "endpoint.link", lb.name});
+          return true;
+        }
+      }
+      bool hit = false;
+      if (const auto it = target_req_of.find(id); it != target_req_of.end()) {
+        for (const auto &t_name : it->second)
+          hw_edges.insert({"endpoint.target.req", t_name, "endpoint.link", lb.name});
+        hit = true;
+      }
+      if (const auto it = source_rsp_of.find(id); it != source_rsp_of.end()) {
+        for (const auto &s_name : it->second)
+          hw_edges.insert({"endpoint.source.rsp", s_name, "endpoint.link", lb.name});
+        hit = true;
+      }
+      return hit;
+    });
+  }
+
+  // 4. Source request -> entry link (`endpoint.link` blocks `endpoint.source.req`).
+  for (const auto &[s_name, starts] : source_reqs) {
+    for (const auto start : starts) {
+      walk(start, false, [&](std::size_t id, unsigned) {
+        if (const auto it = link_in_of.find(id); it != link_in_of.end()) {
+          for (const auto &link_name : it->second)
+            hw_edges.insert({"endpoint.link", link_name, "endpoint.source.req", s_name});
+          return true;
+        }
+        return false;
+      });
+    }
+  }
+
+  // 5. Target response -> entry link (`endpoint.link` blocks `endpoint.target.rsp`).
+  for (const auto &[t_name, starts] : target_rsps) {
+    for (const auto start : starts) {
+      walk(start, false, [&](std::size_t id, unsigned) {
+        if (const auto it = link_in_of.find(id); it != link_in_of.end()) {
+          for (const auto &link_name : it->second)
+            hw_edges.insert({"endpoint.link", link_name, "endpoint.target.rsp", t_name});
+          return true;
+        }
+        return false;
+      });
+    }
+  }
+
+  // Map each storage state output to its owning resource so target cones never escape through
+  // incoming request data into switch arbiters, sources, link stages or other targets.
+  std::map<std::size_t, std::string_view> state_owner;
+  for (const auto &s : h.storage) {
+    for (const auto q : s.payload)
+      state_owner.try_emplace(q.index, s.resource);
+    for (const auto q : s.control)
+      state_owner.try_emplace(q.index, s.resource);
+  }
+  const auto owns_target_state = [](std::string_view resource, const std::string &target) {
+    const auto matches = [&](std::string_view prefix) {
+      return resource.starts_with(prefix) && resource.substr(prefix.size()).starts_with(target) &&
+             (resource.size() == prefix.size() + target.size() ||
+              resource[prefix.size() + target.size()] == '/');
+    };
+    return matches("target/") || matches("burst_service/") || matches("log_bank/bank/") ||
+           matches("cut/log_bank/");
+  };
+
+  // 6. Target response_blocks_accept: target.req.ready depends on target.rsp.ready through
+  //    target occupancy/context states, without escaping through incoming link valids or
+  //    non-target states.
+  for (const auto &[t_name, starts] : target_reqs) {
+    for (const auto start : starts) {
+      walk(start, true, [&](std::size_t id, unsigned depth) {
+        if (const auto it = target_rsp_of.find(id); it != target_rsp_of.end()) {
+          for (const auto &rsp_t : it->second)
+            hw_edges.insert({"endpoint.target.rsp", rsp_t, "endpoint.target.req", t_name});
+          return true;
+        }
+        if (depth == 0)
+          return false;
+        if (const auto it = state_owner.find(id);
+            it != state_owner.end() && !owns_target_state(it->second, t_name))
+          return true;
+        return link_out_valids.contains(id) || link_in_readies.contains(id) ||
+               output_readies.contains(id) || source_rsp_readies.contains(id);
+      });
+    }
+  }
+
+  // Extract all non-external edges of endpoint_view(graph) and compare in both directions.
+  const auto view = endpoint_view(graph);
+  std::set<ViewEdgeKey> view_edges;
+  for (const auto &e : view.edges) {
+    if (e.rule == DependencyRule::External)
+      continue;
+    const auto &from = graph.nodes[e.from], &to = graph.nodes[e.to];
+    view_edges.insert({from.kind, from.key, to.kind, to.key});
+  }
+  if (count) {
+    count->view_edges += view_edges.size();
+    count->hw_edges += hw_edges.size();
+  }
+  for (const auto &e : hw_edges)
+    if (!view_edges.contains(e))
+      out.push_back("netlist dependence missing from endpoint view: " + format_view_edge(e));
+  for (const auto &e : view_edges)
+    if (!hw_edges.contains(e))
+      out.push_back("endpoint view edge absent from netlist cone: " + format_view_edge(e));
+  return out;
+}
+
+std::vector<std::string> liveness_shapes() {
+  const auto axi = [](const std::string &name, const std::string &sources,
+                      const std::string &targets, bool gating = false,
+                      const std::string &extra = "") {
+    return "{schema_version: 10, name: " + name +
+           ", address_width: 32, arbitration: {policy: round_robin}, clock_gating: " +
+           std::string(gating ? "true" : "false") +
+           ", reset_ports: [{name: reset_n}], test_ports: [{name: test}],"
+           " clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n,"
+           " test_port: test}], initiators: [" +
+           sources + "], targets: [" + targets + "], connectivity: all," + extra +
+           " output: {backend: verilog, language: verilog_2001}}";
+  };
+  const std::string s32 = "{name: s0, clock_domain: main, protocol: axi4, data_width: 32, "
+                          "max_outstanding: 2, id_width: 1, len_width: 4}";
+  const std::string s32b = "{name: s1, clock_domain: main, protocol: axi4, data_width: 32, "
+                           "max_outstanding: 2, id_width: 1, len_width: 4}";
+  const std::string t32 = "{name: t0, clock_domain: main, protocol: axi4, data_width: 32, "
+                          "attributes: amba, max_outstanding: 2, id_width: 4, len_width: 4, "
+                          "mappings: [{base: '0x0', size: '0x1000'}]}";
+  const std::string t32b = "{name: t1, clock_domain: main, protocol: axi4, data_width: 32, "
+                           "attributes: amba, max_outstanding: 2, id_width: 4, len_width: 4, "
+                           "mappings: [{base: '0x1000', size: '0x1000'}]}";
+  return {
+      axi("l1_plain", s32 + ", " + s32b, t32 + ", " + t32b),
+      axi("l4_gated_merge",
+          "{name: s0, clock_domain: main, protocol: axi4, data_width: 32, max_outstanding: 2, "
+          "id_width: 1, len_width: 8, access: read_only}",
+          "{name: t0, clock_domain: main, protocol: axi4, data_width: 256, attributes: amba, "
+          "max_outstanding: 2, id_width: 4, len_width: 8, mappings: [{base: '0x0', size: "
+          "'0x1000'}]}, " +
+              t32b,
+          true),
+      axi("l8_upgrade",
+          "{name: s0, clock_domain: main, protocol: axi4, data_width: 32, max_outstanding: 2, "
+          "id_width: 1, len_width: 4, qos: {shaper: {bytes_per_1024_cycles: 4096, burst_bytes: "
+          "16}, marker: {under_level: 3, over_level: 0, threshold_percent: 0}}}",
+          t32),
+      // Mixed link (write + read lanes) and separate read/write paths with pipes.
+      axi("mixed_piped", s32 + ", " + s32b, t32 + ", " + t32b, false,
+          " topology: {request: {nodes: [{name: qa}, {name: qb}], links: [{from: qa, to: qb, "
+          "read_write: separate, pipeline: {slice: full}}], entries: [{endpoint: s0, node: qa}, "
+          "{endpoint: s1, node: qa}], exits: [{endpoint: t0, node: qb}, {endpoint: t1, node: "
+          "qb}]}, response: mirror},"),
+      axi("separate_piped", s32 + ", " + s32b, t32 + ", " + t32b, false,
+          " read_write: separate, topology: {request: {nodes: [{name: qa}, {name: qb}], links: "
+          "[{from: qa, to: qb, pipeline: {slice: full}}], entries: [{endpoint: s0, node: qa}, "
+          "{endpoint: s1, node: qa}], exits: [{endpoint: t0, node: qb}, {endpoint: t1, node: "
+          "qb}]}, response: mirror},"),
+  };
+}
+} // namespace
+
+TEST_CASE("The endpoint wait view matches the lowered netlist cone on every example and shape",
+          "[.dependency-view-cone]") {
+  ViewConeCount total;
+  for (const auto &file : example_files()) {
+    INFO(file.filename().string());
+    const auto plan = plan_of(read_text(file));
+    const auto hardware = lower_axi4_exchange_composition(plan);
+    REQUIRE(hardware);
+    const auto wrong = view_cone_mismatches(hardware.value(), plan.dependency, &total);
+    INFO((wrong.empty() ? std::string() : wrong.front()));
+    CHECK(wrong.empty());
+  }
+  for (const auto &shape : model_shapes()) {
+    const auto plan = plan_of(shape);
+    const auto hardware = lower_axi4_exchange_composition(plan);
+    REQUIRE(hardware);
+    const auto wrong = view_cone_mismatches(hardware.value(), plan.dependency, &total);
+    INFO((wrong.empty() ? std::string() : wrong.front()));
+    CHECK(wrong.empty());
+  }
+  for (const auto &yaml : liveness_shapes()) {
+    const auto plan = plan_of(yaml);
+    const auto hardware = lower_axi4_exchange_composition(plan);
+    REQUIRE(hardware);
+    const auto wrong = view_cone_mismatches(hardware.value(), plan.dependency, &total);
+    INFO((wrong.empty() ? std::string() : wrong.front()));
+    CHECK(wrong.empty());
+  }
+  CHECK(total.links > 100);
+  CHECK(total.staged_links > 20);
+  CHECK(total.view_edges == total.hw_edges);
+  CHECK(total.view_edges > 500);
+}
+
+TEST_CASE("Dropped or forged endpoint view edges fail the netlist cone check", "[dependency]") {
+  const auto plan = plan_of(Ends{32, 2, 2, 2, false, true, true});
+  const auto hardware = lower_axi4_exchange_composition(plan);
+  REQUIRE(hardware);
+  CHECK(view_cone_mismatches(hardware.value(), plan.dependency).empty());
+
+  // Mutation: drop response_blocks_accept edges.
+  auto no_rba = plan.dependency;
+  const auto removed_rba = std::erase_if(no_rba.edges, [](const DependencyEdge &e) {
+    return e.rule == DependencyRule::ResponseBlocksAccept;
+  });
+  REQUIRE(removed_rba > 0);
+  CHECK_FALSE(view_cone_mismatches(hardware.value(), no_rba).empty());
+
+  // Mutation: drop an endpoint.output hop of a route (removing edges touching one endpoint.output).
+  auto no_output = plan.dependency;
+  const auto out_it = std::ranges::find(no_output.nodes, "endpoint.output", &DependencyNode::kind);
+  REQUIRE(out_it != no_output.nodes.end());
+  const auto out_id = static_cast<std::uint32_t>(out_it - no_output.nodes.begin());
+  const auto removed_out = std::erase_if(
+      no_output.edges, [&](const DependencyEdge &e) { return e.from == out_id || e.to == out_id; });
+  REQUIRE(removed_out >= 2);
+  CHECK_FALSE(view_cone_mismatches(hardware.value(), no_output).empty());
+
+  // Mutation: add a spurious view edge between two unrelated targets.
+  auto spurious = plan.dependency;
+  const auto find_node = [&](const std::string &kind, const std::string &key) {
+    const auto it = std::ranges::find_if(
+        spurious.nodes, [&](const DependencyNode &n) { return n.kind == kind && n.key == key; });
+    REQUIRE(it != spurious.nodes.end());
+    return static_cast<std::uint32_t>(it - spurious.nodes.begin());
+  };
+  spurious.edges.push_back({find_node("endpoint.target.rsp", "t0"),
+                            find_node("endpoint.target.req", "t1"),
+                            DependencyRule::ResponseBlocksAccept, 0});
+  CHECK_FALSE(view_cone_mismatches(hardware.value(), spurious).empty());
+
+  // Mutation: sever a staged link's in.ready -> out.ready path in the netlist.
+  auto severed = hardware.value();
+  const auto staged_link =
+      std::ranges::find_if(plan.links, [](const LinkPlan &l) { return !l.stages.empty(); });
+  REQUIRE(staged_link != plan.links.end());
+  const auto zero_val = std::ranges::find_if(severed.ir.values, [](const Value &v) {
+    return v.op == Op::Constant && v.width == 1 && v.literal == 0;
+  });
+  REQUIRE(zero_val != severed.ir.values.end());
+  severed.bindings.at("view/link/" + staged_link->name + ".in.ready") =
+      ValueId{static_cast<std::size_t>(zero_val - severed.ir.values.begin())};
+  CHECK_FALSE(view_cone_mismatches(severed, plan.dependency).empty());
+}
