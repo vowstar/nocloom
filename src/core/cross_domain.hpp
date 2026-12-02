@@ -36,6 +36,24 @@ struct DomainPlan {
   bool operator==(const DomainPlan &) const = default;
 };
 
+// The root and every qualified ancestor with a period promise bound this domain's edge rate.
+inline std::optional<ClockPeriod> clock_period_bound(const std::vector<DomainPlan> &domains,
+                                                     const DomainPlan &domain,
+                                                     const std::optional<ClockPeriod> &root_period,
+                                                     auto parent_period) {
+  auto bound = root_period ? std::optional{*root_period * domain.edge_ratio} : std::nullopt;
+  for (auto edge = &domain; domain.qualified && !edge->edge_parent.empty();) {
+    const auto parent = std::ranges::find(domains, edge->edge_parent, &DomainPlan::name);
+    if (parent->qualified)
+      if (const auto period = parent_period(*parent)) {
+        const auto limit = *period * (domain.edge_ratio / parent->edge_ratio);
+        bound = bound ? std::max(*bound, limit) : limit;
+      }
+    edge = &*parent;
+  }
+  return bound;
+}
+
 inline bool edge_ancestor(const std::vector<DomainPlan> &domains, const std::string &ancestor,
                           const DomainPlan &child) {
   auto parent = child.edge_parent;

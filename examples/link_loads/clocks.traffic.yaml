@@ -1,0 +1,12 @@
+traffic_version: 1
+flows:
+  - name: cpu_reads
+    initiator: cpu
+    direction: read
+    rate: 50 M/s
+    bytes: 64
+    alignment: 64
+    addresses:
+      - {base: 0x0, size: 0x1000}
+targets:
+  - {name: mem, responses: contiguous}

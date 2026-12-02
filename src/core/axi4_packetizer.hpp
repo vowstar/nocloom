@@ -85,6 +85,31 @@ struct Axi4PacketWindow {
   // Preserve WRAP byte order by sending its tail and head as separate runs.
   bool ordered_wrap = false;
 };
+// The packet tail rule of a window, one rule for the packetizer and the link load report. An INCR
+// packet that starts at page offset `o` ends at the packet limit from its aligned start or at the
+// packet boundary, whichever comes first, and at the page top (4096) when a limit reaches past it.
+// A read that starts inside a read granule block also ends at the block top. `A` gives the
+// arithmetic of the offsets: Value, top() (the page top), num, both (and), either (or), plus, inc,
+// lesser, is_zero and pick.
+template <class A>
+typename A::Value packet_end_from(A &a, typename A::Value o, std::uint64_t unit,
+                                  std::uint64_t bytes) {
+  if (unit >= 4096 || bytes >= 4096)
+    return a.top();
+  return a.plus(a.both(o, a.num(8191 & ~(unit - 1))), a.num(bytes));
+}
+template <class A>
+typename A::Value window_packet_end(A &a, const Axi4PacketWindow &w, typename A::Value o) {
+  return a.lesser(packet_end_from(a, o, w.align_bytes, w.max_bytes),
+                  packet_end_from(a, o, w.boundary_bytes, w.boundary_bytes));
+}
+template <class A>
+typename A::Value read_block_end(A &a, const Axi4PacketWindow &w, typename A::Value o) {
+  if (!w.read_granule)
+    return a.top();
+  const auto mask = a.num(w.read_granule - 1);
+  return a.pick(a.is_zero(a.both(o, mask)), a.top(), a.inc(a.either(o, mask)));
+}
 struct Axi4PacketizerProfile : ComponentProfileBase {
   unsigned data_bits = 32; // source width: 32..1024
   bool write = true;       // false: a read-only source, without the write faces

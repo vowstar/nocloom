@@ -324,11 +324,24 @@ struct PacketizerLowering {
     const auto s = widen(start);
     const auto o = l.page_offset(s);
     const auto past_top = l.num(pw, 4096);
+    // The arithmetic of the shared packet tail rule (window_packet_end) on 13-bit page offsets.
+    struct Offsets {
+      using Value = ValueId;
+      Logic &l;
+      ValueId top_;
+      ValueId top() const { return top_; }
+      ValueId num(std::uint64_t n) { return l.num(pw, n); }
+      ValueId both(ValueId a, ValueId c) { return l.both(a, c); }
+      ValueId either(ValueId a, ValueId c) { return l.either(a, c); }
+      ValueId plus(ValueId a, ValueId c) { return l.plus(a, c); }
+      ValueId inc(ValueId a) { return l.inc(a); }
+      ValueId lesser(ValueId a, ValueId c) { return l.lesser(a, c); }
+      ValueId is_zero(ValueId a) { return l.eq(a, 0); }
+      ValueId pick(ValueId c, ValueId t, ValueId f) { return l.pick(c, t, f); }
+    } offsets{l, past_top};
     // floor(start, unit) + bytes within the page, or the page top when it reaches past it.
     auto from = [&](std::uint64_t unit, std::uint64_t bytes_) {
-      if (unit >= 4096 || bytes_ >= 4096)
-        return past_top;
-      return l.plus(l.both(o, l.num(pw, 8191 & ~(unit - 1))), l.num(pw, bytes_));
+      return packet_end_from(offsets, o, unit, bytes_);
     };
     const auto offset_mask = l.b.slice(low_mask(size), 0, pw);
     // An exclusive or atomic burst stays one packet, as do FIXED and unsplit WRAP bursts.
@@ -345,11 +358,7 @@ struct PacketizerLowering {
     const auto next_floor = l.inc(l.either(o, offset_mask));
     const auto burst_stop = l.plus(floor_offset, l.shl(l.zext(remaining, pw), size, lw));
     auto end = per_window(
-        at, past_top,
-        [&](const Axi4PacketWindow &w) {
-          return l.lesser(from(w.align_bytes, w.max_bytes),
-                          from(w.boundary_bytes, w.boundary_bytes));
-        },
+        at, past_top, [&](const Axi4PacketWindow &w) { return window_packet_end(offsets, w, o); },
         limit_key);
     const auto physical_end = physical_limit(at, size, floor_offset, end);
     if (physical_end.index != end.index)
@@ -371,13 +380,7 @@ struct PacketizerLowering {
     if (read && granule_any) {
       // A read starting inside a granule block stops at its top: the target counts from the head.
       const auto block_top = per_window(
-          at, past_top,
-          [&](const Axi4PacketWindow &w) {
-            if (!w.read_granule)
-              return past_top;
-            const auto mask = l.num(pw, w.read_granule - 1);
-            return l.pick(l.eq(l.both(o, mask), 0), past_top, l.inc(l.either(o, mask)));
-          },
+          at, past_top, [&](const Axi4PacketWindow &w) { return read_block_end(offsets, w, o); },
           [](const Axi4PacketWindow &w) { return w.read_granule; });
       end = l.lesser(end, block_top);
       first_last = l.either(first_last, reaches(block_top));

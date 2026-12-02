@@ -211,13 +211,17 @@ private:
   void flow(const YAML::Node &item, const std::string &at) {
     r_.object(item, at,
               {"name", "initiator", "route_class", "ids", "direction", "rate", "bytes", "alignment",
-               "addresses", "burst", "beat_bytes", "exclusive"});
+               "addresses", "address_space", "burst", "beat_bytes", "exclusive"});
     TrafficFlow f;
     f.name = name(item, "name", at);
     f.initiator = name(item, "initiator", at);
     f.direction = choice(item, "direction", at, {"read", "write"}) == "read"
                       ? TrafficDirection::Read
                       : TrafficDirection::Write;
+    if (item["address_space"])
+      f.address_space = choice(item, "address_space", at, {"physical", "virtual"}) == "virtual"
+                            ? TrafficAddressSpace::Virtual
+                            : TrafficAddressSpace::Physical;
     rate(r_.field(item, "rate", at + ".rate"), at + ".rate", f);
     f.bytes = whole(r_.field(item, "bytes", at + ".bytes"), at + ".bytes");
     f.alignment = whole(r_.field(item, "alignment", at + ".alignment"), at + ".alignment");

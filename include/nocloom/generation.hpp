@@ -14,6 +14,8 @@ using ArtifactSet = std::vector<Artifact>;
 namespace detail {
 struct NetworkPlan;
 }
+struct TrafficMatrix;
+struct LoadReport;
 
 // An immutable snapshot. Creating a plan validates and normalizes the complete definition.
 class Plan {
@@ -36,6 +38,7 @@ private:
                                              const SourceMap *);
   friend Result<TimingResults> timing_results(const Plan &, const std::vector<TimingReport> &,
                                               std::string_view, const GenerationOptions &);
+  friend Result<LoadReport> link_loads(const Plan &, const TrafficMatrix &, const SourceMap *);
 };
 
 std::string_view version() noexcept;

@@ -1693,20 +1693,11 @@ static Status resolve_clock_periods(ClockPlacement &placement, const Definition 
     domain.effective_period_ps = declared;
     const auto field = "clock_domains[" + std::to_string(i) + "].period_ps";
     const auto root = std::ranges::find(placement.roots, domain.clock_root, &ClockRootPlan::name);
-    std::optional<ClockPeriod> minimum;
-    if (root != placement.roots.end() && root->period_ps)
-      minimum = *root->period_ps * domain.edge_ratio;
-    for (auto edge = &domain; domain.qualified && !edge->edge_parent.empty();) {
-      const auto parent = std::ranges::find(domains, edge->edge_parent, &DomainPlan::name);
-      if (parent->qualified) {
-        const auto &promise = d.clock_domains[parent - domains.begin()].period_ps;
-        if (promise) {
-          const auto bound = ClockPeriod{*promise} * (domain.edge_ratio / parent->edge_ratio);
-          minimum = minimum ? std::max(*minimum, bound) : bound;
-        }
-      }
-      edge = &*parent;
-    }
+    const auto minimum = clock_period_bound(
+        domains, domain, root == placement.roots.end() ? std::nullopt : root->period_ps,
+        [&](const DomainPlan &parent) {
+          return std::optional<ClockPeriod>{d.clock_domains[&parent - domains.data()].period_ps};
+        });
     if (!minimum)
       continue;
     if (declared && (domain.qualified ? *declared < *minimum : *declared != *minimum))

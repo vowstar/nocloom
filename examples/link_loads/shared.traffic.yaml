@@ -1,0 +1,22 @@
+traffic_version: 1
+flows:
+  - name: cpu0_writes
+    initiator: cpu0
+    direction: write
+    rate: 75 M/s
+    bytes: 64
+    alignment: 64
+    addresses:
+      - {base: 0x0, size: 0x1000}
+  - name: cpu1_writes
+    initiator: cpu1
+    direction: write
+    rate: 4.8 GB/s
+    bytes: 64
+    alignment: 64
+    addresses:
+      - {base: 0x0, size: 0x1000}
+targets:
+  - {name: mem, responses: contiguous}
+clocks:
+  - {clock_domain: main, period_ps: 1000}

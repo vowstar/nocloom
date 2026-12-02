@@ -139,6 +139,9 @@ See [protocols](protocols.md), [transactions](transactions.md),
 | `NCL_TIMING_RESULT` | [Timing results](timing-results.md#diagnostics) or a timing report have a fault, or do not fit the links, positions, stages and modes |
 | `NCL_TIMING_RESULT_DESIGN` | Timing results or a timing report are of another design |
 | `NCL_TRAFFIC_UNIT` | A rate of a traffic matrix has no unit, a bit unit or an unknown unit |
+| `NCL_TRAFFIC_NAME` | A traffic matrix names an unknown initiator, target, clock domain, switch or route class, or uses a name twice |
+| `NCL_TRAFFIC_ADDRESS` | An address range of a flow is empty, is not aligned, exceeds the address space, or decodes to no connected target that takes the access |
+| `NCL_TRAFFIC_UNSUPPORTED` | A flow is outside the supported traffic |
 | `NCL_TRAFFIC_RANGE` | A value of a traffic matrix is outside its range, or a result does not fit a 128-bit fraction |
 | `NCL_TRAFFIC_CACHE` | A cache stage has no `fill_bytes` |
 | `NCL_ENDPOINT_PIPE` | Unsupported endpoint pipe configuration |

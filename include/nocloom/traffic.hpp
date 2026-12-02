@@ -1,12 +1,14 @@
 #pragma once
 
-#include "nocloom/definition.hpp"
+#include "nocloom/generation.hpp"
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
 
-// Traffic matrices: the flows that initiators send, with assumptions for targets and clocks.
+// Traffic matrices and the static link load report. The report states
+// demand and capacity limits. It states no queueing delay, stability, fairness or sustained
+// throughput.
 namespace nocloom {
 using RationalWord = __uint128_t;
 // An exact fraction that is not negative. The functions of this header return it in lowest terms.
@@ -20,10 +22,11 @@ std::string fraction_text(const Rational &value);
 std::string decimal_text(const Rational &value);
 
 enum class TrafficDirection { Read, Write };
+enum class TrafficAddressSpace { Physical, Virtual };
 enum class TrafficRateUnit { Transactions, Bytes };
 enum class TrafficBurst { Incr, Wrap, Fixed };
-// Weighted start addresses: every multiple of the flow alignment in [base, base + size) whose
-// burst stays in the range and in its 4 KiB page, each with the same share of the weight.
+// Each start meets the flow alignment and the initiator's transaction rules. The entire burst
+// fits in [base, base + size), and the legal starts share the range's weight equally.
 struct TrafficRange {
   std::uint64_t base = 0, size = 0, weight = 1;
   bool operator==(const TrafficRange &) const = default;
@@ -51,6 +54,8 @@ struct TrafficFlow {
   // Bytes of one beat. Absent: the initiator data width.
   std::optional<std::uint64_t> beat_bytes = std::nullopt;
   bool exclusive = false;
+  // Absent: virtual for AXI5 untranslated v1/v2, physical for other initiators.
+  std::optional<TrafficAddressSpace> address_space = std::nullopt;
   bool operator==(const TrafficFlow &) const = default;
 };
 enum class TrafficResponses { Gaps, Contiguous };
@@ -97,4 +102,75 @@ struct TrafficMatrix {
   bool operator==(const TrafficMatrix &) const = default;
 };
 
+enum class LoadStatus { Exact, Bounded, Unknown };
+// One number of the report. Exact: low equals high. Bounded: low and high are bounds, and an
+// absent one is not known. Unknown: neither is known. reason says why a value is not exact.
+struct LoadValue {
+  LoadStatus status = LoadStatus::Unknown;
+  std::optional<Rational> low = std::nullopt, high = std::nullopt;
+  std::string reason = {};
+  bool operator==(const LoadValue &) const = default;
+};
+struct LoadContributor {
+  std::string name;
+  LoadValue transfers;
+  bool operator==(const LoadContributor &) const = default;
+};
+// One position of a link. All rates are per second. A transfer is one fragment handshake.
+struct PositionLoad {
+  std::string side;
+  unsigned index = 0, word_bytes = 0;
+  std::string clock_domain;
+  bool half_rate = false;
+  // transfers is the sum of read_transfers and write_transfers: requests on a request link,
+  // responses on a response link.
+  LoadValue transfers, read_transfers, write_transfers, useful_bytes, wasted_bytes;
+  LoadValue capacity, byte_capacity, load;
+  // In descending demand, then by flow name.
+  std::vector<LoadContributor> contributors;
+  bool operator==(const PositionLoad &) const = default;
+};
+struct CrossingLoad {
+  std::string kind;
+  unsigned depth = 0;
+  LoadValue capacity, load;
+  bool operator==(const CrossingLoad &) const = default;
+};
+// A hardware link: a switch link or the attachment of an endpoint. load is the largest load of
+// its positions and its clock crossing, and peak names where.
+struct LinkLoad {
+  std::string link, graph, carries, kind, from, from_kind, to, to_kind;
+  std::vector<PositionLoad> positions;
+  std::optional<CrossingLoad> crossing = std::nullopt;
+  LoadValue load;
+  std::string peak;
+  bool operator==(const LinkLoad &) const = default;
+};
+// The output of a switch that drives `link`, with the demand of each input that feeds it.
+struct OutputLoad {
+  std::string graph, node, link;
+  bool shared = false;
+  LoadValue transfers;
+  std::vector<LoadContributor> inputs;
+  bool operator==(const OutputLoad &) const = default;
+};
+struct FlowLoad {
+  std::string name, initiator, direction;
+  LoadValue transactions, bytes, packets;
+  bool operator==(const FlowLoad &) const = default;
+};
+struct LoadReport {
+  std::string module;
+  std::vector<FlowLoad> flows;
+  std::vector<LinkLoad> links;
+  std::vector<OutputLoad> outputs;
+  // The link with the largest known load, empty when no load is known.
+  std::string peak_link;
+  LoadValue peak_load;
+  bool operator==(const LoadReport &) const = default;
+};
+// The loads that the matrix puts on the plan. It changes no artifact and reads no file. Source
+// locations affect diagnostics only.
+Result<LoadReport> link_loads(const Plan &plan, const TrafficMatrix &traffic,
+                              const SourceMap *sources = nullptr);
 } // namespace nocloom

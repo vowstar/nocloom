@@ -1,6 +1,9 @@
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
+#include <fstream>
 #include <nocloom/config.hpp>
 #include <nocloom/traffic.hpp>
+#include <sstream>
 
 using namespace nocloom;
 namespace {
@@ -49,6 +52,7 @@ flows:
     route_class: 0
     ids: {first: 0, last: 3}
     direction: read
+    address_space: virtual
     rate: 2.5 GB/s
     bytes: 64
     alignment: 64
@@ -73,6 +77,7 @@ caches:
   const auto &f = m.flows.front();
   CHECK(f.name == "cpu_reads");
   CHECK(f.direction == TrafficDirection::Read);
+  CHECK(f.address_space == TrafficAddressSpace::Virtual);
   CHECK(f.rate == Rational{2500000000ULL, 1});
   CHECK(f.rate_unit == TrafficRateUnit::Bytes);
   CHECK(f.route_class == 0U);
@@ -174,4 +179,690 @@ TEST_CASE("a traffic file is one bounded YAML document", "[traffic]") {
   const auto too_large = config::parse_traffic(std::string(config::max_input_bytes + 1, ' '));
   REQUIRE_FALSE(too_large);
   CHECK(too_large.diagnostics().front().code == "NCL_RESOURCE_LIMIT");
+}
+
+namespace {
+std::string file_text(const std::string &name) {
+  std::ifstream input(std::string(NOCLOOM_SOURCE_DIR) + "/examples/" + name);
+  REQUIRE(input);
+  std::stringstream text;
+  text << input.rdbuf();
+  return text.str();
+}
+Result<LoadReport> loads(const std::string &definition, const std::string &traffic) {
+  auto parsed = config::parse(definition, "test.yaml");
+  if (!parsed)
+    FAIL(parsed.diagnostics().front().field + ": " + parsed.diagnostics().front().message);
+  auto plan = make_plan(parsed.value().definition);
+  if (!plan)
+    FAIL(plan.diagnostics().front().field + ": " + plan.diagnostics().front().message);
+  return link_loads(plan.value(), matrix(traffic));
+}
+LoadReport report_of(const std::string &definition, const std::string &traffic) {
+  auto report = loads(definition, traffic);
+  if (!report)
+    FAIL(report.diagnostics().front().field + ": " + report.diagnostics().front().message);
+  return report.value();
+}
+LoadReport example(const std::string &name) {
+  return report_of(file_text("link_loads/" + name + ".yaml"),
+                   file_text("link_loads/" + name + ".traffic.yaml"));
+}
+// The first diagnostic of a matrix that the plan must reject, as "code field".
+std::string refused(const std::string &definition, const std::string &traffic) {
+  const auto report = loads(definition, traffic);
+  REQUIRE_FALSE(report);
+  return report.diagnostics().front().code + " " + report.diagnostics().front().field;
+}
+const PositionLoad &position(const LoadReport &report, const std::string &link,
+                             const std::string &side, unsigned index) {
+  const auto row = std::ranges::find(report.links, link, &LinkLoad::link);
+  REQUIRE(row != report.links.end());
+  const auto at = std::ranges::find_if(
+      row->positions, [&](const PositionLoad &p) { return p.side == side && p.index == index; });
+  REQUIRE(at != row->positions.end());
+  return *at;
+}
+std::string text(const LoadValue &v) {
+  if (v.status == LoadStatus::Unknown)
+    return "unknown";
+  const auto low = v.low ? fraction_text(*v.low) : "-",
+             high = v.high ? fraction_text(*v.high) : "-";
+  return v.status == LoadStatus::Exact ? low : low + ".." + high;
+}
+std::string replaced(std::string source, const std::string &from, const std::string &to) {
+  const auto at = source.find(from);
+  REQUIRE(at != std::string::npos);
+  return source.replace(at, from.size(), to);
+}
+std::string single() { return file_text("link_loads/single.yaml"); }
+std::string single_traffic() { return file_text("link_loads/single.traffic.yaml"); }
+// One flow of the single example with one field changed.
+std::string flow_with(const std::string &extra) {
+  return "traffic_version: 1\nflows:\n  - {name: f, initiator: cpu, direction: read, rate: 1 "
+         "M/s, bytes: 64, alignment: 64, addresses: [{base: 0x0, size: 0x1000}]" +
+         extra + "}\n";
+}
+} // namespace
+
+// 100 M/s reads and 50 M/s writes of 64 bytes on 8-byte words at 1 GHz. A read is one request
+// transfer and eight response transfers. A write is eight request transfers and one response.
+TEST_CASE("a single link carries requests and responses", "[traffic]") {
+  const auto report = example("single");
+  for (const char *link : {"req/cpu>req_node0", "req/req_node0>req_node1", "req/req_node1>mem"})
+    for (const char *side : {"sender", "receiver"}) {
+      const auto &p = position(report, link, side, 0);
+      CHECK(text(p.transfers) == "500000000");
+      CHECK(text(p.read_transfers) == "100000000");
+      CHECK(text(p.write_transfers) == "400000000");
+      CHECK(text(p.useful_bytes) == "3200000000");
+      CHECK(text(p.wasted_bytes) == "800000000");
+      CHECK(text(p.capacity) == "1000000000");
+      CHECK(text(p.byte_capacity) == "8000000000");
+      CHECK(text(p.load) == "1/2");
+    }
+  // Response traffic is counted: a report without it has load 0 here.
+  for (const char *link : {"rsp/mem>rsp_node0", "rsp/rsp_node0>rsp_node1", "rsp/rsp_node1>cpu"}) {
+    const auto &p = position(report, link, "sender", 0);
+    CHECK(text(p.transfers) == "850000000");
+    CHECK(text(p.read_transfers) == "800000000");
+    CHECK(text(p.write_transfers) == "50000000");
+    CHECK(text(p.useful_bytes) == "6400000000");
+    CHECK(text(p.load) == "17/20");
+  }
+  CHECK(report.peak_link == "rsp/mem>rsp_node0");
+  CHECK(text(report.peak_load) == "17/20");
+  const auto &p = position(report, "req/req_node0>req_node1", "sender", 0);
+  REQUIRE(p.contributors.size() == 2);
+  CHECK(p.contributors[0].name == "cpu_writes");
+  CHECK(p.contributors[1].name == "cpu_reads");
+}
+
+TEST_CASE("untranslated flow load follows the planned translation window", "[traffic]") {
+  const std::string base = R"(schema_version: 10
+name: mmu_load
+address_width: 40
+reset_ports: [{name: reset_n}]
+clock_domains: [{name: main, clock_port: clk, reset_port: reset_n}]
+clock_gating: false
+initiators:
+  - {name: dma, clock_domain: main, protocol: axi5, data_width: 64, id_width: 4,
+     len_width: 8, max_outstanding: 4, translation_target: smmu_a,
+     axi5: {untranslated: v1}}
+targets:
+  - {name: smmu_a, clock_domain: main, protocol: axi5, data_width: 64,
+     id_width: 6, len_width: 8, max_outstanding: 4, attributes: amba,
+     mappings: [{base: '0x0', size: '0x10000'}], axi5: {untranslated: v4}}
+  - {name: smmu_b, clock_domain: main, protocol: axi5, data_width: 64,
+     id_width: 6, len_width: 8, max_outstanding: 4, attributes: amba,
+     mappings: [{base: '0x10000', size: '0x10000'}], axi5: {untranslated: v4}}
+connectivity: all
+output: {backend: verilog, language: verilog_2001}
+)";
+  const auto traffic = [](const std::string &address, const std::string &extra) {
+    return "traffic_version: 1\nflows:\n  - {name: translated, initiator: dma, direction: read, "
+           "rate: 1 M/s, bytes: 64, alignment: 64, addresses: [{base: " +
+           address + ", size: 0x1000}]" + extra + "}\n";
+  };
+  const auto requests = [](const LoadReport &report, const std::string &target) {
+    const auto row = std::ranges::find_if(report.links, [&](const LinkLoad &link) {
+      return link.link.starts_with("req/") && link.link.ends_with(">" + target);
+    });
+    REQUIRE(row != report.links.end());
+    return text(row->positions.front().transfers);
+  };
+  for (const std::string version : {"v1", "v2", "v3", "v4"}) {
+    CAPTURE(version);
+    const auto definition = replaced(base, "untranslated: v1", "untranslated: " + version);
+    const bool fixed = version == "v1" || version == "v2";
+    for (const std::string address : {"0x10000", "0x1000020000"}) {
+      CAPTURE(address);
+      const auto translated =
+          report_of(definition, traffic(address, fixed ? "" : ", address_space: virtual"));
+      CHECK(requests(translated, "smmu_a") == "1000000");
+      CHECK(requests(translated, "smmu_b") == "0");
+    }
+    if (fixed) {
+      CHECK(refused(definition, traffic("0x10000", ", address_space: physical")) ==
+            "NCL_TRAFFIC_UNSUPPORTED flows[0].address_space");
+      const auto mapped = replaced(definition, " translation_target: smmu_a,", "");
+      CHECK(requests(report_of(mapped, traffic("0x10000", "")), "smmu_b") == "1000000");
+    } else {
+      CHECK(requests(report_of(definition, traffic("0x10000", "")), "smmu_b") == "1000000");
+      CHECK(requests(report_of(definition, traffic("0x10000", ", address_space: physical")),
+                     "smmu_b") == "1000000");
+      CHECK(refused(definition, traffic("0x1000020000", ", address_space: physical")) ==
+            "NCL_TRAFFIC_ADDRESS flows[0].addresses[0]");
+    }
+  }
+  CHECK(refused(single(), flow_with(", address_space: virtual")) ==
+        "NCL_TRAFFIC_UNSUPPORTED flows[0].address_space");
+}
+
+TEST_CASE("physical traffic fits both the initiator and network address widths", "[traffic]") {
+  const std::string definition = R"(schema_version: 10
+name: mixed_address_widths
+address_width: 40
+reset_ports: [{name: reset_n}]
+clock_domains: [{name: main, clock_port: clk, reset_port: reset_n}]
+clock_gating: false
+initiators:
+  - {name: dma, clock_domain: main, protocol: axi4, data_width: 64, address_width: 36, id_width: 2}
+  - {name: cpu, clock_domain: main, protocol: axi4, data_width: 64, address_width: 40, id_width: 2}
+targets:
+  - {name: mem, clock_domain: main, protocol: axi4, data_width: 64, id_width: 3, attributes: amba,
+     mappings: [{base: '0xffffff000', size: '0x2000'}]}
+connectivity: all
+output: {backend: verilog, language: verilog_2001}
+)";
+  const std::string traffic = R"(traffic_version: 1
+flows:
+  - {name: dma_read, initiator: dma, direction: read, address_space: physical,
+     rate: 1 M/s, bytes: 64, alignment: 64, addresses: [{base: 0xfffffffc0, size: 0x40}]}
+  - {name: cpu_read, initiator: cpu, direction: read,
+     rate: 2 M/s, bytes: 64, alignment: 64, addresses: [{base: 0x1000000000, size: 0x40}]}
+)";
+  const auto report = report_of(definition, traffic);
+  REQUIRE(report.flows.size() == 2);
+  CHECK(report.flows[0].name == "cpu_read");
+  CHECK(text(report.flows[0].packets) == "2000000");
+  CHECK(report.flows[1].name == "dma_read");
+  CHECK(text(report.flows[1].packets) == "1000000");
+  for (const std::string range :
+       {"base: 0x1000000000, size: 0x40", "base: 0xfffffffc0, size: 0x80"}) {
+    CAPTURE(range);
+    CHECK(refused(definition, replaced(traffic, "base: 0xfffffffc0, size: 0x40", range)) ==
+          "NCL_TRAFFIC_ADDRESS flows[0].addresses[0]");
+  }
+  CHECK(refused(definition, replaced(traffic, "base: 0x1000000000", "base: 0x10000000000")) ==
+        "NCL_TRAFFIC_ADDRESS flows[1].addresses[0]");
+}
+
+// A period that no input gives is unknown: never zero and never infinite.
+TEST_CASE("an unknown clock period gives an unknown capacity", "[traffic]") {
+  const auto report =
+      report_of(single(), replaced(single_traffic(),
+                                   "clocks:\n  - {clock_domain: main, period_ps: 1000}\n", ""));
+  const auto &p = position(report, "req/req_node0>req_node1", "sender", 0);
+  CHECK(text(p.transfers) == "500000000");
+  CHECK(p.capacity.status == LoadStatus::Unknown);
+  CHECK_FALSE(p.capacity.low);
+  CHECK(p.load.status == LoadStatus::Unknown);
+  CHECK(report.peak_link.empty());
+  CHECK(report.peak_load.status == LoadStatus::Unknown);
+}
+
+// Two initiators send 600 M transfers each into one link of 1 G transfers per second.
+TEST_CASE("two sources overload a shared link", "[traffic]") {
+  const auto report = example("shared");
+  CHECK(text(position(report, "req/cpu0>req_node0", "sender", 0).load) == "3/5");
+  CHECK(text(position(report, "req/cpu1>req_node0", "sender", 0).load) == "3/5");
+  CHECK(text(position(report, "req/req_node0>req_node1", "sender", 0).load) == "6/5");
+  CHECK(report.peak_link == "req/req_node0>req_node1");
+  const auto output =
+      std::ranges::find(report.outputs, "req/req_node0>req_node1", &OutputLoad::link);
+  REQUIRE(output != report.outputs.end());
+  CHECK(output->node == "a");
+  CHECK(output->shared);
+  REQUIRE(output->inputs.size() == 2);
+  CHECK(output->inputs[0].name == "req/cpu0>req_node0");
+  CHECK(text(output->inputs[0].transfers) == "600000000");
+  CHECK(text(output->inputs[1].transfers) == "600000000");
+  const auto exit = std::ranges::find(report.outputs, "req/req_node1>mem", &OutputLoad::link);
+  CHECK_FALSE(exit->shared);
+}
+
+// Responses of 400 M transfers per second cross from the 625 MHz domain to the 1 GHz domain.
+TEST_CASE("unequal clocks limit a crossing", "[traffic]") {
+  const auto report = example("clocks");
+  CHECK(text(position(report, "rsp/rsp_node0>rsp_node1", "sender", 0).capacity) == "625000000");
+  CHECK(text(position(report, "rsp/rsp_node0>rsp_node1", "sender", 0).load) == "16/25");
+  CHECK(text(position(report, "rsp/rsp_node0>rsp_node1", "receiver", 0).load) == "2/5");
+  const auto link = std::ranges::find(report.links, "rsp/rsp_node0>rsp_node1", &LinkLoad::link);
+  REQUIRE(link->crossing);
+  CHECK(link->crossing->kind == "async");
+  CHECK(text(link->crossing->capacity) == "625000000");
+  CHECK(text(link->load) == "16/25");
+  CHECK(link->peak == "sender/0");
+  // The matrix can give another period: 2000 ps on the slow side halves the capacity there.
+  const auto slower = report_of(file_text("link_loads/clocks.yaml"),
+                                file_text("link_loads/clocks.traffic.yaml") +
+                                    "clocks:\n  - {clock_domain: slow, period_ps: "
+                                    "2000}\n");
+  CHECK(text(position(slower, "rsp/rsp_node0>rsp_node1", "sender", 0).load) == "4/5");
+  // A crossing of two slots returns its counts after three cycles of each clock: two transfers
+  // for each 7800 ps.
+  const auto shallow = report_of(
+      replaced(file_text("link_loads/clocks.yaml"), "initiators:",
+               "clock_crossings:\n  - {from_domain: slow, to_domain: main, depth: 2}\ninitiators:"),
+      file_text("link_loads/clocks.traffic.yaml"));
+  const auto narrow = std::ranges::find(shallow.links, "rsp/rsp_node0>rsp_node1", &LinkLoad::link);
+  REQUIRE(narrow->crossing);
+  CHECK(narrow->crossing->depth == 2);
+  CHECK(text(narrow->crossing->capacity) == "10000000000/39");
+  CHECK(text(narrow->crossing->load) == "39/25");
+  CHECK(narrow->peak == "crossing");
+}
+
+// A half-rate pipe at the receiving switch takes one transfer in two cycles.
+TEST_CASE("a half-rate pipe halves the capacity of its position", "[traffic]") {
+  const auto report = example("half");
+  const auto &sender = position(report, "req/req_node0>req_node1", "sender", 0);
+  const auto &receiver = position(report, "req/req_node0>req_node1", "receiver", 0);
+  CHECK_FALSE(sender.half_rate);
+  CHECK(receiver.half_rate);
+  CHECK(text(sender.load) == "2/5");
+  CHECK(text(receiver.capacity) == "500000000");
+  CHECK(text(receiver.load) == "4/5");
+  CHECK(report.peak_link == "req/req_node0>req_node1");
+}
+
+// Unaligned 64-byte bursts on 8, 16 and 32-byte words: a wider word takes fewer transfers, and
+// read data that can have gaps is bounded where a link gathers target words.
+TEST_CASE("wider words carry a burst in fewer transfers", "[traffic]") {
+  const auto traffic = file_text("link_loads/wide.traffic.yaml");
+  const auto gaps = report_of(file_text("link_loads/wide.yaml"), traffic);
+  const auto exact = report_of(file_text("link_loads/wide.yaml"),
+                               replaced(traffic, "responses: gaps", "responses: contiguous"));
+  // 505 start offsets. On 32-byte words 64 bytes take 2 transfers from 127 of them and 3 from
+  // the others: 50 M/s times (127 * 2 + 378 * 3) / 505, and 100 M/s read requests.
+  const auto &request = position(exact, "req/req_node0>req_node1", "receiver", 2);
+  CHECK(request.word_bytes == 32);
+  CHECK(text(request.write_transfers) == "13880000000/101");
+  CHECK(text(request.read_transfers) == "100000000");
+  const auto &response = position(exact, "rsp/rsp_node0>rsp_node1", "receiver", 1);
+  CHECK(text(response.read_transfers) == "27760000000/101");
+  CHECK(response.transfers.status == LoadStatus::Exact);
+  const auto &bounded = position(gaps, "rsp/rsp_node0>rsp_node1", "receiver", 1);
+  CHECK(bounded.transfers.status == LoadStatus::Bounded);
+  CHECK(text(bounded.read_transfers) == "27760000000/101..800000000");
+  CHECK(text(bounded.load) == "3281/10100..17/20");
+  // The target word itself is exact with gaps too.
+  CHECK(position(gaps, "rsp/mem>rsp_node0", "sender", 0).transfers.status == LoadStatus::Exact);
+}
+
+TEST_CASE("separate paths keep reads and writes on their own links", "[traffic]") {
+  const auto report =
+      report_of(replaced(single(), "connectivity: all", "connectivity: all\nread_write: separate"),
+                single_traffic());
+  const auto &writes = position(report, "wreq/wreq_node0>wreq_node1", "sender", 0);
+  const auto &reads = position(report, "rreq/rreq_node0>rreq_node1", "sender", 0);
+  CHECK(text(writes.transfers) == "400000000");
+  CHECK(text(writes.read_transfers) == "0");
+  CHECK(text(reads.transfers) == "100000000");
+  CHECK(text(reads.write_transfers) == "0");
+  CHECK(text(position(report, "rrsp/rrsp_node0>rrsp_node1", "sender", 0).transfers) == "800000000");
+  CHECK(text(position(report, "wrsp/wrsp_node0>wrsp_node1", "sender", 0).transfers) == "50000000");
+  CHECK(std::ranges::find(report.links, "rreq/rreq_node0>rreq_node1", &LinkLoad::link)->carries ==
+        "reads");
+  CHECK(report.peak_link == "rrsp/mem>rrsp_node0");
+  // Mixed paths: one link with separate paths in a shared network.
+  const auto mixed = report_of(replaced(single(), "{from: a, to: b, pipeline",
+                                        "{from: a, to: b, read_write: separate, pipeline"),
+                               single_traffic());
+  CHECK(text(position(mixed, "req/req_node0>req_node1", "sender", 0).transfers) == "400000000");
+  CHECK(text(position(mixed, "req/req_node0>req_node1/read", "sender", 0).transfers) ==
+        "100000000");
+  CHECK(text(position(mixed, "req/req_node1>mem", "sender", 0).transfers) == "500000000");
+}
+
+// A 128-bit target answers a 32-bit initiator with one transfer for each initiator beat. No link
+// gathers these beats. Requests gather into the target word as on any link.
+TEST_CASE("a wider target answers each initiator beat alone", "[traffic]") {
+  const auto definition =
+      replaced(replaced(single(), "name: cpu, clock_domain: main, protocol: axi4, data_width: 64",
+                        "name: cpu, clock_domain: main, protocol: axi4, data_width: 32"),
+               "name: mem, clock_domain: main, protocol: axi4, data_width: 64",
+               "name: mem, clock_domain: main, protocol: axi4, data_width: 128");
+  const auto report =
+      report_of(definition, flow_with("") + "targets:\n  - {name: mem, responses: contiguous}\n");
+  const auto &target_word = position(report, "rsp/mem>rsp_node0", "sender", 0);
+  CHECK(target_word.word_bytes == 16);
+  CHECK(text(target_word.transfers) == "16000000");
+  CHECK(text(position(report, "rsp/rsp_node1>cpu", "receiver", 0).transfers) == "16000000");
+  const auto writes =
+      report_of(definition, replaced(flow_with(""), "direction: read", "direction: write"));
+  const auto &row = *std::ranges::find(writes.links, "req/req_node1>mem", &LinkLoad::link);
+  CHECK(row.positions.back().word_bytes == 16);
+  CHECK(text(row.positions.back().transfers) == "4000000");
+  CHECK(text(row.positions.front().transfers) == "16000000");
+}
+
+// A target with a 4-bit length takes packets of 16 words, 128 bytes. A 256-byte burst is two
+// packets: two read requests, or two write responses.
+TEST_CASE("a burst above the packet limit is cut into packets", "[traffic]") {
+  const auto definition = replaced(single(), "data_width: 64, len_width: 8, mappings",
+                                   "data_width: 64, len_width: 4, mappings");
+  const auto traffic =
+      replaced(replaced(flow_with(""), "bytes: 64", "bytes: 256"), "alignment: 64", "alignment: 8");
+  const auto reads = report_of(definition, traffic);
+  CHECK(text(reads.flows.at(0).transactions) == "1000000");
+  CHECK(text(reads.flows.at(0).packets) == "2000000");
+  CHECK(text(position(reads, "req/req_node0>req_node1", "sender", 0).transfers) == "2000000");
+  CHECK(text(position(reads, "rsp/rsp_node0>rsp_node1", "sender", 0).transfers) == "32000000");
+  const auto writes =
+      report_of(definition, replaced(traffic, "direction: read", "direction: write"));
+  CHECK(text(position(writes, "req/req_node0>req_node1", "sender", 0).transfers) == "32000000");
+  CHECK(text(position(writes, "rsp/rsp_node0>rsp_node1", "sender", 0).transfers) == "2000000");
+}
+
+// Route classes by AXI ID and target flows: each pair of them has its own route. Of initiator i0,
+// IDs 0 and 2 take class 0 and IDs 1 and 3 take class 1. To flow 0 of t1, class 0 passes the
+// link from qc to qb and class 1 passes the link from qb to qc.
+TEST_CASE("a flow splits over the route classes of its IDs", "[traffic]") {
+  const auto definition = file_text("explicit_routes_target_paths.yaml");
+  const auto flow = [](const std::string &extra, const char *base = "0x2000") {
+    return "traffic_version: 1\nflows:\n  - {name: f, initiator: i0, direction: write, rate: 100 "
+           "M/s, bytes: 4, alignment: 4, addresses: [{base: " +
+           std::string(base) + ", size: 0x1000}]" + extra + "}\n";
+  };
+  const auto loads_of = [&](const std::string &traffic) {
+    const auto report = report_of(definition, traffic);
+    return text(position(report, "req/req_node2>req_node1", "sender", 0).transfers) + " " +
+           text(position(report, "req/req_node1>req_node2", "sender", 0).transfers);
+  };
+  CHECK(loads_of(flow("")) == "50000000 50000000");
+  CHECK(loads_of(flow(", ids: {first: 0, last: 0}")) == "100000000 0");
+  CHECK(loads_of(flow(", ids: {first: 1, last: 3}")) == "100000000/3 200000000/3");
+  CHECK(loads_of(flow(", route_class: 1")) == "0 100000000");
+  // Flow 1 of t1 takes routes that pass neither link.
+  CHECK(loads_of(flow("", "0x3000")) == "0 0");
+  CHECK(refused(definition, flow(", route_class: 1, ids: {first: 0, last: 0}")) ==
+        "NCL_TRAFFIC_NAME flows[0].route_class");
+  // The APB target t0 is outside the supported traffic.
+  CHECK(refused(definition, flow("", "0x0")) == "NCL_TRAFFIC_UNSUPPORTED flows[0].addresses[0]");
+}
+
+TEST_CASE("regular AXI5 traffic uses whole transaction alignment", "[traffic]") {
+  const auto definition = replaced(
+      file_text("link_loads/wide.yaml"),
+      "protocol: axi4, data_width: 64, len_width: 8, id_width: 2",
+      "protocol: axi5, data_width: 64, len_width: 8, id_width: 2, axi5: {regular_only: true}");
+  const auto loose = replaced(flow_with(""), "alignment: 64", "alignment: 8");
+  CHECK(refused(definition, replaced(loose, "bytes: 64", "bytes: 24")) ==
+        "NCL_TRAFFIC_UNSUPPORTED flows[0].bytes");
+  CHECK(refused(definition, replaced(loose, "bytes: 64", "bytes: 256")) ==
+        "NCL_TRAFFIC_UNSUPPORTED flows[0].bytes");
+  CHECK(refused(definition, replaced(loose, "base: 0x0, size: 0x1000", "base: 0x8, size: 0x40")) ==
+        "NCL_TRAFFIC_ADDRESS flows[0].addresses[0]");
+  const auto writes = replaced(loose, "direction: read", "direction: write");
+  CHECK(report_of(definition, writes) ==
+        report_of(definition, replaced(writes, "alignment: 8", "alignment: 64")));
+  CHECK(report_of(definition, loose) == report_of(definition, flow_with("")));
+  CHECK(text(report_of(definition, replaced(loose, "bytes: 64", "bytes: 128"))
+                 .flows.front()
+                 .transactions) == "1000000");
+}
+
+TEST_CASE("a matrix outside the supported traffic is rejected", "[traffic]") {
+  const auto d = single();
+  CHECK(refused(d, flow_with(", burst: wrap")) == "NCL_TRAFFIC_UNSUPPORTED flows[0].burst");
+  CHECK(refused(d, flow_with(", burst: fixed")) == "NCL_TRAFFIC_UNSUPPORTED flows[0].burst");
+  CHECK(refused(d, flow_with(", beat_bytes: 4")) == "NCL_TRAFFIC_UNSUPPORTED flows[0].beat_bytes");
+  CHECK(refused(d, flow_with(", exclusive: true")) == "NCL_TRAFFIC_UNSUPPORTED flows[0].exclusive");
+  CHECK(refused(d, replaced(flow_with(""), "bytes: 64", "bytes: 60")) ==
+        "NCL_TRAFFIC_UNSUPPORTED flows[0].bytes");
+  CHECK(refused(d, replaced(flow_with(""), "alignment: 64", "alignment: 4")) ==
+        "NCL_TRAFFIC_UNSUPPORTED flows[0].alignment");
+  CHECK(refused(d, replaced(flow_with(""), "alignment: 64", "alignment: 48")) ==
+        "NCL_TRAFFIC_RANGE flows[0].alignment");
+  CHECK(refused(d, replaced(flow_with(""), "bytes: 64", "bytes: 8192")) ==
+        "NCL_TRAFFIC_RANGE flows[0].bytes");
+  CHECK(refused(d, replaced(flow_with(""), "initiator: cpu", "initiator: gpu")) ==
+        "NCL_TRAFFIC_NAME flows[0].initiator");
+  CHECK(refused(d, flow_with(", route_class: 1")) == "NCL_TRAFFIC_NAME flows[0].route_class");
+  CHECK(refused(d, flow_with(", ids: {first: 0, last: 4}")) == "NCL_TRAFFIC_RANGE flows[0].ids");
+  CHECK(refused(d, replaced(flow_with(""), "size: 0x1000", "size: 0x20000")) ==
+        "NCL_TRAFFIC_ADDRESS flows[0].addresses[0]");
+  CHECK(refused(d, replaced(flow_with(""), "base: 0x0", "base: 0x20")) ==
+        "NCL_TRAFFIC_ADDRESS flows[0].addresses[0]");
+  CHECK(refused(d, flow_with("") + "targets:\n  - {name: ram}\n") ==
+        "NCL_TRAFFIC_NAME targets[0].name");
+  CHECK(refused(d, flow_with("") + "clocks:\n  - {clock_domain: side, period_ps: 1}\n") ==
+        "NCL_TRAFFIC_NAME clocks[0].clock_domain");
+  // Arithmetic beyond 128 bits.
+  CHECK(refused(d,
+                replaced(flow_with(""), "rate: 1 M/s", "rate: 0." + std::string(34, '0') + "1 /s") +
+                    "clocks:\n  - {clock_domain: main, period_ps: 999999999999999999}\n")
+            .starts_with("NCL_TRAFFIC_RANGE"));
+  // Only full AXI endpoints without read side effects.
+  CHECK(refused(replaced(d,
+                         "{name: cpu, clock_domain: main, protocol: axi4, data_width: 64, "
+                         "len_width: 8, id_width: 2}",
+                         "{name: cpu, clock_domain: main, protocol: axi4_lite, data_width: 64}"),
+                replaced(flow_with(""), "bytes: 64", "bytes: 8")) ==
+        "NCL_TRAFFIC_UNSUPPORTED flows[0].initiator");
+  CHECK(refused(replaced(d, "attributes: amba}", "attributes: amba, read_side_effects: true}"),
+                flow_with("")) == "NCL_TRAFFIC_UNSUPPORTED flows[0].addresses[0]");
+}
+
+// A 32-bit initiator writes 64 bytes to a 64-bit target over 8-byte links. When the target width
+// differs from the network data width, the target merges narrow bursts, and a write is eight
+// transfers. On a 64-bit network the request adapters send each 4-byte beat alone: 16 transfers.
+TEST_CASE("write beats that the target does not merge travel alone", "[traffic]") {
+  const auto definition =
+      replaced(single(), "name: cpu, clock_domain: main, protocol: axi4, data_width: 64",
+               "name: cpu, clock_domain: main, protocol: axi4, data_width: 32");
+  const auto writes = replaced(replaced(flow_with(""), "direction: read", "direction: write"),
+                               "alignment: 64", "alignment: 4");
+  const auto merged = report_of(replaced(definition, "transport: {max_outstanding: 1}",
+                                         "transport: {max_outstanding: 1, "
+                                         "transport_word_bytes: 8}"),
+                                writes);
+  const auto alone = report_of(replaced(definition, "transport: {max_outstanding: 1}",
+                                        "transport: {data_width: 64, max_outstanding: 1}"),
+                               writes);
+  for (const auto *report : {&merged, &alone})
+    CHECK(position(*report, "req/req_node0>req_node1", "sender", 0).word_bytes == 8);
+  CHECK(text(position(alone, "req/req_node0>req_node1", "sender", 0).transfers) == "16000000");
+  CHECK(text(position(alone, "req/req_node1>mem", "receiver", 0).transfers) == "16000000");
+  CHECK(text(position(alone, "req/cpu>req_node0", "sender", 0).transfers) == "16000000");
+  CHECK(text(position(merged, "req/req_node0>req_node1", "sender", 0).transfers) ==
+        "8576000000/1009");
+  // Reads are one request transfer either way.
+  const auto reads = report_of(replaced(definition, "transport: {max_outstanding: 1}",
+                                        "transport: {data_width: 64, max_outstanding: 1}"),
+                               flow_with(""));
+  CHECK(text(position(reads, "req/req_node0>req_node1", "sender", 0).transfers) == "1000000");
+}
+
+// The load of a link lies between the largest lower bound and the largest upper bound of its
+// places. On the last response link the first place is bounded, a later one exact at the same
+// upper bound: the link load is exact there.
+TEST_CASE("the load of a link joins the bounds of its places", "[traffic]") {
+  const auto report = example("wide");
+  const auto link = std::ranges::find(report.links, "rsp/rsp_node1>cpu", &LinkLoad::link);
+  REQUIRE(link != report.links.end());
+  CHECK(text(link->positions.front().load) == "3281/10100..17/20");
+  CHECK(text(link->load) == "17/20");
+  CHECK(link->peak == "sender/2");
+  CHECK(text(report.peak_load) == "17/20");
+  // A half pipe at the 32-byte place: its bounds pass the exact 8-byte places above and below.
+  const auto half =
+      report_of(replaced(file_text("link_loads/wide.yaml"),
+                         "sender_pipeline: {slice: forward}, pipeline: "
+                         "{slice: full}}",
+                         "sender_pipeline: {slice: forward}, pipeline: {slice: half}}"),
+                file_text("link_loads/wide.traffic.yaml"));
+  const auto joined = std::ranges::find(half.links, "rsp/rsp_node0>rsp_node1", &LinkLoad::link);
+  REQUIRE(joined != half.links.end());
+  CHECK(text(joined->positions.back().load) == "3281/5050..17/10");
+  CHECK(text(joined->load) == "17/20..17/10");
+  CHECK(joined->peak == "receiver/1");
+}
+
+// A target that reads blocks of two words ends a read packet that starts inside a block at the
+// block top: 252 of the 505 start addresses give two packets. Writes are not cut.
+TEST_CASE("a read block ends a read packet", "[traffic]") {
+  const std::string automatic = R"(schema_version: 10
+name: loads_blocks
+address_width: 32
+reset_ports: [{name: reset_n}]
+test_ports: [{name: test}]
+clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n, test_port: test}]
+initiators: [{name: cpu, clock_domain: main, protocol: axi4, data_width: 64, len_width: 8, id_width: 2}]
+targets:
+  - {name: mem, clock_domain: main, protocol: axi4, data_width: 64, len_width: 8,
+     mappings: [{base: '0x0', size: '0x10000'}], attributes: amba}
+connectivity: all
+output: {backend: verilog, language: verilog_2001}
+)";
+  const auto blocks =
+      replaced(automatic, "len_width: 8,\n", "len_width: 8, read_block_words: 2,\n");
+  const auto traffic = replaced(flow_with(""), "alignment: 64", "alignment: 8");
+  CHECK(text(report_of(blocks, traffic).flows.at(0).packets) == "151400000/101");
+  CHECK(text(report_of(automatic, traffic).flows.at(0).packets) == "1000000");
+  CHECK(text(report_of(blocks, replaced(traffic, "direction: read", "direction: write"))
+                 .flows.at(0)
+                 .packets) == "1000000");
+}
+
+// A packet limit of 64 bytes with a boundary every 32 bytes: a 32-byte read that starts inside a
+// 32-byte block is two packets.
+TEST_CASE("a packet boundary below the packet limit cuts a burst", "[traffic]") {
+  const auto definition = replaced(single(), "transport: {max_outstanding: 1}",
+                                   "transport:\n  max_outstanding: 1\n  packet_limits:\n    - "
+                                   "{source: cpu, target: mem, max_bytes: 64, boundary_bytes: 32}");
+  const auto traffic =
+      replaced(replaced(flow_with(""), "bytes: 64", "bytes: 32"), "alignment: 64", "alignment: 8");
+  CHECK(text(report_of(definition, traffic).flows.at(0).packets) == "890000000/509");
+  CHECK(text(report_of(single(), traffic).flows.at(0).packets) == "1000000");
+}
+
+// Domains of one root at 1 GHz and 500 MHz with related crossings of two slots: without fast, two
+// words for each 2 * (1000 + 2000) ps. A matrix period of a divided domain moves its root.
+TEST_CASE("a related crossing returns its counts in two cycles of each side", "[traffic]") {
+  const auto definition = replaced(
+      file_text("link_loads/clocks.yaml"),
+      "clock_domains:\n"
+      "  - {name: main, clock_port: clk_main, reset_port: reset_n, test_port: test, period_ps: "
+      "1000}\n"
+      "  - {name: slow, clock_port: clk_slow, reset_port: reset_n, test_port: test, period_ps: "
+      "1600}\n",
+      "clock_roots: [{name: root, clock_port: clk, period_ps: 1000}]\n"
+      "clock_domains:\n"
+      "  - {name: main, clock_port: clk, clock_root: root, reset_port: reset_n, test_port: test,\n"
+      "     period_ps: 1000}\n"
+      "  - {name: slow, clock_port: clk, clock_root: root, ratio: 2, edge_parent: main,\n"
+      "     reset_port: reset_n, test_port: test, period_ps: 2000}\n"
+      "clock_crossings:\n"
+      "  - {from_domain: main, to_domain: slow, kind: related, depth: 2}\n"
+      "  - {from_domain: slow, to_domain: main, kind: related, depth: 2}\n");
+  const auto traffic = file_text("link_loads/clocks.traffic.yaml");
+  const auto crossing = [](const LoadReport &report) {
+    const auto link = std::ranges::find(report.links, "rsp/rsp_node0>rsp_node1", &LinkLoad::link);
+    REQUIRE(link->crossing);
+    CHECK(link->crossing->kind == "related");
+    return text(link->crossing->capacity);
+  };
+  CHECK(crossing(report_of(definition, traffic)) == "1000000000/3");
+  const auto faster =
+      report_of(definition, traffic + "clocks:\n  - {clock_domain: main, period_ps: 500}\n");
+  CHECK(crossing(faster) == "2000000000/3");
+  CHECK(text(position(faster, "rsp/rsp_node0>rsp_node1", "sender", 0).capacity) == "1000000000");
+  const auto divided_override =
+      report_of(definition, traffic + "clocks:\n  - {clock_domain: slow, period_ps: 1000}\n");
+  CHECK(crossing(divided_override) == crossing(faster));
+  CHECK(refused(definition, traffic + "clocks:\n  - {clock_domain: main, period_ps: 500}\n"
+                                      "  - {clock_domain: slow, period_ps: 2000}\n") ==
+        "NCL_TRAFFIC_RANGE clocks[1].period_ps");
+}
+
+TEST_CASE("qualified traffic clocks keep the root and ancestor period bounds", "[traffic]") {
+  auto definition = replaced(
+      file_text("link_loads/clocks.yaml"),
+      "clock_domains:\n"
+      "  - {name: main, clock_port: clk_main, reset_port: reset_n, test_port: test, period_ps: "
+      "1000}\n"
+      "  - {name: slow, clock_port: clk_slow, reset_port: reset_n, test_port: test, period_ps: "
+      "1600}\n",
+      "enable_ports: [{name: en_outer}, {name: en_inner}]\n"
+      "clock_roots: [{name: root, clock_port: clk, period_ps: 1000}]\n"
+      "clock_domains:\n"
+      "  - {name: main, clock_port: clk, clock_root: root, reset_port: reset_n, test_port: test}\n"
+      "  - {name: outer, clock_port: clk, clock_root: root, edge_parent: main, "
+      "enable_port: en_outer, reset_port: reset_n, test_port: test, period_ps: 1600}\n"
+      "  - {name: inner, clock_port: clk, clock_root: root, edge_parent: outer, "
+      "enable_port: en_inner, reset_port: reset_n, test_port: test}\n"
+      "  - {name: slow, clock_port: clk, clock_root: root, edge_parent: inner, ratio: 2, "
+      "reset_port: reset_n, test_port: test}\n"
+      "clock_crossings:\n"
+      "  - {from_domain: main, to_domain: outer, synchronizer_stages: 2, depth: 4}\n"
+      "  - {from_domain: outer, to_domain: inner, synchronizer_stages: 2, depth: 4}\n"
+      "  - {from_domain: inner, to_domain: slow, synchronizer_stages: 2, depth: 4}\n"
+      "  - {from_domain: slow, to_domain: main, kind: related, depth: 2}\n");
+  definition = replaced(definition, "name: a, clock_domain: main", "name: a, clock_domain: outer");
+  definition = replaced(definition, "name: b, clock_domain: slow", "name: b, clock_domain: inner");
+  const auto traffic = file_text("link_loads/clocks.traffic.yaml") + "clocks:\n";
+  CHECK(refused(definition, traffic + "  - {clock_domain: outer, period_ps: 200}\n") ==
+        "NCL_TRAFFIC_RANGE clocks[0].period_ps");
+  CHECK(refused(definition, traffic + "  - {clock_domain: slow, period_ps: 3199}\n") ==
+        "NCL_TRAFFIC_RANGE clocks[0].period_ps");
+  auto report = report_of(definition, traffic + "  - {clock_domain: slow, period_ps: 3200}\n");
+  CHECK(text(position(report, "rsp/mem>rsp_node0", "sender", 0).capacity) == "312500000");
+
+  const auto outer_changed = traffic + "  - {clock_domain: outer, period_ps: 2000}\n";
+  CHECK(refused(definition, outer_changed + "  - {clock_domain: slow, period_ps: 3999}\n") ==
+        "NCL_TRAFFIC_RANGE clocks[1].period_ps");
+  report = report_of(definition, outer_changed + "  - {clock_domain: slow, period_ps: 4000}\n");
+  CHECK(text(position(report, "rsp/mem>rsp_node0", "sender", 0).capacity) == "250000000");
+}
+
+// t1 lies inside the window of t0. A burst that starts below t1 and reaches into it is cut at
+// its window edge, and its tail is a packet of t1.
+TEST_CASE("a burst that enters an inner window is cut at its edge", "[traffic]") {
+  const auto definition = replaced(
+      single(),
+      "  - {name: mem, clock_domain: main, protocol: axi4, data_width: 64, len_width: 8, mappings: "
+      "[{base: '0x0', size: '0x10000'}], attributes: amba}\n",
+      "  - {name: mem, clock_domain: main, protocol: axi4, data_width: 64, len_width: 8, mappings: "
+      "[{base: '0x0', size: '0x4000'}], attributes: amba}\n"
+      "  - {name: t1, clock_domain: main, protocol: axi4, data_width: 64, len_width: 8, mappings: "
+      "[{base: '0x1400', size: '0x400'}], attributes: amba}\n");
+  const auto topology = replaced(
+      replaced(definition, "      - {endpoint: mem, node: b, pipeline: {slice: forward}}\n",
+               "      - {endpoint: mem, node: b, pipeline: {slice: forward}}\n"
+               "      - {endpoint: t1, node: b}\n"),
+      "      - {endpoint: mem, node: x, pipeline: {slice: forward}}\n",
+      "      - {endpoint: mem, node: x, pipeline: {slice: forward}}\n"
+      "      - {endpoint: t1, node: x}\n");
+  const auto report =
+      report_of(topology, replaced(replaced(flow_with(""), "alignment: 64", "alignment: 32"),
+                                   "size: 0x1000", "size: 0x2000"));
+  // A read packet is one request transfer.
+  CHECK(text(position(report, "req/req_node1>t1", "receiver", 0).transfers) == "16500000/127");
+  CHECK(text(report.flows.at(0).packets) == "130000000/127");
+}
+
+// A flow of rate zero adds no contributor: the switch output stays unshared.
+TEST_CASE("a flow of rate zero contributes nothing", "[traffic]") {
+  const auto report = report_of(
+      file_text("link_loads/shared.yaml"),
+      replaced(file_text("link_loads/shared.traffic.yaml"), "rate: 4.8 GB/s", "rate: 0 GB/s"));
+  const auto output =
+      std::ranges::find(report.outputs, "req/req_node0>req_node1", &OutputLoad::link);
+  REQUIRE(output != report.outputs.end());
+  CHECK_FALSE(output->shared);
+  CHECK(output->inputs.size() == 1);
+  CHECK(position(report, "req/req_node0>req_node1", "sender", 0).contributors.size() == 1);
+}
+
+// The four flows of one target port share its link: they give no gain over one flow.
+TEST_CASE("four target flows of one port give no gain", "[traffic]") {
+  const auto four = replaced(
+      single(),
+      "data_width: 64, len_width: 8, mappings: [{base: '0x0', size: '0x10000'}], attributes: "
+      "amba}",
+      "data_width: 64, len_width: 8, id_width: 4, flows: 4, attributes: amba,\n"
+      "     mappings: [{base: '0x0', size: '0x4000'}, {base: '0x4000', size: '0x4000', flow: 1},\n"
+      "                {base: '0x8000', size: '0x4000', flow: 2}, {base: '0xc000', size: "
+      "'0x4000', flow: 3}]}");
+  const auto traffic = replaced(single_traffic(), "size: 0x1000", "size: 0x10000");
+  const auto one = report_of(single(), traffic), several = report_of(four, traffic);
+  REQUIRE(one.links.size() == several.links.size());
+  for (std::size_t i = 0; i < one.links.size(); ++i) {
+    CHECK(one.links[i].link == several.links[i].link);
+    CHECK(text(one.links[i].load) == text(several.links[i].load));
+  }
+  CHECK(text(one.peak_load) == text(several.peak_load));
 }

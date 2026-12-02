@@ -669,7 +669,8 @@ def ipxact():
     schema = Path(args.schema) / "index.xsd"
     configs = sorted(config for directory in ("examples", "tests")
                      for config in (SOURCE / directory).rglob("*")
-                     if config.is_file() and config.suffix in (".yaml", ".yml"))
+                     if config.is_file() and config.suffix in (".yaml", ".yml")
+                     and not config.name.endswith(".traffic.yaml"))
     assert configs, "No definitions found"
     failures = []
     for config in configs:
