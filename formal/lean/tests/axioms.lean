@@ -61,3 +61,5 @@ import GenericNoC
 #print axioms ComponentBuffer.early_release_write_overflows
 #print axioms ComponentBuffer.small_capacity_blocks_max_read
 #print axioms ComponentBuffer.small_capacity_blocks_write
+#print axioms MeshRank.wait_rises
+#print axioms MeshRank.no_wait_cycle

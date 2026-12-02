@@ -30,6 +30,7 @@ Verilog](#fair-and-generated-verilog) for run assumptions.
 | A checked edge takes zero or more transport steps and preserves the matching invariant | The [AXI4 read refinement map](../../docs/read-refinement.md) and its model | `NetlistCheck.ReadRefinement.edge_sound`, test `read_refinement` | Single-beat reads on a direct path. Lean evaluates the check on one idle edge. SymbiYosys proves the check on every edge of two designs under endpoint assumptions, see the next table |
 | A checked transaction edge preserves the transport invariant and its transferred payload | The [AXI4 transaction observations](../../docs/read-refinement.md) and their model | `NetlistCheck.TransactionRefinement.edge_sound`, test `transaction_refinement` | One single-beat read or write at a time on a direct path. Lean evaluates the check on one idle edge. SymbiYosys proves the check on every edge of two designs under endpoint assumptions |
 | Equations of netlist cut components that agree on their inputs compose to the netlist equations. A formula with an unsatisfiable fragment obligation holds on every edge of each netlist that the fragment fits | The [netlist component cut](../../docs/netlist.md#component-cuts) and fragments | `NetlistCheck.Split.compose_edge`, `NetlistCheck.Symbolic.fragment_sound`, test `netlist_split` | One shared sampled edge. The test cuts every example by lowering step and checks one formula on one fragment |
+| Every wait of a mesh helper route goes to a link of higher rank. So the routes of one graph with one order close no wait cycle | `MeshRank.path`, a copy of the two loops of `mesh_path` in `src/core/mesh_topology.cpp`, on every grid size | `MeshRank.wait_rises` and `MeshRank.no_wait_cycle`, test `formal_lean`. Test `mesh_rank_lean` matches `MeshRank.path` to every helper route of all four order pairs on 3 by 3, 8 by 16 and 16 by 8 grids. Test `mesh_topology_ranks` checks ranks and end cells for every helper route of all four order pairs on 645 grids of 1 to 128 cells | Route waits only. Waits through endpoints and the hardware are outside |
 
 ## What has no proof
 
@@ -230,10 +231,9 @@ section returns exit code `3` before it creates or changes the proof source,
 also with `--graph-only` and `--kernel`. Exit code `0` means the source was
 written. Exit code `2` reports argument parsing errors.
 
-Conversion does not validate a certificate. Lean must accept the generated
-proof. Ranks that do not increase along an edge fail a certificate theorem
-(`chunk` in the kernel, `certificate` with `native_decide`) even when the
-artifact claims `no_cycle`.
+Conversion does not check a certificate. Lean must accept the generated proof.
+Ranks that do not rise along an edge fail a certificate theorem (`chunk` in the
+kernel, `certificate` with `native_decide`), also when the file says `no_cycle`.
 
 `GenericNoC/Instances/TwoTargets.lean` compares `perWord`, `contiguous` and
 `holding` release policies. The first two satisfy the rules. `holding` cannot

@@ -525,6 +525,17 @@ foreach(case IN ITEMS import lean)
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
   nocloom_test_memory(2048 dependency_certificate_${case})
 endforeach()
+# The Lean copy of the mesh helper routes (formal/lean/GenericNoC/MeshRank.lean) against the helper.
+add_executable(nocloom_mesh_rank_table mesh_rank_table.cpp)
+target_link_libraries(nocloom_mesh_rank_table PRIVATE nocloom_core)
+target_compile_options(nocloom_mesh_rank_table PRIVATE
+  $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic>)
+add_test(NAME mesh_rank_lean
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/mesh_rank_lean_test.py
+    --source ${PROJECT_SOURCE_DIR} --table $<TARGET_FILE:nocloom_mesh_rank_table>
+    --work ${CMAKE_CURRENT_BINARY_DIR}/mesh_rank_lean)
+set_tests_properties(mesh_rank_lean PROPERTIES TIMEOUT 900 PROCESSORS 1 LABELS "formal;release")
+nocloom_test_memory(6144 mesh_rank_lean)
 # Every example and liveness shape through the Lean certificate check.
 add_test(NAME formal_lean_examples
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/lean_examples_test.py
