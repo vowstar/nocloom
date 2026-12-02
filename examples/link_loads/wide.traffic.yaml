@@ -17,6 +17,6 @@ flows:
     addresses:
       - {base: 0x0, size: 0x1000}
 targets:
-  - {name: mem, responses: gaps}
+  - {name: mem, occupancy_ns: 20, responses: gaps}
 clocks:
   - {clock_domain: main, period_ps: 1000}

@@ -136,14 +136,15 @@ struct CrossingLoad {
   LoadValue capacity, load;
   bool operator==(const CrossingLoad &) const = default;
 };
-// A hardware link: a switch link or the attachment of an endpoint. load is the largest load of
-// its positions and its clock crossing, and peak names where.
+// A hardware link: a switch link or the attachment of an endpoint. load joins the bounds of
+// its positions and its clock crossing. peak and peak_load describe one ranked position.
 struct LinkLoad {
   std::string link, graph, carries, kind, from, from_kind, to, to_kind;
   std::vector<PositionLoad> positions;
   std::optional<CrossingLoad> crossing = std::nullopt;
   LoadValue load;
   std::string peak;
+  LoadValue peak_load;
   bool operator==(const LinkLoad &) const = default;
 };
 // The output of a switch that drives `link`, with the demand of each input that feeds it.
@@ -153,6 +154,43 @@ struct OutputLoad {
   LoadValue transfers;
   std::vector<LoadContributor> inputs;
   bool operator==(const OutputLoad &) const = default;
+};
+// demand counts the transfers of the packets that enter the graph inside the set and leave it
+// outside, at the widest word of the links that leave the set. No route can need fewer. capacity
+// is the sum over those links. routed is the demand that the routes put on those links. When some
+// of the links carry only reads or only writes, a cut has a row for reads and a row for writes,
+// each with the links that carry them (carries).
+struct CutLoad {
+  std::string name, graph, carries;
+  std::vector<std::string> nodes, links;
+  unsigned word_bytes = 0;
+  LoadValue demand, useful_bytes, capacity, load, routed;
+  bool operator==(const CutLoad &) const = default;
+};
+// Entries in use by Little's law: a rate times a time.
+struct OccupancyLoad {
+  std::string name;
+  // Per second: source bursts, target packets or cache fills.
+  LoadValue rate, bytes, entries;
+  // The entries the endpoint has, and the byte rate at which the needed entries reach them.
+  unsigned limit = 0;
+  LoadValue byte_limit;
+  // Response words that wait in a target adapter. Unknown: a matrix states no initiator stall.
+  LoadValue response_storage;
+  bool operator==(const OccupancyLoad &) const = default;
+};
+struct CacheLoad {
+  std::string name, front, back;
+  LoadValue front_reads, fills, read_bytes, write_bytes, entries;
+  // Whether the matrix lists flows of this back initiator. CacheBackLoad gives the total demand.
+  bool listed = false;
+  bool operator==(const CacheLoad &) const = default;
+};
+struct CacheBackLoad {
+  std::string initiator;
+  LoadValue read_bytes, write_bytes;
+  bool listed = false;
+  bool operator==(const CacheBackLoad &) const = default;
 };
 struct FlowLoad {
   std::string name, initiator, direction;
@@ -164,9 +202,14 @@ struct LoadReport {
   std::vector<FlowLoad> flows;
   std::vector<LinkLoad> links;
   std::vector<OutputLoad> outputs;
-  // The link with the largest known load, empty when no load is known.
-  std::string peak_link;
+  std::vector<CutLoad> cuts;
+  std::vector<OccupancyLoad> initiators, targets;
+  std::vector<CacheLoad> caches;
+  std::vector<CacheBackLoad> cache_backs;
+  // The network-wide maximum, followed by the ranked link and its ranked position.
   LoadValue peak_load;
+  std::string peak_link, peak_position;
+  LoadValue peak_link_load, peak_position_load;
   bool operator==(const LoadReport &) const = default;
 };
 // The loads that the matrix puts on the plan. It changes no artifact and reads no file. Source

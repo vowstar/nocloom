@@ -67,14 +67,6 @@ public:
            "A network with a scheduling marker sends upgrade packets that no matrix describes");
     clocks();
     targets();
-    for (unsigned i = 0; i < traffic.targets.size(); ++i)
-      if (traffic.targets[i].occupancy_ns)
-        fail("NCL_TRAFFIC_UNSUPPORTED", "targets[" + std::to_string(i) + "].occupancy_ns",
-             "Occupancy is not reported");
-    if (!traffic.cuts.empty())
-      fail("NCL_TRAFFIC_UNSUPPORTED", "cuts", "Cuts are not reported");
-    if (!traffic.caches.empty())
-      fail("NCL_TRAFFIC_UNSUPPORTED", "caches", "Cache stages are not reported");
     std::set<std::string> used;
     for (unsigned i = 0; i < traffic.flows.size(); ++i) {
       at_ = "flows[" + std::to_string(i) + "]";
@@ -522,45 +514,58 @@ struct LinkDemand {
   // The demand at the first sender position by the link that feeds it.
   std::map<std::string, Demand> inputs;
 };
-// Which positions of a link hold a half-rate pipe, by side.
-std::pair<std::vector<bool>, std::vector<bool>> half_positions(const LinkPlan &link) {
-  std::vector<bool> sender(link.sender_words.size()), receiver(link.receiver_words.size());
+enum class PipeRate { Full, BypassableHalf, Half };
+// A fixed half-rate pipe limits its position even if another pipe can bypass.
+auto position_rates(const LinkPlan &link) {
+  std::vector<PipeRate> sender(link.sender_words.size()), receiver(link.receiver_words.size());
   std::size_t s = 0, r = 0;
   for (const auto &stage : link.stages) {
     if (stage.kind == StageKind::Adapter)
       ++(stage.receiver ? r : s);
-    else if (stage.kind == StageKind::Pipe && stage.pipe.slice == PipeSlice::Half)
-      (stage.receiver ? receiver : sender).at(stage.receiver ? r : s) = true;
+    else if (stage.kind == StageKind::Pipe && stage.pipe.slice == PipeSlice::Half) {
+      auto &rate = (stage.receiver ? receiver : sender).at(stage.receiver ? r : s);
+      rate = std::max(rate,
+                      stage.pipe.bypass_port.empty() ? PipeRate::Half : PipeRate::BypassableHalf);
+    }
   }
-  return {sender, receiver};
+  return std::pair{std::move(sender), std::move(receiver)};
 }
-// The slower end of a crossing, further limited by the depth of a buffered crossing: `depth`
-// words for each return of its counts, which takes `rounds` cycles of each domain.
-std::optional<Rational> crossing_capacity(const LoadModel &model, const ClockCut &cut,
-                                          std::string *kind, unsigned *depth) {
+LoadValue position_capacity(const LoadModel &model, const std::string &domain, PipeRate rate) {
+  const auto &period = model.periods.at(domain);
+  if (!period)
+    return unknown_value("The period of clock domain " + domain + " is not known");
+  const auto full = per_second_of_ps / *period;
+  if (rate == PipeRate::Full)
+    return exact_value(full);
+  const auto half = full / Rational{2, 1};
+  if (rate == PipeRate::Half)
+    return exact_value(half);
+  return range_value(half, full, "The half-rate pipe has a bypass port");
+}
+CrossingLoad crossing_capacity(const LoadModel &model, const ClockCut &cut) {
   const auto &from = model.periods.at(cut.from_domain), &to = model.periods.at(cut.to_domain);
-  unsigned rounds = 0;
+  CrossingLoad crossing;
   if (const auto *fifo = std::get_if<AsyncClockCut>(&cut.options)) {
-    *kind = "async";
-    *depth = fifo->depth.depth;
-    rounds = fifo->synchronizer_stages + 1;
+    crossing.kind = "async";
+    crossing.depth = fifo->depth.depth;
   } else if (const auto *related = std::get_if<RelatedClockCut>(&cut.options)) {
-    *kind = "related";
-    *depth = related->depth.depth;
-    rounds = related->fast ? 0 : 2;
+    crossing.kind = "related";
+    crossing.depth = related->depth.depth;
   } else {
-    *kind = "edge_aligned";
+    crossing.kind = "edge_aligned";
   }
-  if (!from || !to)
-    return std::nullopt;
-  auto capacity = per_second_of_ps / (less(*from, *to) ? *to : *from);
-  if (rounds != 0) {
-    const auto turn =
-        Rational{*depth, 1} * per_second_of_ps / (Rational{rounds, 1} * (*from + *to));
-    if (less(turn, capacity))
-      capacity = turn;
+  if (!from || !to) {
+    crossing.capacity = unknown_value("The period of clock domain " +
+                                      (!from ? cut.from_domain : cut.to_domain) + " is not known");
+  } else {
+    const auto slower = per_second_of_ps / (less(*from, *to) ? *to : *from);
+    // Each side can transfer at most one word per edge. The return of credits may limit this.
+    crossing.capacity = crossing.depth == 0
+                            ? exact_value(slower)
+                            : range_value(std::nullopt, slower,
+                                          "The rate depends on when the crossing returns credits");
   }
-  return capacity;
+  return crossing;
 }
 const ClockCut *crossing_of(const NetworkPlan &plan, const LinkPlan &link) {
   if (link.from_domain == link.to_domain)
@@ -577,26 +582,21 @@ std::pair<std::string, std::string> end_of(const NetworkPlan &plan, const std::s
     return {name, "target"};
   return {plan.node(name).name, "switch"};
 }
-LoadValue ratio_value(const LoadValue &demand, const LoadValue &capacity) {
-  if (capacity.status == LoadStatus::Unknown)
-    return unknown_value(capacity.reason);
-  LoadValue out{demand.status, *demand.low / *capacity.low, *demand.high / *capacity.low,
-                demand.reason};
-  return out;
-}
 // Whether a known load is the larger peak: a higher upper bound, then a higher lower bound.
 bool higher(const LoadValue &a, const LoadValue &b) {
-  if (!(*a.high == *b.high))
-    return less(*b.high, *a.high);
+  if (a.high != b.high)
+    return !a.high || (b.high && less(*b.high, *a.high));
   return less(*b.low, *a.low);
 }
-// The largest of two known loads: each bound the larger one. Equal bounds give an exact value.
+// The largest of two loads. A known lower bound still applies if another load is unknown.
 LoadValue widest(const LoadValue &a, const LoadValue &b) {
-  const auto &low = less(*a.low, *b.low) ? *b.low : *a.low;
-  const auto &high = less(*a.high, *b.high) ? *b.high : *a.high;
-  if (low == high)
-    return exact_value(low);
-  return {LoadStatus::Bounded, low, high, a.status == LoadStatus::Bounded ? a.reason : b.reason};
+  const auto &low = !a.low || (b.low && less(*a.low, *b.low)) ? b.low : a.low;
+  if (!low)
+    return a;
+  const auto high =
+      a.high && b.high ? std::optional{less(*a.high, *b.high) ? *b.high : *a.high} : std::nullopt;
+  const auto &reason = !a.high || (b.high && !higher(b, a)) ? a.reason : b.reason;
+  return range_value(low, high, reason);
 }
 std::vector<LoadContributor> ordered(const std::map<std::string, Demand> &by_name) {
   std::vector<std::pair<std::string, Demand>> rows(by_name.begin(), by_name.end());
@@ -650,7 +650,7 @@ void link_rows(LoadModel &model, LoadReport &report) {
       }
     }
   }
-  std::optional<LoadValue> peak, peak_link;
+  std::optional<LoadValue> peak;
   for (unsigned i = 0; i < plan.links.size(); ++i) {
     const auto &link = plan.links[i];
     const auto [from, from_kind] = end_of(plan, link.from);
@@ -666,29 +666,19 @@ void link_rows(LoadModel &model, LoadReport &report) {
                  {},
                  std::nullopt,
                  {},
+                 {},
                  {}};
-    const auto [half_sender, half_receiver] = half_positions(link);
-    bool known = true;
-    LoadValue unknown_load;
-    std::optional<LoadValue> worst, peak_place;
+    const auto [sender_rates, receiver_rates] = position_rates(link);
+    std::optional<LoadValue> worst;
     const auto take = [&](const LoadValue &load, const std::string &place) {
-      if (load.status == LoadStatus::Unknown) {
-        // The first unknown load makes the load of the link unknown.
-        if (known)
-          unknown_load = load;
-        known = false;
-        return;
-      }
-      if (!known)
-        return;
-      if (!peak_place || higher(load, *peak_place)) {
-        peak_place = load;
+      if (load.low && (row.peak.empty() || higher(load, row.peak_load))) {
+        row.peak_load = load;
         row.peak = place;
       }
       worst = worst ? widest(*worst, load) : load;
     };
     const auto side = [&](const std::vector<PositionDemand> &positions,
-                          const std::vector<unsigned> &words, const std::vector<bool> &half,
+                          const std::vector<unsigned> &words, const std::vector<PipeRate> &rates,
                           const std::string &domain, const char *name) {
       for (unsigned p = 0; p < positions.size(); ++p) {
         const auto &d = positions[p];
@@ -700,7 +690,7 @@ void link_rows(LoadModel &model, LoadReport &report) {
         out.index = p;
         out.word_bytes = words[p];
         out.clock_domain = domain;
-        out.half_rate = half[p];
+        out.half_rate = rates[p] != PipeRate::Full;
         out.transfers = demand_value(total, gaps_reason);
         out.read_transfers = demand_value(d.reads, gaps_reason);
         out.write_transfers = demand_value(d.writes, gaps_reason);
@@ -708,44 +698,33 @@ void link_rows(LoadModel &model, LoadReport &report) {
         out.wasted_bytes = demand_value(
             {difference(total.low * word, d.useful), difference(total.high * word, d.useful)},
             gaps_reason);
-        if (const auto capacity = position_capacity(model, domain, half[p])) {
-          out.capacity = exact_value(*capacity);
-          out.byte_capacity = exact_value(*capacity * word);
-        } else {
-          out.capacity = out.byte_capacity =
-              unknown_value("The period of clock domain " + domain + " is not known");
-        }
+        out.capacity = position_capacity(model, domain, rates[p]);
+        out.byte_capacity = out.capacity.high
+                                ? range_value(*out.capacity.low * word, *out.capacity.high * word,
+                                              out.capacity.reason)
+                                : out.capacity;
         out.load = ratio_value(out.transfers, out.capacity);
         out.contributors = ordered(d.flows);
         take(out.load, std::string(name) + "/" + std::to_string(p));
         row.positions.push_back(std::move(out));
       }
     };
-    side(demand[i].sender, link.sender_words, half_sender, link.from_domain, "sender");
+    side(demand[i].sender, link.sender_words, sender_rates, link.from_domain, "sender");
     if (const auto *cut = crossing_of(plan, link)) {
-      CrossingLoad crossing;
-      const auto capacity = crossing_capacity(model, *cut, &crossing.kind, &crossing.depth);
-      crossing.capacity =
-          capacity ? exact_value(*capacity)
-                   : unknown_value(
-                         "The period of clock domain " +
-                         (model.periods.at(cut->from_domain) ? cut->to_domain : cut->from_domain) +
-                         " is not known");
+      auto crossing = crossing_capacity(model, *cut);
       crossing.load = ratio_value(row.positions.back().transfers, crossing.capacity);
       take(crossing.load, "crossing");
       row.crossing = std::move(crossing);
     }
-    side(demand[i].receiver, link.receiver_words, half_receiver, link.to_domain, "receiver");
-    row.load = known ? worst.value_or(exact_value(zero)) : unknown_load;
-    if (!known) {
-      row.peak.clear();
-    } else {
-      if (!peak_link || higher(row.load, *peak_link)) {
-        peak_link = row.load;
-        report.peak_link = row.link;
-      }
-      peak = peak ? widest(*peak, row.load) : row.load;
+    side(demand[i].receiver, link.receiver_words, receiver_rates, link.to_domain, "receiver");
+    row.load = worst.value_or(exact_value(zero));
+    if (row.load.low && (report.peak_link.empty() || higher(row.load, report.peak_link_load))) {
+      report.peak_link = row.link;
+      report.peak_link_load = row.load;
+      report.peak_position = row.peak;
+      report.peak_position_load = row.peak_load;
     }
+    peak = peak ? widest(*peak, row.load) : row.load;
     if (from_kind == "switch") {
       Demand total{zero, zero};
       for (const auto &[name, d] : demand[i].inputs)
@@ -755,7 +734,7 @@ void link_rows(LoadModel &model, LoadReport &report) {
     }
     report.links.push_back(std::move(row));
   }
-  report.peak_load = peak ? *peak : unknown_value("No link has a known capacity");
+  report.peak_load = peak && peak->low ? *peak : unknown_value("No link has a known capacity");
 }
 void flow_rows(const LoadModel &model, LoadReport &report) {
   for (unsigned i = 0; i < model.traffic.flows.size(); ++i) {
@@ -799,13 +778,6 @@ WordDemand word_demand(const LoadVariant &variant, bool response, unsigned word)
   }
   return out;
 }
-std::optional<Rational> position_capacity(const LoadModel &model, const std::string &domain,
-                                          bool half) {
-  const auto &period = model.periods.at(domain);
-  if (!period)
-    return std::nullopt;
-  return per_second_of_ps / (*period * Rational{half ? 2U : 1U, 1});
-}
 const char *link_carries(const LinkPlan &link) {
   if (link.name.starts_with(graph_scope(link.response, Carried::Reads)) ||
       (link.split && link.read_lane))
@@ -817,12 +789,46 @@ const char *link_carries(const LinkPlan &link) {
 }
 LoadValue exact_value(const Rational &value) { return {LoadStatus::Exact, value, value, {}}; }
 LoadValue demand_value(const Demand &demand, const char *reason) {
-  if (demand.low == demand.high)
-    return exact_value(demand.low);
-  return {LoadStatus::Bounded, demand.low, demand.high, reason};
+  return range_value(demand.low, demand.high, reason);
+}
+LoadValue range_value(std::optional<Rational> low, std::optional<Rational> high,
+                      std::string reason) {
+  if (low && low == high)
+    return exact_value(*low);
+  return {LoadStatus::Bounded, low, high, std::move(reason)};
 }
 LoadValue unknown_value(std::string reason) {
   return {LoadStatus::Unknown, std::nullopt, std::nullopt, std::move(reason)};
+}
+LoadValue ratio_value(const LoadValue &demand, const LoadValue &capacity) {
+  if (demand.high->numerator == 0)
+    return exact_value(zero);
+  if (!capacity.high)
+    return unknown_value(capacity.reason);
+  return range_value(*demand.low / *capacity.high,
+                     capacity.low ? std::optional{*demand.high / *capacity.low} : std::nullopt,
+                     capacity.reason.empty() ? demand.reason : capacity.reason);
+}
+LoadValue link_capacity(const LoadModel &model, const LinkPlan &link) {
+  const auto [sender, receiver] = position_rates(link);
+  std::vector<LoadValue> all;
+  std::ranges::transform(sender, std::back_inserter(all), [&](PipeRate rate) {
+    return position_capacity(model, link.from_domain, rate);
+  });
+  std::ranges::transform(receiver, std::back_inserter(all), [&](PipeRate rate) {
+    return position_capacity(model, link.to_domain, rate);
+  });
+  if (const auto *cut = crossing_of(model.plan, link))
+    all.push_back(crossing_capacity(model, *cut).capacity);
+  if (const auto unknown = std::ranges::find(all, LoadStatus::Unknown, &LoadValue::status);
+      unknown != all.end())
+    return *unknown;
+  const auto high = std::ranges::min_element(
+      all, [](const auto &a, const auto &b) { return less(*a.high, *b.high); });
+  const auto low = std::ranges::min_element(all, [](const auto &a, const auto &b) {
+    return a.low != b.low && (!a.low || (b.low && less(*a.low, *b.low)));
+  });
+  return range_value(low->low, high->high, low->reason.empty() ? high->reason : low->reason);
 }
 } // namespace nocloom::detail
 
@@ -841,6 +847,7 @@ Result<LoadReport> link_loads(const Plan &plan, const TrafficMatrix &traffic,
       model.field = "flows";
       detail::flow_rows(model, report);
       detail::link_rows(model, report);
+      detail::resource_loads(model, report);
     }
   } catch (const detail::RationalRange &) {
     model.problems.push_back(

@@ -143,7 +143,7 @@ See [protocols](protocols.md), [transactions](transactions.md),
 | `NCL_TRAFFIC_ADDRESS` | An address range of a flow is empty, is not aligned, exceeds the address space, or decodes to no connected target that takes the access |
 | `NCL_TRAFFIC_UNSUPPORTED` | A flow is outside the supported traffic |
 | `NCL_TRAFFIC_RANGE` | A value of a traffic matrix is outside its range, or a result does not fit a 128-bit fraction |
-| `NCL_TRAFFIC_CACHE` | A cache stage has no `fill_bytes` |
+| `NCL_TRAFFIC_CACHE` | A cache stage has no `fill_bytes`, no external component, or back flows with other bytes |
 | `NCL_ENDPOINT_PIPE` | Unsupported endpoint pipe configuration |
 | `NCL_NODE_PIPE_CONFLICT`, `NCL_NODE_PIPE_UNUSED` | Ambiguous or unused node pipe defaults |
 | `NCL_LINK_PARITY` | A `parity_error_port` is missing or not allowed, or a parity log has no link parity or sets an option that it cannot use. See [link parity](link-parity.md#configuration) and its [error log](link-parity.md#error-log) |

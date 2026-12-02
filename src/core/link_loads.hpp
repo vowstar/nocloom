@@ -56,14 +56,17 @@ struct WordDemand {
   Rational useful;
 };
 WordDemand word_demand(const LoadVariant &variant, bool response, unsigned word);
-// Transfers per second through one position: one for each cycle of its domain, half with a
-// half-rate pipe. Absent when the period is not known.
-std::optional<Rational> position_capacity(const LoadModel &model, const std::string &domain,
-                                          bool half);
 // What a link carries: "reads", "writes" or "both".
 const char *link_carries(const LinkPlan &link);
 // The value forms of the report.
 LoadValue exact_value(const Rational &value);
 LoadValue demand_value(const Demand &demand, const char *reason);
+LoadValue range_value(std::optional<Rational> low, std::optional<Rational> high,
+                      std::string reason);
 LoadValue unknown_value(std::string reason);
+LoadValue ratio_value(const LoadValue &demand, const LoadValue &capacity);
+// Capacity limits of the slowest place on a link, including its clock crossing.
+LoadValue link_capacity(const LoadModel &model, const LinkPlan &link);
+// The declared cuts, the occupancy of initiators and targets, and the cache stages.
+void resource_loads(LoadModel &model, LoadReport &report);
 } // namespace nocloom::detail
