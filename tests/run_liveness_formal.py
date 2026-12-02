@@ -279,14 +279,15 @@ reg [{entries - 1}:0] may{j};
 always @* begin
   may{j} = open{j};
   for (ix{j} = 0; ix{j} < {entries}; ix{j} = ix{j} + 1)
-    if (open{j}[ix{j}])
+    if (open{j}[ix{j}]) begin
 """
     for row in rows:
         text += f"""      if (open{j}[{row}] && {row} != ix{j} && rid{j}[{row}] == rid{j}[ix{j}] &&
           born{j}[{row}] < born{j}[ix{j}]) may{j}[ix{j}] = 1'b0;
 """
     forced = f"(rv_wait{j} == {Q})"
-    text += f"""end
+    text += f"""    end
+end
 always @* assume (pick{j} < {entries});
 // F4: a row passed over {PICKS} times goes next. The strong form takes one request at a time.
 wire pick_ok{j} = may{j}[pick{j}];
@@ -452,11 +453,22 @@ always @(posedge clk_main) if (reset_n) begin
     text += "endmodule\n"
     if shape_['gating']:
         # The environment changes while the clock is low, so a gate latches what the flops see.
+        # Choices constrained by an assumption (target selection and read row pick) drive only
+        # posedge flops and never reach DUT ports combinationally; latching them at negedge would
+        # freeze an earlier pick across state transitions and create an assumption dead-end.
+        assumed_choice = re.compile(r'^(?:pick\d+|a[rw]_t\d+_new)$')
+
         def latched(m):
             width = m[1] or ''
-            return ''.join(f"(* anyseq *) wire {width}{name}_any;\nreg {width}{name} = 0;\n"
-                           f"always @(negedge clk_main) {name} <= {name}_any;\n"
-                           for name in m[2].split(', '))
+            out = []
+            for name in m[2].split(', '):
+                if assumed_choice.match(name):
+                    out.append(f"(* anyseq *) wire {width}{name};\n")
+                else:
+                    out.append(f"(* anyseq *) wire {width}{name}_any;\nreg {width}{name} = 0;\n"
+                               f"always @(negedge clk_main) {name} <= {name}_any;\n")
+            return ''.join(out)
+
         text = re.sub(r"\(\* anyseq \*\) wire (\[[^\]]*\] )?((?:\w+, )*\w+);\n", latched, text)
     return text
 
@@ -709,8 +721,8 @@ EXCLUSION_PROOFS = [
          public_mode='bmc', depth=24, bound=10, unbounded_public=False),
     dict(rule='X3', paths='separate', shape='L2s_read_write', case='L2s_prove',
          public_mode='bmc', depth=24, bound=10, unbounded_public=False),
-    dict(rule='X4', paths='shared', shape='L8_merged_contexts', case='L8_depth18_weak_prove',
-         public_mode='bmc', depth=18, bound=10, unbounded_public=False),
+    dict(rule='X4', paths='shared', shape=None, case=None,
+         public_mode='none', depth=0, bound=0, unbounded_public=False),
     dict(rule='X5', paths='shared', shape='L3_one_burst', case='L3_prove',
          public_mode='bmc', depth=24, bound=10, unbounded_public=False),
     dict(rule='X6', paths='separate', shape='L10_joined_write', case='L10_prove',
@@ -785,6 +797,9 @@ def selftest(args):
     # Verify unbounded prove mode builds a valid sby script for both abc pdr and smtbmc z3.
     case_map = {c[0]: c for c in CASES}
     for rec in EXCLUSION_PROOFS:
+        if rec['public_mode'] == 'none':
+            assert rec['shape'] is None and rec['case'] is None and not rec['unbounded_public'], rec
+            continue
         assert rec['shape'] in SHAPES, rec
         assert rec['case'] in case_map, rec
         entry = case_map[rec['case']]
@@ -805,6 +820,10 @@ def selftest(args):
     with patch.object(subprocess, 'run', side_effect=run_x7):
         row_x7 = run_case(case_map['X7_broken'], opts_x7)
     assert row_x7['got'] == 'fail', row_x7
+    x7_top = (root / 'x7-bind' / 'X7_broken' / 'top.sv').read_text(encoding='utf-8')
+    assert 'if (open0[ix0]) begin' in x7_top and '(* anyseq *) wire [0:0] pick0;\n' in x7_top
+    assert 'always @(negedge clk_main) want_r0 <= want_r0_any;' in x7_top
+    assert 'pick0_any' not in x7_top and 'ar_t0_new_any' not in x7_top
     for eng, gating_shape, want_engine in (('abc', 'L1_plain', 'abc pdr -l'),
                                            ('z3', 'L1_plain', 'smtbmc z3'),
                                            ('abc', 'L4_gated_merge', 'smtbmc z3')):

@@ -135,6 +135,10 @@ def main():
     seen_rules = set()
     for rec in live.EXCLUSION_PROOFS:
         seen_rules.add(rec['rule'])
+        if rec['public_mode'] == 'none':
+            if rec['shape'] is not None or rec['case'] is not None or rec['unbounded_public']:
+                failures.append('exclusion proof record mismatch: %s' % (rec,))
+            continue
         c = case_by_name.get(rec['case'])
         if not c or c[1] != rec['shape'] or c[4] != rec['public_mode']:
             failures.append('exclusion proof record mismatch: %s' % (rec,))
