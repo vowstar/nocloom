@@ -128,6 +128,25 @@ struct DependencyReport {
   std::uint64_t cycle_sets = 0;
   bool operator==(const DependencyReport &) const = default;
 };
+// The endpoint level of a dependency graph: endpoint-rule edges and the nodes they touch, using
+// the node indices of DependencyGraph::nodes.
+struct EndpointView {
+  std::vector<std::uint32_t> nodes;
+  std::vector<DependencyEdge> edges;
+  bool operator==(const EndpointView &) const = default;
+};
+// One strongly connected cycle set of the endpoint view: the index in DependencyGraph::declared
+// of its first declared wait in declaration order (absent if the set holds no declared wait), and
+// the shortest cycle through that wait (or through its lowest node).
+struct EndpointCycle {
+  std::optional<std::size_t> declared_wait = std::nullopt;
+  DependencyFinding finding;
+  bool operator==(const EndpointCycle &) const = default;
+};
+struct EndpointViewReport {
+  std::vector<EndpointCycle> cycles; // declared sets in declaration order, then any undeclared
+  bool operator==(const EndpointViewReport &) const = default;
+};
 // A node by kind and key, for the facts below.
 struct DependencyNodeRef {
   std::string kind, key;
@@ -154,6 +173,10 @@ DependencyFacts dependency_facts(const NetworkPlan &plan);
 DependencyGraph build_dependency_graph(const NetworkPlan &plan, const DependencyFacts &facts);
 // A graph with nothing stuck also takes its ranks: every edge used rises in rank.
 DependencyReport check_dependency_graph(DependencyGraph &graph);
+// Extracts the endpoint-level subgraph and asserts closure across its boundary.
+EndpointView endpoint_view(const DependencyGraph &graph);
+// Checks every strongly connected cycle set of the endpoint view without changing graph ranks.
+EndpointViewReport check_endpoint_view(const DependencyGraph &graph);
 // What a cycle means and what the user can change, one line each.
 std::vector<std::string> dependency_explanation(const DependencyGraph &graph,
                                                 const DependencyFinding &finding);

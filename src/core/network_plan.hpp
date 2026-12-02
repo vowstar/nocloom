@@ -689,6 +689,7 @@ struct NetworkPlan {
   // The dependency graph of this plan and its check (dependency_graph.hpp).
   DependencyGraph dependency;
   DependencyReport dependency_report;
+  EndpointViewReport endpoint_view_report;
   bool clocked() const { return !domains.empty(); }
   std::optional<EndpointClockGates> endpoint_gating(const std::string &owner) const {
     const auto endpoint_name = owner.substr(owner.find('/') + 1);

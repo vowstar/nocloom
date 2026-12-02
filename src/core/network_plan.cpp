@@ -1896,6 +1896,7 @@ Result<NetworkPlan> build_network_plan(const Definition &d, const InternalNetwor
     facts.components = d.external_components;
     plan.dependency = build_dependency_graph(plan, facts);
     plan.dependency_report = check_dependency_graph(plan.dependency);
+    plan.endpoint_view_report = check_endpoint_view(plan.dependency);
     if (status = dependency_gate(plan.dependency, plan.dependency_report, dependency_rejects);
         !status)
       return Result<NetworkPlan>::failure(status.diagnostics());

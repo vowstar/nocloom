@@ -1134,3 +1134,96 @@ TEST_CASE("Model capacities count the pipes in front of a slot and each target's
   for (const auto &[slot, contexts] : m.pool_caps)
     CHECK(contexts == 1U + capacity(m, m.slots.at(slot).second, m.caps));
 }
+
+TEST_CASE("The endpoint view is closed and acyclic on every example", "[dependency]") {
+  for (const auto &file : example_files()) {
+    INFO(file.filename().string());
+    const auto plan = plan_of(read_text(file));
+    const auto &g = plan.dependency;
+    const auto view = endpoint_view(g);
+    CHECK_FALSE(view.nodes.empty());
+    CHECK_FALSE(view.edges.empty());
+    CHECK(std::ranges::is_sorted(view.nodes));
+    for (const auto u : view.nodes)
+      CHECK(g.nodes[u].kind.starts_with("endpoint."));
+    for (const auto &e : view.edges) {
+      CHECK(dependency_rule(e.rule).level == "endpoint");
+      CHECK(std::ranges::binary_search(view.nodes, e.from));
+      CHECK(std::ranges::binary_search(view.nodes, e.to));
+      CHECK(std::ranges::find(g.edges, e) != g.edges.end());
+    }
+    for (const auto &e : g.edges)
+      if (dependency_rule(e.rule).level != "endpoint") {
+        CHECK_FALSE(g.nodes[e.from].kind.starts_with("endpoint."));
+        CHECK_FALSE(g.nodes[e.to].kind.starts_with("endpoint."));
+      }
+    CHECK(plan.endpoint_view_report.cycles.empty());
+    CHECK(check_endpoint_view(g).cycles.empty());
+  }
+}
+
+TEST_CASE("An edge crossing the endpoint view boundary fails the closure check", "[dependency]") {
+  const auto plan = plan_of(Ends{32, 1, 2, 1});
+  const auto find_node = [](const DependencyGraph &g, const std::string &kind) -> std::uint32_t {
+    const auto it = std::ranges::find(g.nodes, kind, &DependencyNode::kind);
+    REQUIRE(it != g.nodes.end());
+    return static_cast<std::uint32_t>(it - g.nodes.begin());
+  };
+  auto cross_endpoint = plan.dependency;
+  const auto ep = find_node(cross_endpoint, "endpoint.target.req");
+  const auto hw = find_node(cross_endpoint, "target.pool");
+  cross_endpoint.edges.push_back({ep, hw, DependencyRule::External, 0});
+  CHECK_THROWS_AS(endpoint_view(cross_endpoint), std::logic_error);
+  auto cross_micro = plan.dependency;
+  cross_micro.edges.push_back({hw, ep, DependencyRule::PoolWait, 0});
+  CHECK_THROWS_AS(endpoint_view(cross_micro), std::logic_error);
+}
+
+TEST_CASE("check_endpoint_view reports every strongly connected set in declaration order",
+          "[dependency]") {
+  // Two isolated endpoint pairs so the two cycles live in disjoint strongly connected sets, each
+  // with its own first declared wait.
+  const auto split_plan = plan_of(
+      "{schema_version: 10, name: two_pairs, address_width: 32, reset_ports: [{name: reset_n}],"
+      " test_ports: [{name: test}], clock_domains: [{name: main, clock_port: clk_main,"
+      " reset_port: reset_n, test_port: test}], initiators: [{name: s0, clock_domain: main,"
+      " protocol: axi4, data_width: 32, id_width: 2, len_width: 8}, {name: s1, clock_domain: main,"
+      " protocol: axi4, data_width: 32, id_width: 2, len_width: 8}], targets: [{name: t0,"
+      " clock_domain: main, protocol: axi4, data_width: 32, attributes: amba, id_width: 4,"
+      " len_width: 8, mappings: [{base: '0x0', size: '0x1000'}]}, {name: t1, clock_domain: main,"
+      " protocol: axi4, data_width: 32, attributes: amba, id_width: 4, len_width: 8,"
+      " mappings: [{base: '0x1000', size: '0x1000'}]}], connectivity: {s0: [t0], s1: [t1]},"
+      " output: {backend: verilog, language: verilog_2001}}");
+  auto split_facts = dependency_facts(split_plan);
+  split_facts.components = {
+      {"first",
+       {"s0"},
+       {"t0"},
+       {{{EndpointRole::Target, "t0", ChannelDirection::Request},
+         {EndpointRole::Initiator, "s0", ChannelDirection::Request}}}},
+      {"second",
+       {"s1"},
+       {"t1"},
+       {{{EndpointRole::Target, "t1", ChannelDirection::Request},
+         {EndpointRole::Initiator, "s1", ChannelDirection::Request}}}},
+  };
+  const auto graph = build_dependency_graph(split_plan, split_facts);
+  const auto view_report = check_endpoint_view(graph);
+  REQUIRE(view_report.cycles.size() == 2);
+  CHECK(view_report.cycles[0].declared_wait == 0U);
+  CHECK(view_report.cycles[1].declared_wait == 1U);
+  CHECK(view_report.cycles[0].finding.level == "endpoint");
+  CHECK(view_report.cycles[1].finding.level == "endpoint");
+  CHECK(has_rule(view_report.cycles[0].finding, DependencyRule::External));
+  CHECK(has_rule(view_report.cycles[1].finding, DependencyRule::External));
+  // Even with a hardware cycle present in the full graph, check_endpoint_view inspects only the
+  // endpoint view and reports the same two sets.
+  auto both_facts = split_facts;
+  both_facts.segment_ends.assign(both_facts.segment_ends.size(), false);
+  const auto both_graph = build_dependency_graph(split_plan, both_facts);
+  CHECK(check_endpoint_view(both_graph).cycles.size() == 2);
+  // Checking the endpoint view of an acyclic plan keeps the full graph's rank certificate intact.
+  CHECK(split_plan.endpoint_view_report.cycles.empty());
+  for (const auto &e : split_plan.dependency.edges)
+    CHECK(split_plan.dependency.nodes[e.from].rank < split_plan.dependency.nodes[e.to].rank);
+}

@@ -1452,11 +1452,84 @@ std::vector<std::uint32_t> finding_cycle(const DependencyGraph &graph,
            std::ranges::binary_search(component, w.to);
   });
   if (wait != graph.declared.end()) {
+    if (wait->from == wait->to)
+      return {wait->from};
     auto cycle = shortest_cycle(next, component, wait->from, wait->to);
     cycle.insert(cycle.begin(), wait->from);
     return cycle;
   }
   return shortest_cycle(next, component, component.front(), component.front());
+}
+
+struct GraphAnalysis {
+  std::vector<std::vector<std::uint32_t>> next;
+  std::vector<std::uint32_t> rank;
+  std::vector<std::vector<std::uint32_t>> components;
+};
+
+// Ready-list reduction with alternative groups, then Tarjan over the remaining stuck nodes.
+GraphAnalysis analyze_cycles(std::size_t n, const std::vector<DependencyEdge> &edges) {
+  GraphAnalysis out;
+  out.next.resize(n);
+  out.rank.assign(n, 0);
+  // needs[v]: the edges alone plus the groups of v still to be met.
+  std::vector<std::uint32_t> needs(n, 0);
+  std::vector<char> group_met;
+  for (const auto &e : edges) {
+    out.next[e.from].push_back(e.to);
+    if (e.group >= group_met.size())
+      group_met.resize(e.group + 1, 0);
+    if (!e.group)
+      ++needs[e.to];
+  }
+  std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>> leaving(n); // to, group
+  std::vector<std::vector<std::uint32_t>> group_members(group_met.size());
+  for (const auto &e : edges) {
+    leaving[e.from].emplace_back(e.to, e.group);
+    if (e.group && std::ranges::find(group_members[e.group], e.to) == group_members[e.group].end())
+      group_members[e.group].push_back(e.to);
+  }
+  for (std::uint32_t g = 1; g < group_members.size(); ++g)
+    for (const auto v : group_members[g])
+      ++needs[v];
+  std::vector<std::uint32_t> ready;
+  std::vector<char> stuck(n, 1);
+  for (std::uint32_t v = 0; v < n; ++v)
+    if (!needs[v]) {
+      ready.push_back(v);
+      stuck[v] = 0;
+    }
+  for (std::size_t i = 0; i < ready.size(); ++i) {
+    const auto u = ready[i];
+    for (const auto &[to, group] : leaving[u]) {
+      if (group && group_met[group])
+        continue;
+      if (group)
+        group_met[group] = 1;
+      out.rank[to] = std::max(out.rank[to], out.rank[u] + 1);
+      if (--needs[to] == 0) {
+        ready.push_back(to);
+        stuck[to] = 0;
+      }
+    }
+  }
+  out.components = Tarjan(out.next, stuck).run();
+  return out;
+}
+
+bool is_endpoint_node(const DependencyNode &n) { return n.kind.starts_with("endpoint."); }
+
+std::vector<DependencyRule> cycle_rules(const std::vector<DependencyEdge> &edges,
+                                        const std::vector<std::uint32_t> &cycle) {
+  std::vector<DependencyRule> rules;
+  rules.reserve(cycle.size());
+  for (std::size_t i = 0; i < cycle.size(); ++i) {
+    const auto from = cycle[i], to = cycle[(i + 1) % cycle.size()];
+    const auto e = std::ranges::lower_bound(edges, std::pair{from, to}, {},
+                                            [](const auto &x) { return std::pair{x.from, x.to}; });
+    rules.push_back(e->rule);
+  }
+  return rules;
 }
 
 std::string escaped(std::string_view text) {
@@ -1492,69 +1565,101 @@ DependencyGraph build_dependency_graph(const NetworkPlan &plan, const Dependency
 }
 
 DependencyReport check_dependency_graph(DependencyGraph &graph) {
-  const auto n = graph.nodes.size();
-  // needs[v]: the edges alone plus the groups of v still to be met.
-  std::vector<std::uint32_t> needs(n, 0), rank(n, 0);
-  std::vector<std::vector<std::uint32_t>> next(n);
-  std::vector<char> group_met;
-  for (const auto &e : graph.edges) {
-    next[e.from].push_back(e.to);
-    if (e.group >= group_met.size())
-      group_met.resize(e.group + 1, 0);
-    if (!e.group)
-      ++needs[e.to];
-  }
-  std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>> leaving(n); // to, group
-  std::vector<std::vector<std::uint32_t>> group_members(group_met.size());
-  for (const auto &e : graph.edges) {
-    leaving[e.from].emplace_back(e.to, e.group);
-    if (e.group && std::ranges::find(group_members[e.group], e.to) == group_members[e.group].end())
-      group_members[e.group].push_back(e.to);
-  }
-  for (std::uint32_t g = 1; g < group_members.size(); ++g)
-    for (const auto v : group_members[g])
-      ++needs[v];
-  std::vector<std::uint32_t> ready;
-  std::vector<char> stuck(n, 1);
-  for (std::uint32_t v = 0; v < n; ++v)
-    if (!needs[v]) {
-      ready.push_back(v);
-      stuck[v] = 0;
-    }
-  for (std::size_t i = 0; i < ready.size(); ++i) {
-    const auto u = ready[i];
-    for (const auto &[to, group] : leaving[u]) {
-      if (group && group_met[group])
-        continue;
-      if (group)
-        group_met[group] = 1;
-      rank[to] = std::max(rank[to], rank[u] + 1);
-      if (--needs[to] == 0) {
-        ready.push_back(to);
-        stuck[to] = 0;
-      }
-    }
-  }
+  const auto analysis = analyze_cycles(graph.nodes.size(), graph.edges);
   DependencyReport report;
-  const auto components = Tarjan(next, stuck).run();
-  report.cycle_sets = components.size();
-  for (const auto &component : components) {
+  report.cycle_sets = analysis.components.size();
+  for (const auto &component : analysis.components) {
     if (report.findings.size() == finding_limit)
       break;
     DependencyFinding finding;
-    finding.cycle = finding_cycle(graph, next, component);
-    for (std::size_t i = 0; i < finding.cycle.size(); ++i) {
-      const auto from = finding.cycle[i], to = finding.cycle[(i + 1) % finding.cycle.size()];
-      const auto e =
-          std::ranges::lower_bound(graph.edges, std::pair{from, to}, {},
-                                   [](const auto &x) { return std::pair{x.from, x.to}; });
-      finding.rules.push_back(e->rule);
-    }
+    finding.cycle = finding_cycle(graph, analysis.next, component);
+    finding.rules = cycle_rules(graph.edges, finding.cycle);
     finding.level = std::string(dependency_rule(finding.rules.front()).level);
     report.findings.push_back(std::move(finding));
   }
-  for (std::uint32_t v = 0; v < n; ++v)
-    graph.nodes[v].rank = report.findings.empty() ? rank[v] : 0;
+  for (std::uint32_t v = 0; v < graph.nodes.size(); ++v)
+    graph.nodes[v].rank = report.findings.empty() ? analysis.rank[v] : 0;
+  return report;
+}
+
+EndpointView endpoint_view(const DependencyGraph &graph) {
+  EndpointView view;
+  for (const auto &e : graph.edges) {
+    if (e.from >= graph.nodes.size() || e.to >= graph.nodes.size())
+      throw std::logic_error("Dependency edge index out of range");
+    const bool endpoint_rule = dependency_rule(e.rule).level == "endpoint";
+    const bool from_endpoint = is_endpoint_node(graph.nodes[e.from]);
+    const bool to_endpoint = is_endpoint_node(graph.nodes[e.to]);
+    if (endpoint_rule && (!from_endpoint || !to_endpoint))
+      throw std::logic_error("Endpoint rule edge crosses the endpoint view boundary");
+    if (!endpoint_rule && (from_endpoint || to_endpoint))
+      throw std::logic_error("Non-endpoint edge crosses the endpoint view boundary");
+    if (endpoint_rule) {
+      view.edges.push_back(e);
+      view.nodes.push_back(e.from);
+      view.nodes.push_back(e.to);
+    }
+  }
+  std::ranges::sort(view.nodes);
+  view.nodes.erase(std::unique(view.nodes.begin(), view.nodes.end()), view.nodes.end());
+  return view;
+}
+
+EndpointViewReport check_endpoint_view(const DependencyGraph &graph) {
+  const auto view = endpoint_view(graph);
+  if (view.edges.empty())
+    return {};
+  const auto compact = [&](std::uint32_t id) {
+    return static_cast<std::uint32_t>(std::ranges::lower_bound(view.nodes, id) -
+                                      view.nodes.begin());
+  };
+  std::vector<DependencyEdge> edges;
+  edges.reserve(view.edges.size());
+  std::ranges::transform(view.edges, std::back_inserter(edges), [&](const DependencyEdge &e) {
+    return DependencyEdge{compact(e.from), compact(e.to), e.rule, e.group};
+  });
+  const auto analysis = analyze_cycles(view.nodes.size(), edges);
+  EndpointViewReport report;
+  if (analysis.components.empty())
+    return report;
+  for (const auto &component : analysis.components) {
+    std::vector<std::uint32_t> original;
+    original.reserve(component.size());
+    std::ranges::transform(component, std::back_inserter(original),
+                           [&](std::uint32_t u) { return view.nodes[u]; });
+    const auto wait = std::ranges::find_if(graph.declared, [&](const DeclaredWait &w) {
+      return std::ranges::binary_search(original, w.from) &&
+             std::ranges::binary_search(original, w.to);
+    });
+    std::vector<std::uint32_t> compact_cycle;
+    EndpointCycle entry;
+    if (wait != graph.declared.end()) {
+      entry.declared_wait = static_cast<std::size_t>(wait - graph.declared.begin());
+      const auto from = compact(wait->from), to = compact(wait->to);
+      if (from == to) {
+        compact_cycle = {from};
+      } else {
+        compact_cycle = shortest_cycle(analysis.next, component, from, to);
+        compact_cycle.insert(compact_cycle.begin(), from);
+      }
+    } else {
+      compact_cycle =
+          shortest_cycle(analysis.next, component, component.front(), component.front());
+    }
+    entry.finding.cycle.reserve(compact_cycle.size());
+    std::ranges::transform(compact_cycle, std::back_inserter(entry.finding.cycle),
+                           [&](std::uint32_t u) { return view.nodes[u]; });
+    entry.finding.rules = cycle_rules(view.edges, entry.finding.cycle);
+    entry.finding.level = std::string(dependency_rule(entry.finding.rules.front()).level);
+    report.cycles.push_back(std::move(entry));
+  }
+  std::ranges::sort(report.cycles, [](const EndpointCycle &a, const EndpointCycle &b) {
+    if (a.declared_wait.has_value() != b.declared_wait.has_value())
+      return a.declared_wait.has_value();
+    if (a.declared_wait && *a.declared_wait != *b.declared_wait)
+      return *a.declared_wait < *b.declared_wait;
+    return a.finding.cycle < b.finding.cycle;
+  });
   return report;
 }
 
