@@ -83,7 +83,7 @@ def main():
         short = name.split('.')[-1]
         if not re.search(r'\b(theorem|def|structure|namespace) %s\b' % re.escape(short), lean):
             failures.append('Lean name %s is not in the sources' % name)
-    shapes = re.search(r'(\w+) AXI4 network shapes', checked)
+    shapes = re.search(r'(\w+) network shapes with AXI4 initiators', checked)
     if not shapes or number(shapes.group(1)) != len(live.SHAPES):
         failures.append('shape count differs: README %s, script %d'
                         % (shapes and shapes.group(1), len(live.SHAPES)))
@@ -97,7 +97,7 @@ def main():
     if not cycles or not bound or cycles.group(1) != bound.group(1):
         failures.append('handshake bound differs')
     hangs = re.search(r'One fault on (\w+) shapes', checked)
-    hang_shapes = {case[1] for case in live.CASES if case[2] is True}
+    hang_shapes = {case[1] for case in live.CASES if case[2] is True and case[6] == live.CEX}
     if not hangs or number(hangs.group(1)) != len(hang_shapes):
         failures.append('hang shape count differs: script %d' % len(hang_shapes))
     limit = re.search(r'above (\d+)\s+distinct\s+edges', readme[:readme.index('## Build and check')])
@@ -146,8 +146,9 @@ def main():
         failures.append('exclusion controls cover %s, expected X1..X7' % sorted(live.EXCLUSION_CONTROLS))
     for rule, cname in sorted(live.EXCLUSION_CONTROLS.items()):
         c = case_by_name.get(cname)
-        if not c or c[6] != live.CEX:
-            failures.append('exclusion control %s -> %s must expect a counterexample' % (rule, cname))
+        want = live.PASS if rule in live.ONE_WAY_PROGRESS else live.CEX
+        if not c or c[6] != want:
+            failures.append('exclusion control %s -> %s must expect %s' % (rule, cname, want))
     if all(not rec['unbounded_public'] for rec in live.EXCLUSION_PROOFS):
         if 'Bounded checks only' not in no_proof:
             failures.append('What has no proof must state bounded checks when no exclusion proves unbounded')

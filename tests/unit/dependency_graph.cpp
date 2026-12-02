@@ -16,6 +16,8 @@
 #include <map>
 #include <nlohmann/json.hpp>
 #include <nocloom/config.hpp>
+#include <numeric>
+#include <optional>
 #include <set>
 #include <sstream>
 
@@ -170,6 +172,26 @@ TEST_CASE("One read direction with one ID has only one target answering", "[depe
   CHECK(checked(plan, held(plan), &graph).findings.empty());
   CHECK(std::ranges::count_if(graph.excluded,
                               [](const auto &x) { return x.rule == "X1" && x.edges > 0; }) == 2);
+  // The same with separate read and write paths. The contention edges that X1 leaves out are
+  // then the only closed wait of the graph with held grants.
+  const auto separate = [](const Ends &e) {
+    auto text = shape_text(e);
+    const std::string anchor = "address_width: 32,";
+    text.insert(text.find(anchor) + anchor.size(), " read_write: separate,");
+    return plan_of(text);
+  };
+  const auto apart = separate(read_only);
+  DependencyGraph apart_graph;
+  CHECK(checked(apart, held(apart), &apart_graph).findings.empty());
+  const auto left_out = std::accumulate(
+      apart_graph.excluded.begin(), apart_graph.excluded.end(), std::uint64_t{0},
+      [](std::uint64_t sum, const auto &x) { return sum + (x.rule == "X1" ? x.edges : 0); });
+  CHECK(left_out == 8);
+  // Two targets answer a source that reads and writes: X1 does not apply and the wait closes.
+  const auto both = separate(single_id);
+  DependencyGraph both_graph;
+  CHECK_FALSE(checked(both, held(both), &both_graph).findings.empty());
+  CHECK(std::ranges::none_of(both_graph.excluded, [](const auto &x) { return x.rule == "X1"; }));
 }
 
 TEST_CASE("A read interleave size leaves no cycle in the shapes it takes", "[dependency]") {
@@ -3820,7 +3842,47 @@ TEST_CASE("Dropped edges, wrong bindings and reversed pipes fail the hardware co
   }
 }
 
-TEST_CASE("Wrongly applying each exclusion X1 to X7 misses the wait", "[dependency]") {
+TEST_CASE("The unit turn on every word of a split source closes a wait at a joined target",
+          "[dependency]") {
+  // The shape L10_joined_write of tests/run_liveness_formal.py.
+  const auto plan =
+      plan_of("{schema_version: 10, name: live, address_width: 32, clock_gating: false,"
+              " arbitration: {policy: round_robin}, read_write: separate,"
+              " reset_ports: [{name: reset_n}], test_ports: [{name: test}],"
+              " clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n,"
+              " test_port: test}], initiators: [{name: s0, clock_domain: main, protocol: axi4,"
+              " data_width: 32, id_width: 1, len_width: 4, max_outstanding: 2}],"
+              " targets: [{name: t0, clock_domain: main, protocol: axi4_lite, data_width: 32,"
+              " attributes: amba, max_outstanding: 2, mappings: [{base: '0x0', size: '0x1000'}]}],"
+              " connectivity: all, output: {backend: verilog, language: verilog_2001}}");
+  CHECK(plan.dependency_report.findings.empty());
+  auto g = plan.dependency;
+  const auto id = [&](std::string_view kind, std::string_view key) {
+    const auto it = std::ranges::find_if(
+        g.nodes, [&](const DependencyNode &n) { return n.kind == kind && n.key == key; });
+    REQUIRE(it != g.nodes.end());
+    return static_cast<std::uint32_t>(it - g.nodes.begin());
+  };
+  const auto read_head = id("source.entry", "s0/read"), piece = id("source.fragment", "s0/write");
+  // A head waits for what the direction that owns the turn waits for. The fault of the case
+  // L10_piece_turn_hang makes a word inside a write packet wait the same way.
+  std::vector<DependencyEdge> turn;
+  for (const auto &e : g.edges)
+    if (e.to == read_head && e.rule != DependencyRule::SourceUnit &&
+        e.rule != DependencyRule::Environment)
+      turn.push_back({e.from, piece, DependencyRule::SourceUnit, 0});
+  REQUIRE_FALSE(turn.empty());
+  g.edges.insert(g.edges.end(), turn.begin(), turn.end());
+  const auto report = check_dependency_graph(g);
+  REQUIRE_FALSE(report.findings.empty());
+  const auto in_cycle = kinds(g, report.findings.front());
+  CHECK(in_cycle.contains("join.held"));
+  CHECK(in_cycle.contains("target.join"));
+  CHECK(in_cycle.contains("source.fragment"));
+}
+
+TEST_CASE("The graph with an exclusion's condition broken agrees with the faulted RTL",
+          "[dependency]") {
   // Baseline 2-initiator, 2-target interleaving AXI4 shape (single_id: id=0, read+write, k=2).
   // Under held response grants, the true graph reports a wait cycle.
   const auto plan = plan_of(single_id);
@@ -3843,8 +3905,10 @@ TEST_CASE("Wrongly applying each exclusion X1 to X7 misses the wait", "[dependen
     CHECK(check_dependency_graph(x1_wrong).findings.empty());
   }
 
-  // X2 & X3: the graph omits cross-direction waits inside targets (X2) and inside sources (X3), so
-  // it reports no_cycle on L2_read_write; injecting a cross-direction blocking pair closes a cycle.
+  // X2 and X3: the graph has no wait between the two directions of a target (X2) or a source
+  // (X3). The shape is L2_read_write. Each control adds a wait of one direction for the other, as
+  // the cases X2_one_way and X3_one_way do at the ports. Alone such a wait closes nothing: the
+  // network must add the wait the other way.
   {
     const auto rw_plan = plan_of(Ends{64, 2, 1, 2});
     CHECK(rw_plan.dependency_report.findings.empty());
@@ -3854,12 +3918,20 @@ TEST_CASE("Wrongly applying each exclusion X1 to X7 misses the wait", "[dependen
     CHECK(std::ranges::any_of(rw_plan.dependency.excluded, [](const auto &x) {
       return x.rule == "X3" && x.subject == "source/s0";
     }));
-    auto x2_facts = dependency_facts(rw_plan);
-    x2_facts.edges.push_back({{"target.pool", "t0"}, {"target.head", "t0/s0"}});
-    CHECK_FALSE(checked(rw_plan, x2_facts).findings.empty());
+    // X3: s0 takes no read word while the response of its write is still at t0. The network
+    // keeps that response behind the read in the response order of s0, so the wait closes.
     auto x3_facts = dependency_facts(rw_plan);
-    x3_facts.edges.push_back({{"source.merge", "s0"}, {"source.staging", "s0"}});
-    CHECK_FALSE(checked(rw_plan, x3_facts).findings.empty());
+    x3_facts.edges.push_back({{"target.head", "t0/s0"}, {"source.staging", "s0"}});
+    DependencyGraph x3_graph;
+    const auto x3_report = checked(rw_plan, x3_facts, &x3_graph);
+    REQUIRE_FALSE(x3_report.findings.empty());
+    CHECK(kinds(x3_graph, x3_report.findings.front()).contains("gather.tag"));
+    // X2: t0 offers no read word to s1 while the response of a write of s0 is still there. No
+    // wait of the network leads from that read back to the write: the graph stays acyclic, as
+    // the RTL keeps its progress.
+    auto x2_facts = dependency_facts(rw_plan);
+    x2_facts.edges.push_back({{"target.head", "t0/s0"}, {"target.head", "t0/s1"}});
+    CHECK(checked(rw_plan, x2_facts).findings.empty());
   }
 
   // X4, X5, X6: each omits interleaved target queue order (M4). Wrongly setting interleaved=false
@@ -3883,8 +3955,8 @@ TEST_CASE("Wrongly applying each exclusion X1 to X7 misses the wait", "[dependen
                               [](const auto &x) { return x.rule == "X6"; }));
   }
 
-  // X7: clock gating omits wake-up waits from the dependency graph (excluded contains X7 on
-  // network), so the graph reports no_cycle even if a clock gate wake-up fault stalls RTL.
+  // X7: the graph carries no clock gate, so a lost wake-up has no graph form. The file lists the
+  // exclusion, and the RTL control is the case X7_broken.
   {
     const auto gated = plan_of(
         "{schema_version: 10, name: x7_gated, address_width: 32, clock_gating: true,"

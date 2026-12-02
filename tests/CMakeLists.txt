@@ -371,9 +371,11 @@ set_tests_properties(dependency_declarations PROPERTIES TIMEOUT 300 LABELS "form
 # The slowest proofs and the hang controls run one network per entry.
 foreach(part IN ITEMS "prove_l1;^L1_prove$" "prove_l2;^L2_prove$" "prove_l2s;^L2s_prove$"
     "prove_l3;^L3_prove$" "prove_b;^(L[4568].*|L7)_prove$" "prove_l7s;^L7s_prove$"
-    "prove_l9;^L9_prove$" "hang_l2;^L2_hang$" "hang_l6;^L6_hang$"
-    "hang_l6_multi_hop;^L6_multi_hop_hang$" "hang_l9;^L9_hang$" "needed;_needed$" "covers;cover"
-    "exclusions;^X[1-7]_broken$")
+    "prove_l9;^L9_prove$" "prove_l10;^L10_prove$" "held_l7;^L7s?_held_prove$"
+    "hang_l1;^L1_hang$" "hang_l2;^L2_hang$" "hang_l2s;^L2s_hang$" "hang_l6;^L6_hang$"
+    "hang_l6_multi_hop;^L6_multi_hop_hang$" "hang_l9;^L9_hang$"
+    "hang_l10;^L10_piece_turn_hang$" "needed;_needed$" "covers;cover"
+    "exclusions;^(X[23]_one_way|X7_broken)$")
   list(GET part 0 part_name)
   list(GET part 1 part_regex)
   add_test(NAME liveness_formal_${part_name}

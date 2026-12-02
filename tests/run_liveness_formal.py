@@ -44,7 +44,7 @@ READS, WRITES = 2, 1
 
 
 def shape(name, sources, targets, topology=None, gating=False, wrap=0, reads=READS, length=0, slow=P,
-          history=False, read_write=None):
+          history=False, read_write=None, write_beats=1):
     cfg = {'schema_version': 10, 'name': 'live', 'address_width': 32,
            'arbitration': {'policy': 'round_robin'},
            'reset_ports': [{'name': 'reset_n'}], 'test_ports': [{'name': 'test'}],
@@ -54,7 +54,8 @@ def shape(name, sources, targets, topology=None, gating=False, wrap=0, reads=REA
                                 'data_width': s['w'], 'max_outstanding': s['o']},
                                **({'access': s['access']} if 'access' in s else {}))
                           for i, s in enumerate(sources)],
-           'targets': [{'name': f't{i}', 'clock_domain': 'main', 'protocol': 'axi4', 'data_width': t['w'],
+           'targets': [{'name': f't{i}', 'clock_domain': 'main',
+                        'protocol': t.get('protocol', 'axi4'), 'data_width': t['w'],
                         'attributes': 'amba', 'max_outstanding': t['k'],
                         'mappings': [{'base': hex(0x1000 * i), 'size': '0x1000'}]}
                        for i, t in enumerate(targets)],
@@ -72,15 +73,15 @@ def shape(name, sources, targets, topology=None, gating=False, wrap=0, reads=REA
         if 'qos' in s:
             c['qos'] = s['qos']
     return dict(name=name, config=cfg, sources=sources, targets=targets, gating=gating, wrap=wrap,
-                reads=reads, length=length, slow=slow, history=history)
+                reads=reads, length=length, slow=slow, history=history, write_beats=write_beats)
 
 
 def S(w=32, o=2, **k):
     return dict(w=w, o=o, **k)
 
 
-def T(w=32, k=2):
-    return dict(w=w, k=k)
+def T(w=32, k=2, **more):
+    return dict(w=w, k=k, **more)
 
 
 MULTI_HOP = {
@@ -104,6 +105,10 @@ SHAPES = {s['name']: s for s in [
           [T(), T()]),
     shape('L7s_single_answer', [S(w=64, id=0, access='read_only'), S(w=64, id=0, access='read_only')],
           [T(), T()], read_write='separate'),
+    # Separate paths into a target that takes one direction at a time: its write packet of two
+    # beats holds the target's join while a read head waits for the source's unit turn.
+    shape('L10_joined_write', [S()], [T(protocol='axi4_lite')], read_write='separate',
+          write_beats=2),
     # Four beats make two words of a 64-bit target: one word per read has nothing to alternate with.
     shape('L9_merged_reads', [S(), S()], [T(w=64), T(w=64)], length=4),
     shape('L8_upgrade', [S(o=2, qos=dict(shaper=dict(bytes_per_1024_cycles=4096, burst_bytes=16),
@@ -113,7 +118,7 @@ SHAPES = {s['name']: s for s in [
 ]}
 
 
-def source_env(i, ports, bases, spans, wrap, reads, length, slow):
+def source_env(i, ports, bases, spans, wrap, reads, length, slow, write_beats=1):
     n = f'nl_i_s{i}_'
     idw = ports.get(n + 'arid', 0)
     read_only = n + 'awvalid' not in ports
@@ -123,6 +128,13 @@ def source_env(i, ports, bases, spans, wrap, reads, length, slow):
     id_ar = f"assign {n}arid = ar_id{i};\n" if idw else ''
     id_aw = f"assign {n}awid = aw_id{i};\n" if idw and not read_only else ''
     id_decl = f"reg [{max(idw, 1) - 1}:0] ar_id{i} = 0, aw_id{i} = 0; (* anyseq *) wire [{max(idw, 1) - 1}:0] new_id{i};\n"
+    # The open writes of source 0, for the control of exclusion X3.
+    open_decl = '' if i or read_only else f"""`ifdef X3_BROKEN
+reg [1:0] w_open0 = 0;
+always @(posedge clk_main) if (!reset_n) w_open0 <= 0;
+  else w_open0 <= w_open0 + ({n}awvalid && {n}awready) - ({n}bvalid && {n}bready);
+`endif
+"""
     text = f"""
 // Source {i}: AR and AW hold while valid; writes of one beat; bounded ready and W under F1, F2.
 (* anyseq *) wire new_ar{i}, new_aw{i}, want_w{i}, want_r{i}, want_b{i};
@@ -153,15 +165,17 @@ assign {n}arburst = {"2'b10" if wrap else "2'b01"};
 assign {n}arlock = 1'b0;
 assign {n}arcache = 4'd3;
 assign {n}arprot = 3'd0;
-{id_ar}`ifdef NO_F1
+{id_ar}{open_decl}`ifdef NO_F1
 assign {n}rready = want_r{i};
 assign {n}bready = want_b{i};
 `elsif F1_STRONG
 assign {n}rready = 1'b1;
 assign {n}bready = 1'b1;
 `elsif X3_BROKEN
-assign {n}rready = {"(!(" + n + "bvalid)) && " if i == 0 and not read_only else ""}(want_r{i} || r_wait{i} == {slow});
-assign {n}bready = {"(!(" + n + "rvalid)) && " if i == 0 and not read_only else ""}(want_b{i} || b_wait{i} == {P});
+// Source 0 takes no read word while one of its writes is open. It takes B as always, so it
+// stops only where the network keeps that B behind the read.
+assign {n}rready = {"w_open0 == 0 && " if i == 0 and not read_only else ""}(want_r{i} || r_wait{i} == {slow});
+assign {n}bready = want_b{i} || b_wait{i} == {P};
 `else
 assign {n}rready = want_r{i} || r_wait{i} == {slow};
 assign {n}bready = want_b{i} || b_wait{i} == {P};
@@ -180,10 +194,18 @@ end
 """
     if read_only:
         return f"wire unused_bready{i};\n" + text.replace(f'{n}bready', f'unused_bready{i}')
+    last = "1'b1"
+    if write_beats > 1:
+        last = f"(w_beat{i} == {write_beats - 1})"
+        text += f"""
+reg [2:0] w_beat{i} = 0;
+always @(posedge clk_main) if (!reset_n) w_beat{i} <= 0;
+  else if ({n}wvalid && {n}wready) w_beat{i} <= {n}wlast ? 0 : w_beat{i} + 1;
+"""
     text += f"""
 assign {n}awvalid = aw_v{i};
 assign {n}awaddr = {base_mux(f'aw_t{i}')};
-assign {n}awlen = 8'd0;
+assign {n}awlen = 8'd{write_beats - 1};
 assign {n}awsize = {spans};
 assign {n}awburst = 2'b01;
 assign {n}awlock = 1'b0;
@@ -192,13 +214,13 @@ assign {n}awprot = 3'd0;
 {id_aw}assign {n}wvalid = w_v{i};
 assign {n}wdata = 0;
 assign {n}wstrb = ~0;
-assign {n}wlast = 1'b1;
+assign {n}wlast = {last};
 always @(posedge clk_main) if (!reset_n) begin
   aw_v{i} <= 0; w_owed{i} <= 0; w_v{i} <= 0; w_wait{i} <= 0;
 end else begin
   if (aw_go{i}) begin aw_v{i} <= 1; aw_t{i} <= aw_t{i}_new; aw_id{i} <= new_id{i}; end
   else if ({n}awready) aw_v{i} <= 0;
-  w_owed{i} <= w_owed{i} + ({n}awvalid && {n}awready) - ({n}wvalid && {n}wready);
+  w_owed{i} <= w_owed{i} + {'' if write_beats == 1 else f"{write_beats} * "}({n}awvalid && {n}awready) - ({n}wvalid && {n}wready);
   if (w_v{i} && {n}wready) w_v{i} <= 0;
   else if (!w_v{i} && w_owed{i} != 0 && (want_w{i} ||
 `ifdef NO_F2
@@ -220,9 +242,14 @@ def target_env(j, ports, k):
     n = f'nl_t_t{j}_'
     idw = ports[n + 'arid'] if n + 'arid' in ports else 0
     data = ports[n + 'rdata']
+    # An AXI4-Lite target has no ID, length or last signal: one beat, one stream.
+    port = lambda name, absent: n + name if n + name in ports else absent
+    arid, arlen, awid, wlast = (port('arid', "1'b0"), port('arlen', "1'b0"), port('awid', "1'b0"),
+                                port('wlast', "1'b1"))
+    has = lambda name: n + name in ports
     # A load comes from ARLEN and a decrement cannot underflow. Its upper
     # zero bits stay zero, including when both updates select the same row.
-    length_bits = min(8, ports[n + 'arlen'])
+    length_bits = min(8, ports.get(n + 'arlen', 1))
     entries = max(k, 1)
     rows = range(entries)
     text = f"""
@@ -285,12 +312,12 @@ assign {n}awready = (aw_n{j} < 3) && (want_aw{j} || aw_wait{j} == {P});
 assign {n}wready = (aw_n{j} != 0) && (want_w_t{j} || wt_wait{j} == {P});
 `endif
 assign {n}rvalid = rv{j};
-assign {n}rid = rid{j}[cur{j}];
-assign {n}rlast = left{j}[cur{j}] == 0;
+{f"assign {n}rid = rid{j}[cur{j}];" if has('rid') else f"// {n}rid: no port"}
+{f"assign {n}rlast = left{j}[cur{j}] == 0;" if has('rlast') else f"// {n}rlast: no port"}
 assign {n}rresp = 2'd0;
 assign {n}rdata = {data}'d0;
 assign {n}bvalid = bv{j};
-assign {n}bid = bid_head{j};
+{f"assign {n}bid = bid_head{j};" if has('bid') else f"// {n}bid: no port"}
 wire switched{j} = rv{j} && open{j}[cur{j}] && |(open{j} & ~({entries}'d1 << cur{j}));
 assign {n}bresp = 2'd0;
 wire ar_take{j} = {n}arvalid && {n}arready;
@@ -298,6 +325,7 @@ wire r_done{j} = rv{j} && {n}rready;
 `ifdef NO_F4
 wire new_pick{j} = (!rv{j} || r_done{j}) && want_rv{j};
 `elsif X2_BROKEN
+// Target 0 offers no read word while one of its writes is open. It answers writes as always.
 wire new_pick{j} = (!rv{j} || r_done{j}) && {"(aw_n0 == 0 && b_n0 == 0 && !bv0) && " if j == 0 else ""}(want_rv{j} || {forced});
 `else
 wire new_pick{j} = (!rv{j} || r_done{j}) && (want_rv{j} || {forced});
@@ -308,7 +336,7 @@ always @(posedge clk_main) begin
     open{j} <= 0; rv{j} <= 0; bv{j} <= 0; b_n{j} <= 0; aw_n{j} <= 0; clock{j} <= 0;
   end else begin
     if (ar_take{j}) begin
-      open{j}[free{j}] <= 1; rid{j}[free{j}] <= {n}arid; left{j}[free{j}] <= {n}arlen; born{j}[free{j}] <= clock{j};
+      open{j}[free{j}] <= 1; rid{j}[free{j}] <= {arid}; left{j}[free{j}] <= {arlen}; born{j}[free{j}] <= clock{j};
       clock{j} <= clock{j} + 1;
     end
     if (r_done{j}) begin
@@ -326,18 +354,14 @@ always @(posedge clk_main) begin
     aw_wait{j} <= ({n}awvalid && !{n}awready && aw_n{j} < 3) ? aw_wait{j} + 1 : 0;
     wt_wait{j} <= ({n}wvalid && !{n}wready && aw_n{j} != 0) ? wt_wait{j} + 1 : 0;
     // Writes: AW opens, one W per AW in order (single beats), then B in order.
-    if ({n}awvalid && {n}awready) begin awq{j}[0] <= {n}awid; awq{j}[1] <= awq{j}[0]; awq{j}[2] <= awq{j}[1]; end
-    aw_n{j} <= aw_n{j} + ({n}awvalid && {n}awready) - ({n}wvalid && {n}wready && {n}wlast);
-    if ({n}wvalid && {n}wready && {n}wlast) begin
+    if ({n}awvalid && {n}awready) begin awq{j}[0] <= {awid}; awq{j}[1] <= awq{j}[0]; awq{j}[2] <= awq{j}[1]; end
+    aw_n{j} <= aw_n{j} + ({n}awvalid && {n}awready) - ({n}wvalid && {n}wready && {wlast});
+    if ({n}wvalid && {n}wready && {wlast}) begin
       bid{j}[0] <= awq{j}[aw_n{j} - 1]; bid{j}[1] <= bid{j}[0]; bid{j}[2] <= bid{j}[1];
     end
-    b_n{j} <= b_n{j} + ({n}wvalid && {n}wready && {n}wlast) - (bv{j} && {n}bready);
+    b_n{j} <= b_n{j} + ({n}wvalid && {n}wready && {wlast}) - (bv{j} && {n}bready);
     if (bv{j} && {n}bready) bv{j} <= 0;
-`ifdef X2_BROKEN
-    else if (!bv{j} && b_n{j} != 0 && {"(open0 == 0 && !rv0) && " if j == 0 else ""}(want_bv{j} || bv_wait{j} == {Q})) begin
-`else
     else if (!bv{j} && b_n{j} != 0 && (want_bv{j} || bv_wait{j} == {Q})) begin
-`endif
       bv{j} <= 1; bid_head{j} <= bid{j}[b_n{j} - 1];
     end
     bv_wait{j} <= (b_n{j} != 0 && !bv{j}) ? bv_wait{j} + 1 : 0;
@@ -402,7 +426,8 @@ wire reset_n = started;
     text += ",\n".join(f"  .{n}({n})" for n in ports if n not in ('clk_main', 'reset_n', 'test'))
     text += ");\n"
     for i, s in enumerate(sources):
-        text += source_env(i, ports, bases, f"3'd{(s['w'] // 8).bit_length() - 1}", shape_['wrap'], shape_['reads'], shape_['length'], shape_['slow'])
+        text += source_env(i, ports, bases, f"3'd{(s['w'] // 8).bit_length() - 1}", shape_['wrap'],
+                           shape_['reads'], shape_['length'], shape_['slow'], shape_['write_beats'])
     for j, t in enumerate(targets):
         text += target_env(j, ports, t['k'])
     text += monitor(ports, sources, bound, shape_['history'])
@@ -437,11 +462,13 @@ always @(posedge clk_main) if (reset_n) begin
 
 
 def release_at_last_only(rtl, mapping):
-    """Each response output's release reads its candidates' last fragment and not their segment end."""
+    """Each response output's release reads its candidates' last fragment and not their segment end.
+    With separate paths the read response graph has the segments."""
     assign = re.compile(r'^assign (nl_internal_v\d+) = \((nl_internal_v\d+) ([&|]) (nl_internal_v\d+)\);$', re.M)
     binary = {m[1]: (m[2], m[3], m[4]) for m in assign.finditer(rtl)}
+    patched = 0
     for store in mapping['network']['storage']:
-        if not store['resource'].startswith('graph/rsp/'):
+        if not store['resource'].startswith(('graph/rsp/', 'graph/rrsp/')):
             continue
         _, _, tail = binary['nl_internal_v' + store['release'].split('/')[1]]
         for selected in binary[tail][0::2]:
@@ -450,6 +477,31 @@ def release_at_last_only(rtl, mapping):
             assert op == '|'
             rtl, n = re.subn(rf'^assign {end} = \({last} \| {cut}\);$', f'assign {end} = {last};', rtl, flags=re.M)
             assert n == 1
+            patched += 1
+    assert patched, 'hang fault did not bind'
+    return rtl
+
+
+def turn_stops_pieces(rtl, mapping):
+    """Each word of a direction of a source with separate paths waits for the unit turn, not only a
+    word that takes a unit: the stop of a direction loses its unit-taking term."""
+    patched = 0
+    for store in mapping['network']['storage']:
+        if not re.fullmatch(r'source/\w+/read', store['resource']) or len(store['control']) < 6:
+            continue
+        # The pool's turn registers end the read engine's controls: hold, owner, last direction.
+        hold = 'nl_internal_v' + store['control'][-3].removeprefix('value/')
+        grants = re.findall(rf'^assign (nl_internal_v\d+) = \({hold} \? nl_internal_v\d+ : '
+                            r'nl_internal_v\d+\);$', rtl, flags=re.M)
+        if len(grants) != 2:
+            continue
+        for grant in grants:
+            (denied,) = re.findall(rf'^assign (nl_internal_v\d+) = \(~{grant}\);$', rtl, flags=re.M)
+            rtl, hits = re.subn(rf'^assign (nl_internal_v\d+) = \(nl_internal_v\d+ & {denied}\);$',
+                                rf'assign \1 = {denied};', rtl, flags=re.M)
+            assert hits == 1, 'unit turn mutation did not bind'
+            patched += 1
+    assert patched, 'no source with separate paths and a unit pool'
     return rtl
 
 
@@ -478,7 +530,9 @@ def run_case(case, args):
         enable = 'nl_internal_v' + gate['enable'].removeprefix('value/')
         rtl, hits = re.subn(rf'^assign {enable} = .+?;$', f"assign {enable} = 1'b0;", rtl, flags=re.M)
         assert hits == 1, 'clock-gate wake mutation did not bind'
-    elif fault in (True, 'x1_two_targets', 'x4_interleave', 'x5_two_contexts', 'x6_axi_interleave'):
+    elif fault == 'piece_turn':
+        rtl = turn_stops_pieces(rtl, mapping)
+    elif fault is True:
         rtl = release_at_last_only(rtl, mapping)
     if shape_name == 'L8_upgrade' and mode == 'cover':
         anchors = mapping['network']['formal']['sources']['s0']
@@ -490,7 +544,7 @@ def run_case(case, args):
                    f"{value('request_ready')}); end\n")
         rtl = rtl.replace(marker, observe + marker)
     design = rtl
-    for cell in gen.glob('nocloom_*.v'):
+    for cell in sorted(gen.glob('nocloom_*.v')):
         if cell.name != mapping['module'] + '.v':
             design += '\n' + cell.read_text()
     (work / 'design.v').write_text(design)
@@ -575,9 +629,11 @@ PASS, CEX = 'pass', 'fail'
 FAIR_COVERS = ('C_F1_0', 'C_F1_1', 'C_F2_0', 'C_F3', 'C_F4')
 CASES = [
     ('L1_prove', 'L1_plain', False, [], 'bmc', D, PASS),
+    ('L1_hang', 'L1_plain', True, [], 'bmc', D, CEX),
     ('L2_prove', 'L2_read_write', False, [], 'bmc', D, PASS),
     ('L2s_prove', 'L2s_read_write', False, [], 'bmc', D, PASS),
     ('L2_hang', 'L2_read_write', True, [], 'bmc', D, CEX),
+    ('L2s_hang', 'L2s_read_write', True, [], 'bmc', D, CEX),
     *[(f'L2_covers_{label[2:]}', 'L2_read_write', False, [], 'cover', 14, PASS)
       for label in FAIR_COVERS],
     ('L3_prove', 'L3_one_burst', False, [], 'bmc', D, PASS),
@@ -589,6 +645,9 @@ CASES = [
     ('L6_multi_hop_hang', 'L6_multi_hop', True, [], 'bmc', D, CEX),
     ('L7_prove', 'L7_single_answer', False, [], 'bmc', D, PASS),
     ('L7s_prove', 'L7s_single_answer', False, [], 'bmc', D, PASS),
+    # One target answers such a source at a time: the hang fault leaves it no closed wait.
+    ('L7_held_prove', 'L7_single_answer', True, [], 'bmc', D, PASS),
+    ('L7s_held_prove', 'L7s_single_answer', True, [], 'bmc', D, PASS),
     ('L8_upgrade_depth32_prove', 'L8_upgrade', False, [], 'bmc', 32, PASS),
     ('L8_upgrade_cover', 'L8_upgrade', False, [], 'cover', 40, PASS),
     ('L8_upgrade_missing_cover', 'L8_upgrade', 'no_upgrade', [], 'cover', 40, CEX),
@@ -596,6 +655,10 @@ CASES = [
     # Reads of several IDs behind a merge: the merge's stored word and its waits.
     ('L9_prove', 'L9_merged_reads', False, [], 'bmc', D, PASS),
     ('L9_hang', 'L9_merged_reads', True, [], 'bmc', D, CEX),
+    # Separate paths with a joined target: the write packet's later beat passes while a read head
+    # keeps the unit turn. With the turn on every word the two wait for each other.
+    ('L10_prove', 'L10_joined_write', False, [], 'bmc', D, PASS),
+    ('L10_piece_turn_hang', 'L10_joined_write', 'piece_turn', [], 'bmc', D, CEX),
     # A needed assumption: without it the same RTL stalls for ever under the environment.
     ('F1_needed', 'L1_plain', False, ['NO_F1'], 'bmc', D, CEX),
     ('F2_needed', 'L1_plain', False, ['NO_F2'], 'bmc', D, CEX),
@@ -606,26 +669,27 @@ CASES = [
     ('F2_strong_kills_cover', 'L2_read_write', False, ['F2_STRONG'], 'cover', 14, CEX),
     ('F3_strong_kills_cover', 'L2_read_write', False, ['F3_STRONG'], 'cover', 14, CEX),
     ('F4_strong_kills_cover', 'L2_read_write', False, ['F4_STRONG'], 'cover', 14, CEX),
-    # Exclusion violation controls (X1 to X7): each breaks one exclusion's condition and must hit
-    # a PROGRESS counterexample under BMC while the unbroken exclusion shape passes.
-    ('X1_broken', 'L6_single_id', 'x1_two_targets', [], 'bmc', D, CEX),
-    ('X2_broken', 'L2_read_write', 'x2_target_cross', ['X2_BROKEN'], 'bmc', D, CEX),
-    ('X3_broken', 'L2_read_write', 'x3_source_cross', ['X3_BROKEN'], 'bmc', D, CEX),
-    ('X4_broken', 'L2_read_write', 'x4_interleave', [], 'bmc', D, CEX),
-    ('X5_broken', 'L2_read_write', 'x5_two_contexts', [], 'bmc', D, CEX),
-    ('X6_broken', 'L1_plain', 'x6_axi_interleave', [], 'bmc', D, CEX),
+    # Exclusion controls. X3_one_way: source 0 takes no read word while one of its writes is
+    # open, and the network keeps the write response behind a read, so it stalls.
+    # X2_one_way: target 0 sends no read word while one of its writes is open. No wait of the
+    # network leads from a write back to a read, so progress stays, as the graph says.
+    ('X2_one_way', 'L9_merged_reads', 'x2_target_one_way', ['X2_BROKEN'], 'bmc', D, PASS),
+    ('X3_one_way', 'L2_read_write', 'x3_source_one_way', ['X3_BROKEN'], 'bmc', D, CEX),
     ('X7_broken', 'L4_gated_merge', 'x7_gate_wake', [], 'bmc', 16, CEX),
 ]
 
+# The check of each exclusion with its condition broken. A control expects a counterexample,
+# except for the exclusions in ONE_WAY_PROGRESS, whose one-way fault keeps progress.
 EXCLUSION_CONTROLS = {
-    'X1': 'X1_broken',
-    'X2': 'X2_broken',
-    'X3': 'X3_broken',
-    'X4': 'X4_broken',
-    'X5': 'X5_broken',
-    'X6': 'X6_broken',
+    'X1': 'L6_hang',
+    'X2': 'X2_one_way',
+    'X3': 'X3_one_way',
+    'X4': 'L2_hang',
+    'X5': 'L2_hang',
+    'X6': 'L1_hang',
     'X7': 'X7_broken',
 }
+ONE_WAY_PROGRESS = {'X2'}
 
 
 # Machine-readable proof status for every dependency exclusion (X1 to X7).
@@ -633,9 +697,9 @@ EXCLUSION_CONTROLS = {
 # converges under sby mode prove (abc pdr or smtbmc z3) within CI budgets, so
 # every public check stays bounded (bmc) and is recorded as bounded in the manuals.
 EXCLUSION_PROOFS = [
-    dict(rule='X1', paths='shared', shape='L7_single_answer', case='L7_prove',
+    dict(rule='X1', paths='shared', shape='L7_single_answer', case='L7_held_prove',
          public_mode='bmc', depth=24, bound=10, unbounded_public=False),
-    dict(rule='X1', paths='separate', shape='L7s_single_answer', case='L7s_prove',
+    dict(rule='X1', paths='separate', shape='L7s_single_answer', case='L7s_held_prove',
          public_mode='bmc', depth=24, bound=10, unbounded_public=False),
     dict(rule='X2', paths='shared', shape='L2_read_write', case='L2_prove',
          public_mode='bmc', depth=24, bound=10, unbounded_public=False),
@@ -649,7 +713,7 @@ EXCLUSION_PROOFS = [
          public_mode='bmc', depth=18, bound=10, unbounded_public=False),
     dict(rule='X5', paths='shared', shape='L3_one_burst', case='L3_prove',
          public_mode='bmc', depth=24, bound=10, unbounded_public=False),
-    dict(rule='X6', paths='shared', shape='L1_plain', case='L1_prove',
+    dict(rule='X6', paths='separate', shape='L10_joined_write', case='L10_prove',
          public_mode='bmc', depth=24, bound=10, unbounded_public=False),
     dict(rule='X7', paths='shared', shape='L4_gated_merge', case='L4_depth12_weak_prove',
          public_mode='bmc', depth=12, bound=10, unbounded_public=False),
@@ -728,7 +792,8 @@ def selftest(args):
         assert rec['unbounded_public'] == (rec['public_mode'] == 'prove'), rec
     assert set(EXCLUSION_CONTROLS) == {f'X{i}' for i in range(1, 8)}
     for rule, cname in EXCLUSION_CONTROLS.items():
-        assert cname in case_map and case_map[cname][6] == CEX, (rule, cname)
+        want = PASS if rule in ONE_WAY_PROGRESS else CEX
+        assert cname in case_map and case_map[cname][6] == want, (rule, cname)
     # Verify the X7 clock-gate wake fault binds on L4_gated_merge without running sby.
     def run_x7(command, **kwargs):
         if command[0] != 'sby':
@@ -818,10 +883,17 @@ def main():
                     help='Run selected *_prove cases in sby prove (unbounded) mode')
     # Require each selected case to produce a counterexample, for fault-injected RTL.
     ap.add_argument('--expect-fail', action='store_true')
+    ap.add_argument('--write-shapes', type=Path,
+                    help='Write the definition of every shape into this directory and stop')
     args = ap.parse_args()
     args.cli = args.cli.resolve()
     args.work = args.work.resolve()
     args.work.mkdir(parents=True, exist_ok=True)
+    if args.write_shapes:
+        args.write_shapes.mkdir(parents=True, exist_ok=True)
+        for name, shape_ in sorted(SHAPES.items()):
+            (args.write_shapes / (name + '.yaml')).write_text(json.dumps(shape_['config']) + '\n')
+        return 0
     if args.self_test:
         return selftest(args)
     args.work = args.work / f'run-{time.time_ns()}'

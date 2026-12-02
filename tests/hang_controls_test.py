@@ -5,7 +5,9 @@ tests/run_liveness_formal.py injects one fault into the RTL of its hang cases: r
 a segment only at the last word. In the Lean model this is the `holding` release policy, which no
 graph can certify (Wormhole.TwoTargets.holding_unprovable). Here the same fault is applied to the
 dependency graph of each hang case's shape: the graph must report a cycle and the Lean importer
-must refuse it, while the shape without the fault has no cycle and converts.
+must refuse it, while the shape without the fault has no cycle and converts. Where the liveness
+test expects progress under the fault (a source that one target answers at a time), the graph with
+the fault must have no cycle either.
 """
 import argparse
 import json
@@ -27,9 +29,13 @@ def main():
     holding = (source / 'formal/lean/GenericNoC/Instances/TwoTargets.lean').read_text()
     if 'theorem holding_unprovable' not in holding:
         sys.exit('FAIL the Lean side of the control, holding_unprovable, is missing')
-    shapes = sorted({case[1] for case in live.CASES if case[2] is True})
-    if not shapes:
-        sys.exit('FAIL the liveness test has no hang case')
+    wanted = {}
+    for case in live.CASES:
+        if case[2] is True and wanted.setdefault(case[1], case[6]) != case[6]:
+            sys.exit(f'FAIL the liveness test expects two results of the fault on {case[1]}')
+    shapes = sorted(wanted)
+    if live.CEX not in wanted.values() or live.PASS not in wanted.values():
+        sys.exit('FAIL the liveness test needs a hang case and a case that keeps progress')
     args.work.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix='run-', dir=args.work.resolve()))
     failures = []
@@ -51,14 +57,18 @@ def main():
                  str(out / (graph + '.json')), 'H', str(out / (graph + '.lean')), '--graph-only'],
                 capture_output=True, text=True)
             status[graph + '_import'] = converted.returncode
+        hangs = wanted[name] == live.CEX
         good = status == {'ordinary': 'no_cycle', 'ordinary_import': 0,
-                          'held': 'cycle', 'held_import': 3}
+                          'held': 'cycle' if hangs else 'no_cycle',
+                          'held_import': 3 if hangs else 0}
         print(f'{"PASS" if good else "FAIL"} {name}: {status}')
         if not good:
             failures.append(f'{name}: {status}')
     if failures:
         sys.exit('FAIL ' + '; '.join(failures))
-    print(f'PASS the RTL hang fault is a graph cycle on {len(shapes)} shapes')
+    hangs = sum(result == live.CEX for result in wanted.values())
+    print(f'PASS the RTL hang fault is a graph cycle on {hangs} shapes and none on '
+          f'{len(shapes) - hangs}')
 
 
 if __name__ == '__main__':
