@@ -402,8 +402,8 @@ add_test(NAME rtl_differential_small
     --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/rtl_differential_small
     --only "^(apb_simple|apb_simple_unheld|cross_tree_apb_unheld|variant_held)$"
     --steps 150 --jobs 2 --mutants --mutant-only "^signed_less$")
-set_tests_properties(rtl_differential_small PROPERTIES TIMEOUT 600 LABELS "formal;focused"
-  PROCESSORS 2)
+set_tests_properties(rtl_differential_small PROPERTIES TIMEOUT 600 LABELS "formal;focused;ci"
+  PROCESSORS 2 ENVIRONMENT "LEAN_NUM_THREADS=2")
 add_test(NAME rtl_differential
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_rtl_differential.py
     --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/rtl_differential
@@ -443,14 +443,6 @@ foreach(tool IN ITEMS NOCLOOM_CADICAL NOCLOOM_RIC3)
   endif()
   message(STATUS "${tool}: ${${tool}} (${nocloom_version})")
 endforeach()
-set(nocloom_ric3_check)
-if(NOCLOOM_RIC3)
-  set(nocloom_ric3_check --ric3 ${NOCLOOM_RIC3})
-endif()
-add_test(NAME formal_tools
-  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/formal_tools.py
-    --cadical ${NOCLOOM_CADICAL} ${nocloom_ric3_check})
-set_tests_properties(formal_tools PROPERTIES TIMEOUT 30 LABELS "formal;focused")
 # Every example cut by the lowering steps of its verify manifest, and one switch output proved on
 # its netlist fragment (run_netlist_split.py). Lean and CaDiCaL 2.1 are required.
 add_test(NAME netlist_split
@@ -458,10 +450,20 @@ add_test(NAME netlist_split
     --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/netlist_split
     --cadical ${NOCLOOM_CADICAL}
     ${PROJECT_SOURCE_DIR}/examples/axi4_graph.yaml ${PROJECT_SOURCE_DIR}/examples)
-set_tests_properties(netlist_split PROPERTIES TIMEOUT 900 LABELS "formal;release"
-  PROCESSORS 1)
+set_tests_properties(netlist_split PROPERTIES TIMEOUT 900 LABELS "formal;focused;ci"
+  PROCESSORS 2 ENVIRONMENT "LEAN_NUM_THREADS=2")
 # Its largest process, a Lean build or check, reaches about 0.8 GB.
 nocloom_test_memory(2048 netlist_split)
+# Registered after netlist_split so that the two Lean builds of the CI sample, in
+# rtl_differential_small and netlist_split, fall into different CI shards.
+set(nocloom_ric3_check)
+if(NOCLOOM_RIC3)
+  set(nocloom_ric3_check --ric3 ${NOCLOOM_RIC3})
+endif()
+add_test(NAME formal_tools
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/formal_tools.py
+    --cadical ${NOCLOOM_CADICAL} ${nocloom_ric3_check})
+set_tests_properties(formal_tools PROPERTIES TIMEOUT 30 LABELS "formal;focused;ci")
 add_test(NAME read_refinement
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_read_refinement.py
     --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/read_refinement)
@@ -1919,7 +1921,8 @@ function(nocloom_label_test_tiers)
   get_property(missing GLOBAL PROPERTY NOCLOOM_CI_MISSING)
   foreach(test IN LISTS tests)
     get_property(labels TEST ${test} PROPERTY LABELS)
-    if("formal" IN_LIST labels OR "characterization" IN_LIST labels
+    # A formal test runs at release unless it is light enough for the CI sample.
+    if(("formal" IN_LIST labels AND NOT "ci" IN_LIST labels) OR "characterization" IN_LIST labels
         OR test IN_LIST NOCLOOM_RELEASE_CASES
         OR (NOCLOOM_RELEASE_PATTERN AND test MATCHES "${NOCLOOM_RELEASE_PATTERN}"))
       list(APPEND labels release)

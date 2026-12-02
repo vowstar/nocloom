@@ -185,7 +185,8 @@ field path, a message, the file line and column when known, and a [diagnostic co
 ## Development
 
 Tests also need Catch2, Python 3, Make, Icarus Verilog, Yosys, Verilator,
-clang-format, cppcheck and a second C++20 compiler. CI uses Icarus Verilog 13.0.
+clang-format, cppcheck and a second C++20 compiler. CI uses Icarus Verilog 13.0,
+and Lean 4.24.0 with its CaDiCaL 2.1 for the `ci` formal tests.
 A test builds the CLI with the second compiler and compares outputs. Set
 `-DNOCLOOM_DETERMINISM_COMPILERS=OFF` to omit the test and its compiler requirement.
 

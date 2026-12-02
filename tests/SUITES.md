@@ -19,16 +19,16 @@ The `release` label identifies tests reserved for release. Run the full
 inventory without a label filter for each release engine configuration.
 Power, performance and area tests use a separate setup.
 
-The CI selection runs the AHB5 property matrix, the liveness proof driver
-self-test and asynchronous FIFO transactions with clock skew, jitter and
-one-sided resets. It adds the separate read and write path cases, the link
-parity traffic cases and a sample of the parity fault sweeps. It also runs the
-parity faults of decode miss answers (`link_parity_faults_miss`) and the parity
-log case (`link_parity_log`). It also runs the tagged Wishbone timeout, 64-bit
-TileLink and pooled target ID cases. Release adds the full FIFO clock ratio
-matrix, a two-compiler output comparison and the full parity fault sweeps. It
-also adds the separate read and write path cases with timeouts or clocked
-graphs.
+The CI selection runs the AHB5 property matrix and the liveness proof driver
+self-test. It covers asynchronous FIFO traffic with clock skew, jitter and
+one-sided resets. It runs separate read and write paths and link parity
+traffic. Parity samples include `link_parity_faults_miss` and `link_parity_log`.
+CI tests tagged Wishbone timeout, 64-bit TileLink and pooled target IDs.
+It also runs `formal_tools`, `netlist_split` and `rtl_differential_small`.
+
+Release adds the full FIFO clock ratio matrix, a two-compiler output
+comparison and all parity fault sweeps. It also tests separate read and
+write paths with timeouts or clocked graphs.
 
 The `ace5_lite_sva_syntax` test checks the ACE5-Lite assertions with slang.
 
