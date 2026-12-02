@@ -392,6 +392,35 @@ add_test(NAME netlist_roundtrip
     --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/netlist_roundtrip)
 set_tests_properties(netlist_roundtrip PROPERTIES TIMEOUT 900 LABELS "formal;release"
   PROCESSORS 1)
+# The printed Verilog run in the simulator of NOCLOOM_SIM against its netlist run in
+# Lean on the same stimulus, value by value (run_rtl_differential.py), and the mutants of
+# the Lean reading that it must catch. Lean and the simulator are required.
+# rtl_differential_small takes the four smallest designs and the signed order mutant,
+# which check_sound accepts. The full corpus and all mutants run at release.
+add_test(NAME rtl_differential_small
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_rtl_differential.py
+    --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/rtl_differential_small
+    --only "^(apb_simple|apb_simple_unheld|cross_tree_apb_unheld|variant_held)$"
+    --steps 150 --jobs 2 --mutants --mutant-only "^signed_less$")
+set_tests_properties(rtl_differential_small PROPERTIES TIMEOUT 600 LABELS "formal;focused"
+  PROCESSORS 2)
+add_test(NAME rtl_differential
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_rtl_differential.py
+    --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/rtl_differential
+    --jobs 4)
+set_tests_properties(rtl_differential PROPERTIES TIMEOUT 3600 LABELS "formal;release"
+  PROCESSORS 4)
+add_test(NAME rtl_differential_mutants
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_rtl_differential.py
+    --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/rtl_differential_mutants
+    --only "^(apb_simple|apb_simple_unheld|cross_tree_apb_unheld|variant_held|variant_sync_reset|parity_payload)$"
+    --steps 150 --jobs 4 --mutants)
+set_tests_properties(rtl_differential_mutants PROPERTIES TIMEOUT 3600 LABELS "formal;release"
+  PROCESSORS 4)
+# Four simulations of the largest designs at once reach about 3.3 GB. In the small run the
+# largest process, a Lean build, reaches about 0.7 GB, and the build runs several at once.
+nocloom_test_memory(4096 rtl_differential rtl_differential_mutants)
+nocloom_test_memory(2048 rtl_differential_small)
 add_test(NAME netlist_split
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_netlist_split.py
     --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/netlist_split
