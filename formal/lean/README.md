@@ -6,10 +6,10 @@ file. Ranks that rise along every edge exclude a wait cycle. The tables also
 list the solver checks and the netlist check of generated Verilog.
 
 For dependency files above 3000 distinct edges, `native_decide` trusts the Lean
-compiler as well as the kernel. The netlist, refinement and netlist cut tests
-run their per-design checks as compiled or interpreted Lean programs, which the
-kernel does not check. `lean-toolchain` pins the Lean version. See
-[Fair and generated Verilog](#fair-and-generated-verilog) for run assumptions.
+compiler as well as the kernel. Per-design checks run as Lean programs or by
+`native_decide` or `Lean.ofReduceBool`, which the kernel does not check.
+`lean-toolchain` pins Lean. See [Fair and generated
+Verilog](#fair-and-generated-verilog) for run assumptions.
 
 ## What is checked
 
@@ -27,7 +27,7 @@ kernel does not check. `lean-toolchain` pins the Lean version. See
 | Each net and output port of the printed top module carries the netlist value of the module inputs, registers and cell outputs | Generated Verilog and its netlist, see [netlist](../../docs/netlist.md) | `NetlistCheck.check_sound`, test `netlist_roundtrip` | Every example and liveness shape. Registers, clock gates and synchronizer cells are compared one by one. Cell files are not read |
 | A checked edge takes zero or more transport steps and preserves the matching invariant | The [AXI4 read refinement map](../../docs/read-refinement.md) and its model | `NetlistCheck.ReadRefinement.edge_sound`, test `read_refinement` | Single-beat reads on a direct path. Lean evaluates the check on one idle edge. SymbiYosys proves the check on every edge of two designs under endpoint assumptions, see the next table |
 | A checked transaction edge preserves the transport invariant and its transferred payload | The [AXI4 transaction observations](../../docs/read-refinement.md) and their model | `NetlistCheck.TransactionRefinement.edge_sound`, test `transaction_refinement` | One single-beat read or write at a time on a direct path. Lean evaluates the check on one idle edge. SymbiYosys proves the check on every edge of two designs under endpoint assumptions |
-| Equations of netlist cut components that agree on their inputs compose to the netlist equations | The [netlist component cut](../../docs/netlist.md#component-cuts) | `NetlistCheck.Split.compose_edge`, test `netlist_split` | One shared sampled edge. The test checks cuts from two generated networks |
+| Equations of netlist cut components that agree on their inputs compose to the netlist equations. A formula with an unsatisfiable fragment obligation holds on every edge of each netlist that the fragment fits | The [netlist component cut](../../docs/netlist.md#component-cuts) and fragments | `NetlistCheck.Split.compose_edge`, `NetlistCheck.Symbolic.fragment_sound`, test `netlist_split` | One shared sampled edge. The test cuts every example by lowering step and checks one formula on one fragment |
 
 ## What has no proof
 

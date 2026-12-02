@@ -451,13 +451,17 @@ add_test(NAME formal_tools
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/formal_tools.py
     --cadical ${NOCLOOM_CADICAL} ${nocloom_ric3_check})
 set_tests_properties(formal_tools PROPERTIES TIMEOUT 30 LABELS "formal;focused")
+# Every example cut by the lowering steps of its verify manifest, and one switch output proved on
+# its netlist fragment (run_netlist_split.py). Lean and CaDiCaL 2.1 are required.
 add_test(NAME netlist_split
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_netlist_split.py
     --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/netlist_split
-    ${PROJECT_SOURCE_DIR}/examples/axi4_graph.yaml
-    ${PROJECT_SOURCE_DIR}/examples/scale_axi_32.yaml)
-set_tests_properties(netlist_split PROPERTIES TIMEOUT 120 LABELS "formal;release"
+    --cadical ${NOCLOOM_CADICAL}
+    ${PROJECT_SOURCE_DIR}/examples/axi4_graph.yaml ${PROJECT_SOURCE_DIR}/examples)
+set_tests_properties(netlist_split PROPERTIES TIMEOUT 900 LABELS "formal;release"
   PROCESSORS 1)
+# Its largest process, a Lean build or check, reaches about 0.8 GB.
+nocloom_test_memory(2048 netlist_split)
 add_test(NAME read_refinement
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_read_refinement.py
     --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/read_refinement)

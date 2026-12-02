@@ -96,24 +96,23 @@ the step of the value that finally drives the wire.
 
 ## Component cuts
 
-`formal/lean/tools/split_netlist.py` takes a netlist, its map, and a path for
-the component cut. It uses the map's storage resources to group registers. It
-assigns a component to every value and lists each value's inputs from other
-components. A component is one group of values in the cut. The register inputs
-include the clock and reset.
+`formal/lean/tools/split_netlist.py` takes a netlist, its verify manifest and a
+path for the component cut. Each part becomes one component. The cut lists each
+value's reads from other components, including the clock and reset of a
+register.
 
 From the repository root, generate a netlist and its cut. The commands use
 the installed CLI and the Lean toolchain for this repository.
 
 ```sh
 mkdir -p build
-nocloom generate examples/apb_simple.yaml --netlist --out-dir build/component-cut
+nocloom generate examples/apb_simple.yaml --verify-manifest --out-dir build/component-cut
 out="$PWD/build/component-cut"
 python3 formal/lean/tools/split_netlist.py "$out/nocloom_peripheral_bus.netlist.txt" \
-    "$out/nocloom_peripheral_bus.map.json" "$out/peripheral_bus.cut"
+    "$out/nocloom_peripheral_bus.verify_manifest.json" "$out/peripheral_bus.cut"
 cd formal/lean
-lake build +NetlistCheck.Split +NetlistCheck.NetlistText
-lake env lean --run NetlistCheck/SplitMain.lean \
+lake build netlist_split
+.lake/build/bin/netlist_split \
     "$out/nocloom_peripheral_bus.netlist.txt" "$out/peripheral_bus.cut"
 ```
 
@@ -121,6 +120,30 @@ The checker verifies the owners, imports and combinational order. Lean
 proves that local equations with matching imports give the full netlist
 equations on a common rising edge. The cut describes the circuit equations.
 Transport model steps and clock crossing behavior require their own checks.
+
+A fragment (`NetlistCheck/Fragment.lean`) lists the equations of some parts
+and the widths of the values they read. `#unsat_obligation`
+(`NetlistCheck/Obligation.lean`) gives a formula over a fragment to CaDiCaL 2.1.
+Lean checks the LRAT output with its own checker, which has a Lean proof and
+runs as compiled code through `Lean.ofReduceBool`. The SAT problem of a part
+holds only its fragment.
+
+`Fragment.fits` compares the fragment with the netlist, and `fragment_sound`
+then gives the formula on every common rising edge of the netlist. A formula
+that reads a register after the edge describes the circuit only when the
+netlist has one clock and no clock gate. The checks of `Fragment.fits` and
+`Netlist.wf` use `native_decide`. These results trust the Lean compiler as well
+as the kernel.
+
+`netlist_split` compares each manifest field with the netlist, cuts every
+example and checks the cut. On `axi4_graph` it runs `netlist_check` on the
+Verilog and the netlist. It then uses the arbiter and multiplexer fragment of
+one switch output to prove that at most one input is ready. That formula reads
+no register after the edge. Two changes must fail: a stale fragment against a
+changed netlist, and a ready that ignores the selection.
+
+The test also compares the manifests of the other `netlist_roundtrip` designs,
+of divided, enabled and gated clock domains and of separate paths that join.
 
 `GenericNoC.QueueComposition.Chain.sound` joins queue contracts that agree on
 their shared transfers. The joined queue keeps delivery order and holds at most
