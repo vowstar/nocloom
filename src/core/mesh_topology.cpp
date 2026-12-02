@@ -83,16 +83,29 @@ std::string mesh_node(unsigned row, unsigned column) {
   return "mesh_r" + std::to_string(row) + "_c" + std::to_string(column);
 }
 
-std::vector<std::string> mesh_path(const MeshEndpoint &source, const MeshEndpoint &target) {
+// One dimension at a time: every hop of the first dimension, then every hop of the second.
+std::vector<std::string> mesh_path(const MeshEndpoint &source, const MeshEndpoint &target,
+                                   MeshOrder order) {
   auto row = source.row, column = source.column;
   std::vector<std::string> path{mesh_node(row, column)};
-  while (column != target.column) {
-    column = column < target.column ? column + 1 : column - 1;
-    path.push_back(mesh_node(row, column));
-  }
-  while (row != target.row) {
-    row = row < target.row ? row + 1 : row - 1;
-    path.push_back(mesh_node(row, column));
+  const auto along_x = [&] {
+    while (column != target.column) {
+      column = column < target.column ? column + 1 : column - 1;
+      path.push_back(mesh_node(row, column));
+    }
+  };
+  const auto along_y = [&] {
+    while (row != target.row) {
+      row = row < target.row ? row + 1 : row - 1;
+      path.push_back(mesh_node(row, column));
+    }
+  };
+  if (order == MeshOrder::XThenY) {
+    along_x();
+    along_y();
+  } else {
+    along_y();
+    along_x();
   }
   return path;
 }
@@ -125,7 +138,7 @@ Result<ExchangeTopology> mesh_topology(unsigned rows, unsigned columns,
                                        const std::vector<MeshEndpoint> &initiators,
                                        const std::vector<MeshEndpoint> &targets,
                                        const Connectivity &connectivity,
-                                       std::optional<std::string> clock_domain) {
+                                       std::optional<std::string> clock_domain, MeshOrders orders) {
   if (rows == 0 || columns == 0 || rows > 128 || columns > 128 / rows)
     return Result<ExchangeTopology>::failure(
         detail::error("NCL_MESH_DIMENSIONS", "mesh",
@@ -142,7 +155,8 @@ Result<ExchangeTopology> mesh_topology(unsigned rows, unsigned columns,
   ExchangeTopology topology;
   for (const auto &[source, target, f, g] : pairs.value()) {
     const auto &start = sources.at(source), &end = sinks.at(target);
-    topology.routes.push_back({source, target, mesh_path(start, end), mesh_path(end, start), f, g});
+    topology.routes.push_back({source, target, mesh_path(start, end, orders.request),
+                               mesh_path(end, start, orders.response), f, g});
   }
   topology.request = mesh_graph(topology.routes, sources, sinks, false, clock_domain);
   topology.response = mesh_graph(topology.routes, sinks, sources, true, clock_domain);

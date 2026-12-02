@@ -1,11 +1,13 @@
 #include "core/network_plan.hpp"
 #include <algorithm>
+#include <array>
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <limits>
 #include <nocloom/generation.hpp>
 #include <nocloom/topology.hpp>
 #include <set>
+#include <tuple>
 
 using namespace nocloom;
 namespace {
@@ -16,8 +18,12 @@ std::vector<MeshEndpoint> endpoints(unsigned rows, unsigned columns, const std::
       result.push_back({prefix + std::to_string(row) + "_" + std::to_string(column), row, column});
   return result;
 }
+constexpr std::array all_orders{MeshOrders{}, MeshOrders{MeshOrder::XThenY, MeshOrder::YThenX},
+                                MeshOrders{MeshOrder::YThenX, MeshOrder::XThenY},
+                                MeshOrders{MeshOrder::YThenX, MeshOrder::YThenX}};
 Definition definition(const std::vector<MeshEndpoint> &sources,
-                      const std::vector<MeshEndpoint> &targets, const Connectivity &connected) {
+                      const std::vector<MeshEndpoint> &targets, const Connectivity &connected,
+                      MeshOrders orders = {}) {
   Definition d;
   d.schema_version = 10;
   d.name = "mesh_test";
@@ -56,7 +62,7 @@ Definition definition(const std::vector<MeshEndpoint> &sources,
     }
   }
   d.connectivity = connected;
-  const auto topology = mesh_topology(3, 3, sources, targets, connected, "main");
+  const auto topology = mesh_topology(3, 3, sources, targets, connected, "main", orders);
   REQUIRE(topology);
   d.topology = topology.value();
   return d;
@@ -68,57 +74,147 @@ void rejected(const Result<ExchangeTopology> &result, const std::string &code,
   CHECK(result.diagnostics()[0].code == code);
   CHECK(result.diagnostics()[0].field == field);
 }
-void shape(const std::vector<std::string> &path, const MeshEndpoint &from, const MeshEndpoint &to) {
+std::string node(unsigned row, unsigned column) {
+  return "mesh_r" + std::to_string(row) + "_c" + std::to_string(column);
+}
+// The cells of a path in hop order: every hop of the first dimension of the order, then the rest.
+void shape(const std::vector<std::string> &path, const MeshEndpoint &from, const MeshEndpoint &to,
+           MeshOrder order = MeshOrder::XThenY) {
   REQUIRE(path.size() == 1 + std::max(from.row, to.row) - std::min(from.row, to.row) +
                              std::max(from.column, to.column) - std::min(from.column, to.column));
-  const auto name = [](unsigned r, unsigned c) {
-    return "mesh_r" + std::to_string(r) + "_c" + std::to_string(c);
-  };
-  CHECK(path.front() == name(from.row, from.column));
-  CHECK(path.back() == name(to.row, to.column));
+  CHECK(path.front() == node(from.row, from.column));
+  CHECK(path.back() == node(to.row, to.column));
   const unsigned x_hops = std::max(from.column, to.column) - std::min(from.column, to.column);
+  const unsigned y_hops = std::max(from.row, to.row) - std::min(from.row, to.row);
   for (unsigned hop = 0; hop < path.size(); ++hop) {
-    const unsigned x = std::min(hop, x_hops), y = hop - x;
-    CHECK(path[hop] == name(from.row < to.row ? from.row + y : from.row - y,
+    const bool x_first = order == MeshOrder::XThenY;
+    const unsigned x = x_first ? std::min(hop, x_hops) : hop - std::min(hop, y_hops);
+    const unsigned y = hop - x;
+    CHECK(path[hop] == node(from.row < to.row ? from.row + y : from.row - y,
                             from.column < to.column ? from.column + x : from.column - x));
   }
 }
 } // namespace
 
-TEST_CASE("Mesh routes traverse X then Y independently in both graphs", "[mesh-topology]") {
-  for (unsigned side : {1U, 3U, 4U}) {
-    const auto sources = endpoints(side, side, "i"), targets = endpoints(side, side, "t");
-    const auto result = mesh_topology(side, side, sources, targets, {.all = true});
-    REQUIRE(result);
-    const auto &topology = result.value();
-    for (const auto *graph : {&topology.request, &topology.response}) {
-      CHECK(graph->nodes.size() == side * side);
-      CHECK(graph->links.size() == 4 * side * (side - 1));
-      CHECK(graph->entries.size() == side * side);
-      CHECK(graph->exits.size() == side * side);
-      for (const auto &node : graph->nodes) {
-        CHECK_FALSE(node.clock_domain);
-        CHECK_FALSE(node.transport_word_bytes);
-        CHECK(node.arbitration.empty());
+TEST_CASE("Mesh routes follow the order of their graph", "[mesh-topology]") {
+  for (const auto orders : all_orders)
+    for (unsigned side : {1U, 3U, 4U}) {
+      const auto sources = endpoints(side, side, "i"), targets = endpoints(side, side, "t");
+      const auto result = mesh_topology(side, side, sources, targets, {.all = true}, {}, orders);
+      REQUIRE(result);
+      const auto &topology = result.value();
+      for (const auto *graph : {&topology.request, &topology.response}) {
+        CHECK(graph->nodes.size() == side * side);
+        CHECK(graph->links.size() == 4 * side * (side - 1));
+        CHECK(graph->entries.size() == side * side);
+        CHECK(graph->exits.size() == side * side);
+        for (const auto &node : graph->nodes) {
+          CHECK_FALSE(node.clock_domain);
+          CHECK_FALSE(node.transport_word_bytes);
+          CHECK(node.arbitration.empty());
+        }
+      }
+      CHECK(topology.routes.size() == side * side * side * side);
+      for (const auto &route : topology.routes) {
+        const auto source = std::ranges::find(sources, route.initiator, &MeshEndpoint::name);
+        const auto target = std::ranges::find(targets, route.target, &MeshEndpoint::name);
+        REQUIRE(source != sources.end());
+        REQUIRE(target != targets.end());
+        shape(route.request, *source, *target, orders.request);
+        shape(route.response, *target, *source, orders.response);
       }
     }
-    CHECK(topology.routes.size() == side * side * side * side);
-    for (const auto &route : topology.routes) {
-      const auto source = std::ranges::find(sources, route.initiator, &MeshEndpoint::name);
-      const auto target = std::ranges::find(targets, route.target, &MeshEndpoint::name);
-      REQUIRE(source != sources.end());
-      REQUIRE(target != targets.end());
-      shape(route.request, *source, *target);
-      shape(route.response, *target, *source);
+  const auto sources = endpoints(3, 3, "i"), targets = endpoints(3, 3, "t");
+  for (const auto orders : all_orders) {
+    auto d = definition(sources, targets, {.all = true}, orders);
+    const auto planned = detail::build_network_plan(d);
+    REQUIRE(planned);
+    CHECK(planned.value().dependency_report.cycle_sets == 0);
+    CHECK(planned.value().dependency_report.findings.empty());
+    REQUIRE(make_plan(d));
+  }
+}
+
+TEST_CASE("Mesh Y-then-X routes reach every quadrant and axis", "[mesh-topology]") {
+  // Hand-written paths on a 3 by 3 grid, from the center and from corners.
+  const std::vector<std::tuple<MeshEndpoint, MeshEndpoint, std::vector<std::string>>> expected{
+      {{"i", 0, 0}, {"t", 2, 2}, {node(0, 0), node(1, 0), node(2, 0), node(2, 1), node(2, 2)}},
+      {{"i", 0, 2}, {"t", 2, 0}, {node(0, 2), node(1, 2), node(2, 2), node(2, 1), node(2, 0)}},
+      {{"i", 2, 0}, {"t", 0, 2}, {node(2, 0), node(1, 0), node(0, 0), node(0, 1), node(0, 2)}},
+      {{"i", 2, 2}, {"t", 0, 0}, {node(2, 2), node(1, 2), node(0, 2), node(0, 1), node(0, 0)}},
+      {{"i", 1, 1}, {"t", 0, 1}, {node(1, 1), node(0, 1)}},
+      {{"i", 1, 1}, {"t", 2, 1}, {node(1, 1), node(2, 1)}},
+      {{"i", 1, 1}, {"t", 1, 0}, {node(1, 1), node(1, 0)}},
+      {{"i", 1, 1}, {"t", 1, 2}, {node(1, 1), node(1, 2)}},
+      {{"i", 1, 1}, {"t", 1, 1}, {node(1, 1)}}};
+  for (const auto &[source, target, path] : expected) {
+    const MeshOrders yx{MeshOrder::YThenX, MeshOrder::YThenX};
+    const auto result = mesh_topology(3, 3, {source}, {target}, {.all = true}, {}, yx);
+    REQUIRE(result);
+    REQUIRE(result.value().routes.size() == 1);
+    const auto &route = result.value().routes.front();
+    CHECK(route.request == path);
+    auto reverse = path;
+    std::ranges::reverse(reverse);
+    const auto back = mesh_topology(3, 3, {source}, {target}, {.all = true}, {},
+                                    {MeshOrder::YThenX, MeshOrder::XThenY});
+    REQUIRE(back);
+    // An X-then-Y response retraces a Y-then-X request in reverse. A Y-then-X response
+    // differs whenever the route turns.
+    CHECK(back.value().routes.front().response == reverse);
+    const bool turns = source.row != target.row && source.column != target.column;
+    CHECK((route.response == reverse) == !turns);
+    // The pair alone keeps different middle cells in its two graphs, and still plans.
+    const auto d = definition({source}, {target}, {.all = true}, yx);
+    REQUIRE(validate(d));
+    REQUIRE(make_plan(d));
+  }
+}
+
+TEST_CASE("Mesh orders leave straight grids and the default unchanged", "[mesh-topology]") {
+  for (const auto &[rows, columns] : {std::pair{1U, 1U}, {1U, 5U}, {5U, 1U}}) {
+    const auto sources = endpoints(rows, columns, "i"), targets = endpoints(rows, columns, "t");
+    const auto plain = mesh_topology(rows, columns, sources, targets, {.all = true}, "main");
+    REQUIRE(plain);
+    for (const auto orders : all_orders) {
+      const auto ordered =
+          mesh_topology(rows, columns, sources, targets, {.all = true}, "main", orders);
+      REQUIRE(ordered);
+      CHECK(ordered.value() == plain.value());
     }
   }
-  const auto sources = endpoints(3, 3, "i"), targets = endpoints(3, 3, "t");
-  auto d = definition(sources, targets, {.all = true});
-  const auto planned = detail::build_network_plan(d);
-  REQUIRE(planned);
-  CHECK(planned.value().dependency_report.cycle_sets == 0);
-  CHECK(planned.value().dependency_report.findings.empty());
-  REQUIRE(make_plan(d));
+  // The default argument is X then Y in both graphs, for every fixture shape of this file.
+  std::vector<MeshEndpoint> classes{{"i", 0, 0, 2}, {"j", 2, 2}};
+  std::vector<MeshEndpoint> flows{{"a", 0, 2, 2}, {"b", 2, 0}};
+  for (const auto &[sources, targets] :
+       {std::pair{endpoints(3, 3, "i"), endpoints(3, 3, "t")}, std::pair{classes, flows}}) {
+    const auto old_call = mesh_topology(3, 3, sources, targets, {.all = true}, "main");
+    const auto default_orders = mesh_topology(3, 3, sources, targets, {.all = true}, "main", {});
+    const auto explicit_orders = mesh_topology(3, 3, sources, targets, {.all = true}, "main",
+                                               {MeshOrder::XThenY, MeshOrder::XThenY});
+    REQUIRE(old_call);
+    REQUIRE(default_orders);
+    REQUIRE(explicit_orders);
+    CHECK(default_orders.value() == old_call.value());
+    CHECK(explicit_orders.value() == old_call.value());
+  }
+  CHECK(MeshOrders{} == MeshOrders{MeshOrder::XThenY, MeshOrder::XThenY});
+  // Each route class and target flow pair keeps one route under every order.
+  for (const auto orders : all_orders) {
+    const auto result = mesh_topology(3, 3, classes, flows, {.all = true}, "main", orders);
+    REQUIRE(result);
+    CHECK(result.value().routes.size() == 9);
+    std::set<std::tuple<std::string, std::string, unsigned, unsigned>> keys;
+    for (const auto &route : result.value().routes) {
+      CHECK(
+          keys.emplace(route.initiator, route.target, route.source_path, route.target_path).second);
+      const auto source = std::ranges::find(classes, route.initiator, &MeshEndpoint::name);
+      const auto target = std::ranges::find(flows, route.target, &MeshEndpoint::name);
+      shape(route.request, *source, *target, orders.request);
+      shape(route.response, *target, *source, orders.response);
+    }
+    REQUIRE(make_plan(definition(classes, flows, {.all = true}, orders)));
+  }
 }
 
 TEST_CASE("Mesh prunes unused objects and expands only admitted flow pairs", "[mesh-topology]") {
@@ -161,27 +257,29 @@ TEST_CASE("Mesh prunes unused objects and expands only admitted flow pairs", "[m
 }
 
 TEST_CASE("Mesh input permutations preserve topology and artifact bytes", "[mesh-topology]") {
-  auto sources = std::vector<MeshEndpoint>{{"i", 0, 0}, {"j", 2, 2}};
-  auto targets = std::vector<MeshEndpoint>{{"a", 0, 2}, {"b", 2, 0}};
-  Connectivity connected{.pairs = {{"j", "b"}, {"i", "a"}, {"i", "b"}, {"j", "a"}}};
-  const auto original = mesh_topology(3, 3, sources, targets, connected, "main");
-  REQUIRE(original);
-  auto d = definition(sources, targets, connected);
-  const auto expected = generate(d);
-  REQUIRE(expected);
-  for (unsigned permutation = 0; permutation < 8; ++permutation) {
-    if (permutation & 1)
-      std::ranges::reverse(sources);
-    if (permutation & 2)
-      std::ranges::reverse(targets);
-    std::ranges::rotate(connected.pairs, connected.pairs.begin() + 1);
-    const auto reordered = mesh_topology(3, 3, sources, targets, connected, "main");
-    REQUIRE(reordered);
-    CHECK(reordered.value() == original.value());
-    d.topology = reordered.value();
-    const auto generated = generate(d);
-    REQUIRE(generated);
-    CHECK(generated.value() == expected.value());
+  for (const auto orders : all_orders) {
+    auto sources = std::vector<MeshEndpoint>{{"i", 0, 0}, {"j", 2, 2}};
+    auto targets = std::vector<MeshEndpoint>{{"a", 0, 2}, {"b", 2, 0}};
+    Connectivity connected{.pairs = {{"j", "b"}, {"i", "a"}, {"i", "b"}, {"j", "a"}}};
+    const auto original = mesh_topology(3, 3, sources, targets, connected, "main", orders);
+    REQUIRE(original);
+    auto d = definition(sources, targets, connected, orders);
+    const auto expected = generate(d);
+    REQUIRE(expected);
+    for (unsigned permutation = 0; permutation < 8; ++permutation) {
+      if (permutation & 1)
+        std::ranges::reverse(sources);
+      if (permutation & 2)
+        std::ranges::reverse(targets);
+      std::ranges::rotate(connected.pairs, connected.pairs.begin() + 1);
+      const auto reordered = mesh_topology(3, 3, sources, targets, connected, "main", orders);
+      REQUIRE(reordered);
+      CHECK(reordered.value() == original.value());
+      d.topology = reordered.value();
+      const auto generated = generate(d);
+      REQUIRE(generated);
+      CHECK(generated.value() == expected.value());
+    }
   }
 }
 
