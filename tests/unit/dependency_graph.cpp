@@ -1650,3 +1650,98 @@ TEST_CASE("Dropped or forged endpoint view edges fail the netlist cone check", "
       ValueId{static_cast<std::size_t>(zero_val - severed.ir.values.begin())};
   CHECK_FALSE(view_cone_mismatches(severed, plan.dependency).empty());
 }
+
+TEST_CASE("Every coverage matrix definition is accepted, acyclic and ranked", "[dependency]") {
+  const auto dir = std::filesystem::path(NOCLOOM_SOURCE_DIR) / "tests/data/dependency_matrix";
+  REQUIRE(std::filesystem::is_directory(dir));
+  std::vector<std::filesystem::path> files;
+  for (const auto &entry : std::filesystem::directory_iterator(dir))
+    if (entry.path().extension() == ".yaml")
+      files.push_back(entry.path());
+  std::ranges::sort(files);
+  REQUIRE(files.size() == 10);
+  for (const auto &file : files) {
+    const auto stem = file.stem().string();
+    INFO(stem);
+    const auto plan = plan_of(read_text(file));
+    CHECK(plan.dependency_report.findings.empty());
+    CHECK(plan.endpoint_view_report.cycles.empty());
+    CHECK(plan.dependency.model.present);
+    for (const auto &e : plan.dependency.edges) {
+      CHECK(e.group == 0U);
+      CHECK(plan.dependency.nodes[e.from].rank < plan.dependency.nodes[e.to].rank);
+    }
+    if (stem == "mesh_xy_all") {
+      const auto count_kind = [&](std::string_view kind) {
+        return std::ranges::count(plan.dependency.nodes, kind, &DependencyNode::kind);
+      };
+      CHECK(count_kind("occupancy.pipe") == 96);
+      CHECK(count_kind("occupancy.adapter") == 96);
+      CHECK(count_kind("occupancy.crossing") == 128);
+    }
+  }
+}
+
+TEST_CASE("AXI4-Lite direction and flow changes wait behind target response heads",
+          "[dependency]") {
+  const auto check_lite = [&](const std::string &yaml, std::size_t expected_heads) {
+    const auto plan = plan_of(yaml);
+    CHECK(plan.dependency_report.findings.empty());
+    CHECK(plan.endpoint_view_report.cycles.empty());
+    const auto &g = plan.dependency;
+    const auto pool_it = std::ranges::find_if(
+        g.nodes, [](const DependencyNode &n) { return n.kind == "target.pool" && n.key == "t0"; });
+    REQUIRE(pool_it != g.nodes.end());
+    const auto pool = static_cast<std::uint32_t>(pool_it - g.nodes.begin());
+    std::size_t heads = 0;
+    for (std::uint32_t i = 0; i < g.nodes.size(); ++i)
+      if (g.nodes[i].kind == "target.head" && g.nodes[i].component == "target/t0") {
+        ++heads;
+        CHECK(std::ranges::any_of(g.edges, [&](const DependencyEdge &e) {
+          return e.from == i && e.to == pool && e.rule == DependencyRule::PoolWait;
+        }));
+      }
+    CHECK(heads == expected_heads);
+    const auto hardware = lower_axi4_exchange_composition(plan);
+    REQUIRE(hardware);
+    CHECK(view_cone_mismatches(hardware.value(), g).empty());
+  };
+  // Multi-outstanding AXI4-Lite target on shared paths: direction change waits for count == 0,
+  // which frees only when in-flight responses leave target.head.
+  check_lite("{schema_version: 10, name: lite_dir, address_width: 32, clock_gating: false,"
+             " reset_ports: [{name: reset_n}], test_ports: [{name: test}],"
+             " clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n,"
+             " test_port: test}], initiators: [{name: s0, clock_domain: main, protocol: axi4,"
+             " data_width: 32, id_width: 2, len_width: 4, max_outstanding: 4}, {name: s1,"
+             " clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, len_width: 4,"
+             " max_outstanding: 4}], targets: [{name: t0, clock_domain: main,"
+             " protocol: axi4_lite, data_width: 32, attributes: amba, max_outstanding: 4,"
+             " mappings: [{base: '0x0', size: '0x1000'}]}], connectivity: all,"
+             " output: {backend: verilog, language: verilog_2001}}",
+             2U);
+  // Multi-flow AXI4-Lite target: flow change also waits for count == 0; every flow's target.head
+  // feeds the shared target.pool with M6.
+  check_lite("{schema_version: 10, name: lite_flow, address_width: 32, clock_gating: false,"
+             " reset_ports: [{name: reset_n}], test_ports: [{name: test}],"
+             " clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n,"
+             " test_port: test}], initiators: [{name: s0, clock_domain: main, protocol: axi4,"
+             " data_width: 32, id_width: 2, len_width: 4, max_outstanding: 4}, {name: s1,"
+             " clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, len_width: 4,"
+             " max_outstanding: 4}], targets: [{name: t0, clock_domain: main,"
+             " protocol: axi4_lite, data_width: 32, attributes: amba, max_outstanding: 4,"
+             " flows: 2, mappings: [{base: '0x0', size: '0x1000', flow: 0},"
+             " {base: '0x1000', size: '0x1000', flow: 1}]}], connectivity: all,"
+             " output: {backend: verilog, language: verilog_2001}}",
+             4U);
+  // Separate read and write paths into an AXI4-Lite target: both direction heads feed target.pool.
+  check_lite("{schema_version: 10, name: lite_sep, address_width: 32, clock_gating: false,"
+             " reset_ports: [{name: reset_n}], test_ports: [{name: test}],"
+             " clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n,"
+             " test_port: test}], initiators: [{name: s0, clock_domain: main, protocol: axi4,"
+             " data_width: 32, id_width: 2, len_width: 4, max_outstanding: 4}],"
+             " targets: [{name: t0, clock_domain: main, protocol: axi4_lite, data_width: 32,"
+             " attributes: amba, max_outstanding: 4,"
+             " mappings: [{base: '0x0', size: '0x1000'}]}], connectivity: all,"
+             " read_write: separate, output: {backend: verilog, language: verilog_2001}}",
+             2U);
+}

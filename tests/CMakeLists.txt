@@ -514,6 +514,25 @@ add_test(NAME formal_lean_examples
     --work ${CMAKE_CURRENT_BINARY_DIR}/formal_lean_examples)
 set_tests_properties(formal_lean_examples PROPERTIES TIMEOUT 1800 PROCESSORS 1
   LABELS "formal;release")
+foreach(case IN ITEMS import lean)
+  if(case STREQUAL "lean")
+    set(matrix_case proof)
+    set(matrix_labels "formal;release")
+    set(matrix_timeout 1800)
+  else()
+    set(matrix_case import)
+    set(matrix_labels "quick;focused;ci")
+    set(matrix_timeout 300)
+  endif()
+  add_test(NAME dependency_matrix_${case}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dependency_matrix_test.py
+      --source ${PROJECT_SOURCE_DIR} --cli $<TARGET_FILE:nocloom_cli>
+      --work ${CMAKE_CURRENT_BINARY_DIR}/dependency_matrix_${case} --case ${matrix_case})
+  set_tests_properties(dependency_matrix_${case} PROPERTIES
+    TIMEOUT ${matrix_timeout} PROCESSORS 1 LABELS "${matrix_labels}"
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+  nocloom_test_memory(2048 dependency_matrix_${case})
+endforeach()
 # The claims in formal/lean/README.md name registered tests and the scripts' own counts.
 add_test(NAME formal_claims
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/formal_claims_test.py

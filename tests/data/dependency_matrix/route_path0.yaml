@@ -1,0 +1,32 @@
+schema_version: 10
+name: route_path0
+address_width: 32
+reset_ports: [{name: reset_n}]
+test_ports: [{name: test}]
+clock_domains:
+  - {name: main, clock_port: clk_main, reset_port: reset_n, test_port: test}
+arbitration: {policy: round_robin}
+connectivity: all
+output: {backend: verilog, language: verilog_2001}
+initiators:
+  - {name: s0, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, len_width: 8, max_outstanding: 2}
+targets:
+  - {name: t0, clock_domain: main, protocol: axi4, data_width: 32, id_width: 8, len_width: 8, max_outstanding: 2, attributes: amba, mappings: [{base: '0x0', size: '0x1000'}]}
+topology:
+  request:
+    nodes: [{name: u}, {name: a}, {name: b}, {name: c}, {name: d}, {name: v}]
+    links:
+      - {from: a, to: b}
+      - {from: b, to: c}
+      - {from: c, to: d}
+      - {from: d, to: v}
+      - {from: u, to: a}
+    entries: [{endpoint: s0, node: u}]
+    exits: [{endpoint: t0, node: v}]
+  response:
+    nodes: [{name: r}]
+    links: []
+    entries: [{endpoint: t0, node: r}]
+    exits: [{endpoint: s0, node: r}]
+  routes:
+    - {initiator: s0, target: t0, source_path: 0, request: [u, a, b, c, d, v], response: [r]}
