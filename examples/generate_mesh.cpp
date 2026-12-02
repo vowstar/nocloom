@@ -3,11 +3,13 @@
 #include <iostream>
 #include <nocloom/generation.hpp>
 #include <nocloom/topology.hpp>
+#include <string>
 
 namespace {
 // Serialize this example's explicit topology with ordinary schema fields.
 void write_yaml(std::ostream &out, const nocloom::Definition &d) {
-  out << "schema_version: 10\nname: mesh_axi\naddress_width: 32\n"
+  out << "schema_version: 10\nname: " << d.name
+      << "\naddress_width: 32\n"
          "reset_ports: [{name: reset_n}]\ntest_ports: [{name: test}]\n"
          "clock_domains:\n"
          "  - {name: main, clock_port: clk_main, reset_port: reset_n, test_port: test}\n"
@@ -52,12 +54,27 @@ void write_yaml(std::ostream &out, const nocloom::Definition &d) {
 }
 } // namespace
 
+// Usage: nocloom_mesh_example [--order REQUEST,RESPONSE] DIR. Each order is xy (X then Y, the
+// default) or yx. A name suffix marks an order other than X then Y.
 int main(int argc, char **argv) {
-  if (argc != 2)
+  if (argc != 2 && !(argc == 4 && std::string(argv[1]) == "--order"))
+    return 2;
+  const std::string order = argc == 4 ? argv[2] : "xy,xy";
+  if (order.size() != 5 || order[2] != ',')
+    return 2;
+  const auto parse = [](const std::string &value, nocloom::MeshOrder &out) {
+    out = value == "yx" ? nocloom::MeshOrder::YThenX : nocloom::MeshOrder::XThenY;
+    return value == "xy" || value == "yx";
+  };
+  nocloom::MeshOrders orders;
+  if (argc == 4 &&
+      (!parse(order.substr(0, 2), orders.request) || !parse(order.substr(3), orders.response)))
     return 2;
   nocloom::Definition d;
   d.schema_version = 10;
   d.name = "mesh_axi";
+  if (order != "xy,xy")
+    d.name += "_" + order.substr(0, 2) + (order.substr(3) == "xy" ? "" : "_" + order.substr(3));
   d.reset_ports = {{"reset_n"}};
   d.test_ports = {{"test"}};
   d.clock_domains = {{"main", "clk_main", "reset_n", "test"}};
@@ -87,7 +104,10 @@ int main(int argc, char **argv) {
     target.attributes = nocloom::TargetAttributes::amba();
   }
   d.connectivity = nocloom::Connectivity{.all = true};
-  const auto topology = nocloom::mesh_topology(3, 3, sources, targets, *d.connectivity, "main");
+  // Without --order the call omits the orders, so the helper keeps its own default.
+  const auto topology =
+      argc == 4 ? nocloom::mesh_topology(3, 3, sources, targets, *d.connectivity, "main", orders)
+                : nocloom::mesh_topology(3, 3, sources, targets, *d.connectivity, "main");
   if (!topology) {
     for (const auto &diagnostic : topology.diagnostics())
       std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
@@ -100,7 +120,7 @@ int main(int argc, char **argv) {
       std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
     return 1;
   }
-  const std::filesystem::path directory(argv[1]);
+  const std::filesystem::path directory(argv[argc - 1]);
   if (!std::filesystem::create_directory(directory))
     return 3;
   for (const auto &artifact : result.value()) {
@@ -110,7 +130,7 @@ int main(int argc, char **argv) {
     if (!stream)
       return 3;
   }
-  std::ofstream yaml(directory / "mesh_axi.yaml");
+  std::ofstream yaml(directory / (d.name + ".yaml"));
   write_yaml(yaml, d);
   yaml.close();
   return yaml ? 0 : 3;

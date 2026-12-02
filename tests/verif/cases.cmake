@@ -1042,6 +1042,18 @@ if(TARGET nocloom_mesh_example)
     COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/run_mesh_topology.py
       --example $<TARGET_FILE:nocloom_mesh_example> --cli $<TARGET_FILE:nocloom_cli> --transactions
       --case ${NLV_CASES}/mesh_topology.py)
+  # Y-then-X requests, and both mixed order pairs with column 2 in a second clock domain.
+  foreach(variant IN ITEMS "yx;yx,xy;" "yx_cdc;yx,xy;--cdc" "xy_yx_cdc;xy,yx;--cdc")
+    list(GET variant 0 suffix)
+    list(GET variant 1 order)
+    list(GET variant 2 cdc)
+    nocloom_verif_case(NAME mesh_topology_${suffix} LAYER rtl TIER focused TIMEOUT 600
+      FEATURES topology axi4 MEMORY_MB 4096 PROCESSORS 4
+      CONTRACTS AXI.ROUTE.LOCAL_OFFSET AXI.W.UNSTROBED_ZERO
+      COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/run_mesh_topology.py
+        --example $<TARGET_FILE:nocloom_mesh_example> --cli $<TARGET_FILE:nocloom_cli>
+        --transactions --order ${order} ${cdc} --case ${NLV_CASES}/mesh_topology.py)
+  endforeach()
 endif()
 
 nocloom_verif_case(NAME verif_wishbone_classic LAYER rtl TIER focused TIMEOUT 600
