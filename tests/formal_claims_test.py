@@ -142,6 +142,12 @@ def main():
             failures.append('exclusion proof unbounded flag mismatch: %s' % (rec,))
     if seen_rules != {f'X{i}' for i in range(1, 8)}:
         failures.append('exclusion proof records cover %s, expected X1..X7' % sorted(seen_rules))
+    if set(live.EXCLUSION_CONTROLS) != {f'X{i}' for i in range(1, 8)}:
+        failures.append('exclusion controls cover %s, expected X1..X7' % sorted(live.EXCLUSION_CONTROLS))
+    for rule, cname in sorted(live.EXCLUSION_CONTROLS.items()):
+        c = case_by_name.get(cname)
+        if not c or c[6] != live.CEX:
+            failures.append('exclusion control %s -> %s must expect a counterexample' % (rule, cname))
     if all(not rec['unbounded_public'] for rec in live.EXCLUSION_PROOFS):
         if 'Bounded checks only' not in no_proof:
             failures.append('What has no proof must state bounded checks when no exclusion proves unbounded')

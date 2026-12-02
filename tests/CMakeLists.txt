@@ -372,7 +372,8 @@ set_tests_properties(dependency_declarations PROPERTIES TIMEOUT 300 LABELS "form
 foreach(part IN ITEMS "prove_l1;^L1_prove$" "prove_l2;^L2_prove$" "prove_l2s;^L2s_prove$"
     "prove_l3;^L3_prove$" "prove_b;^(L[4568].*|L7)_prove$" "prove_l7s;^L7s_prove$"
     "prove_l9;^L9_prove$" "hang_l2;^L2_hang$" "hang_l6;^L6_hang$"
-    "hang_l6_multi_hop;^L6_multi_hop_hang$" "hang_l9;^L9_hang$" "needed;_needed$" "covers;cover")
+    "hang_l6_multi_hop;^L6_multi_hop_hang$" "hang_l9;^L9_hang$" "needed;_needed$" "covers;cover"
+    "exclusions;^X[1-7]_broken$")
   list(GET part 0 part_name)
   list(GET part 1 part_regex)
   add_test(NAME liveness_formal_${part_name}

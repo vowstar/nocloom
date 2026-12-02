@@ -61,7 +61,9 @@ pass. The items below fall outside the hardware wait contract.
 
 An exclusion leaves a relation out of the graph when hardware structure makes
 that wait impossible. The `excluded` list of the dependency file records every
-applied exclusion, its subject and its liveness shape.
+applied exclusion, its subject and its liveness shape. Each exclusion from `X1`
+to `X7` also has a faulted check in `tests/run_liveness_formal.py` that breaks
+its condition and expects a SymbiYosys counterexample.
 
 | Rule | Omitted wait | Condition | Public check |
 | --- | --- | --- | --- |

@@ -3819,3 +3819,86 @@ TEST_CASE("Dropped edges, wrong bindings and reversed pipes fail the hardware co
     CHECK_FALSE(hardware_cone_check(hw.value(), dropped_m3).mismatches.empty());
   }
 }
+
+TEST_CASE("Wrongly applying each exclusion X1 to X7 misses the wait", "[dependency]") {
+  // Baseline 2-initiator, 2-target interleaving AXI4 shape (single_id: id=0, read+write, k=2).
+  // Under held response grants, the true graph reports a wait cycle.
+  const auto plan = plan_of(single_id);
+  DependencyGraph baseline;
+  const auto base_report = checked(plan, held(plan), &baseline);
+  REQUIRE_FALSE(base_report.findings.empty());
+
+  // X1: wrongly suppressing response contention M1 at both sources' final response outputs hides
+  // the holding cycle even though two targets answer each source simultaneously.
+  {
+    auto x1_wrong = baseline;
+    const auto is_rsp_final = [&](std::uint32_t id) {
+      const auto &n = x1_wrong.nodes[id];
+      return n.key.starts_with("rsp/") && n.key.find(">s") != std::string::npos;
+    };
+    const auto removed = std::erase_if(x1_wrong.edges, [&](const DependencyEdge &e) {
+      return e.rule == DependencyRule::Contention && (is_rsp_final(e.from) || is_rsp_final(e.to));
+    });
+    REQUIRE(removed > 0);
+    CHECK(check_dependency_graph(x1_wrong).findings.empty());
+  }
+
+  // X2 & X3: the graph omits cross-direction waits inside targets (X2) and inside sources (X3), so
+  // it reports no_cycle on L2_read_write; injecting a cross-direction blocking pair closes a cycle.
+  {
+    const auto rw_plan = plan_of(Ends{64, 2, 1, 2});
+    CHECK(rw_plan.dependency_report.findings.empty());
+    CHECK(std::ranges::any_of(rw_plan.dependency.excluded, [](const auto &x) {
+      return x.rule == "X2" && x.subject == "target/t0";
+    }));
+    CHECK(std::ranges::any_of(rw_plan.dependency.excluded, [](const auto &x) {
+      return x.rule == "X3" && x.subject == "source/s0";
+    }));
+    auto x2_facts = dependency_facts(rw_plan);
+    x2_facts.edges.push_back({{"target.pool", "t0"}, {"target.head", "t0/s0"}});
+    CHECK_FALSE(checked(rw_plan, x2_facts).findings.empty());
+    auto x3_facts = dependency_facts(rw_plan);
+    x3_facts.edges.push_back({{"source.merge", "s0"}, {"source.staging", "s0"}});
+    CHECK_FALSE(checked(rw_plan, x3_facts).findings.empty());
+  }
+
+  // X4, X5, X6: each omits interleaved target queue order (M4). Wrongly setting interleaved=false
+  // on a 2-context interleaving AXI4 target drops M4 and turns the holding cycle into no_cycle.
+  {
+    auto x456_facts = held(plan);
+    x456_facts.interleaved.assign(x456_facts.interleaved.size(), false);
+    DependencyGraph x456_graph;
+    const auto report = checked(plan, x456_facts, &x456_graph);
+    CHECK(report.findings.empty());
+    CHECK(std::ranges::any_of(x456_graph.excluded, [](const auto &x) { return x.rule == "X4"; }));
+    // Actual single-outstanding AXI4 target (X5) and APB target (X6) stay acyclic under held.
+    const auto one_ctx = plan_of(Ends{64, 2, 1, 1});
+    CHECK(checked(one_ctx, held(one_ctx)).findings.empty());
+    CHECK(std::ranges::any_of(one_ctx.dependency.excluded,
+                              [](const auto &x) { return x.rule == "X5"; }));
+    const auto apb_plan =
+        plan_of(read_text(std::filesystem::path(NOCLOOM_SOURCE_DIR) / "examples/apb_shared.yaml"));
+    CHECK(checked(apb_plan, held(apb_plan)).findings.empty());
+    CHECK(std::ranges::any_of(apb_plan.dependency.excluded,
+                              [](const auto &x) { return x.rule == "X6"; }));
+  }
+
+  // X7: clock gating omits wake-up waits from the dependency graph (excluded contains X7 on
+  // network), so the graph reports no_cycle even if a clock gate wake-up fault stalls RTL.
+  {
+    const auto gated = plan_of(
+        "{schema_version: 10, name: x7_gated, address_width: 32, clock_gating: true,"
+        " reset_ports: [{name: reset_n}], test_ports: [{name: test}],"
+        " clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n, test_port: "
+        "test}],"
+        " initiators: [{name: s0, clock_domain: main, protocol: axi4, data_width: 32, id_width: 1,"
+        " len_width: 8, max_outstanding: 2, access: read_only}], targets: [{name: t0,"
+        " clock_domain: main, protocol: axi4, data_width: 256, attributes: amba, id_width: 4,"
+        " len_width: 8, max_outstanding: 2, mappings: [{base: '0x0', size: '0x1000'}]}],"
+        " connectivity: all, output: {backend: verilog, language: verilog_2001}}");
+    CHECK(gated.dependency_report.findings.empty());
+    CHECK(std::ranges::any_of(gated.dependency.excluded, [](const auto &x) {
+      return x.rule == "X7" && x.subject == "network" && x.liveness == "L4_gated_merge";
+    }));
+  }
+}

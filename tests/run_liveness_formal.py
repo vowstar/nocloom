@@ -159,6 +159,9 @@ assign {n}bready = want_b{i};
 `elsif F1_STRONG
 assign {n}rready = 1'b1;
 assign {n}bready = 1'b1;
+`elsif X3_BROKEN
+assign {n}rready = {"(!(" + n + "bvalid)) && " if i == 0 and not read_only else ""}(want_r{i} || r_wait{i} == {slow});
+assign {n}bready = {"(!(" + n + "rvalid)) && " if i == 0 and not read_only else ""}(want_b{i} || b_wait{i} == {P});
 `else
 assign {n}rready = want_r{i} || r_wait{i} == {slow};
 assign {n}bready = want_b{i} || b_wait{i} == {P};
@@ -294,6 +297,8 @@ wire ar_take{j} = {n}arvalid && {n}arready;
 wire r_done{j} = rv{j} && {n}rready;
 `ifdef NO_F4
 wire new_pick{j} = (!rv{j} || r_done{j}) && want_rv{j};
+`elsif X2_BROKEN
+wire new_pick{j} = (!rv{j} || r_done{j}) && {"(aw_n0 == 0 && b_n0 == 0 && !bv0) && " if j == 0 else ""}(want_rv{j} || {forced});
 `else
 wire new_pick{j} = (!rv{j} || r_done{j}) && (want_rv{j} || {forced});
 `endif
@@ -328,7 +333,11 @@ always @(posedge clk_main) begin
     end
     b_n{j} <= b_n{j} + ({n}wvalid && {n}wready && {n}wlast) - (bv{j} && {n}bready);
     if (bv{j} && {n}bready) bv{j} <= 0;
+`ifdef X2_BROKEN
+    else if (!bv{j} && b_n{j} != 0 && {"(open0 == 0 && !rv0) && " if j == 0 else ""}(want_bv{j} || bv_wait{j} == {Q})) begin
+`else
     else if (!bv{j} && b_n{j} != 0 && (want_bv{j} || bv_wait{j} == {Q})) begin
+`endif
       bv{j} <= 1; bid_head{j} <= bid{j}[b_n{j} - 1];
     end
     bv_wait{j} <= (b_n{j} != 0 && !bv{j}) ? bv_wait{j} + 1 : 0;
@@ -462,7 +471,14 @@ def run_case(case, args):
         rtl, hits = re.subn(rf'^    {wire} <= nl_internal_v\d+;$',
                             f"    {wire} <= 1'b0;", rtl, flags=re.M)
         assert hits == 1, 'upgrade mutation did not bind'
-    elif fault:
+    elif fault == 'x7_gate_wake':
+        gate = next((g for g in mapping['network'].get('clock_gates', [])
+                     if g.get('target') == 't0' and g.get('zone') == 'protocol'), None)
+        assert gate is not None, 't0 protocol clock gate not found'
+        enable = 'nl_internal_v' + gate['enable'].removeprefix('value/')
+        rtl, hits = re.subn(rf'^assign {enable} = .+?;$', f"assign {enable} = 1'b0;", rtl, flags=re.M)
+        assert hits == 1, 'clock-gate wake mutation did not bind'
+    elif fault in (True, 'x1_two_targets', 'x4_interleave', 'x5_two_contexts', 'x6_axi_interleave'):
         rtl = release_at_last_only(rtl, mapping)
     if shape_name == 'L8_upgrade' and mode == 'cover':
         anchors = mapping['network']['formal']['sources']['s0']
@@ -590,7 +606,26 @@ CASES = [
     ('F2_strong_kills_cover', 'L2_read_write', False, ['F2_STRONG'], 'cover', 14, CEX),
     ('F3_strong_kills_cover', 'L2_read_write', False, ['F3_STRONG'], 'cover', 14, CEX),
     ('F4_strong_kills_cover', 'L2_read_write', False, ['F4_STRONG'], 'cover', 14, CEX),
+    # Exclusion violation controls (X1 to X7): each breaks one exclusion's condition and must hit
+    # a PROGRESS counterexample under BMC while the unbroken exclusion shape passes.
+    ('X1_broken', 'L6_single_id', 'x1_two_targets', [], 'bmc', D, CEX),
+    ('X2_broken', 'L2_read_write', 'x2_target_cross', ['X2_BROKEN'], 'bmc', D, CEX),
+    ('X3_broken', 'L2_read_write', 'x3_source_cross', ['X3_BROKEN'], 'bmc', D, CEX),
+    ('X4_broken', 'L2_read_write', 'x4_interleave', [], 'bmc', D, CEX),
+    ('X5_broken', 'L2_read_write', 'x5_two_contexts', [], 'bmc', D, CEX),
+    ('X6_broken', 'L1_plain', 'x6_axi_interleave', [], 'bmc', D, CEX),
+    ('X7_broken', 'L4_gated_merge', 'x7_gate_wake', [], 'bmc', 16, CEX),
 ]
+
+EXCLUSION_CONTROLS = {
+    'X1': 'X1_broken',
+    'X2': 'X2_broken',
+    'X3': 'X3_broken',
+    'X4': 'X4_broken',
+    'X5': 'X5_broken',
+    'X6': 'X6_broken',
+    'X7': 'X7_broken',
+}
 
 
 # Machine-readable proof status for every dependency exclusion (X1 to X7).
@@ -691,6 +726,20 @@ def selftest(args):
         entry = case_map[rec['case']]
         assert entry[1] == rec['shape'] and entry[4] == rec['public_mode'], (rec, entry)
         assert rec['unbounded_public'] == (rec['public_mode'] == 'prove'), rec
+    assert set(EXCLUSION_CONTROLS) == {f'X{i}' for i in range(1, 8)}
+    for rule, cname in EXCLUSION_CONTROLS.items():
+        assert cname in case_map and case_map[cname][6] == CEX, (rule, cname)
+    # Verify the X7 clock-gate wake fault binds on L4_gated_merge without running sby.
+    def run_x7(command, **kwargs):
+        if command[0] != 'sby':
+            return real_run(command, **kwargs)
+        return subprocess.CompletedProcess(command, 2, stdout='FAIL\n', stderr='')
+
+    opts_x7 = argparse.Namespace(cli=args.cli.resolve(), work=root / 'x7-bind',
+                                 bound=10, depth=24, engine='abc', limit=1200)
+    with patch.object(subprocess, 'run', side_effect=run_x7):
+        row_x7 = run_case(case_map['X7_broken'], opts_x7)
+    assert row_x7['got'] == 'fail', row_x7
     for eng, gating_shape, want_engine in (('abc', 'L1_plain', 'abc pdr -l'),
                                            ('z3', 'L1_plain', 'smtbmc z3'),
                                            ('abc', 'L4_gated_merge', 'smtbmc z3')):
