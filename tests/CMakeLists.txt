@@ -357,9 +357,17 @@ set_tests_properties(dependency_release_cone PROPERTIES WORKING_DIRECTORY ${CMAK
 add_test(NAME dependency_view_cone COMMAND nocloom_unit "[.dependency-view-cone]")
 set_tests_properties(dependency_view_cone PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/unit
   TIMEOUT 300 LABELS "unit;quick")
+# The cone test reads every shape of the liveness test, which this fixture writes.
+add_test(NAME liveness_shapes
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_liveness_formal.py
+    --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/liveness_shapes
+    --write-shapes ${CMAKE_CURRENT_BINARY_DIR}/liveness_shapes/shapes)
+set_tests_properties(liveness_shapes PROPERTIES TIMEOUT 60 LABELS "unit;quick;ci"
+  FIXTURES_SETUP liveness_shapes)
 add_test(NAME dependency_hardware_cone COMMAND nocloom_unit "[.dependency-hw-cone]")
 set_tests_properties(dependency_hardware_cone PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/unit
-  TIMEOUT 300 LABELS "unit;quick;ci")
+  TIMEOUT 300 LABELS "unit;quick;ci" FIXTURES_REQUIRED liveness_shapes
+  ENVIRONMENT "NOCLOOM_LIVENESS_SHAPES=${CMAKE_CURRENT_BINARY_DIR}/liveness_shapes/shapes")
 add_test(NAME dependency_hardware_cone_matrix COMMAND nocloom_unit "[.dependency-hw-cone-matrix]")
 set_tests_properties(dependency_hardware_cone_matrix PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/unit
   TIMEOUT 600 LABELS "unit;focused;release")

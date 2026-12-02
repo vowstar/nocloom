@@ -10,6 +10,7 @@
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -2240,10 +2241,92 @@ struct HardwareConeSummary {
   std::size_t f1_checked = 0;
   std::size_t f2_hits = 0;
   std::size_t f3_hits = 0;
+  // Split sources whose unit turn was checked against the unit-taking condition.
+  std::size_t turn_checked = 0;
   std::map<std::string, std::size_t> rev_ok;
   std::map<std::string, std::size_t> rev_miss;
+  // Netlist dependences the graph leaves out on purpose, by exemption name (cone_exemptions).
+  std::map<std::string, std::size_t> exempt;
   std::vector<std::string> mismatches;
 };
+
+// The dependences of the lowered netlist that the cone check does not require in the graph. A
+// name stands in HardwareConeSummary::exempt each time its case occurs.
+//
+// staging_request_state: the ready of a source's response staging reads the request engine's
+// state, because a local answer of that engine fills the response register. The walk through that
+// state reaches the request stages in front of the merger (the pipes named packets, issue, aw, w
+// and ar). They are the engine's own waits, two registers away, as the merger itself is: the
+// staging waits for its consumer only.
+//
+// one_stream_join: a link divided at a shared sender and joined at its receiver with no stage
+// between carries one stream, and so does an undivided link into a target that divides and joins
+// it. The packets of one stream do not interleave, so the join grant of one path is never held
+// while the other path offers a word (DependencyBuilder::one_stream, joins). The netlist has the
+// ready term all the same, and the stream's valid holds the words of both directions.
+//
+// direction_select: a join grant is also the direction of the word the join passes on. A ready
+// further along the flow reads it as that direction. The graph has the wait the other way
+// (the join waits for what follows it), and nothing that follows a join waits for it.
+//
+// unrouted_source: a switch output reads the valid of each of its inputs, also of a source with
+// no route to the target behind it. No word of that source arrives there.
+constexpr std::array<std::string_view, 4> cone_exemptions{
+    "staging_request_state", "one_stream_join", "direction_select", "unrouted_source"};
+
+// The stages of a source in front of its request merger, by the binding of their pipe.
+bool request_stage_pipe(std::string_view binding) {
+  const auto at = binding.rfind("/pipe/");
+  if (at == std::string_view::npos)
+    return false;
+  const auto place = binding.substr(at + 6);
+  return place == "packets" || place == "packets/write" || place == "packets/read" ||
+         place == "issue" || place == "aw" || place == "w" || place == "ar";
+}
+
+// The values in the fan-in of roots: through registers when follow_state is set, and not below
+// a value that cut accepts.
+template <typename Cut>
+std::vector<char> fan_in(const HardwareIR &ir, const std::vector<std::size_t> &roots,
+                         bool follow_state, Cut cut) {
+  std::vector<char> seen(ir.values.size(), 0);
+  std::vector<std::size_t> todo(roots);
+  while (!todo.empty()) {
+    const auto at = todo.back();
+    todo.pop_back();
+    if (seen[at])
+      continue;
+    seen[at] = 1;
+    const auto &v = ir.values[at];
+    if (cut(at) || v.op == Op::Input || v.op == Op::Constant || v.op == Op::ClockGate)
+      continue;
+    if (v.op == Op::State) {
+      if (follow_state)
+        todo.push_back(ir.states[v.state.index].next.index);
+      continue;
+    }
+    for (unsigned k = 0; k < operand_count(v.op); ++k)
+      todo.push_back(v.operands[k].index);
+  }
+  return seen;
+}
+std::vector<char> fan_in(const HardwareIR &ir, const std::vector<std::size_t> &roots,
+                         bool follow_state) {
+  return fan_in(ir, roots, follow_state, [](std::size_t) { return false; });
+}
+// The input of a grant node's key: endpoint/<name> or node/<name>.
+std::string grant_input(const std::string &key) {
+  const auto endpoint = key.rfind("/endpoint/"), node = key.rfind("/node/");
+  const auto at = endpoint == std::string::npos                  ? node
+                  : node == std::string::npos || endpoint > node ? endpoint
+                                                                 : node;
+  return at == std::string::npos ? std::string() : key.substr(at + 1);
+}
+// The output binding of a per-hop grant key (<output>.hop/<input>).
+std::string grant_output(std::string_view key) {
+  const auto at = key.find(".hop/");
+  return std::string(at == std::string_view::npos ? key : key.substr(0, at));
+}
 
 bool is_helper_dependency_node(const DependencyNode &n) {
   return n.kind == "grant.before" || n.kind == "grant.after" || n.kind == "grant.other" ||
@@ -2293,10 +2376,67 @@ HardwareConeSummary hardware_cone_check(const ExchangeHardware &h, const Depende
     for (const auto v : anchors)
       if (v.index >= ir.values.size())
         res.mismatches.push_back("BIND out-of-range value: " + n.kind + " " + n.key);
-    const ResKey rk{n.kind, n.binding};
+    // A grant names its own input of its output: that hop signal must be in the netlist and
+    // distinct per node. A stage is bound by its name, and a directional node to its direction.
+    std::string rk_bind = n.binding;
+    if (n.kind == "grant.held") {
+      const auto hop = grant_input(n.key);
+      if (hop.empty() || !h.bindings.contains(n.binding + ".hop/" + hop + ".ready")) {
+        res.mismatches.push_back("BIND grant without its hop signal: " + n.key + " -> " +
+                                 n.binding + ".hop/" + hop + ".ready");
+        continue;
+      }
+      rk_bind = n.binding + ".hop/" + hop;
+      if (res_nodes.contains({n.kind, rk_bind})) {
+        res.mismatches.push_back("BIND duplicate grant hop signal: " + n.key + " -> " + rk_bind);
+        continue;
+      }
+    }
+    if (n.kind.starts_with("occupancy.") && n.binding != n.key) {
+      res.mismatches.push_back("BIND stage bound to another stage: " + n.key + " -> " + n.binding);
+      continue;
+    }
+    if ((n.kind == "target.join" || n.kind == "target.head") &&
+        ((n.binding.ends_with("/write") && !n.key.ends_with("/write")) ||
+         (n.binding.ends_with("/read") && !n.key.ends_with("/read")))) {
+      res.mismatches.push_back("BIND " + n.kind + " bound to the other direction: " + n.key +
+                               " -> " + n.binding);
+      continue;
+    }
+    const ResKey rk{n.kind, rk_bind};
     res_nodes[rk].push_back(i);
     res_component.try_emplace(rk, n.component);
   }
+  // The joins of the links that carry one undivided stream (exemption one_stream_join).
+  std::set<std::string> one_stream_joins;
+  {
+    std::map<std::string, const LinkPlan *> by_name;
+    for (const auto &link : h.plan.links)
+      by_name.emplace(link.name, &link);
+    for (const auto &link : h.plan.links) {
+      const auto lane = by_name.find(path_lane(link.name, true));
+      if (link.from_split || !link.stages.empty() || lane == by_name.end() ||
+          !lane->second->stages.empty())
+        continue;
+      for (const bool receiver : {false, true})
+        if (link.joins(receiver))
+          one_stream_joins.insert(link.join_id(receiver));
+    }
+  }
+  // The sources with a request route to each target, and the targets that join one stream.
+  std::set<std::pair<std::string, std::string>> routed;
+  for (const auto *graph : h.plan.exchange.graphs())
+    if (!graph->graph.response)
+      for (const auto &route : graph->routes) {
+        routed.insert({route.entry, route.exit});
+        const auto last = graph->scope() +
+                          (route.nodes.empty() ? route.entry : route.nodes.back()) + ">" +
+                          route.exit;
+        const auto link = std::ranges::find(h.plan.links, last, &LinkPlan::name);
+        if (h.plan.exchange.mixed && link != h.plan.links.end() && !link->split &&
+            joins_paths(h.plan, h.plan.target(route.exit)))
+          one_stream_joins.insert("burst_service/" + route.exit + "/join");
+      }
 
   std::set<std::pair<std::string, std::string>> active_exclusions;
   for (const auto &x : g.excluded)
@@ -2399,7 +2539,15 @@ HardwareConeSummary hardware_cone_check(const ExchangeHardware &h, const Depende
     }
   };
 
+  std::map<std::string, std::vector<ResKey>> grants_by_output;
   for (const auto &[rk, nids] : res_nodes) {
+    (void)nids;
+    if (rk.first == "grant.held")
+      grants_by_output[grant_output(rk.second)].push_back(rk);
+  }
+
+  for (const auto &[rk, nids] : res_nodes) {
+    (void)nids;
     const auto &[kind, b] = rk;
     if (kind == "occupancy.pipe" || kind == "occupancy.endpoint_pipe") {
       reg_stall(b + ".input.ready", rk);
@@ -2411,15 +2559,15 @@ HardwareConeSummary hardware_cone_check(const ExchangeHardware &h, const Depende
       reg_stall("view/" + b + ".out.ready", rk);
       reg_rev("view/" + b + ".in.ready", rk);
     } else if (kind == "grant.held") {
-      reg_stall(b + ".held", rk);
-      for (const auto nid : nids) {
-        const auto &key = g.nodes[nid].key;
-        const auto slash = key.find("/endpoint/");
-        const auto nslash = key.find("/node/");
-        const auto pos = slash != std::string::npos ? slash : nslash;
-        if (pos != std::string::npos)
-          reg_stall(b + ".hop/" + key.substr(pos + 1) + ".ready", rk);
-      }
+      const auto out = grant_output(b);
+      reg_rev(out + ".held", rk);
+      reg_rev(b + ".ready", rk);
+      const auto &peers = grants_by_output.at(out);
+      for (const auto &other : peers)
+        if (other != rk)
+          reg_stall(b + ".ready", other);
+      if (peers.size() == 1)
+        reg_stall(out + ".held", rk);
     } else if (kind == "output.wire") {
       reg_rev(b + ".ready", rk);
     } else if (kind == "join.held") {
@@ -2600,14 +2748,17 @@ HardwareConeSummary hardware_cone_check(const ExchangeHardware &h, const Depende
                              A.first + " (" + A.second + "), no graph path A ->* B");
   };
   const auto x1_suppressed = [&](const ResKey &A) {
-    if (A.first != "grant.held" ||
-        (!A.second.starts_with("graph/rsp/") && !A.second.starts_with("graph/rsp_read/") &&
-         !A.second.starts_with("graph/rsp_write/")))
+    if (A.first != "grant.held")
       return false;
-    const auto ep = A.second.find(">endpoint/");
+    const auto out = grant_output(A.second);
+    if (!out.starts_with("graph/rsp/") && !out.starts_with("graph/rsp_read/") &&
+        !out.starts_with("graph/rsp_write/") && !out.starts_with("graph/rrsp/") &&
+        !out.starts_with("graph/wrsp/"))
+      return false;
+    const auto ep = out.find(">endpoint/");
     if (ep == std::string::npos)
       return false;
-    auto src = A.second.substr(ep + 10);
+    auto src = out.substr(ep + 10);
     if (const auto slash = src.find('/'); slash != std::string::npos)
       src.resize(slash);
     return active_exclusions.contains({"X1", "source/" + src});
@@ -2635,6 +2786,21 @@ HardwareConeSummary hardware_cone_check(const ExchangeHardware &h, const Depende
           if (A.first == "source.fragment" && B.first != "occupancy.endpoint_pipe")
             continue;
           hit_other = true;
+          if (A.first == "join.held" && !graph_reaches_any(res_nodes.at(A), res_nodes.at(B))) {
+            if (one_stream_joins.contains(A.second)) {
+              ++res.exempt["one_stream_join"];
+              continue;
+            }
+            if (graph_reaches_any(res_nodes.at(B), res_nodes.at(A)) ||
+                (B.first == "grant.held" &&
+                 std::ranges::any_of(
+                     grants_by_output.at(grant_output(B.second)), [&](const ResKey &peer) {
+                       return graph_reaches_any(res_nodes.at(peer), res_nodes.at(A));
+                     }))) {
+              ++res.exempt["direction_select"];
+              continue;
+            }
+          }
           ++res.f2_hits;
           if (!graph_reaches_any(res_nodes.at(A), res_nodes.at(B)) && !x1_suppressed(A))
             report("F2", A, B, root_key);
@@ -2720,7 +2886,9 @@ HardwareConeSummary hardware_cone_check(const ExchangeHardware &h, const Depende
                                    " input.ready does not reach output.ready");
       }
       check_comb_ready(B, b + "/output.ready");
-    } else if (kind == "grant.held" || kind == "output.wire") {
+    } else if (kind == "grant.held") {
+      check_comb_ready(B, grant_output(b) + ".ready");
+    } else if (kind == "output.wire") {
       check_comb_ready(B, b + ".ready");
     } else if (kind == "join.held") {
       check_comb_ready(B, "dep/" + b + ".out.ready");
@@ -2853,6 +3021,11 @@ HardwareConeSummary hardware_cone_check(const ExchangeHardware &h, const Depende
                 continue;
               }
               if (A.first == "occupancy.endpoint_pipe" && res_component.at(A) == comp) {
+                if (request_stage_pipe(A.second)) {
+                  ++res.exempt["staging_request_state"];
+                  stop = true;
+                  continue;
+                }
                 ++res.f3_hits;
                 if (!graph_reaches_any(res_nodes.at(A), res_nodes.at(B)))
                   report("F3", A, B, root_key);
@@ -2884,6 +3057,30 @@ HardwareConeSummary hardware_cone_check(const ExchangeHardware &h, const Depende
           return false;
         });
         if (reads_hold) {
+          // The turn stops only a word that takes a unit (split_requests): with every AND of a
+          // direction's unit-taking condition cut away, this ready reads no state of the turn.
+          // The other direction's condition counts too, because a join behind the source reads
+          // whether that direction offers a word.
+          ++res.turn_checked;
+          const auto stem = "dep/source/" + sname + "/request";
+          const auto takes = h.bindings.find(stem + "/write.takes"),
+                     other = h.bindings.find(stem + "/read.takes");
+          if (takes == h.bindings.end() || other == h.bindings.end()) {
+            res.mismatches.push_back("TURN: no unit-taking condition bound for " + b);
+          } else {
+            const auto free = fan_in(ir, {in_it->second.index}, false, [&](std::size_t id) {
+              const auto &v = ir.values[id];
+              return v.op == Op::BitAnd && std::ranges::any_of(v.operands, [&](ValueId operand) {
+                       return operand.index == takes->second.index ||
+                              operand.index == other->second.index;
+                     });
+            });
+            for (const char *state : {".hold", ".owner", ".last_read"})
+              if (const auto it = h.bindings.find("source/" + sname + "/request" + state);
+                  it == h.bindings.end() || free[it->second.index])
+                res.mismatches.push_back("TURN: " + b + " reads request" + state +
+                                         " for a word that takes no unit");
+          }
           const auto hold_next = ir.states[ir.values[hold_it->second.index].state.index].next.index;
           walk_ready(hold_next, false, [&](std::size_t id, unsigned depth) {
             if (depth > 0 && forward_barriers.contains(id))
@@ -2990,9 +3187,22 @@ HardwareConeSummary hardware_cone_check(const ExchangeHardware &h, const Depende
       if (const auto wi = h.bindings.find("dep/" + b + "/write.valid"); wi != h.bindings.end()) {
         walk_all_multi({wi->second.index}, false, [&](std::size_t id, unsigned depth) {
           if (const auto vit = valid_source_of.find(id); vit != valid_source_of.end()) {
+            const auto &from = vit->second;
+            if (from.first == "source.fragment") {
+              const auto target = b.substr(14, b.rfind("/join") - 14);
+              const auto source = from.second.substr(7, from.second.find('/', 7) - 7);
+              if (!routed.contains({source, target})) {
+                ++res.exempt["unrouted_source"];
+                return true;
+              }
+              if (one_stream_joins.contains(b) && from.second.ends_with("/read")) {
+                ++res.exempt["one_stream_join"];
+                return true;
+              }
+            }
             ++res.f3_hits;
-            if (!graph_reaches_any(res_nodes.at(vit->second), res_nodes.at(B)))
-              report("F3", vit->second, B, "dep/" + b + "/write.valid");
+            if (!graph_reaches_any(res_nodes.at(from), res_nodes.at(B)))
+              report("F3", from, B, "dep/" + b + "/write.valid");
             return true;
           }
           return depth > 0 && ir.values[id].op == Op::State;
@@ -3007,10 +3217,15 @@ HardwareConeSummary hardware_cone_check(const ExchangeHardware &h, const Depende
     std::uint32_t rep_vid = 0;
     std::vector<std::tuple<std::uint32_t, std::uint32_t, DependencyRule>> edges;
   };
+  const auto res_key_of = [](const DependencyNode &n) -> ResKey {
+    if (n.kind == "grant.held")
+      return {n.kind, n.binding + ".hop/" + grant_input(n.key)};
+    return {n.kind, n.binding};
+  };
   std::map<ResKey, DestGroup> incoming_by_v;
   const auto add_direct = [&](std::uint32_t from, std::uint32_t to, DependencyRule r) {
     const auto &vn = g.nodes[to];
-    auto &grp = incoming_by_v[{vn.kind, vn.binding}];
+    auto &grp = incoming_by_v[res_key_of(vn)];
     if (grp.edges.empty())
       grp.rep_vid = to;
     grp.edges.push_back({from, to, r});
@@ -3161,7 +3376,7 @@ HardwareConeSummary hardware_cone_check(const ExchangeHardware &h, const Depende
   };
   const auto get_stalls = [&](const DependencyNode &n) -> const std::vector<std::size_t> & {
     static const std::vector<std::size_t> empty;
-    const auto it = res_stalls.find({n.kind, n.binding});
+    const auto it = res_stalls.find(res_key_of(n));
     return it == res_stalls.end() ? empty : it->second;
   };
 
@@ -3227,6 +3442,13 @@ HardwareConeSummary hardware_cone_check(const ExchangeHardware &h, const Depende
              u.component == v.component)) {
           if (any_marked(get_stalls(u), st_comp))
             ok[idx] = true;
+          // An engine waits until its final packet has left the packets pipe: its state reads the
+          // output register of that pipe, and so does the port stage in front of the engine.
+          else if (rule == DependencyRule::Occupancy && u.kind == "occupancy.endpoint_pipe" &&
+                   u.binding.find("/pipe/packets") != std::string::npos)
+            if (const auto kept = storage_by_res.find(u.binding);
+                kept != storage_by_res.end() && any_marked(kept->second, st_comp))
+              ok[idx] = true;
         }
       }
     }
@@ -3555,6 +3777,103 @@ HardwareConeSummary hardware_cone_check(const ExchangeHardware &h, const Depende
 }
 } // namespace
 
+namespace {
+// The definitions of one directory, by file name.
+std::vector<std::pair<std::string, std::string>> definitions_in(const std::filesystem::path &dir) {
+  std::vector<std::pair<std::string, std::string>> out;
+  for (const auto &entry : std::filesystem::directory_iterator(dir))
+    if (entry.path().extension() == ".yaml")
+      out.emplace_back(entry.path().filename().string(), read_text(entry.path()));
+  std::ranges::sort(out);
+  return out;
+}
+// Every shape of tests/run_liveness_formal.py, as its --write-shapes option writes them. The
+// test liveness_shapes is the fixture that fills the directory.
+std::vector<std::pair<std::string, std::string>> exported_liveness_shapes() {
+  const char *dir = std::getenv("NOCLOOM_LIVENESS_SHAPES");
+  INFO("NOCLOOM_LIVENESS_SHAPES names the directory of the test liveness_shapes");
+  REQUIRE(dir != nullptr);
+  auto shapes = definitions_in(dir);
+  REQUIRE(shapes.size() >= 14);
+  for (const char *needed :
+       {"L2s_read_write.yaml", "L7s_single_answer.yaml", "L10_joined_write.yaml"})
+    REQUIRE(std::ranges::count(shapes, needed, [](const auto &s) { return s.first; }) == 1);
+  return shapes;
+}
+// A definition with separate read and write paths in the whole network, where the generator
+// takes it: some definitions have a part that separate paths do not allow.
+std::optional<NetworkPlan> separate_variant(const std::string &text) {
+  const auto parsed = config::parse(text + "\nread_write: separate\n", "shape");
+  if (!parsed)
+    return std::nullopt;
+  auto plan = build_network_plan(parsed.value().definition);
+  if (!plan)
+    return std::nullopt;
+  try {
+    if (!lower_axi4_exchange_composition(plan.value()))
+      return std::nullopt;
+  } catch (const std::exception &) {
+    return std::nullopt;
+  }
+  return std::move(plan).value();
+}
+struct QueueOrderWitness {
+  std::size_t waits = 0;
+  std::vector<std::string> missing;
+};
+// M4 with grants held across reads: a held response grant waits for the next word of its target,
+// which stands behind that target's front word. The netlist form: the release of the grant reads
+// the candidate of that target's input, and the candidate reads the target's one head with no
+// register between, whatever the destination of the word in it.
+QueueOrderWitness queue_order_witness(const ExchangeHardware &h, const DependencyGraph &g) {
+  QueueOrderWitness out;
+  std::vector<std::vector<const DependencyEdge *>> from(g.nodes.size());
+  for (const auto &e : g.edges)
+    from[e.from].push_back(&e);
+  const auto value = [&](const std::string &key) -> std::optional<std::size_t> {
+    const auto it = h.bindings.find(key);
+    return it == h.bindings.end() ? std::nullopt : std::optional{it->second.index};
+  };
+  for (std::uint32_t head = 0; head < g.nodes.size(); ++head) {
+    if (g.nodes[head].kind != "target.head")
+      continue;
+    std::set<std::uint32_t> behind, grants;
+    std::vector<std::uint32_t> todo;
+    for (const auto *e : from[head])
+      if (e->rule == DependencyRule::QueueOrder && behind.insert(e->to).second)
+        todo.push_back(e->to);
+    while (!todo.empty()) {
+      const auto at = todo.back();
+      todo.pop_back();
+      for (const auto *e : from[at])
+        if (e->rule == DependencyRule::QueueOrder && g.nodes[e->to].kind == "target.behind") {
+          if (behind.insert(e->to).second)
+            todo.push_back(e->to);
+        } else if (e->rule == DependencyRule::Continuation) {
+          grants.insert(e->to);
+        }
+    }
+    const auto offered = value("dep/" + g.nodes[head].binding + ".valid");
+    for (const auto grant : grants) {
+      const auto &v = g.nodes[grant];
+      ++out.waits;
+      const auto output =
+          v.kind == "grant.held" ? v.binding : v.binding.substr(0, v.binding.rfind(".hop/"));
+      const auto candidate = value(output + ".hop/" + grant_input(v.key) + ".valid");
+      const auto held = value(output + ".held");
+      bool seen = offered && candidate && fan_in(h.ir, {*candidate}, false)[*offered];
+      if (seen && v.kind == "grant.held")
+        seen = held && h.ir.values[*held].op == Op::State &&
+               fan_in(h.ir, {h.ir.states[h.ir.values[*held].state.index].next.index},
+                      false)[*candidate];
+      if (!seen)
+        out.missing.push_back(g.nodes[head].key + " -> " + v.key);
+    }
+  }
+  return out;
+}
+} // namespace
+
 TEST_CASE("Hardware wait graph matches lowered netlist cones in both directions",
           "[.dependency-hw-cone]") {
   HardwareConeSummary total;
@@ -3567,22 +3886,40 @@ TEST_CASE("Hardware wait graph matches lowered netlist cones in both directions"
     total.f1_checked += r.f1_checked;
     total.f2_hits += r.f2_hits;
     total.f3_hits += r.f3_hits;
+    total.turn_checked += r.turn_checked;
     for (const auto &[k, c] : r.rev_ok)
       total.rev_ok[k] += c;
     for (const auto &[k, c] : r.rev_miss)
       total.rev_miss[k] += c;
+    for (const auto &[k, c] : r.exempt)
+      total.exempt[k] += c;
     for (const auto &m : r.mismatches)
-      INFO(m);
+      UNSCOPED_INFO(m);
     CHECK(r.mismatches.empty());
   };
 
+  // Each example as written and, where planning takes it, with separate read and write paths.
+  std::size_t separate_examples = 0;
   for (const auto &file : example_files())
-    if (!file.filename().string().starts_with("scale_"))
-      check_one(file.filename().string(), plan_of(read_text(file)));
+    if (!file.filename().string().starts_with("scale_")) {
+      const auto text = read_text(file);
+      check_one(file.filename().string(), plan_of(text));
+      if (const auto plan = separate_variant(text)) {
+        check_one(file.filename().string() + " with separate paths", *plan);
+        ++separate_examples;
+      }
+    }
+  CHECK(separate_examples >= 12);
   for (const auto &shape : model_shapes())
     check_one("model_shape", plan_of(shape));
-  for (const auto &yaml : liveness_shapes())
-    check_one("liveness_shape", plan_of(yaml));
+  for (const auto &[name, text] : exported_liveness_shapes())
+    check_one(name, plan_of(text));
+  // Shapes no example has: protocols, separate paths with joins, widths and stages, mixed links.
+  const auto shapes =
+      definitions_in(std::filesystem::path(NOCLOOM_SOURCE_DIR) / "tests/data/dependency_cone");
+  REQUIRE(shapes.size() == 22);
+  for (const auto &[name, text] : shapes)
+    check_one(name, plan_of(text));
 
   // Extra shapes exercising endpoint pipes, upsize merges, stored words, separate paths with
   // joins, mixed separate pipelined links, and error loggers.
@@ -3645,26 +3982,36 @@ TEST_CASE("Hardware wait graph matches lowered netlist cones in both directions"
                     " mappings: [{base: '0x0', size: '0x1000'}]}], connectivity: all,"
                     " output: {backend: verilog, language: verilog_2001}}"));
 
-  // Check M4 QueueOrder witness on the holding-grant faulted graph (interleaving target).
-  {
-    const auto held_plan = plan_of(single_id);
+  // M4 stands only in a graph with grants held across reads: one hop and several hops.
+  for (const auto &ends : {single_id, Ends{64, 4, 0, 4, false, true}}) {
+    const auto held_plan = plan_of(ends);
     const auto hardware = lower_axi4_exchange_composition(held_plan);
     REQUIRE(hardware);
     DependencyGraph held_graph;
     checked(held_plan, held(held_plan), &held_graph);
-    std::size_t m4_edges = 0;
-    for (const auto &e : held_graph.edges)
-      if (e.rule == DependencyRule::QueueOrder && held_graph.nodes[e.from].kind == "target.head") {
-        const auto tname = held_graph.nodes[e.from].component.substr(7);
-        CHECK(hardware.value().bindings.contains("burst_service/" + tname + "/r.slot1.valid"));
-        ++m4_edges;
-      }
-    CHECK(m4_edges > 0);
+    const auto witness = queue_order_witness(hardware.value(), held_graph);
+    for (const auto &m : witness.missing)
+      INFO("M4 without a netlist witness: " << m);
+    CHECK(witness.waits > 0);
+    CHECK(witness.missing.empty());
+    // The head of the other target is no witness: its word never enters this grant's input.
+    auto crossed = held_graph;
+    for (auto &n : crossed.nodes)
+      if (n.kind == "target.head")
+        n.binding = n.binding == "burst_service/t0/head" ? "burst_service/t1/head"
+                                                         : "burst_service/t0/head";
+    CHECK(queue_order_witness(hardware.value(), crossed).missing.size() == witness.waits);
   }
 
   CHECK(total.f1_checked > 0);
   CHECK(total.f2_hits > 1000);
   CHECK(total.f3_hits > 500);
+  CHECK(total.turn_checked > 0);
+  for (const auto name : cone_exemptions) {
+    INFO("exemption: " << name);
+    CHECK(total.exempt[std::string(name)] > 0);
+  }
+  CHECK(total.exempt.size() == cone_exemptions.size());
   for (const char *rule_id :
        {"M1", "M2", "M3", "M6", "M7", "M8", "M11", "M14", "M15", "M16", "M17", "M18"}) {
     INFO("rule: " << rule_id);
@@ -3839,6 +4186,119 @@ TEST_CASE("Dropped edges, wrong bindings and reversed pipes fail the hardware co
     });
     REQUIRE(n_m3 > 0);
     CHECK_FALSE(hardware_cone_check(hw.value(), dropped_m3).mismatches.empty());
+  }
+
+  const auto cone_dir = std::filesystem::path(NOCLOOM_SOURCE_DIR) / "tests/data/dependency_cone";
+  const auto reports = [](const HardwareConeSummary &r, std::string_view start) {
+    return std::ranges::any_of(r.mismatches,
+                               [&](const std::string &m) { return m.starts_with(start); });
+  };
+  // 8. The unit turn on every word of a direction, not only on a word that takes a unit: the
+  // stop of the write direction loses its unit-taking term in the lowered hardware.
+  {
+    const auto plan = plan_of(read_text(cone_dir / "separate_joined_targets.yaml"));
+    const auto hw = lower_axi4_exchange_composition(plan);
+    REQUIRE(hw);
+    const auto clean = hardware_cone_check(hw.value(), plan.dependency);
+    REQUIRE(clean.mismatches.empty());
+    REQUIRE(clean.turn_checked == 4);
+    auto forged = hw.value();
+    const auto takes = forged.bindings.at("dep/source/s0/request/write.takes").index;
+    std::size_t stops = 0;
+    for (auto &v : forged.ir.values)
+      for (unsigned k = 0; v.op == Op::BitAnd && k < 2; ++k)
+        if (v.operands[k].index == takes &&
+            forged.ir.values[v.operands[1 - k].index].op == Op::BitNot) {
+          v.operands[k] = v.operands[1 - k];
+          ++stops;
+          break;
+        }
+    REQUIRE(stops == 1);
+    CHECK(reports(hardware_cone_check(forged, plan.dependency), "TURN:"));
+
+    // 9. The bindings of the write and the read word at a target's join exchanged, then two
+    // response grants on different outputs that share the same target inputs exchanged.
+    auto crossed = plan.dependency;
+    std::vector<DependencyNode *> words;
+    for (auto &n : crossed.nodes)
+      if (n.kind == "target.join" && n.key.starts_with("t0/"))
+        words.push_back(&n);
+    REQUIRE(words.size() == 2);
+    std::swap(words[0]->binding, words[1]->binding);
+    CHECK(reports(hardware_cone_check(hw.value(), crossed), "BIND target.join"));
+
+    auto peer_grants = plan.dependency;
+    const auto grant_at_key = [&](std::string_view suffix) {
+      const auto it = std::ranges::find_if(peer_grants.nodes, [&](const DependencyNode &n) {
+        return n.kind == "grant.held" && n.key.ends_with(suffix);
+      });
+      REQUIRE(it != peer_grants.nodes.end());
+      return it;
+    };
+    std::swap(grant_at_key(">s0/endpoint/t2")->binding, grant_at_key(">s1/endpoint/t0")->binding);
+    CHECK(reports(hardware_cone_check(hw.value(), peer_grants), "BIND duplicate grant"));
+  }
+
+  // 10. The bindings of a request grant and a response grant exchanged, then of two adapters of
+  // one link.
+  {
+    const auto plan = plan_of(
+        read_text(std::filesystem::path(NOCLOOM_SOURCE_DIR) / "examples/axi4_graph_stages.yaml"));
+    const auto hw = lower_axi4_exchange_composition(plan);
+    REQUIRE(hw);
+    const auto first = [](DependencyGraph &g, std::string_view kind, std::string_view start) {
+      const auto it = std::ranges::find_if(g.nodes, [&](const DependencyNode &n) {
+        return n.kind == kind && n.binding.starts_with(start);
+      });
+      REQUIRE(it != g.nodes.end());
+      return it;
+    };
+    auto grants = plan.dependency;
+    std::swap(first(grants, "grant.held", "graph/req/")->binding,
+              first(grants, "grant.held", "graph/rsp/")->binding);
+    CHECK(reports(hardware_cone_check(hw.value(), grants), "BIND grant"));
+    auto adapters = plan.dependency;
+    const auto adapter = first(adapters, "occupancy.adapter", "adapter/");
+    const auto next = std::ranges::find_if(adapters.nodes, [&](const DependencyNode &n) {
+      return n.kind == "occupancy.adapter" && n.binding != adapter->binding;
+    });
+    REQUIRE(next != adapters.nodes.end());
+    std::swap(adapter->binding, next->binding);
+    CHECK(reports(hardware_cone_check(hw.value(), adapters), "BIND stage"));
+  }
+
+  // 11. Separate paths with an adapter on the entry link: the adapter stalls the words inside a
+  // packet as it stalls a head.
+  {
+    const auto plan = plan_of(read_text(cone_dir / "separate_downsize.yaml"));
+    const auto hw = lower_axi4_exchange_composition(plan);
+    REQUIRE(hw);
+    REQUIRE(hardware_cone_check(hw.value(), plan.dependency).mismatches.empty());
+    auto dropped = plan.dependency;
+    const auto n = std::erase_if(dropped.edges, [&](const DependencyEdge &e) {
+      return e.rule == DependencyRule::Occupancy &&
+             dropped.nodes[e.from].kind == "occupancy.adapter" &&
+             dropped.nodes[e.to].kind == "source.fragment";
+    });
+    REQUIRE(n > 0);
+    CHECK_FALSE(hardware_cone_check(hw.value(), dropped).mismatches.empty());
+  }
+
+  // 12. Separate paths over two hops into joined targets: the packet that holds a target's join
+  // waits for its next word from the source.
+  {
+    const auto plan = plan_of(read_text(cone_dir / "separate_two_hops_joined.yaml"));
+    const auto hw = lower_axi4_exchange_composition(plan);
+    REQUIRE(hw);
+    REQUIRE(hardware_cone_check(hw.value(), plan.dependency).mismatches.empty());
+    auto dropped = plan.dependency;
+    const auto n = std::erase_if(dropped.edges, [&](const DependencyEdge &e) {
+      return e.rule == DependencyRule::Continuation &&
+             dropped.nodes[e.from].kind == "source.fragment" &&
+             dropped.nodes[e.to].kind == "join.held";
+    });
+    REQUIRE(n == 6);
+    CHECK(reports(hardware_cone_check(hw.value(), dropped), "F3: join.held"));
   }
 }
 
