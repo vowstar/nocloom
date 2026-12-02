@@ -1745,3 +1745,47 @@ TEST_CASE("AXI4-Lite direction and flow changes wait behind target response head
              " read_write: separate, output: {backend: verilog, language: verilog_2001}}",
              2U);
 }
+
+TEST_CASE("Hardware cycle notes give readable names, rules, exclusions and unmet premises",
+          "[dependency]") {
+  // Multi-hop holding cycle with configured switch names (a, c, d0, d1) and an unmet target
+  // completion premise (timeout on_expiry: report).
+  auto multi = single_id;
+  multi.multi_hop = true;
+  auto yaml = shape_text(multi);
+  const auto pos = yaml.find("{name: t0, ");
+  REQUIRE(pos != std::string::npos);
+  yaml.replace(pos, 11, "{name: t0, timeout: {cycles: 64}, ");
+  const auto plan = plan_of(yaml);
+  CHECK_FALSE(dependency_rejects);
+  DependencyGraph graph;
+  const auto report = checked(plan, held(plan), &graph);
+  REQUIRE_FALSE(report.findings.empty());
+  const auto notes = dependency_explanation(graph, report.findings.front());
+  REQUIRE(notes.size() >= 6);
+  CHECK(notes.back().starts_with("Fix: "));
+  const auto joined = [&]() {
+    std::string all;
+    for (const auto &line : notes)
+      all += line + "\n";
+    return all;
+  }();
+  INFO(joined);
+  // Configured switch names appear rather than internal node IDs, and helper nodes stay hidden.
+  CHECK(joined.find("grant of response output ") != std::string::npos);
+  CHECK(joined.find(" -> ") != std::string::npos);
+  CHECK(joined.find("rsp_node") == std::string::npos);
+  CHECK(joined.find("grant.before") == std::string::npos);
+  CHECK(joined.find("grant.after") == std::string::npos);
+  CHECK(joined.find("grant.other") == std::string::npos);
+  CHECK(joined.find("target.behind") == std::string::npos);
+  CHECK(joined.find(" waits for ") != std::string::npos);
+  CHECK(joined.find("(M1 grant.contention)") != std::string::npos);
+  CHECK(joined.find("(M2 grant.downstream)") != std::string::npos);
+  CHECK(joined.find("M3 grant.continuation") != std::string::npos);
+  CHECK(joined.find("word on response link ") != std::string::npos);
+  CHECK(joined.find("response head of target ") != std::string::npos);
+  CHECK(joined.find("Exclusion X2 on target/t0") != std::string::npos);
+  CHECK(joined.find("Unmet completion premise answer on target/t0") != std::string::npos);
+  CHECK(joined.find("Unmet completion premise pool_fair on target/t0") != std::string::npos);
+}

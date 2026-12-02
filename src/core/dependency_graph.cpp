@@ -1365,6 +1365,9 @@ private:
     for (const auto &[at, name] : shown)
       g.shown.emplace_back(position[at], name);
     std::ranges::sort(g.shown);
+    for (const auto &n : plan.nodes)
+      g.node_labels.emplace_back(n.id, n.name);
+    std::ranges::sort(g.node_labels);
     return g;
   }
 };
@@ -1773,6 +1776,259 @@ std::vector<std::string> declared_cycle(const DependencyGraph &g, const Dependen
   lines.push_back(declared_fix(steps, routed, self_loop));
   return lines;
 }
+
+bool is_helper_kind(std::string_view kind) {
+  return kind.starts_with("target.behind") || kind == "grant.before" || kind == "grant.after" ||
+         kind == "grant.other";
+}
+
+std::string switch_label(const DependencyGraph &g, std::string_view id) {
+  const auto at = std::ranges::lower_bound(
+      g.node_labels, id, {}, [](const auto &p) -> std::string_view { return p.first; });
+  return at != g.node_labels.end() && at->first == id ? at->second : std::string(id);
+}
+
+std::string scope_label(std::string_view scope) {
+  if (scope == "req/")
+    return "request";
+  if (scope == "rsp/")
+    return "response";
+  if (scope == "req_write/")
+    return "write request";
+  if (scope == "req_read/")
+    return "read request";
+  if (scope == "rsp_write/")
+    return "write response";
+  if (scope == "rsp_read/")
+    return "read response";
+  return std::string(scope);
+}
+
+std::pair<std::string_view, std::string> split_way(std::string_view key) {
+  if (key.ends_with("/read"))
+    return {key.substr(0, key.size() - 5), " (read)"};
+  if (key.ends_with("/write"))
+    return {key.substr(0, key.size() - 6), " (write)"};
+  return {key, ""};
+}
+
+std::string format_scoped_hop(const DependencyGraph &g, std::string_view key,
+                              std::string_view what) {
+  const auto slash = key.find('/');
+  if (slash == std::string_view::npos)
+    return std::string(what) + " " + std::string(key);
+  const auto scope = key.substr(0, slash + 1);
+  auto rest = key.substr(slash + 1);
+  std::string suffix;
+  if (rest.ends_with("/read")) {
+    rest = rest.substr(0, rest.size() - 5);
+    suffix = " for reads";
+  }
+  const auto gt = rest.find('>');
+  if (gt == std::string_view::npos)
+    return scope_label(scope) + " " + std::string(what) + " " + switch_label(g, rest) + suffix;
+  const auto from = switch_label(g, rest.substr(0, gt));
+  const auto to = switch_label(g, rest.substr(gt + 1));
+  return scope_label(scope) + " " + std::string(what) + " " + from + " -> " + to + suffix;
+}
+
+std::string format_holder(const DependencyGraph &g, std::string_view holder, bool response) {
+  if (holder.starts_with("endpoint/"))
+    return std::string(response ? "target " : "initiator ") + std::string(holder.substr(9));
+  if (holder.starts_with("node/"))
+    return "switch " + switch_label(g, holder.substr(5));
+  return std::string(holder);
+}
+
+std::pair<std::string_view, std::string_view> split_grant_key(std::string_view key) {
+  if (const auto ep = key.find("/endpoint/"); ep != std::string_view::npos)
+    return {key.substr(0, ep), key.substr(ep + 1)};
+  if (const auto nd = key.find("/node/"); nd != std::string_view::npos)
+    return {key.substr(0, nd), key.substr(nd + 1)};
+  return {key, {}};
+}
+
+std::string format_target_pair(std::string_view key, std::string_view lead) {
+  const auto [base, way] = split_way(key);
+  const auto first = base.find('/');
+  if (first == std::string_view::npos)
+    return std::string(lead) + " of target " + std::string(base) + way;
+  const auto target = base.substr(0, first);
+  const auto rest = base.substr(first + 1);
+  if (rest.starts_with("flow")) {
+    if (const auto second = rest.find('/'); second != std::string_view::npos)
+      return std::string(lead) + " of target " + std::string(target) + " flow " +
+             std::string(rest.substr(4, second - 4)) + " for initiator " +
+             std::string(rest.substr(second + 1)) + way;
+  }
+  return std::string(lead) + " of target " + std::string(target) + " for initiator " +
+         std::string(rest) + way;
+}
+
+std::string format_stage_key(const DependencyGraph &g, std::string_view key) {
+  const auto slash = key.find('/');
+  if (slash == std::string_view::npos)
+    return std::string(key);
+  const auto rest = key.substr(slash + 1);
+  const auto scope_end = rest.find('/');
+  if (scope_end == std::string_view::npos)
+    return std::string(key);
+  const auto scope = rest.substr(0, scope_end + 1);
+  if (scope != "req/" && scope != "rsp/" && scope != "req_write/" && scope != "req_read/" &&
+      scope != "rsp_write/" && scope != "rsp_read/")
+    return std::string(key);
+  const auto after_scope = rest.substr(scope_end + 1);
+  const auto tail_slash = after_scope.find('/');
+  const auto link_part =
+      tail_slash == std::string_view::npos ? after_scope : after_scope.substr(0, tail_slash);
+  const auto gt = link_part.find('>');
+  if (gt == std::string_view::npos)
+    return std::string(key);
+  const auto from = switch_label(g, link_part.substr(0, gt));
+  const auto to = switch_label(g, link_part.substr(gt + 1));
+  std::string out = scope_label(scope) + " link " + from + " -> " + to;
+  if (tail_slash != std::string_view::npos)
+    out += " (" + std::string(after_scope.substr(tail_slash + 1)) + ")";
+  return out;
+}
+
+std::string hardware_node_name(const DependencyGraph &g, std::uint32_t id) {
+  const auto &n = g.nodes[id];
+  const std::string_view k = n.kind, key = n.key;
+  if (k == "grant.held" || k == "output.wire") {
+    const auto [out_key, holder] = split_grant_key(key);
+    const bool response = out_key.starts_with("rsp");
+    if (k == "grant.held")
+      return "grant of " + format_scoped_hop(g, out_key, "output") + " held by " +
+             format_holder(g, holder, response);
+    return "wire of " + format_scoped_hop(g, out_key, "output") + " from " +
+           format_holder(g, holder, response);
+  }
+  if (k == "link.word")
+    return "word on " + format_scoped_hop(g, key, "link");
+  if (k == "join.held") {
+    const auto [base, way] = split_way(key);
+    const auto dir = way == " (read)" ? "reads" : way == " (write)" ? "writes" : "";
+    if (n.component.starts_with("target/"))
+      return "join grant of target " + std::string(base) +
+             (dir[0] ? std::string(" for ") + dir : "");
+    return "join grant " + std::string(base) + (dir[0] ? std::string(" for ") + dir : "");
+  }
+  if (k == "target.join") {
+    const auto [base, way] = split_way(key);
+    return "join word of target " + std::string(base) + way;
+  }
+  if (k == "target.head")
+    return format_target_pair(key, "response head");
+  if (k == "target.pool")
+    return "context pool of target " + std::string(key);
+  if (k == "source.merge")
+    return "request merger of initiator " + std::string(key);
+  if (k == "source.entry") {
+    const auto [base, way] = split_way(key);
+    return "request entry of initiator " + std::string(base) + way;
+  }
+  if (k == "source.pool")
+    return "unit pool of initiator " + std::string(key);
+  if (k == "source.id_table")
+    return "ID table of initiator " + std::string(key);
+  if (k == "source.return")
+    return "response return of initiator " + std::string(key);
+  if (k == "source.staging") {
+    const auto [base, way] = split_way(key);
+    return "response staging of initiator " + std::string(base) + way;
+  }
+  if (k == "gather.single") {
+    const auto [base, way] = split_way(key);
+    return "single-read gather of initiator " + std::string(base) + way;
+  }
+  if (k == "gather.tag") {
+    const auto [base, way] = split_way(key);
+    return "per-read gather of initiator " + std::string(base) + way;
+  }
+  if (k == "marker.control")
+    return "marker control of initiator " + std::string(key);
+  if (k == "marker.packet")
+    return "marker packet hold of initiator " + std::string(key);
+  if (k == "merge.single")
+    return "single-read upsize merge of target " + std::string(key);
+  if (k == "merge.stored")
+    return format_target_pair(key, "stored upsize word");
+  if (k == "occupancy.pipe")
+    return "pipe stage on " + format_stage_key(g, key);
+  if (k == "occupancy.adapter")
+    return "width adapter on " + format_stage_key(g, key);
+  if (k == "occupancy.crossing")
+    return "clock crossing on " + format_stage_key(g, key);
+  if (k == "occupancy.endpoint_pipe")
+    return "endpoint pipe " + std::string(key);
+  if (k == "log_bank.output")
+    return "log bank output " + std::string(key);
+  if (k == "logger.slot")
+    return "error logger slot " + std::string(key);
+  if (k == "logger.assembly")
+    return "error logger assembly " + std::string(key);
+  if (k == "observe.head")
+    return "observation head " + std::string(key);
+  if (k == "env.consumer") {
+    const auto [base, way] = split_way(key);
+    return "initiator " + std::string(base) + " response consumer" + way;
+  }
+  if (k == "env.source_data")
+    return "initiator " + std::string(key) + " write data";
+  if (k == "env.target_request")
+    return "target " + std::string(key) + " request acceptance";
+  if (k == "env.target_response")
+    return "target " + std::string(key) + " response source";
+  if (k == "env.bank_done")
+    return "log bank " + std::string(key) + " bus completion";
+  if (k == "env.logger_wait")
+    return "error logger " + std::string(key) + " drain";
+  if (const auto at =
+          std::ranges::lower_bound(g.shown, id, {}, [](const auto &s) { return s.first; });
+      at != g.shown.end() && at->first == id)
+    return at->second;
+  if (k == "endpoint.source.req")
+    return "initiator " + std::string(key) + " request";
+  if (k == "endpoint.source.rsp")
+    return "initiator " + std::string(key) + " response";
+  if (k == "endpoint.target.req")
+    return "target " + std::string(key) + " request";
+  if (k == "endpoint.target.rsp")
+    return "target " + std::string(key) + " response";
+  if (k == "endpoint.link")
+    return format_scoped_hop(g, key, "link");
+  if (k == "endpoint.output")
+    return format_scoped_hop(g, key, "output");
+  return n.kind + " " + n.key;
+}
+
+std::string arbiter_subject_of(const DependencyGraph &g, const DependencyNode &n) {
+  if (n.kind != "grant.held")
+    return {};
+  const auto out_key = split_grant_key(n.key).first;
+  const auto slash = out_key.find('/');
+  if (slash == std::string_view::npos)
+    return {};
+  const auto scope = out_key.substr(0, slash + 1);
+  auto rest = out_key.substr(slash + 1);
+  const bool mixed_read = rest.ends_with("/read");
+  if (mixed_read)
+    rest = rest.substr(0, rest.size() - 5);
+  const auto gt = rest.find('>');
+  if (gt == std::string_view::npos)
+    return {};
+  const auto from = switch_label(g, rest.substr(0, gt));
+  const auto to_raw = rest.substr(gt + 1);
+  const auto to_it = std::ranges::lower_bound(
+      g.node_labels, to_raw, {}, [](const auto &p) -> std::string_view { return p.first; });
+  const std::string to = to_it != g.node_labels.end() && to_it->first == to_raw
+                             ? "node/" + to_it->second
+                             : "endpoint/" + std::string(to_raw);
+  const bool read_lane = mixed_read || scope == "req_read/" || scope == "rsp_read/";
+  return std::string(scope.starts_with("rsp") ? "response/" : "request/") + from + ">" + to +
+         (read_lane ? "/read" : "");
+}
 } // namespace
 
 std::vector<std::string> dependency_explanation(const DependencyGraph &graph,
@@ -1784,13 +2040,64 @@ std::vector<std::string> dependency_explanation(const DependencyGraph &graph,
   auto has = [&](DependencyRule rule) {
     return std::ranges::find(finding.rules, rule) != finding.rules.end();
   };
-  for (std::size_t i = 0; i < finding.cycle.size(); ++i) {
-    const auto &n = graph.nodes[finding.cycle[i]];
-    if (n.kind.starts_with("target.behind") || n.kind == "grant.before" ||
-        n.kind == "grant.after" || n.kind == "grant.other")
-      continue;
-    lines.push_back(n.kind + " " + n.key);
+  const auto n = finding.cycle.size();
+  std::vector<std::size_t> real;
+  for (std::size_t i = 0; i < n; ++i)
+    if (!is_helper_kind(graph.nodes[finding.cycle[i]].kind))
+      real.push_back(i);
+  std::set<std::string> subjects{"network"};
+  const auto record_subject = [&](std::uint32_t id) {
+    const auto &node = graph.nodes[id];
+    if (!node.component.empty())
+      subjects.insert(node.component);
+    if (const auto arb = arbiter_subject_of(graph, node); !arb.empty())
+      subjects.insert(arb);
+  };
+  if (real.empty()) {
+    for (std::size_t i = 0; i < n; ++i) {
+      const auto blocker = finding.cycle[i], blocked = finding.cycle[(i + 1) % n];
+      const auto &info = dependency_rule(finding.rules[i]);
+      lines.push_back(hardware_node_name(graph, blocked) + " waits for " +
+                      hardware_node_name(graph, blocker) + " (" + std::string(info.id) + " " +
+                      std::string(info.name) + ")");
+      record_subject(blocker);
+      record_subject(blocked);
+    }
+  } else {
+    for (std::size_t k = 0; k < real.size(); ++k) {
+      const auto start = real[k], stop = real[(k + 1) % real.size()];
+      const auto blocker = finding.cycle[start], blocked = finding.cycle[stop];
+      bool via_queue = false;
+      DependencyRule end_rule = finding.rules[start];
+      for (std::size_t step = start;;) {
+        const auto next = (step + 1) % n;
+        end_rule = finding.rules[step];
+        if (next != stop && end_rule == DependencyRule::QueueOrder)
+          via_queue = true;
+        if (next == stop)
+          break;
+        step = next;
+      }
+      const auto &info = dependency_rule(end_rule);
+      auto rule_text = std::string(info.id) + " " + std::string(info.name);
+      if (via_queue && end_rule != DependencyRule::QueueOrder) {
+        const auto &qinfo = dependency_rule(DependencyRule::QueueOrder);
+        rule_text += " via " + std::string(qinfo.id) + " " + std::string(qinfo.name);
+      }
+      lines.push_back(hardware_node_name(graph, blocked) + " waits for " +
+                      hardware_node_name(graph, blocker) + " (" + rule_text + ")");
+      record_subject(blocker);
+      record_subject(blocked);
+    }
   }
+  for (const auto &x : graph.excluded)
+    if (subjects.contains(x.subject))
+      lines.push_back("Exclusion " + x.rule + " on " + x.subject +
+                      (x.liveness.empty() ? "" : " (liveness " + x.liveness + ")"));
+  for (const auto &u : graph.unmet)
+    if (subjects.contains(u.subject))
+      lines.push_back("Unmet completion premise " + u.clause + " on " + u.subject + ": " +
+                      u.reason);
   if (has(DependencyRule::Continuation))
     lines.push_back("Fix: a response output stays with a target between two words of a read toward "
                     "a source that gathers one read at a time, and that target's next word waits "

@@ -115,6 +115,8 @@ struct DependencyGraph {
   std::vector<DependencyCause> causes;       // by from, then to
   // The name a cycle report gives an endpoint level node, by node; with causes only.
   std::vector<std::pair<std::uint32_t, std::string>> shown;
+  // Configured switch names by internal switch node ID, for readable hardware cycle notes.
+  std::vector<std::pair<std::string, std::string>> node_labels;
   bool operator==(const DependencyGraph &) const = default;
 };
 // One cycle: its nodes in order, each blocking the next and the last the first, and the rule of
