@@ -36,8 +36,8 @@ A build with `NOCLOOM_BUILD_TESTS` also needs these tools.
 | A second C++20 compiler | Clang when the main compiler is GCC, GCC when it is Clang. No version check. `NOCLOOM_DETERMINISM_COMPILERS=OFF` removes this requirement |
 
 Tests with the `formal` label also need SymbiYosys (`sby`) with the Z3 solver,
-and Lean 4.24.0 with `lake`. CMake does not check these tools. The tests fail
-without them. The `quick` label needs none of them.
+slang, and Lean 4.24.0 with `lake`. CMake does not check these tools. The tests
+fail without them. The `quick` label needs none of them.
 
 Test `atomic_alu_lean` also needs CaDiCaL version 2. Lean 4.24.0 does not
 accept the proofs that CaDiCaL 3 writes.

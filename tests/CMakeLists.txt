@@ -421,6 +421,15 @@ set_tests_properties(rtl_differential_mutants PROPERTIES TIMEOUT 3600 LABELS "fo
 # largest process, a Lean build, reaches about 0.7 GB, and the build runs several at once.
 nocloom_test_memory(4096 rtl_differential rtl_differential_mutants)
 nocloom_test_memory(2048 rtl_differential_small)
+# The printed Verilog elaborated by slang and compared with the netlist, and its syntax
+# kinds compared with the Lean subset (run_rtl_second_parser.py). slang is required.
+add_test(NAME rtl_second_parser
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_rtl_second_parser.py
+    --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/rtl_second_parser)
+set_tests_properties(rtl_second_parser PROPERTIES TIMEOUT 1800 LABELS "formal;release"
+  PROCESSORS 1)
+# The elaborated tree of the largest design takes about 2.5 GB to read.
+nocloom_test_memory(3072 rtl_second_parser)
 add_test(NAME netlist_split
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_netlist_split.py
     --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/netlist_split

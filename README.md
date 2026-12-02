@@ -199,8 +199,8 @@ cmake --build build --target cppcheck
 
 The `edit` label selects quick checks and short simulations. The `ci` label
 selects the tests that the Build workflow runs. `ctest --test-dir build` runs
-all tests. Formal tests also need SymbiYosys (`sby`) with Z3, and Lean 4.24.0
-with `lake`. The `clang-format` target reformats the sources in place.
+all tests. Formal tests also need SymbiYosys (`sby`) with Z3, slang, and Lean
+4.24.0 with `lake`. The `clang-format` target reformats the sources in place.
 
 [tests/SUITES.md](tests/SUITES.md) describes the test tiers and resource limits.
 The suite runner plans 8 GiB of memory per test slot and keeps 16 GiB or more
