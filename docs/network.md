@@ -5,7 +5,8 @@ Requests and responses travel through separate directed graphs. Without
 `topology`, you declare the physical graphs and their endpoint attachments.
 
 The C++ [mesh helper](library.md#mesh-topology-helper) builds these graphs and
-explicit X-then-Y routes from grid dimensions and endpoint coordinates. See
+explicit routes from grid dimensions and endpoint coordinates, X then Y or
+Y then X per graph. See
 [read and write paths](read-write-paths.md) for separate graphs and
 [link parity](link-parity.md) for link parity.
 

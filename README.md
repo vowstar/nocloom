@@ -136,7 +136,7 @@ burst tags) and `tilelink_uh_target.yaml` (TL-UH packet contexts).
 | Endpoints with levels | In a network with scheduling levels, a full AXI target must be at least as wide as the network. Full AXI initiators and targets can be read-only or write-only |
 | Routing | NocLoom fixes each route at generation. It rejects routes that form a cycle of waits and [reports](docs/network.md#route-cycle-report) the routes of each wait. It rejects [cycles through declared waits](docs/external-components.md#rejected-cycles) of [external components](docs/external-components.md) before generation. See [dependency checks](docs/dependency-checks.md) for coverage |
 | Output files | Always: Verilog-2001 RTL and three JSON files, which are the map, the bundle and the dependency graph. Optional: IP-XACT (`--ipxact`), address table (`--address-table`), CDC constraints (`--cdc-constraints`), C headers (`--c-header`), netlist (`--netlist`), verify manifest (`--verify-manifest`), path report (`--path-report`) and read refinement map (`--refinement`) |
-| C++ library | In-memory generation, tree and mesh topology helpers, and a CMake package. The core library does no file I/O and prints nothing |
+| C++ library | In-memory generation, tree and mesh topology helpers, and a CMake package. Mesh routes go X then Y or Y then X, one order per graph. The core library does no file I/O and prints nothing |
 
 ## Limits
 
