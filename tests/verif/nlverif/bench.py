@@ -159,9 +159,9 @@ def clock_period(periods, domain):
 def probe_monitors(case, probes, main_clock):
     """White-box probe groups (fixture probes.json of the build): one event
     per group per clock while out of reset, the group's nets concatenated
-    in table order. An entry with "variants" (a text-fault build) reads
-    each net from the copy +NLV_FAULT selects, the core otherwise. Returns
-    (sv text, meta)."""
+    in table order. A group with "clock" samples on that domain's clock. An
+    entry with "variants" (a text-fault build) reads each net from the copy
+    +NLV_FAULT selects, the core otherwise. Returns (sv text, meta)."""
     if not probes:
         return "", []
     spec = case.get("probes", {})
@@ -179,8 +179,9 @@ def probe_monitors(case, probes, main_clock):
         for group in entry["groups"]:
             port = "q%d" % len(meta)
             nets = ", ".join(net(wire) for _, wire, _ in group["nets"])
+            clock = "clk_" + group["clock"] if "clock" in group else main_clock
             text.append(
-                f"always @(posedge {main_clock}) if (rst_n === 1'b1)\n"
+                f"always @(posedge {clock}) if (rst_n === 1'b1)\n"
                 f"  $fwrite(nlv_fd, \"{{\\\"t\\\":%0.0f,\\\"c\\\":%0d,\\\"k\\\":\\\"pr\\\","
                 f"\\\"p\\\":\\\"{port}\\\",\\\"x\\\":\\\"%0h\\\"}}\\n\", "
                 f"($realtime * 1000.0), nlv_cycle, {{{nets}}});")

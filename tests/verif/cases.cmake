@@ -1056,6 +1056,27 @@ if(TARGET nocloom_mesh_example)
   endforeach()
 endif()
 
+# The link load report against the transfers counted at every link position: each start address
+# of each flow issued once. A gaps case runs a target that pauses read data and fails one beat.
+foreach(variant IN ITEMS "single;examples;12;" "shared;examples;16;" "clocks;examples;12;"
+    "half;examples;12;" "wide;examples;19;" "wide_gaps;examples;19;--gaps" "separate;tests;38;"
+    "mixed;tests;14;" "down;tests;22;" "up;tests;22;" "merge;tests;21;" "packets;tests;19;"
+    "packets_gaps;tests;19;--gaps")
+  list(GET variant 0 suffix)
+  list(GET variant 1 root)
+  list(GET variant 2 positions)
+  list(GET variant 3 gaps)
+  string(REPLACE "_gaps" "" example ${suffix})
+  nocloom_verif_case(NAME link_load_counts_${suffix} LAYER rtl TIER focused TIMEOUT 600
+    FEATURES topology axi4 ci MEMORY_MB 2048 PROCESSORS 2
+    CONTRACTS AXI.ROUTE.LOCAL_OFFSET
+    COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/run_link_load_counts.py
+      --cli $<TARGET_FILE:nocloom_cli> --case ${NLV_CASES}/link_load_counts.py
+      --definition ${PROJECT_SOURCE_DIR}/${root}/link_loads/${example}.yaml
+      --traffic ${PROJECT_SOURCE_DIR}/${root}/link_loads/${example}.traffic.yaml
+      --positions ${positions} ${gaps})
+endforeach()
+
 nocloom_verif_case(NAME verif_wishbone_classic LAYER rtl TIER focused TIMEOUT 600
   FEATURES wishbone ci MEMORY_MB 2048
   CONTRACTS AXI.ROUTE.LOCAL_OFFSET AXI.ERR.READ_ZERO AXI.W.UNSTROBED_ZERO AXI.TIMEOUT.EXACT
