@@ -52,7 +52,7 @@ pass. The items below fall outside the hardware wait contract.
 | Item | Reason |
 | --- | --- |
 | Separate and mixed read/write path exclusions | `X1` to `X3` use bounded `L2s_read_write` and `L7s_single_answer` checks. `X4` to `X7` omit a separate-path liveness shape |
-| Clock gating exclusion `X7` | Checked to a bounded depth only |
+| Unbounded exclusion proofs (`X1` to `X7`) | Public SymbiYosys `prove` mode does not converge on the exclusion shapes. Every exclusion shape stays bounded in public checks |
 | External component waits against hardware pools | Declared waits sit in the endpoint view without edges into hardware resource nodes |
 | External component compliance | NocLoom takes declared waits and buffer duties as input and cannot inspect external RTL |
 | Multi-network composition | Each check inspects one generated network at a time |
@@ -63,15 +63,15 @@ An exclusion leaves a relation out of the graph when hardware structure makes
 that wait impossible. The `excluded` list of the dependency file records every
 applied exclusion, its subject and its liveness shape.
 
-| Rule | Omitted wait | Condition |
-| --- | --- | --- |
-| `X1` | Response contention at an initiator's final output | At most one target answers the source at a time |
-| `X2` | Cross-direction contention inside a target | Target handles both reads and writes without blocking one behind the other |
-| `X3` | Cross-direction contention inside a source | Source separates read and write return progress |
-| `X4` | Interleaved target queue order | Multi-outstanding AXI target without read interleaving |
-| `X5` | Interleaved target queue order | Single-outstanding AXI target |
-| `X6` | Interleaved target queue order | Non-AXI target with ordered single-stream read responses |
-| `X7` | Clock gate wake-up stall | Active traffic keeps gated zones awake |
+| Rule | Omitted wait | Condition | Public check |
+| --- | --- | --- | --- |
+| `X1` | Response contention at an initiator's final output | At most one target answers the source at a time | Bounded BMC (`L7_single_answer`, `L7s_single_answer`, depth 24) |
+| `X2` | Cross-direction contention inside a target | Target handles both reads and writes without blocking one behind the other | Bounded BMC (`L2_read_write`, `L2s_read_write`, depth 24) |
+| `X3` | Cross-direction contention inside a source | Source separates read and write return progress | Bounded BMC (`L2_read_write`, `L2s_read_write`, depth 24) |
+| `X4` | Interleaved target queue order | Multi-outstanding AXI target without read interleaving | Bounded BMC (`L8_merged_contexts`, depth 18) |
+| `X5` | Interleaved target queue order | Single-outstanding AXI target | Bounded BMC (`L3_one_burst`, depth 24) |
+| `X6` | Interleaved target queue order | Non-AXI target with ordered single-stream read responses | Bounded BMC (`L1_plain`, depth 24) |
+| `X7` | Clock gate wake-up stall | Active traffic keeps gated zones awake | Bounded BMC (`L4_gated_merge`, depth 12) |
 
 Environment nodes (`F1` to `F6`) state endpoint duties outside the network. See
 [endpoint progress rules](timeout-and-progress.md#shared-request-and-response-paths)

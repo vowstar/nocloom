@@ -130,6 +130,21 @@ def main():
     if not all(name in no_proof for name in ('port_completes_of_progress',
                                              'answer_alone_does_not_complete')):
         failures.append('What has no proof does not name the port completion premises')
+    # Verify exclusion proof records agree with live.CASES and README bounded status.
+    case_by_name = {c[0]: c for c in live.CASES}
+    seen_rules = set()
+    for rec in live.EXCLUSION_PROOFS:
+        seen_rules.add(rec['rule'])
+        c = case_by_name.get(rec['case'])
+        if not c or c[1] != rec['shape'] or c[4] != rec['public_mode']:
+            failures.append('exclusion proof record mismatch: %s' % (rec,))
+        if rec['unbounded_public'] != (rec['public_mode'] == 'prove'):
+            failures.append('exclusion proof unbounded flag mismatch: %s' % (rec,))
+    if seen_rules != {f'X{i}' for i in range(1, 8)}:
+        failures.append('exclusion proof records cover %s, expected X1..X7' % sorted(seen_rules))
+    if all(not rec['unbounded_public'] for rec in live.EXCLUSION_PROOFS):
+        if 'Bounded checks only' not in no_proof:
+            failures.append('What has no proof must state bounded checks when no exclusion proves unbounded')
     for failure in failures:
         print('FAIL', failure)
     if failures:

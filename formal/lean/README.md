@@ -44,7 +44,7 @@ Verilog](#fair-and-generated-verilog) for run assumptions.
 | An external component keeps its declared waits and has no other wait | The declaration is an input. Nothing compares it with the component | A model of the component and a proof that it refines the declaration |
 | A network without a model table completes its transactions | No model table, so no rule check and no theorem | A model that states more than 4096 endpoint pairs, several outputs for one destination, and bound sources with several paths |
 | Slot capacities and context counts equal the storage of generated Verilog | A rule derives them from the network plan. They are not compared with the Verilog | A comparison with the storage of generated Verilog |
-| Generated Verilog answers every request without a depth bound | Bounded checks only, apart from the two direct AXI4 designs of test `transaction_completion` | Unbounded checks on the small shapes |
+| Generated Verilog answers every request without a depth bound | Bounded checks only, apart from the two direct AXI4 designs of test `transaction_completion`. Public SymbiYosys `prove` mode (`abc pdr` and `smtbmc z3`) does not converge on the exclusion shapes (X1 to X7), recorded in `tests/run_liveness_formal.py` | Unbounded checks on the exclusion shapes |
 | Data correctness and timing bounds | Outside the model | Transaction simulation checks data on its configurations. See [test suites](../../tests/SUITES.md) |
 
 ## Build and check

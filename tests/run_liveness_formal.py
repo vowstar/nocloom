@@ -498,19 +498,33 @@ def run_case(case, args):
             f'assume({choice});' for choice in choices) + 'end\n'
         top = top.replace('endmodule', directed + 'endmodule')
     (work / 'top.sv').write_text(''.join(f'`define {d}\n' for d in defines) + top)
-    engine = {'bmc': 'abc bmc3' if args.engine == 'abc' else 'smtbmc z3', 'cover': 'smtbmc z3'}[mode]
-    if mode == 'cover' and want == 'pass':
-        engine = 'smtbmc --unroll z3'
-    options = 'aigsmt z3\n' if mode == 'bmc' and args.engine == 'abc' else ''
+    if mode == 'prove':
+        if args.engine == 'abc' and not shape_['gating']:
+            engine = 'abc pdr -l'
+            options = 'aigsmt z3\n'
+            depth_line = ''
+        else:
+            engine = 'smtbmc z3'
+            options = ''
+            depth_line = f'depth {depth}\n'
+    else:
+        engine = {'bmc': 'abc bmc3' if args.engine == 'abc' else 'smtbmc z3',
+                  'cover': 'smtbmc z3'}[mode]
+        if mode == 'cover' and want == 'pass':
+            engine = 'smtbmc --unroll z3'
+        options = 'aigsmt z3\n' if mode == 'bmc' and args.engine == 'abc' else ''
+        depth_line = f'depth {depth}\n'
     if shape_['gating']:
         options += 'multiclock on\n'
-        depth *= 2
+        if depth_line:
+            depth *= 2
+            depth_line = f'depth {depth}\n'
     # Flatten these models before pruning so unused child ports do not
     # remain in the SMT model used for witnesses and counterexamples.
     flatten = mode == 'cover' or shape_['history']
     prep = 'prep -top nl_live' + (' -flatten\nopt_clean -purge' if flatten else '')
     (work / 'live.sby').write_text(
-        f"[options]\nmode {mode}\ndepth {depth}\n{options}\n[engines]\n{engine}\n\n[script]\n"
+        f"[options]\nmode {mode}\n{depth_line}{options}\n[engines]\n{engine}\n\n[script]\n"
         f"read_verilog -formal design.v\nread -formal top.sv\n{prep}\n\n"
         "[files]\ndesign.v\ntop.sv\n")
     begin = time.monotonic()
@@ -579,8 +593,36 @@ CASES = [
 ]
 
 
+# Machine-readable proof status for every dependency exclusion (X1 to X7).
+# Each entry names the liveness shape and public sby case. None of these shapes
+# converges under sby mode prove (abc pdr or smtbmc z3) within CI budgets, so
+# every public check stays bounded (bmc) and is recorded as bounded in the manuals.
+EXCLUSION_PROOFS = [
+    dict(rule='X1', paths='shared', shape='L7_single_answer', case='L7_prove',
+         public_mode='bmc', depth=24, bound=10, unbounded_public=False),
+    dict(rule='X1', paths='separate', shape='L7s_single_answer', case='L7s_prove',
+         public_mode='bmc', depth=24, bound=10, unbounded_public=False),
+    dict(rule='X2', paths='shared', shape='L2_read_write', case='L2_prove',
+         public_mode='bmc', depth=24, bound=10, unbounded_public=False),
+    dict(rule='X2', paths='separate', shape='L2s_read_write', case='L2s_prove',
+         public_mode='bmc', depth=24, bound=10, unbounded_public=False),
+    dict(rule='X3', paths='shared', shape='L2_read_write', case='L2_prove',
+         public_mode='bmc', depth=24, bound=10, unbounded_public=False),
+    dict(rule='X3', paths='separate', shape='L2s_read_write', case='L2s_prove',
+         public_mode='bmc', depth=24, bound=10, unbounded_public=False),
+    dict(rule='X4', paths='shared', shape='L8_merged_contexts', case='L8_depth18_weak_prove',
+         public_mode='bmc', depth=18, bound=10, unbounded_public=False),
+    dict(rule='X5', paths='shared', shape='L3_one_burst', case='L3_prove',
+         public_mode='bmc', depth=24, bound=10, unbounded_public=False),
+    dict(rule='X6', paths='shared', shape='L1_plain', case='L1_prove',
+         public_mode='bmc', depth=24, bound=10, unbounded_public=False),
+    dict(rule='X7', paths='shared', shape='L4_gated_merge', case='L4_depth12_weak_prove',
+         public_mode='bmc', depth=12, bound=10, unbounded_public=False),
+]
+
+
 def selftest(args):
-    """Check cover result binding."""
+    """Check cover result binding, prove-mode sby generation and exclusion proof records."""
     from unittest.mock import patch
 
     real_run = subprocess.run
@@ -641,6 +683,29 @@ def selftest(args):
         with patch.object(subprocess, 'run', side_effect=run):
             row = run_case(upgrade, opts)
         assert row['got'] == want, (label, row, want)
+    # Verify unbounded prove mode builds a valid sby script for both abc pdr and smtbmc z3.
+    case_map = {c[0]: c for c in CASES}
+    for rec in EXCLUSION_PROOFS:
+        assert rec['shape'] in SHAPES, rec
+        assert rec['case'] in case_map, rec
+        entry = case_map[rec['case']]
+        assert entry[1] == rec['shape'] and entry[4] == rec['public_mode'], (rec, entry)
+        assert rec['unbounded_public'] == (rec['public_mode'] == 'prove'), rec
+    for eng, gating_shape, want_engine in (('abc', 'L1_plain', 'abc pdr -l'),
+                                           ('z3', 'L1_plain', 'smtbmc z3'),
+                                           ('abc', 'L4_gated_merge', 'smtbmc z3')):
+        def run_prove(command, **kwargs):
+            if command[0] != 'sby':
+                return real_run(command, **kwargs)
+            return subprocess.CompletedProcess(command, 0, stdout='PASS\n', stderr='')
+
+        prove_work = root / f'prove-{eng}-{gating_shape}'
+        opts = argparse.Namespace(cli=args.cli.resolve(), work=prove_work,
+                                  bound=10, depth=24, engine=eng, limit=1200)
+        with patch.object(subprocess, 'run', side_effect=run_prove):
+            row = run_case((f'P_{eng}', gating_shape, False, [], 'prove', D, PASS), opts)
+        sby_txt = (prove_work / f'P_{eng}' / 'live.sby').read_text(encoding='utf-8')
+        assert row['got'] == 'pass' and 'mode prove' in sby_txt and want_engine in sby_txt, sby_txt
     print('LIVENESS DRIVER PASS')
     return 0
 
@@ -700,6 +765,8 @@ def main():
     ap.add_argument('--depth', type=int, default=24)
     ap.add_argument('--limit', type=int, default=1200)
     ap.add_argument('--engine', choices=('abc', 'z3'), default='abc')
+    ap.add_argument('--prove', action='store_true',
+                    help='Run selected *_prove cases in sby prove (unbounded) mode')
     # Require each selected case to produce a counterexample, for fault-injected RTL.
     ap.add_argument('--expect-fail', action='store_true')
     args = ap.parse_args()
@@ -715,6 +782,8 @@ def main():
     for case in CASES:
         if args.only and not re.search(args.only, case[0]):
             continue
+        if args.prove and case[4] == 'bmc' and case[6] == PASS:
+            case = (case[0], case[1], case[2], case[3], 'prove', case[5], case[6])
         row = run_case(case, args)
         if args.expect_fail:
             row['want'] = CEX
@@ -724,6 +793,7 @@ def main():
     (args.work / 'budgets.json').write_text(json.dumps(budgets, indent=1) + '\n')
     for budget in budgets:
         print('COVER_BUDGET', budget['task'], budget['seconds'], budget['limit'], budget['status'])
+    (args.work / 'exclusion_proofs.json').write_text(json.dumps(EXCLUSION_PROOFS, indent=1) + '\n')
     (args.work / 'results.json').write_text(json.dumps(rows, indent=1) + '\n')
     bad = [r for r in rows if r['want'] != r['got']] + [b for b in budgets if b['status'] != 'PASS']
     print('LIVENESS', 'FAIL' if bad else 'PASS', len(rows))
