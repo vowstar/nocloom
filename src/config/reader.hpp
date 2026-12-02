@@ -1,13 +1,16 @@
 #pragma once
 // The strict YAML reader shared by the schema parser (yaml.cpp) and the
 // shorthand expansion (shorthand.cpp). Internal to nocloom_config.
+#include "nocloom/config.hpp"
 #include "nocloom/definition.hpp"
 #include <array>
 #include <charconv>
 #include <initializer_list>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
+#include <yaml-cpp/eventhandler.h>
 #include <yaml-cpp/yaml.h>
 
 namespace nocloom::config::detail {
@@ -138,6 +141,85 @@ public:
   void sequence(const YAML::Node &node, const std::string &path) const {
     if (!node.IsSequence())
       fail("NCL_SCHEMA_TYPE", path, "Expected a sequence", node.Mark());
+  }
+};
+
+// Rejects the YAML features and sizes that the readers do not accept, as a document is parsed.
+class Guard final : public YAML::EventHandler {
+  struct Frame {
+    bool map = false;
+    bool key = true;
+    std::set<std::string> keys;
+  };
+  Reader &reader_;
+  std::vector<Frame> stack_;
+  std::size_t nodes_ = 0;
+  unsigned documents_ = 0;
+  void check(const YAML::Mark &mark, const std::string &tag, YAML::anchor_t anchor) {
+    if (++nodes_ > max_nodes)
+      reader_.fail("NCL_RESOURCE_LIMIT", "", "YAML node limit exceeded", mark);
+    if (anchor != 0 || (tag != "?" && tag != "!" && !tag.empty()) ||
+        (mark.pos >= 0 && static_cast<std::size_t>(mark.pos) < reader_.text.size() &&
+         reader_.text[static_cast<std::size_t>(mark.pos)] == '!'))
+      reader_.fail("NCL_SCHEMA_YAML_FEATURE", "", "Anchors and explicit tags are not supported",
+                   mark);
+  }
+  void finish() {
+    if (!stack_.empty() && stack_.back().map)
+      stack_.back().key = !stack_.back().key;
+  }
+  void start(const YAML::Mark &mark, const std::string &tag, YAML::anchor_t anchor, bool map) {
+    check(mark, tag, anchor);
+    if (!stack_.empty() && stack_.back().map && stack_.back().key)
+      reader_.fail("NCL_SCHEMA_TYPE", "", "Mapping keys must be scalar strings", mark);
+    if (stack_.size() >= max_depth)
+      reader_.fail("NCL_RESOURCE_LIMIT", "", "YAML nesting limit exceeded", mark);
+    stack_.push_back({map, true, {}});
+  }
+
+public:
+  explicit Guard(Reader &reader) : reader_(reader) {}
+  void OnDocumentStart(const YAML::Mark &mark) override {
+    if (++documents_ != 1)
+      reader_.fail("NCL_SCHEMA_YAML_FEATURE", "", "Only one YAML document is accepted", mark);
+  }
+  void OnDocumentEnd() override {}
+  void OnAnchor(const YAML::Mark &mark, const std::string &) override {
+    reader_.fail("NCL_SCHEMA_YAML_FEATURE", "", "Anchors are not supported", mark);
+  }
+  void OnAlias(const YAML::Mark &mark, YAML::anchor_t) override {
+    reader_.fail("NCL_SCHEMA_YAML_FEATURE", "", "Aliases are not supported", mark);
+  }
+  void OnNull(const YAML::Mark &mark, YAML::anchor_t anchor) override {
+    check(mark, "", anchor);
+    reader_.fail("NCL_SCHEMA_TYPE", "", "Null values are not supported", mark);
+  }
+  void OnScalar(const YAML::Mark &mark, const std::string &tag, YAML::anchor_t anchor,
+                const std::string &value) override {
+    check(mark, tag, anchor);
+    if (!stack_.empty() && stack_.back().map && stack_.back().key) {
+      if (value == "<<")
+        reader_.fail("NCL_SCHEMA_YAML_FEATURE", "", "Merge keys are not supported", mark);
+      if (!stack_.back().keys.insert(value).second)
+        reader_.fail("NCL_SCHEMA_DUPLICATE_KEY", value, "Duplicate mapping key", mark);
+    }
+    finish();
+  }
+  void OnSequenceStart(const YAML::Mark &m, const std::string &t, YAML::anchor_t a,
+                       YAML::EmitterStyle::value) override {
+    start(m, t, a, false);
+  }
+  void OnSequenceEnd() override {
+    stack_.pop_back();
+    finish();
+  }
+  void OnMapStart(const YAML::Mark &m, const std::string &t, YAML::anchor_t a,
+                  YAML::EmitterStyle::value) override {
+    start(m, t, a, true);
+  }
+  void OnMapEnd() override {
+    stack_.pop_back();
+    finish();
   }
 };
 

@@ -13,6 +13,8 @@ Result<config::ParsedTimingResults> load_timing_results(const std::filesystem::p
 // A static timing report in one analysis mode, with the unit of its times.
 Result<TimingReport> load_timing_report(const std::filesystem::path &path, std::string_view mode,
                                         config::TimeUnit unit);
+// A traffic matrix in YAML, from a .yaml or .yml file.
+Result<config::ParsedTraffic> load_traffic(const std::filesystem::path &path);
 // Writes the artifacts into a new directory and replaces no file. Artifacts whose paths differ
 // only in ASCII letter case need a directory that keeps them apart: the parent of the new
 // directory is tested first, and NCL_IO_CASE reports a directory that holds such names as one file,

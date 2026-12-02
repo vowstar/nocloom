@@ -2052,6 +2052,13 @@ add_test(NAME clock_qualified_period
 set_tests_properties(clock_qualified_period PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
   TIMEOUT 60 LABELS "rtl;focused;ci" ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
 
+add_executable(nocloom_traffic_unit unit/traffic.cpp)
+target_link_libraries(nocloom_traffic_unit PRIVATE nocloom_config nocloom_core
+  Catch2::Catch2WithMain)
+target_compile_definitions(nocloom_traffic_unit PRIVATE NOCLOOM_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+add_test(NAME traffic_structure COMMAND nocloom_traffic_unit)
+set_tests_properties(traffic_structure PROPERTIES TIMEOUT 120 LABELS "unit;quick;ci")
+
 # Unified verification environment; see tests/verif/CMakeLists.txt.
 add_subdirectory(verif)
 # The resource specification for the memory reservations above.

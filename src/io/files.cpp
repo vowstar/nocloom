@@ -148,6 +148,16 @@ Result<TimingReport> load_timing_report(const std::filesystem::path &path, std::
   return config::parse_timing_report(text.value(), mode, unit, path.string());
 }
 
+Result<config::ParsedTraffic> load_traffic(const std::filesystem::path &path) {
+  if (path.extension() != ".yaml" && path.extension() != ".yml")
+    return Result<config::ParsedTraffic>::failure(
+        failure("NCL_INPUT_FORMAT", "Expected a .yaml or .yml file"));
+  auto text = read_text(path, config::max_input_bytes);
+  if (!text)
+    return Result<config::ParsedTraffic>::failure(text.diagnostics());
+  return config::parse_traffic(text.value(), path.string());
+}
+
 Result<WriteReport> write_artifacts(const ArtifactSet &artifacts,
                                     const std::filesystem::path &output_directory) {
   return detail::write_artifacts(artifacts, output_directory, detail::ignores_letter_case);

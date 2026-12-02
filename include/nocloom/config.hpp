@@ -1,5 +1,6 @@
 #pragma once
 #include "nocloom/definition.hpp"
+#include "nocloom/traffic.hpp"
 #include <string_view>
 
 namespace nocloom::config {
@@ -27,4 +28,14 @@ inline constexpr std::size_t max_report_bytes = max_report_mib * 1024 * 1024;
 enum class TimeUnit { Ps, Ns };
 Result<TimingReport> parse_timing_report(std::string_view text, std::string_view mode,
                                          TimeUnit unit, std::string_view source_label = {});
+
+// A traffic matrix in YAML (TrafficMatrix), with the place of each field for the
+// diagnostics of link_loads. The parser checks the form of the text: a rate without a byte or
+// transaction unit fails with NCL_TRAFFIC_UNIT, a number beyond its size with NCL_TRAFFIC_RANGE
+// and a cache stage without fill_bytes with NCL_TRAFFIC_CACHE.
+struct ParsedTraffic {
+  TrafficMatrix matrix;
+  SourceMap sources;
+};
+Result<ParsedTraffic> parse_traffic(std::string_view text, std::string_view source_label = {});
 } // namespace nocloom::config
