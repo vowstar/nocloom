@@ -1,0 +1,35 @@
+schema_version: 10
+name: loads_merge
+address_width: 32
+reset_ports: [{name: reset_n}]
+test_ports: [{name: test}]
+clock_domains:
+  - {name: main, clock_port: clk_main, reset_port: reset_n, test_port: test}
+initiators:
+  - {name: cpu, clock_domain: main, protocol: axi4, data_width: 32, len_width: 8, id_width: 2}
+targets:
+  - {name: mem, clock_domain: main, protocol: axi4, data_width: 64, len_width: 8, mappings: [{base: '0x0', size: '0x10000'}], attributes: amba}
+transport: {data_width: 64, max_outstanding: 1}
+connectivity: all
+topology:
+  request:
+    nodes:
+      - {name: a, clock_domain: main}
+      - {name: b, clock_domain: main, transport_word_bytes: 32}
+    links:
+      - {from: a, to: b, pipeline: {slice: full}}
+    entries:
+      - {endpoint: cpu, node: a, pipeline: {slice: forward}}
+    exits:
+      - {endpoint: mem, node: b, pipeline: {slice: forward}}
+  response:
+    nodes:
+      - {name: x, clock_domain: main}
+      - {name: y, clock_domain: main, transport_word_bytes: 32}
+    links:
+      - {from: x, to: y, sender_pipeline: {slice: forward}, pipeline: {slice: full}}
+    entries:
+      - {endpoint: mem, node: x, pipeline: {slice: forward}}
+    exits:
+      - {endpoint: cpu, node: y, pipeline: {slice: forward}}
+output: {backend: verilog, language: verilog_2001}

@@ -2064,6 +2064,23 @@ add_test(NAME link_loads_cli
     --cli $<TARGET_FILE:nocloom_cli> --examples ${PROJECT_SOURCE_DIR}/examples/link_loads
     --work ${CMAKE_CURRENT_BINARY_DIR}/link_loads_cli)
 set_tests_properties(link_loads_cli PROPERTIES TIMEOUT 120 LABELS "config;quick;ci")
+# The report against an independent model on 200 generated matrices.
+add_test(NAME traffic_model
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/traffic_model.py
+    --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/traffic_model
+    ${PROJECT_SOURCE_DIR}/examples/link_loads/single.yaml
+    ${PROJECT_SOURCE_DIR}/examples/link_loads/shared.yaml
+    ${PROJECT_SOURCE_DIR}/examples/link_loads/clocks.yaml
+    ${PROJECT_SOURCE_DIR}/examples/link_loads/half.yaml
+    ${PROJECT_SOURCE_DIR}/examples/link_loads/wide.yaml
+    ${CMAKE_CURRENT_SOURCE_DIR}/link_loads/separate.yaml
+    ${CMAKE_CURRENT_SOURCE_DIR}/link_loads/mixed.yaml
+    ${CMAKE_CURRENT_SOURCE_DIR}/link_loads/down.yaml
+    ${CMAKE_CURRENT_SOURCE_DIR}/link_loads/up.yaml
+    ${CMAKE_CURRENT_SOURCE_DIR}/link_loads/merge.yaml
+    ${CMAKE_CURRENT_SOURCE_DIR}/link_loads/packets.yaml
+    ${CMAKE_CURRENT_SOURCE_DIR}/link_loads/depth.yaml)
+set_tests_properties(traffic_model PROPERTIES TIMEOUT 900 LABELS "config;ci")
 # Unified verification environment; see tests/verif/CMakeLists.txt.
 add_subdirectory(verif)
 # The resource specification for the memory reservations above.

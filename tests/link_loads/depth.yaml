@@ -1,0 +1,38 @@
+schema_version: 10
+name: loads_depth
+address_width: 32
+reset_ports: [{name: reset_n}]
+test_ports: [{name: test}]
+clock_domains:
+  - {name: main, clock_port: clk_main, reset_port: reset_n, test_port: test, period_ps: 1000}
+  - {name: slow, clock_port: clk_slow, reset_port: reset_n, test_port: test, period_ps: 1600}
+clock_crossings:
+  - {from_domain: slow, to_domain: main, depth: 2}
+initiators:
+  - {name: cpu, clock_domain: main, protocol: axi4, data_width: 64, len_width: 8, id_width: 2}
+targets:
+  - {name: mem, clock_domain: slow, protocol: axi4, data_width: 64, len_width: 8, mappings: [{base: '0x0', size: '0x10000'}], attributes: amba}
+transport: {max_outstanding: 1}
+connectivity: all
+topology:
+  request:
+    nodes:
+      - {name: a, clock_domain: main}
+      - {name: b, clock_domain: slow}
+    links:
+      - {from: a, to: b, pipeline: {slice: full}}
+    entries:
+      - {endpoint: cpu, node: a, pipeline: {slice: forward}}
+    exits:
+      - {endpoint: mem, node: b, pipeline: {slice: forward}}
+  response:
+    nodes:
+      - {name: x, clock_domain: slow}
+      - {name: y, clock_domain: main}
+    links:
+      - {from: x, to: y, pipeline: {slice: full}}
+    entries:
+      - {endpoint: mem, node: x, pipeline: {slice: forward}}
+    exits:
+      - {endpoint: cpu, node: y, pipeline: {slice: forward}}
+output: {backend: verilog, language: verilog_2001}
