@@ -228,7 +228,8 @@ beats per transfer word. See
 
 ## Wait checks
 
-NocLoom checks wait cycles at four scopes.
+NocLoom checks wait cycles at four scopes. See
+[dependency checks](dependency-checks.md) for the coverage matrix.
 
 | Scope | Result | Diagnostic or artifact |
 | --- | --- | --- |

@@ -89,10 +89,11 @@ and diagnostics.
 
 ## Dependency graph
 
-The dependency JSON lists resource waits, ranks and exclusions. The graph splits
-into two disjoint views with no edge crossing between them: the endpoint-level
-view (`endpoint.*` nodes and endpoint-level rules) and the hardware wait graph
-(resource nodes and `M` or `E` rules, see
+The dependency JSON lists resource waits, ranks and exclusions. See
+[dependency checks](dependency-checks.md) for the coverage matrix. The graph
+splits into two disjoint views with no edge crossing between them: the
+endpoint-level view (`endpoint.*` nodes and endpoint-level rules) and the
+hardware wait graph (resource nodes and `M` or `E` rules, see
 [dependency format](#dependency-format)).
 
 [Cycles through declared waits](external-components.md#rejected-cycles) of

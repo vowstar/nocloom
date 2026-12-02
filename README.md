@@ -134,7 +134,7 @@ burst tags) and `tilelink_uh_target.yaml` (TL-UH packet contexts).
 | Scheduling levels | Fixed levels from 0 to 7 on [full AXI](docs/protocols.md), AHB-Lite and AHB5 initiators to full AXI targets, or on 32-bit APB networks. Full AXI initiators support AxQOS maps. AXI5, ACE5-Lite and AXI4 targets can drive AxQOS from the level |
 | Bandwidth limits | A full AXI or 32-bit APB initiator can have a byte budget. A shaper holds requests while the initiator is over the budget. A marker selects the level from the budget instead. See [Scheduling](docs/scheduling.md) |
 | Endpoints with levels | In a network with scheduling levels, a full AXI target must be at least as wide as the network. Full AXI initiators and targets can be read-only or write-only |
-| Routing | NocLoom fixes each route at generation. It rejects routes that form a cycle of waits and [reports](docs/network.md#route-cycle-report) the routes of each wait. It also rejects [cycles through declared waits](docs/external-components.md#rejected-cycles) of [external components](docs/external-components.md) before generation |
+| Routing | NocLoom fixes each route at generation. It rejects routes that form a cycle of waits and [reports](docs/network.md#route-cycle-report) the routes of each wait. It rejects [cycles through declared waits](docs/external-components.md#rejected-cycles) of [external components](docs/external-components.md) before generation. See [dependency checks](docs/dependency-checks.md) for coverage |
 | Output files | Always: Verilog-2001 RTL and three JSON files, which are the map, the bundle and the dependency graph. Optional: IP-XACT (`--ipxact`), address table (`--address-table`), CDC constraints (`--cdc-constraints`), C headers (`--c-header`), netlist (`--netlist`), verify manifest (`--verify-manifest`), path report (`--path-report`) and read refinement map (`--refinement`) |
 | C++ library | In-memory generation, tree and mesh topology helpers, and a CMake package. The core library does no file I/O and prints nothing |
 
@@ -175,6 +175,7 @@ field path, a message, the file line and column when known, and a [diagnostic co
 | [Transactions](docs/transactions.md) | Bursts in flight, target IDs, read interleaving, [AXI5 atomic transactions](docs/axi5-atomic.md), exclusive access and timeouts |
 | [Scheduling](docs/scheduling.md) | Levels, AxQOS maps, bandwidth shapers and bandwidth markers |
 | [Output files](docs/outputs.md) | Map, bundle, dependency graph, [IP-XACT](docs/ipxact.md), address table, CDC constraints, C headers and [path report](docs/path-report.md) |
+| [Dependency checks](docs/dependency-checks.md) | Four wait checks, hardware wait coverage matrix, exclusions and acyclicity limits |
 | [Timing results](docs/timing-results.md) | Slacks and delays of static timing analysis for the path report and the stage plan |
 | [C headers](docs/c-headers.md) | Address and error log register macros |
 | [Error logging](docs/error-logging.md) | Register windows, [capture](docs/error-log-capture.md), filters and alarms |
