@@ -198,7 +198,6 @@ TEST_CASE("ACE5-Lite constraints and refused coherency properties", "[ace5-lite]
     refuse([](auto &p) { p.coherency_connection = true; }, "coherency_connection",
            "Coherency_Connection_Signals");
     refuse([](auto &p) { p.storage_cmo = true; }, "storage_cmo", "Storage_CMO");
-    refuse([](auto &p) { p.shareable_cache = true; }, "shareable_cache", "Shareable_Cache_Support");
     refuse([](auto &p) { p.cache_line_bytes = 128; }, "cache_line_bytes", "Cache_Line_Size");
   }
   // The axi5 object names both protocols that take it.
@@ -792,8 +791,8 @@ initiators:
             write_plus_cmo: true, persist_cmo: true, cache_stash: full, stash_nid: true,
             stash_lpid: true, prefetch: true, write_zero: true, write_no_snoop_full: true,
             invalidate_hint: true, deallocation: true, write_deferrable: true,
-            unstash_translation: true, untranslated: v3, sid_width: 8, unique_id: true,
-            interface_check: all}}
+            unstash_translation: true, shareable_cache: true, untranslated: v3, sid_width: 8,
+            unique_id: true, interface_check: all}}
 targets:
   - {name: mmu, clock_domain: main, protocol: ace5_lite, data_width: 64, address_width: 32,
      id_width: 5, len_width: 8, attributes: amba,
@@ -801,8 +800,8 @@ targets:
             write_plus_cmo: true, persist_cmo: true, cache_stash: full, stash_nid: true,
             stash_lpid: true, prefetch: true, write_zero: true, write_no_snoop_full: true,
             invalidate_hint: true, deallocation: true, write_deferrable: true,
-            unstash_translation: true, untranslated: v3, sid_width: 8, unique_id: true,
-            interface_check: all},
+            unstash_translation: true, shareable_cache: true, untranslated: v3, sid_width: 8,
+            unique_id: true, interface_check: all},
      mappings: [{base: '0x0', size: '0x10000'}]}
   - {name: ram, clock_domain: main, protocol: ace5_lite, data_width: 64, address_width: 32,
      id_width: 5, len_width: 8, attributes: amba, mappings: [{base: '0x10000', size: '0x10000'}]}
@@ -844,5 +843,76 @@ output: {backend: verilog, language: verilog_2001}
     auto d = parsed(with("ace5_lite", "{}"));
     d.initiators[0].axi5.emplace().cache_stash = static_cast<Axi5CacheStash>(9);
     CHECK(has(refused(d), "NCL_AXI5_PROPERTIES", "initiators[0].axi5.cache_stash"));
+  }
+}
+
+TEST_CASE("Shareable_Cache_Support validation and 3-bit RRESP generation",
+          "[ace5-lite][shareable-cache]") {
+  using namespace nocloom;
+  const std::string sc_yaml = R"(schema_version: 10
+name: ace5_sc
+address_width: 32
+clock_gating: false
+reset_ports: [{name: reset_n}]
+clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n}]
+initiators:
+  - {name: cpu, clock_domain: main, protocol: ace5_lite, data_width: 64, id_width: 3, len_width: 8,
+     axi5: {shareable_cache: true}}
+targets:
+  - {name: l3, clock_domain: main, protocol: ace5_lite, data_width: 64, id_width: 5, len_width: 8,
+     attributes: amba, axi5: {shareable_cache: true}, mappings: [{base: '0x0', size: '0x10000'}]}
+  - {name: ram, clock_domain: main, protocol: ace5_lite, data_width: 64, id_width: 5, len_width: 8,
+     attributes: amba, mappings: [{base: '0x10000', size: '0x10000'}]}
+transport: {data_width: 64}
+connectivity: all
+output: {backend: verilog, language: verilog_2001}
+)";
+  const auto base = parsed(sc_yaml);
+  const auto gen = generate(base);
+  REQUIRE(gen);
+  const auto &rtl = artifact(gen.value(), ".v");
+  CHECK(port(rtl, "output wire [2:0] nl_i_cpu_rresp,"));
+  CHECK(port(rtl, "input wire [2:0] nl_t_l3_rresp,"));
+  CHECK(port(rtl, "input wire [1:0] nl_t_ram_rresp,"));
+
+  // Rejected without shareable, ARSNOOP, AWSNOOP, AxCACHE, read channel or write channel.
+  {
+    auto d =
+        parsed(with("axi5", "{shareable_cache: true, read_snoop_width: 4, write_snoop_width: 4}"));
+    CHECK(has(refused(d), "NCL_ACE5_LITE_OPCODES", "initiators[0].axi5.shareable"));
+  }
+  {
+    auto d = base;
+    d.targets[0].axi5->read_snoop_width = 0;
+    CHECK(has(refused(d), "NCL_ACE5_LITE_OPCODES", "targets[0].axi5.read_snoop_width"));
+  }
+  {
+    auto d = base;
+    d.targets[0].axi5->write_snoop_width = 0;
+    CHECK(has(refused(d), "NCL_ACE5_LITE_OPCODES", "targets[0].axi5.write_snoop_width"));
+  }
+  {
+    auto d = base;
+    d.targets[0].axi5->cache = false;
+    CHECK(has(refused(d), "NCL_ACE5_LITE_OPCODES", "targets[0].axi5.cache"));
+  }
+  {
+    auto d = base;
+    d.targets[0].access = Access::ReadOnly;
+    CHECK(has(refused(d), "NCL_ACE5_LITE_OPCODES", "targets[0].axi5.shareable_cache"));
+  }
+  {
+    auto d = base;
+    d.targets[0].access = Access::WriteOnly;
+    CHECK(has(refused(d), "NCL_ACE5_LITE_OPCODES", "targets[0].axi5.shareable_cache"));
+  }
+  // Atomic transactions combined with shareable_cache give NCL_AXI5_ATOMIC_RESPONSES.
+  {
+    auto d = base;
+    d.initiators[0].axi5->atomic = true;
+    d.targets[0].atomic = AtomicAccess::Target;
+    const auto diags = refused(d);
+    CHECK(has(diags, "NCL_AXI5_ATOMIC_RESPONSES", "initiators[0].axi5.atomic", "cpu"));
+    CHECK(has(diags, "NCL_AXI5_ATOMIC_RESPONSES", "targets[0].atomic", "l3"));
   }
 }

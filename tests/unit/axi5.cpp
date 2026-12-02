@@ -475,7 +475,7 @@ TEST_CASE("Each rejected property of the manual has a diagnostic", "[axi5]") {
                   std::string::npos);
     }));
   }
-  CHECK(rows == 28);
+  CHECK(rows == 27);
   // The property table lists each of the 97 properties of the specification once.
   const auto &table = properties;
   const std::regex any_row(R"(\n\| ([A-Z][A-Za-z_0-9.]+) \| )");
@@ -5137,6 +5137,155 @@ TEST_CASE("StashTranslation and UnstashTranslation across initiator and outlet",
       CHECK(s.out("nl_axi_awmmuvalid") == 1);
       CHECK(s.out("nl_axi_awmmusid") == 0x5a);
       CHECK(s.out("nl_axi_wvalid") == 0);
+    }
+  }
+}
+
+TEST_CASE("Shareable_Cache_Support carries ReadShared, ReadClean, WriteBackFull, WriteEvictFull "
+          "and OKAYDIRTY",
+          "[axi5][ace5-lite][shareable-cache]") {
+  using namespace nocloom;
+  using namespace nocloom::detail;
+
+  SECTION("Initiator forwards ReadShared/ReadClean to supporting windows and rejects others") {
+    Axi4InitiatorProfile init{"s_sc", 64, 32, 3, 8, true, true, 0};
+    init.start_address = true;
+    init.result_bits = 3;
+    init.rresp_bits = 3;
+    init.extended_read_ok = true;
+    init.axi5_ports.domain = true;
+    init.axi5_ports.read_snoop = true;
+    init.axi5_ports.write_snoop = true;
+    init.axi5_ports.shareable_cache = true;
+    init.axi5_attributes.cmo = 4;
+    init.axi5_attributes.domain = 2;
+    init.axi5_attributes.snoop = 5;
+    init.user_bits = init.axi5_attributes.bits();
+    init.admitted_windows = std::vector<AddressWindow>{{0x0, 0x10000}, {0x10000, 0x10000}};
+    init.cmo_windows = {CmoWindow{{0x0, 0x10000}, 0, true, false, false, true}};
+    init.write_op_windows = {
+        WriteOpWindow{
+            {0x0, 0x10000}, 0, write_cap_shareable | write_cap_shareable_cache | write_cap_line_ok},
+        WriteOpWindow{{0x10000, 0x10000}, 0, write_cap_shareable | write_cap_line_ok}};
+    const auto hw = lower_axi4_initiator(init);
+    REQUIRE(hw);
+    Axi5Stepper s(hw.value().ir);
+    s.set("nl_rreq_ready", 1);
+    s.set("nl_wreq_ready", 1);
+    s.set("nl_axi_rready", 1);
+    s.set("nl_axi_bready", 1);
+
+    // 1. ReadShared (1) to supporting window -> forwarded with read_op_read_shared (7), OKAYDIRTY.
+    s.set("nl_axi_arvalid", 1);
+    s.set("nl_axi_arid", 1);
+    s.set("nl_axi_araddr", 0x0040);
+    s.set("nl_axi_arlen", 7);
+    s.set("nl_axi_arsize", 3);
+    s.set("nl_axi_arburst", 1);
+    s.set("nl_axi_arcache", 0xf);
+    s.set("nl_axi_ardomain", 1);
+    s.set("nl_axi_arsnoop", 1);
+    CHECK(s.out("nl_rreq_valid") == 1);
+    const auto cmo_off = init.user_bits - init.axi5_attributes.snoop - init.axi5_attributes.domain -
+                         init.axi5_attributes.cmo;
+    CHECK(((s.out("nl_rreq_user") >> cmo_off) & 0xfU) == read_op_read_shared);
+    s.tick();
+    s.set("nl_axi_arvalid", 0);
+    for (unsigned i = 0; i < 8; ++i) {
+      s.set("nl_rrsp_valid", 1);
+      s.set("nl_rrsp_first", i == 0 ? 1 : 0);
+      s.set("nl_rrsp_last", i == 7 ? 1 : 0);
+      s.set("nl_rrsp_result", result_okaydirty);
+      s.set("nl_rrsp_data", 0x12340000ULL + i);
+      s.tick();
+      CHECK(s.out("nl_axi_rvalid") == 1);
+      CHECK(s.out("nl_axi_rresp") == 6);
+      CHECK(s.out("nl_axi_rdata") == 0x12340000ULL + i);
+      CHECK(s.out("nl_axi_rlast") == (i == 7 ? 1U : 0U));
+    }
+    s.set("nl_rrsp_valid", 0);
+    s.tick();
+
+    // 2. ReadClean (2) to non-supporting window (0x10040) -> local SLVERR with 8 beats, no rreq.
+    s.set("nl_axi_arvalid", 1);
+    s.set("nl_axi_araddr", 0x10040);
+    s.set("nl_axi_arsnoop", 2);
+    CHECK(s.out("nl_rreq_valid") == 0);
+    s.tick();
+    s.set("nl_axi_arvalid", 0);
+    s.tick();
+    for (unsigned i = 0; i < 8; ++i) {
+      CHECK(s.out("nl_axi_rvalid") == 1);
+      CHECK(s.out("nl_axi_rresp") == 2);
+      CHECK(s.out("nl_axi_rlast") == (i == 7 ? 1U : 0U));
+      s.tick();
+    }
+
+    // 3. WriteEvictFull (5) to non-supporting window (0x10040) -> drains 8 W beats, local OKAY.
+    s.set("nl_axi_awvalid", 1);
+    s.set("nl_axi_awid", 2);
+    s.set("nl_axi_awaddr", 0x10040);
+    s.set("nl_axi_awlen", 7);
+    s.set("nl_axi_awsize", 3);
+    s.set("nl_axi_awburst", 1);
+    s.set("nl_axi_awcache", 0xf);
+    s.set("nl_axi_awdomain", 1);
+    s.set("nl_axi_awsnoop", 5);
+    s.set("nl_axi_wvalid", 1);
+    s.set("nl_axi_wstrb", 0xff);
+    for (unsigned i = 0; i < 8; ++i) {
+      s.set("nl_axi_wlast", i == 7 ? 1 : 0);
+      CHECK(s.out("nl_wreq_valid") == 0);
+      s.tick();
+      s.set("nl_axi_awvalid", 0);
+    }
+    s.set("nl_axi_wvalid", 0);
+    CHECK(s.out("nl_axi_bvalid") == 1);
+    CHECK(s.out("nl_axi_bresp") == 0);
+    s.tick();
+  }
+
+  SECTION("Outlet emits ReadShared/ReadClean/WriteBackFull/WriteEvictFull and downgrades WBF") {
+    for (const bool sc : {true, false}) {
+      Axi4OutletProfile out{
+          "t_sc", 64, 4, 8, 2, true, std::vector<AddressMapping>{{0x0, 0x10000, 0, {}, 0, 0}}};
+      out.id_sources = {0};
+      out.source_bits = 2;
+      out.address_bits = 32;
+      out.result_bits = 3;
+      out.rresp_bits = sc ? 3U : 2U;
+      out.extended_read_ok = true;
+      out.axi5_ports.domain = true;
+      out.axi5_ports.read_snoop = true;
+      out.axi5_ports.write_snoop = true;
+      out.axi5_ports.shareable_cache = sc;
+      out.axi5_attributes.cmo = 4;
+      out.axi5_attributes.domain = 2;
+      out.axi5_attributes.snoop = 5;
+      out.user_bits = out.axi5_attributes.bits();
+      const auto hw = lower_axi4_outlet(out);
+      REQUIRE(hw);
+      Axi5Stepper s(hw.value().ir);
+      const std::uint64_t u_wbf =
+          (1ULL << out.axi5_attributes.domain_offset()) |
+          (std::uint64_t{write_op_write_back_full} << out.axi5_attributes.snoop_offset());
+      s.set("nl_wreq_valid", 1);
+      s.set("nl_wreq_write", 1);
+      s.set("nl_wreq_first", 1);
+      s.set("nl_wreq_last", 0);
+      s.set("nl_wreq_address", 0x0040);
+      s.set("nl_wreq_start_address", 0x0040);
+      s.set("nl_wreq_length", 7);
+      s.set("nl_wreq_size", 3);
+      s.set("nl_wreq_burst", 1);
+      s.set("nl_wreq_cache", 0xf);
+      s.set("nl_wreq_be", 0xff);
+      s.set("nl_wreq_user", u_wbf);
+      s.set("nl_axi_awready", 0);
+      s.set("nl_axi_wready", 0);
+      s.tick();
+      REQUIRE(s.out("nl_axi_awvalid") == 1);
+      CHECK(s.out("nl_axi_awsnoop") == (sc ? 3U : 1U));
     }
   }
 }

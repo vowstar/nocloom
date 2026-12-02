@@ -668,7 +668,9 @@ struct EngineLowering {
     auto is_wuf = shareable::eq_op(l, snoop, write_op_unique_full);
     if (!has_stash)
       is_wuf = l.either(is_wuf, shareable::eq_op(l, snoop, write_op_unique_full_stash));
-    auto enable = l.both(is_wuf, full);
+    if (!p.axi5_ports.shareable_cache)
+      is_wuf = l.either(is_wuf, shareable::eq_op(l, snoop, write_op_write_back_full));
+    auto enable = p.axi5_ports.domain ? l.both(is_wuf, full) : zero;
     if (atomic_native)
       enable = l.both(enable, l.eq(d.at("atomic"), 0));
     auto code = l.b.concat(l.num(bits - 1, 0), enable);
@@ -718,6 +720,16 @@ struct EngineLowering {
     if (p.axi5_ports.unstash_translation)
       code = l.pick(shareable::eq_op(l, snoop, write_op_unstash_translation),
                     l.num(bits, write_op_to_awsnoop(write_op_unstash_translation)), code);
+    if (p.axi5_ports.shareable_cache) {
+      code = l.pick(
+          shareable::eq_op(l, snoop, write_op_write_back_full),
+          l.pick(full, l.num(bits, write_op_to_awsnoop(write_op_write_back_full)), l.num(bits, 0)),
+          code);
+      code = l.pick(
+          shareable::eq_op(l, snoop, write_op_write_evict_full),
+          l.pick(full, l.num(bits, write_op_to_awsnoop(write_op_write_evict_full)), l.num(bits, 0)),
+          code);
+    }
     return code;
   }
   // ARSNOOP for a read packet: two-bit CMO uses cmo_opcode verbatim; wider read_op fields

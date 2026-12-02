@@ -88,6 +88,8 @@ struct CmoWindow {
   std::uint64_t flows = 0; // Zero admits every route class.
   bool shareable = false;
   bool persist = false;
+  bool cmo = true;
+  bool shareable_cache = false;
 };
 // Per-window target support flags for ACE5-Lite write opcodes.
 enum WriteOpCaps : unsigned {
@@ -105,6 +107,7 @@ enum WriteOpCaps : unsigned {
   write_cap_line_ok = 1U << 11,
   write_cap_stash_trans = 1U << 12,
   write_cap_unstash_trans = 1U << 13,
+  write_cap_no_snoop_full = 1U << 14,
 };
 struct WriteOpWindow {
   AddressWindow window;
@@ -248,6 +251,10 @@ struct Axi4InitiatorProfile {
   std::vector<CmoWindow> cmo_windows{};
   std::vector<WriteOpWindow> write_op_windows{};
   unsigned translation_write_caps = 0;
+  bool needs_write_op_windows() const {
+    return axi5_ports.has_write_op_windows() ||
+           (mte == Axi5Tagging::Simplified && axi5_ports.write_no_snoop_full);
+  }
   // AXI faces use AxUSER and APB5 uses PAUSER, with one driver per network flag.
   unsigned user_port_bits = 0, response_user_port_bits = 0;
   unsigned data_user_port_bits = 0;
@@ -269,6 +276,7 @@ struct Axi4InitiatorProfile {
   std::optional<LockWindow> translation_lock_window = std::nullopt;
   std::optional<bool> translation_cmo_shareable = std::nullopt;
   bool translation_cmo_persist = false;
+  bool translation_shareable_cache = false;
   // A burst may cross destination windows (an admitted page shared by targets): an ID is bound to
   // the destination of its last burst's last beat, and a burst issues under it when it starts
   // there.

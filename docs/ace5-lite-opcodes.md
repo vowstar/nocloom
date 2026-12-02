@@ -6,7 +6,8 @@ This page describes the optional ACE5-Lite request opcodes configured in the
 [AXI5 interfaces](axi5.md) for the full field list.
 
 The initiator checks the address channel fields of each opcode before target
-access. A request that fails these checks returns SLVERR.
+access. A request that fails these checks returns SLVERR. See
+[MTE tag operations](axi5-mte.md#tag-operations-by-opcode) for the tag checks.
 
 Invalid opcode property combinations give `NCL_ACE5_LITE_OPCODES`.
 
@@ -179,3 +180,23 @@ not support the hint, the network answers OKAY locally with no target access.
 Targets with `unstash_translation` reject `id_policy: folded` (or `automatic`
 resolving to folded) with `NCL_TARGET_ID_POLICY`. They drive `AWIDUNQ` high on
 `UnstashTranslation` when `unique_id: true` is set.
+
+## Shareable cache
+
+Set `shareable_cache: true` on a read-write endpoint with `shareable: true`,
+`AxCACHE`, `ARSNOOP`, `AWSNOOP` and enough `AxLEN` bits for a 64-byte line. It
+widens `RRESP` to 3 bits to carry `OKAYDIRTY` (`110`), and also admits
+`WriteNoSnoopFull` in NSH and SYS.
+
+| Transaction | Channel and opcode | Domain | Shape | At another target |
+| --- | --- | --- | --- | --- |
+| ReadShared | AR `0001` | SH | One Regular 64-byte line, Normal | Local SLVERR, no target access |
+| ReadClean | AR `0010` | SH | One Regular 64-byte line, Normal | Local SLVERR, no target access |
+| WriteBackFull | AW `00011` | SH | One Regular 64-byte line, Normal | Becomes WriteUniqueFull, or WriteUniquePtl after a cut |
+| WriteEvictFull | AW `00101` | SH | One Regular 64-byte line, Normal | Drains W and answers OKAY locally, no target access |
+
+All four are data transactions and require `AxLOCK` low. When a pair limit cuts
+64 bytes, `ReadShared` and `ReadClean` answer SLVERR locally with no target
+access. Under the same cut, `WriteEvictFull` drains W and answers OKAY locally,
+and `WriteBackFull` downgrades to `WriteUniquePtl`. Initiators without
+`shareable_cache` receive `OKAY` when a target returns `OKAYDIRTY`.

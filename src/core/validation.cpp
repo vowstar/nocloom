@@ -1223,8 +1223,6 @@ constexpr Axi5Refusal axi5_refusals[] = {
     {"gdi", "GDI_Support", [](const Axi5Properties &p) { return p.gdi; }},
     {"mec", "MEC_Support and MECID_WIDTH", [](const Axi5Properties &p) { return p.mec; }},
     {"storage_cmo", "Storage_CMO", [](const Axi5Properties &p) { return p.storage_cmo; }},
-    {"shareable_cache", "Shareable_Cache_Support",
-     [](const Axi5Properties &p) { return p.shareable_cache; }},
     {"dvm", "DVM_Message_Support, DVM_v8, DVM_v8.1, DVM_v8.4 and DVM_v9.2",
      [](const Axi5Properties &p) { return p.dvm != Axi5Dvm::None; }},
     {"coherency_connection", "Coherency_Connection_Signals",
@@ -1356,6 +1354,18 @@ void check_ace5_opcodes(Checks &c, const auto &endpoint, const std::string &fiel
       c("NCL_ACE5_LITE_OPCODES", at + ".cache", "deallocation requires ARCACHE for Normal memory");
     if (endpoint.access == Access::WriteOnly)
       c("NCL_ACE5_LITE_OPCODES", at + ".deallocation", "deallocation requires a read channel");
+  }
+  if (p.shareable_cache) {
+    const unsigned rsnoop = p.read_snoop_width.value_or(ace || p.cmo_on_read ? 4U : 0U);
+    if (!p.shareable.value_or(ace))
+      c("NCL_ACE5_LITE_OPCODES", at + ".shareable", "shareable_cache requires shareable: true");
+    if (rsnoop != 4)
+      c("NCL_ACE5_LITE_OPCODES", at + ".read_snoop_width",
+        "shareable_cache requires an ARSNOOP port");
+    if (endpoint.access == Access::WriteOnly)
+      c("NCL_ACE5_LITE_OPCODES", at + ".shareable_cache",
+        "shareable_cache requires a read channel");
+    check_write_line_op(c, endpoint, field, at, "shareable_cache", wsnoop, line_len_short);
   }
 }
 // The axi5 object of an endpoint (docs/axi5.md). Field checks that span connected pairs are in
@@ -2252,7 +2262,8 @@ void check_atomic_combinations(Checks &c) {
       tagged = endpoint.name;
     if (!untranslated && endpoint.axi5->untranslated >= Axi5Untranslated::V2)
       untranslated = endpoint.name;
-    if (!extended_resp && (endpoint.axi5->prefetch || endpoint.axi5->write_deferrable))
+    if (!extended_resp && (endpoint.axi5->prefetch || endpoint.axi5->write_deferrable ||
+                           endpoint.axi5->shareable_cache))
       extended_resp = endpoint.name;
   };
   for (const auto &s : d.initiators)

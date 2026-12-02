@@ -47,7 +47,7 @@ packet splitting and clock domain crossings.
 | WLAST_Present | WLAST is always present. An initiator checks it against the burst length |
 | RLAST_Present | RLAST is always present. The network uses it to find the end of a read |
 | BRESP_WIDTH | 2 bits by default, 3 bits when `untranslated` is `v2` through `v4` or `write_deferrable` is enabled |
-| RRESP_WIDTH | 2 bits by default, 3 bits when `untranslated` is `v2` through `v4` or `prefetch` is enabled |
+| RRESP_WIDTH | 2 bits by default, 3 bits when `untranslated` is `v2` through `v4`, `prefetch` or `shareable_cache` is enabled |
 | Check_Type | [Interface checks](axi5-interface-checks.md) generate and check odd parity at each enabled port |
 | PROT_Present | `prot` selects the AxPROT ports. The three protection bits go with each packet |
 | INSTPRIV_Present | `priv_inst` selects the AxPRIV and AxINST ports. They map to protection bits 0 and 2 |
@@ -71,7 +71,7 @@ packet splitting and clock domain crossings.
 | Read_Interleaving_Disabled | The property has no field in the `axi5` object. A target sets `read_interleaving_disabled`. An initiator port can interleave the read data of different IDs |
 | Shareable_Transactions | `shareable` selects the AxDOMAIN ports. AxDOMAIN goes with each packet. An initiator admits only the transactions of the [legal set](ace5-lite.md#legal-transactions) |
 | AWSNOOP_WIDTH | 0, 4 or 5. The network carries WriteUniqueFull and the enabled extended write opcodes, and gives unlisted opcodes SLVERR |
-| ARSNOOP_WIDTH | 0 or 4. The network admits `0000`, enabled [read cache maintenance](ace5-lite.md#read-cache-maintenance) and [deallocating reads](ace5-lite-opcodes.md#writenosnoopfull-and-deallocating-reads) |
+| ARSNOOP_WIDTH | 0 or 4. The network admits `0000`, enabled [read cache maintenance](ace5-lite.md#read-cache-maintenance), [deallocating reads](ace5-lite-opcodes.md#writenosnoopfull-and-deallocating-reads) and [shareable cache reads](ace5-lite-opcodes.md#shareable-cache) |
 | Cache_Line_Size | Only 64 bytes. The network checks WriteUniqueFull and read cache maintenance against this size |
 | CMO_On_Read | `cmo_on_read` enables CleanShared, CleanInvalid and MakeInvalid. The network checks the shape of each request, selects the target and sends it a whole-line INCR request. See [read cache maintenance](ace5-lite.md#read-cache-maintenance) |
 | Untranslated_Transactions | `untranslated` selects `v1`, `v2`, `v3` or `v4`. Initiators with `translation_target` route untranslated requests directly with full addresses. `v1` and `v2` initiators without `translation_target` decode through MMU target windows. See [untranslated transactions](axi5-untranslated.md) |
@@ -92,6 +92,7 @@ packet splitting and clock domain crossings.
 | DeAllocation_Transactions | `deallocation` carries ReadOnceCleanInvalid and ReadOnceMakeInvalid in SH and downgrades to ReadOnce at non-supporting targets |
 | WriteDeferrable_Transaction | `write_deferrable` carries 5-bit AWSNOOP WriteDeferrable with 3-bit BRESP DEFER and UNSUPPORTED, answering UNSUPPORTED locally when unsupported or cut |
 | UnstashTranslation_Transaction | `unstash_translation` carries dataless 5-bit AWSNOOP UnstashTranslation hints to the translation target or MMU window, or answers OKAY locally |
+| Shareable_Cache_Support | `shareable_cache` carries ReadShared, ReadClean, WriteBackFull, WriteEvictFull, WriteNoSnoopFull and 3-bit RRESP OKAYDIRTY. See [shareable cache](ace5-lite-opcodes.md#shareable-cache) |
 
 ## Rejected properties
 
@@ -108,7 +109,6 @@ packet splitting and clock domain crossings.
 | MEC_Support | The network has no field for AxMECID |
 | MECID_WIDTH | The property follows MEC_Support |
 | Storage_CMO | The property adds a cache maintenance operation to the point of physical storage |
-| Shareable_Cache_Support | The network does not carry the coherent 3-bit read response codes |
 | DVM_Message_Support | The messages use the AC and CR channels. The network has no such channels |
 | DVM_v8 | The property follows DVM_Message_Support |
 | DVM_v8.1 | The property follows DVM_Message_Support |

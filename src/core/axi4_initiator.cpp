@@ -95,6 +95,7 @@ struct Admission {
   std::optional<ValueId> local_unsupported{};
   // WriteZero targeting a non-supporting subordinate expands into a full 64-byte zero write.
   std::optional<ValueId> expand_zero{};
+  std::optional<ValueId> drop_clean_tags{};
   // Outside every admission window (with a miss window): the request fields of a burst that leaves
   // follow it without waiting for the other checks, since a burst failing them sends nothing.
   ValueId unmapped{};
@@ -122,38 +123,58 @@ ValueId untranslated_request(logic::Logic &l, const Axi4InitiatorProfile &p, con
 }
 ValueId cmo_route_ok(logic::Logic &l, const Axi4InitiatorProfile &p, const Descriptor &d) {
   const auto &a = p.axi5_attributes;
+  if (!a.cmo)
+    return l.bit(1);
   const auto at = p.user_bits - a.snoop - a.domain - a.cmo;
   const auto opcode = l.b.slice(d.user, at, a.cmo);
   const auto non_shareable = a.domain ? l.eq(l.b.slice(d.user, at + a.cmo, a.domain), 0) : l.bit(1);
-  std::vector<ValueId> routes, persist_routes;
+  std::vector<ValueId> routes, persist_routes, sc_routes;
   for (const auto &w : p.cmo_windows) {
     auto hit = l.within(d.addr, w.window.base, w.window.base + w.window.size);
     if (w.flows)
       hit = l.both(hit, flow_in(l, p.flows, d.id, w.flows));
-    const auto dom_hit = w.shareable ? hit : l.both(hit, non_shareable);
-    routes.push_back(dom_hit);
-    if (p.axi5_ports.persist_cmo && w.persist)
-      persist_routes.push_back(dom_hit);
-  }
-  auto allowed = l.any(routes);
-  if (p.translation_always || p.translation_by_valid) {
-    const auto trans_ok = p.translation_cmo_shareable
-                              ? (*p.translation_cmo_shareable ? l.bit(1) : non_shareable)
-                              : l.bit(0);
-    allowed = l.pick(untranslated_request(l, p, d), trans_ok, allowed);
-  }
-  if (p.axi5_ports.persist_cmo && a.cmo > 2) {
-    auto p_allowed = l.any(persist_routes);
-    if (p.translation_always || p.translation_by_valid) {
-      const auto p_trans_ok = p.translation_cmo_shareable && p.translation_cmo_persist
-                                  ? (*p.translation_cmo_shareable ? l.bit(1) : non_shareable)
-                                  : l.bit(0);
-      p_allowed = l.pick(untranslated_request(l, p, d), p_trans_ok, p_allowed);
+    if (p.axi5_ports.read_cmo && w.cmo) {
+      const auto dom_hit = w.shareable ? hit : l.both(hit, non_shareable);
+      routes.push_back(dom_hit);
+      if (p.axi5_ports.persist_cmo && w.persist)
+        persist_routes.push_back(dom_hit);
     }
-    allowed = l.pick(l.eq(opcode, read_op_clean_shared_persist), p_allowed, allowed);
+    if (p.axi5_ports.shareable_cache && w.shareable_cache)
+      sc_routes.push_back(hit);
   }
-  const auto not_cmo = a.cmo <= 2 ? l.eq(opcode, 0) : l.inv(shareable::is_read_cmo(l, opcode));
-  return l.either(not_cmo, allowed);
+  ValueId ok = l.bit(1);
+  if (p.axi5_ports.read_cmo) {
+    auto allowed = l.any(routes);
+    if (p.translation_always || p.translation_by_valid) {
+      const auto trans_ok = p.translation_cmo_shareable
+                                ? (*p.translation_cmo_shareable ? l.bit(1) : non_shareable)
+                                : l.bit(0);
+      allowed = l.pick(untranslated_request(l, p, d), trans_ok, allowed);
+    }
+    if (p.axi5_ports.persist_cmo && a.cmo > 2) {
+      auto p_allowed = l.any(persist_routes);
+      if (p.translation_always || p.translation_by_valid) {
+        const auto p_trans_ok = p.translation_cmo_shareable && p.translation_cmo_persist
+                                    ? (*p.translation_cmo_shareable ? l.bit(1) : non_shareable)
+                                    : l.bit(0);
+        p_allowed = l.pick(untranslated_request(l, p, d), p_trans_ok, p_allowed);
+      }
+      allowed = l.pick(l.eq(opcode, read_op_clean_shared_persist), p_allowed, allowed);
+    }
+    const auto not_cmo = a.cmo <= 2 ? l.eq(opcode, 0) : l.inv(shareable::is_read_cmo(l, opcode));
+    ok = l.either(not_cmo, allowed);
+  }
+  if (p.axi5_ports.shareable_cache) {
+    auto sc_allowed = l.any(sc_routes);
+    if (p.translation_always || p.translation_by_valid)
+      sc_allowed = l.pick(untranslated_request(l, p, d),
+                          l.bit(p.translation_shareable_cache ? 1U : 0U), sc_allowed);
+    const auto is_sc = l.either(shareable::eq_op(l, opcode, read_op_read_shared),
+                                shareable::eq_op(l, opcode, read_op_read_clean));
+    const auto sc_ok = l.either(l.inv(is_sc), sc_allowed);
+    ok = p.axi5_ports.read_cmo ? l.both(ok, sc_ok) : sc_ok;
+  }
+  return ok;
 }
 // Target capability check for extended ACE5-Lite write opcodes
 // (Axi4InitiatorProfile::write_op_windows). route_ok joins size_ok (0 -> local SLVERR);
@@ -161,13 +182,13 @@ ValueId cmo_route_ok(logic::Logic &l, const Axi4InitiatorProfile &p, const Descr
 // at a non-supporting target.
 struct WriteOpRoute {
   ValueId route_ok;
-  std::optional<ValueId> local_ok, local_unsup, expand_zero;
+  std::optional<ValueId> local_ok, local_unsup, expand_zero, drop_clean_tags;
 };
 WriteOpRoute write_op_route(logic::Logic &l, const Axi4InitiatorProfile &p, const Descriptor &d) {
   const auto &ports = p.axi5_ports;
   const auto &attr = p.axi5_attributes;
   if (!attr.snoop)
-    return {l.bit(1), {}, {}, {}};
+    return {l.bit(1), {}, {}, {}, {}};
   const auto snoop = l.b.slice(d.user, p.user_bits - attr.snoop, attr.snoop);
   const auto is_shared =
       attr.domain ? shareable::shareable(
@@ -197,7 +218,7 @@ WriteOpRoute write_op_route(logic::Logic &l, const Axi4InitiatorProfile &p, cons
     return l.pick(is_shared, has_cap(mask | write_cap_shareable), has_cap(mask));
   };
   ValueId route_ok = l.bit(1);
-  std::optional<ValueId> local_ok, local_unsup, expand_zero;
+  std::optional<ValueId> local_ok, local_unsup, expand_zero, drop_clean_tags;
   const auto add_local_ok = [&](ValueId cond) {
     local_ok = local_ok ? l.either(*local_ok, cond) : cond;
   };
@@ -251,7 +272,24 @@ WriteOpRoute write_op_route(logic::Logic &l, const Axi4InitiatorProfile &p, cons
     const auto is_ust = shareable::eq_op(l, snoop, write_op_unstash_translation);
     add_local_ok(l.both(is_ust, l.inv(has_cap(write_cap_unstash_trans))));
   }
-  return {route_ok, local_ok, local_unsup, expand_zero};
+  if (ports.shareable_cache) {
+    const auto is_wef = shareable::eq_op(l, snoop, write_op_write_evict_full);
+    add_local_ok(l.both(is_wef, l.inv(has_cap(write_cap_shareable_cache | write_cap_line_ok))));
+    if (p.mte == Axi5Tagging::Simplified || p.mte == Axi5Tagging::Standard) {
+      const auto is_wbf = shareable::eq_op(l, snoop, write_op_write_back_full);
+      drop_clean_tags =
+          l.both(is_wbf, l.inv(has_cap(write_cap_shareable_cache | write_cap_line_ok)));
+    }
+  }
+  if (p.mte == Axi5Tagging::Simplified && (ports.write_no_snoop_full || ports.shareable_cache)) {
+    const auto is_wnsf = shareable::eq_op(l, snoop, write_op_no_snoop_full);
+    const auto converts =
+        l.both(is_wnsf, l.inv(has_cap(write_cap_no_snoop_full | write_cap_line_ok)));
+    drop_clean_tags = drop_clean_tags ? l.either(*drop_clean_tags, converts) : converts;
+  }
+  if (drop_clean_tags)
+    drop_clean_tags = l.both(*drop_clean_tags, l.eq(d.tag_op, tag_op_transfer));
+  return {route_ok, local_ok, local_unsup, expand_zero, drop_clean_tags};
 }
 ValueId locked_packet_ok(logic::Logic &l, const Axi4InitiatorProfile &p, const Descriptor &d,
                          const Admission &a, unsigned transport_address_bits,
@@ -457,12 +495,13 @@ Admission check_admission(logic::Logic &l, const Axi4InitiatorProfile &p, const 
         l.either(l.eq(d.tag_op, tag_op_none), l.eq(l.b.slice(tag_reach, 6, line_run - 6), 0));
     size_ok = l.both(size_ok, line_ok);
   }
-  if (p.axi5_ports.read_cmo && prefix == "rr")
+  if ((p.axi5_ports.read_cmo || p.axi5_ports.shareable_cache) && prefix == "rr")
     size_ok = l.both(size_ok, cmo_route_ok(l, p, d));
   std::optional<WriteOpRoute> w_route;
-  if (p.axi5_ports.has_write_op_windows() && prefix == "wr") {
+  if (p.needs_write_op_windows() && prefix == "wr") {
     w_route = write_op_route(l, p, d);
     size_ok = l.both(size_ok, w_route->route_ok);
+    a.drop_clean_tags = w_route->drop_clean_tags;
   }
   const std::array checks{size_ok,   lock_ok,    a.exclusive_ok, a.burst_ok,
                           a.wrap_ok, a.fixed_ok, a.incr_ok};
@@ -1658,6 +1697,11 @@ struct InitiatorLowering {
     else
       l.b.output("nl_axi_" + signal, value, "axi", signal);
   }
+  enum WriteTagMask : unsigned { Transfer = 1U << 1, Update = 1U << 2 };
+  struct WriteTagRule {
+    ValueId opcode;
+    unsigned allowed = 0;
+  };
   // One address channel's face inputs ("aw" or "ar"), in port order; Lite ties the rest constant.
   AddressFace address_face(const std::string &ch) {
     AddressFace f{};
@@ -1727,7 +1771,9 @@ struct InitiatorLowering {
                                            return port;
                                          });
     std::optional<ValueId> is_cmo, is_shared, no_match, tagged_prefetch;
-    shareable_face(ch, f, block, is_cmo, is_shared, no_match, tagged_prefetch, mmu_valid_port);
+    std::vector<WriteTagRule> tag_rules;
+    shareable_face(ch, f, block, is_cmo, is_shared, no_match, tagged_prefetch, tag_rules,
+                   mmu_valid_port);
     if (p.mte != Axi5Tagging::None) {
       const bool write = ch == "aw";
       const auto raw = axi_input(ch + "tagop", 2);
@@ -1775,6 +1821,13 @@ struct InitiatorLowering {
           const auto low_bad = l.both(l.b.slice(raw, 0, 1), l.inv(*tagged_prefetch));
           const auto high_bad = l.both(l.b.slice(raw, 1, 1), l.either(*is_cmo, data_bad));
           tag_bad = l.either(low_bad, high_bad);
+        }
+        for (const auto &[opcode, allowed] : tag_rules) {
+          auto forbidden = l.eq(raw, 3);
+          for (unsigned op : {1U, 2U})
+            if ((allowed & (1U << op)) == 0)
+              forbidden = l.either(forbidden, l.eq(raw, op));
+          tag_bad = l.pick(opcode, l.either(transport_bad, forbidden), tag_bad);
         }
         // A12.2.9: Prefetch Transfer requests tags in the prefetched line but transports no tag
         // data on W. The address channel checks the shape and attributes as for any Prefetch.
@@ -1836,7 +1889,8 @@ struct InitiatorLowering {
   // Regular cache line of this face; otherwise it travels as a WriteUniquePtl.
   void shareable_face(const std::string &ch, AddressFace &f, std::optional<ValueId> &block,
                       std::optional<ValueId> &is_cmo, std::optional<ValueId> &is_shared,
-                      std::optional<ValueId> &no_match, std::optional<ValueId> &tagged_prefetch, std::optional<ValueId> mmu_valid_port) {
+                      std::optional<ValueId> &no_match, std::optional<ValueId> &tagged_prefetch,
+                      std::vector<WriteTagRule> &tag_rules, std::optional<ValueId> mmu_valid_port) {
     const auto &ports = p.axi5_ports;
     const auto &a = p.axi5_attributes;
     const bool write = ch == "aw";
@@ -1887,6 +1941,13 @@ struct InitiatorLowering {
           no_match = l.either(wpcmo, wfcmo);
         if (!ports.domain)
           domain = l.pick(any_cmo, l.num(2, 0), domain);
+        if (ports.write_plus_cmo && p.mte != Axi5Tagging::None) {
+          // Table A12.13: Basic has no tag operation on Write*CMO. Transfer is NSH only.
+          if (p.mte == Axi5Tagging::Basic)
+            tag_rules.push_back({*no_match, 0});
+          else
+            tag_rules.push_back({l.both(*no_match, l.eq(domain, 0)), Transfer | Update});
+        }
         const auto not_sys = l.inv(l.eq(domain, 3));
         const auto cmo_legal =
             l.every(std::array{not_sys, l.inv(f.lock), normal, reg_line, awcmo_ok});
@@ -1920,7 +1981,8 @@ struct InitiatorLowering {
         const auto stash_once = l.either(sos, sou);
         any_stash = l.any(std::array{wups, wufs, sos, sou});
         f.dataless = l.either(f.dataless, stash_once);
-        is_cmo = is_cmo ? l.either(*is_cmo, stash_once) : stash_once;
+        const auto untagged = p.mte == Axi5Tagging::None ? stash_once : *any_stash;
+        is_cmo = is_cmo ? l.either(*is_cmo, untagged) : untagged;
         const auto not_sys = l.inv(l.eq(domain, 3));
         const auto in_line =
             shareable::inside_one_line(l, f.addr, f.len, f.size, f.burst, p.data_bits / 8);
@@ -1981,6 +2043,8 @@ struct InitiatorLowering {
       if (ports.write_no_snoop_full || ports.shareable_cache) {
         const auto wnsf =
             l.both(l.eq(opcode, write_op_to_awsnoop(write_op_no_snoop_full)), l.inv(shared));
+        if (p.mte == Axi5Tagging::Simplified)
+          tag_rules.push_back({wnsf, Transfer | Update});
         const auto wnsf_legal = l.every(std::array{l.inv(f.lock), normal, reg_line});
         f.coherent = l.pick(wnsf, wnsf_legal, *f.coherent);
         if (a.snoop > 1)
@@ -2031,6 +2095,22 @@ struct InitiatorLowering {
                 l.pick(ust, l.num(a.snoop, write_op_unstash_translation), write_snoop_op);
         }
       }
+      if (ports.shareable_cache) {
+        const auto wbf = l.eq(opcode, write_op_to_awsnoop(write_op_write_back_full));
+        const auto wef = l.eq(opcode, write_op_to_awsnoop(write_op_write_evict_full));
+        if (p.mte != Axi5Tagging::None) {
+          if (p.mte != Axi5Tagging::Basic)
+            tag_rules.push_back({wbf, Transfer | Update});
+          tag_rules.push_back({wef, Transfer});
+        }
+        const auto sc_w = l.either(wbf, wef);
+        const auto sc_w_legal = l.every(std::array{shared, l.inv(f.lock), normal, reg_line});
+        f.coherent = l.pick(sc_w, sc_w_legal, *f.coherent);
+        if (a.snoop >= 5) {
+          write_snoop_op = l.pick(wbf, l.num(a.snoop, write_op_write_back_full), write_snoop_op);
+          write_snoop_op = l.pick(wef, l.num(a.snoop, write_op_write_evict_full), write_snoop_op);
+        }
+      }
       if (awcmo_nz)
         f.coherent = l.both(*f.coherent, l.inv(*awcmo_nz));
       // IHI 0022 Issue L A8.7.4: stash target enable signals stay low on every non-stash opcode;
@@ -2071,6 +2151,8 @@ struct InitiatorLowering {
         const auto roci = l.eq(opcode, read_op_to_arsnoop(read_op_once_clean_invalid));
         const auto romi = l.eq(opcode, read_op_to_arsnoop(read_op_once_make_invalid));
         const auto dealloc = l.either(roci, romi);
+        if (p.mte != Axi5Tagging::None)
+          is_cmo = is_cmo ? l.either(*is_cmo, dealloc) : dealloc;
         const auto in_line =
             shareable::inside_one_line(l, f.addr, f.len, f.size, f.burst, p.data_bits / 8);
         const auto dealloc_legal = l.every(std::array{
@@ -2079,6 +2161,20 @@ struct InitiatorLowering {
         if (a.cmo >= 3) {
           cmo_val = l.pick(roci, l.num(a.cmo, read_op_once_clean_invalid), cmo_val);
           cmo_val = l.pick(romi, l.num(a.cmo, read_op_once_make_invalid), cmo_val);
+        }
+      }
+      if (!write && ports.shareable_cache) {
+        const auto rs = l.eq(opcode, read_op_to_arsnoop(read_op_read_shared));
+        const auto rc = l.eq(opcode, read_op_to_arsnoop(read_op_read_clean));
+        const auto sc_r = l.either(rs, rc);
+        const auto reg_line =
+            shareable::cmo_line(l, f.addr, f.len, f.size, f.burst, p.data_bits / 8);
+        const auto sc_r_legal =
+            l.every(std::array{shared, l.inv(f.lock), l.b.slice(f.cache, 1, 1), reg_line});
+        f.coherent = l.pick(sc_r, sc_r_legal, *f.coherent);
+        if (a.cmo >= 4) {
+          cmo_val = l.pick(rs, l.num(a.cmo, read_op_read_shared), cmo_val);
+          cmo_val = l.pick(rc, l.num(a.cmo, read_op_read_clean), cmo_val);
         }
       }
       put(cmo_val);
@@ -3121,12 +3217,18 @@ void InitiatorLowering::write_complete() {
   wrq["be"] = be_val;
   if (p.memory_tags) {
     wrq["tag_op"] = p.mte != Axi5Tagging::None ? d.tag_op : l.num(2, tag_op_none);
-    wrq["granules"] =
-        p.mte != Axi5Tagging::None
-            ? l.b.select(has_dataless ? l.either(w_admission.unmapped, d.dataless)
-                                      : w_admission.unmapped,
-                         l.num(tag_granules_width(be_bits, false), 0), write_granules())
-            : l.num(tag_granules_width(be_bits, false), 0);
+    const auto no_tag_data = [&] {
+      const auto masked =
+          has_dataless ? l.either(w_admission.unmapped, d.dataless) : w_admission.unmapped;
+      return w_admission.drop_clean_tags ? l.either(masked, *w_admission.drop_clean_tags) : masked;
+    };
+    // A12.2.6: these conversions can discard clean tags. Update retains dirty tags.
+    if (w_admission.drop_clean_tags)
+      wrq["tag_op"] = l.pick(*w_admission.drop_clean_tags, l.num(2, tag_op_none), d.tag_op);
+    wrq["granules"] = p.mte != Axi5Tagging::None
+                          ? l.b.select(no_tag_data(), l.num(tag_granules_width(be_bits, false), 0),
+                                       write_granules())
+                          : l.num(tag_granules_width(be_bits, false), 0);
   }
   l.b.output("nl_wreq_valid", w_wrq_valid, "wreq", "valid");
   for (const auto &[field, width] : burst_request_fields(p.data_bits, burst, p.source_bits))

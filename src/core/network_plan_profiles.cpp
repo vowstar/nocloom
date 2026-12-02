@@ -1562,10 +1562,23 @@ static void mode_windows(const NetworkPlan &plan, unsigned index, Axi4InitiatorP
 // route windows already account for overlapping mappings and address modes.
 static void cmo_windows(const NetworkPlan &plan, unsigned index, Axi4InitiatorProfile &profile) {
   const auto &source = plan.sources[index];
+  const bool want_cmo = profile.axi5_ports.read_cmo;
+  const bool want_sc = profile.axi5_ports.shareable_cache;
   for (const auto &pair : plan.pairs) {
     const auto &target = plan.targets[pair.target];
-    if (pair.source != index || !admits_target(source, target) || target.write_only ||
-        !target.axi5 || !target.axi5->cmo_on_read)
+    if (pair.source != index || !admits_target(source, target) || target.write_only || !target.axi5)
+      continue;
+    const bool has_cmo = want_cmo && target.axi5->cmo_on_read;
+    const bool has_sc = want_sc && target.axi5->shareable_cache;
+    if (!has_cmo && !has_sc)
+      continue;
+    bool sc_ok = has_sc;
+    if (sc_ok) {
+      const auto limits = pair_limits(plan, pair);
+      if (limits.max_bytes < shareable::line_bytes || limits.boundary_bytes < shareable::line_bytes)
+        sc_ok = false;
+    }
+    if (!has_cmo && !sc_ok)
       continue;
     for (const auto &mapping : target.mappings) {
       const auto flows = reaching_flows(plan, source.name, target.name, mapping.flow);
@@ -1579,7 +1592,9 @@ static void cmo_windows(const NetworkPlan &plan, unsigned index, Axi4InitiatorPr
           profile.cmo_windows.push_back({{base, end - base},
                                          flows == all_flows(source) ? 0 : flows,
                                          target.axi5->shareable.value_or(false),
-                                         target.axi5->persist_cmo});
+                                         target.axi5->persist_cmo,
+                                         has_cmo,
+                                         sc_ok});
       }
     }
   }
@@ -1611,8 +1626,10 @@ static unsigned target_write_caps(const TargetPlan &target, bool cuts_line) {
     caps |= write_cap_deferrable;
   if (a.shareable.value_or(false))
     caps |= write_cap_shareable;
-  if (a.shareable_cache)
+  if (a.shareable_cache && !cuts_line)
     caps |= write_cap_shareable_cache;
+  if ((a.write_no_snoop_full || a.shareable_cache) && !cuts_line)
+    caps |= write_cap_no_snoop_full;
   if (a.cache_stash == Axi5CacheStash::Full && a.untranslated != Axi5Untranslated::None)
     caps |= write_cap_stash_trans;
   if (a.unstash_translation)
@@ -1792,9 +1809,9 @@ Axi4InitiatorProfile initiator_profile(const NetworkPlan &plan, unsigned index) 
                             [](const AtomicWindow &w) { return w.flows != 0; }))
       profile.flows = sp.id_ranges;
   }
-  if (profile.axi5_ports.read_cmo)
+  if (profile.axi5_ports.read_cmo || profile.axi5_ports.shareable_cache)
     cmo_windows(plan, index, profile);
-  if (profile.axi5_ports.has_write_op_windows())
+  if (profile.needs_write_op_windows())
     write_op_windows(plan, index, profile);
   profile.audit_flags = sp.audit_flags;
   profile.level_bits = plan.burst_level_bits;
@@ -1836,21 +1853,23 @@ Axi4InitiatorProfile initiator_profile(const NetworkPlan &plan, unsigned index) 
             tw.align_bytes,
             tw.max_bytes < 128 || tw.boundary_bytes < 128 || !profile.translation_exclusive};
       }
+    bool tr_cuts_line = false;
+    if (const auto ti = target_position(plan, tt.name))
+      for (const auto &pair : plan.pairs)
+        if (pair.source == index && pair.target == *ti) {
+          const auto limits = pair_limits(plan, pair);
+          tr_cuts_line = limits.max_bytes < shareable::line_bytes ||
+                         limits.boundary_bytes < shareable::line_bytes;
+        }
     if (profile.axi5_ports.read_cmo && !tt.write_only && tt.axi5 && tt.axi5->cmo_on_read) {
       profile.translation_cmo_shareable = tt.axi5->shareable.value_or(false);
       profile.translation_cmo_persist = tt.axi5->persist_cmo;
     }
-    if (profile.axi5_ports.has_write_op_windows() && !tt.read_only) {
-      bool cuts_line = false;
-      if (const auto ti = target_position(plan, tt.name))
-        for (const auto &pair : plan.pairs)
-          if (pair.source == index && pair.target == *ti) {
-            const auto limits = pair_limits(plan, pair);
-            cuts_line = limits.max_bytes < shareable::line_bytes ||
-                        limits.boundary_bytes < shareable::line_bytes;
-          }
-      profile.translation_write_caps = target_write_caps(tt, cuts_line) | write_cap_line_ok;
-    }
+    if (profile.axi5_ports.shareable_cache && !tt.write_only && tt.axi5 &&
+        tt.axi5->shareable_cache && !tr_cuts_line)
+      profile.translation_shareable_cache = true;
+    if (profile.needs_write_op_windows() && !tt.read_only)
+      profile.translation_write_caps = target_write_caps(tt, tr_cuts_line) | write_cap_line_ok;
   }
   return profile;
 }

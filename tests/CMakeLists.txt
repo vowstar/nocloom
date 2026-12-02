@@ -632,7 +632,7 @@ set_tests_properties(axi5_atomic_wide_1024 PROPERTIES TIMEOUT 600
   LABELS "rtl;axi5;focused" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 # Extended ACE5-Lite opcodes: conversions, walking bits across width/CDC, two-part Persist B and
 # interface checks. Fast modes join quick; longer matrices stay in ci.
-foreach(op_mode IN ITEMS opcodes bits_cdc persist check)
+foreach(op_mode IN ITEMS opcodes bits_cdc persist check shareable_cache)
   set(op_labels "rtl;axi5;focused;ci")
   if(op_mode STREQUAL "persist" OR op_mode STREQUAL "check")
     set(op_labels "rtl;axi5;focused;quick;ci")
@@ -643,6 +643,15 @@ foreach(op_mode IN ITEMS opcodes bits_cdc persist check)
       --mode ${op_mode})
   set_tests_properties(ace5_opcode_${op_mode} PROPERTIES TIMEOUT 180
     LABELS "${op_labels}" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+endforeach()
+foreach(tag_level IN ITEMS none basic simplified standard)
+  add_test(NAME ace5_tag_admission_${tag_level}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/ace5_tag_admission.py
+      --cli $<TARGET_FILE:nocloom_cli>
+      --work ${CMAKE_CURRENT_BINARY_DIR}/ace5_tag_admission_${tag_level}
+      --level ${tag_level})
+  set_tests_properties(ace5_tag_admission_${tag_level} PROPERTIES TIMEOUT 180
+    LABELS "rtl;axi5;focused;ci" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()
 add_test(NAME ace5_lite_sva_syntax
   COMMAND slang --std 1800-2017 ${CMAKE_CURRENT_SOURCE_DIR}/ace5_lite_properties.sv)

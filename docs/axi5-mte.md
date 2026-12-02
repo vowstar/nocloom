@@ -34,18 +34,52 @@ Any other value gives `NCL_AXI5_PROPERTIES`.
 | Level | Initiator and target ports | Read AxTAGOP | Write AxTAGOP |
 | --- | --- | --- | --- |
 | `none` | None | None | None |
-| `basic` | AWTAGOP, ARTAGOP, WTAG, WTAGUPDATE, RTAG | Invalid, Transfer | Invalid, Update |
-| `simplified` | Same as `basic` | Invalid, Transfer, Fetch (ReadNoSnoop) | Invalid, Update, Transfer (Prefetch) |
-| `standard` | Same plus BTAGMATCH and BCOMP | Invalid, Transfer, Fetch (ReadNoSnoop) | Invalid, Transfer (WriteNoSnoop or Prefetch), Update, Match (non-exclusive WriteNoSnoop) |
+| `basic` | AWTAGOP, ARTAGOP, WTAG, WTAGUPDATE, RTAG | Invalid, Transfer | Invalid, Transfer, Update |
+| `simplified` | Same as `basic` | Invalid, Transfer, Fetch | Invalid, Transfer, Update |
+| `standard` | Same plus BTAGMATCH and BCOMP | Invalid, Transfer, Fetch | Invalid, Transfer, Update, Match |
 
 WTAG and RTAG have 4 bits for each 16 bytes of data, at least 4 bits.
 WTAGUPDATE has 1 bit for each tag nibble. A 64-bit or 128-bit port has 4-bit
 WTAG and RTAG and 1-bit WTAGUPDATE. A 256-bit port has 8-bit WTAG and RTAG and
 2-bit WTAGUPDATE.
 
+## Tag operations by opcode
+
+Invalid can be used on every supported opcode. Tables A12.11 and A12.13 of
+IHI 0022 Issue L give the other combinations. Each request also needs the
+cache attributes, domain and shape required for its opcode.
+
+| Read opcode | Basic | Simplified | Standard |
+| --- | --- | --- | --- |
+| ReadNoSnoop | Transfer | Transfer, Fetch | Transfer, Fetch |
+| ReadOnce | Transfer | Transfer | Transfer |
+| ReadShared, ReadClean | Transfer | Transfer | Transfer |
+| ReadOnceCleanInvalid, ReadOnceMakeInvalid | Invalid only | Invalid only | Invalid only |
+| CleanShared, CleanSharedPersist, CleanInvalid, MakeInvalid | Invalid only | Invalid only | Invalid only |
+
+| Write opcode | Basic | Simplified | Standard |
+| --- | --- | --- | --- |
+| WriteNoSnoop | Update | Update | Transfer, Update, Match |
+| WriteUniquePtl, WriteUniqueFull | Update | Update | Update |
+| WriteNoSnoopFull | Update | Transfer, Update | Transfer, Update, Match |
+| WriteBackFull | Update | Transfer, Update | Transfer, Update |
+| WriteEvictFull | Transfer | Transfer | Transfer |
+| WritePtlCMO, WriteFullCMO | Invalid only | Transfer, Update | Transfer, Update |
+| Prefetch | Invalid only | Transfer | Transfer |
+| CMO, WriteZero, WriteDeferrable, InvalidateHint | Invalid only | Invalid only | Invalid only |
+| WriteUniquePtlStash, WriteUniqueFullStash, StashOnceShared, StashOnceUnique | Invalid only | Invalid only | Invalid only |
+| StashTranslation, UnstashTranslation | Invalid only | Invalid only | Invalid only |
+
+Transfer on `WritePtlCMO` and `WriteFullCMO` requires the Non-shareable
+domain. Match requires `AWLOCK` low. Atomic transactions cannot share a
+network with memory tagging.
+
 Prefetch Transfer asks the target to prefetch tags if it can. It uses AW and
 B with no W transfers. See Issue L A8.6 and A12.2.9 and the
 [Prefetch rules](ace5-lite-opcodes.md#prefetch-writezero-and-invalidatehint).
+If `WriteBackFull` becomes `WriteUniqueFull` or `WriteUniquePtl`, the
+network drops the clean tags of Transfer. The same applies to a Simplified
+`WriteNoSnoopFull` that becomes `WriteNoSnoop`. Update keeps dirty tags.
 
 ## Endpoint compatibility
 
@@ -122,12 +156,7 @@ target.
 | Tag data request larger than 64 bytes or crossing a 64-byte cache line boundary | Issue L, A12.2.4 |
 | Reserved ARTAGOP (`2'b10`) | Issue L, Table A12.10 |
 | Read Fetch not cache-line-sized (64 bytes) and Regular | Issue L, Table A12.10 and A3.1.8 |
-| Read Fetch on a `basic` initiator or on shareable ReadOnce | Issue L, Table A12.11 |
-| Tagged read cache maintenance operation | Issue L, Table A12.11 |
-| Write Match on a `basic` or `simplified` initiator | Issue L, Table A12.13 |
-| Write Transfer on a `basic` or `simplified` initiator except on Simplified Prefetch | Issue L, Table A12.13 |
-| Shareable WriteUniquePtl or WriteUniqueFull with Transfer or Match | Issue L, Table A12.13 |
-| Write Match with AWLOCK high (exclusive) | Issue L, Table A12.13 |
+| A tag operation outside the table for its opcode, domain and MTE level | Issue L, Tables A12.11 and A12.13 |
 
 The network does not check the rules below, so the manager must satisfy them.
 

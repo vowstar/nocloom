@@ -68,6 +68,7 @@ range gives `NCL_AXI5_PROPERTIES`.
 | `deallocation` | DeAllocation_Transactions | Boolean | `false` |
 | `write_deferrable` | WriteDeferrable_Transaction | Boolean | `false` |
 | `unstash_translation` | UnstashTranslation_Transaction | Boolean | `false` |
+| `shareable_cache` | Shareable_Cache_Support | Boolean | `false` |
 
 `prot: true` excludes `priv_inst` and `pas_width` (Issue L, A4.5.1). See
 [ACE5-Lite](ace5-lite.md), [extended opcodes](ace5-lite-opcodes.md),
@@ -88,7 +89,6 @@ These fields accept only their default value. Other values in the range give
 | `gdi` | GDI_Support | Boolean | `false` |
 | `mec` | MEC_Support, MECID_WIDTH | Boolean | `false` |
 | `storage_cmo` | Storage_CMO | Boolean | `false` |
-| `shareable_cache` | Shareable_Cache_Support | Boolean | `false` |
 | `dvm` | DVM_Message_Support, DVM_v8, DVM_v8.1, DVM_v8.4, DVM_v9.2 | `none`, `receiver` | `none` |
 | `coherency_connection` | Coherency_Connection_Signals | Boolean | `false` |
 | `flow_control` | AXI_Transport, Credit_Control, Num_RP_AR, Num_RP_AWW, Shared_Credits_AR, Shared_Credits_AW, Shared_Credits_W | `ready`, `credited` | `ready` |

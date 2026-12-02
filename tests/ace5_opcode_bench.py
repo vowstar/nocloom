@@ -13,6 +13,9 @@ Modes:
              plus AR CleanSharedPersist and persist-disabled rejections.
   check    : interface_check: all clean traffic and fault injection on AWCTLCHK3,
              AWSTASHNIDCHK, AWSTASHLPIDCHK, BRESPCHK (with BPERSIST) and RRESPCHK.
+  shareable_cache : ReadShared, ReadClean, WriteBackFull, WriteEvictFull, WriteNoSnoopFull
+             under shareable_cache, OKAYDIRTY data preservation across 128->32 downsize
+             and clamping at plain initiators, and cutting-pair conversions.
 """
 
 import argparse
@@ -24,7 +27,7 @@ from pathlib import Path
 from cross_hardware_sim import simulate
 from sim_engine import generated_rtl
 
-MODES = ("opcodes", "bits_cdc", "persist", "check")
+MODES = ("opcodes", "bits_cdc", "persist", "check", "shareable_cache")
 
 
 def generate_network(cli, work, name, cfg):
@@ -2257,6 +2260,350 @@ endmodule
     return run_sim(work, cache, tb, "CHECK_PASS ACE5_CHECK")
 
 
+# ---------------------------------------------------------------------------
+# Mode shareable_cache: ReadShared/ReadClean/WriteBackFull/WriteEvictFull/OKAYDIRTY
+# ---------------------------------------------------------------------------
+
+
+def run_shareable_cache(cli, work, cache):
+    sc_axi5 = dict(shareable=True, read_snoop_width=4, write_snoop_width=4, shareable_cache=True)
+    cfg = dict(
+        schema_version=10,
+        name="ace5_sc_bench",
+        address_width=32,
+        clock_gating=False,
+        reset_ports=[dict(name="reset_n")],
+        clock_domains=[dict(name="main", clock_port="clk_main", reset_port="reset_n")],
+        initiators=[
+            dict(
+                name="cpu128",
+                clock_domain="main",
+                protocol="ace5_lite",
+                data_width=128,
+                id_width=2,
+                len_width=8,
+                axi5=sc_axi5,
+            ),
+            dict(
+                name="cpu_plain",
+                clock_domain="main",
+                protocol="ace5_lite",
+                data_width=64,
+                id_width=2,
+                len_width=8,
+            ),
+        ],
+        targets=[
+            dict(
+                name="l3_128",
+                clock_domain="main",
+                protocol="ace5_lite",
+                data_width=128,
+                id_width=5,
+                len_width=8,
+                attributes="amba",
+                axi5=sc_axi5,
+                mappings=[dict(base="0x00010000", size="0x10000", local_address="0x0")],
+            ),
+            dict(
+                name="l3_32",
+                clock_domain="main",
+                protocol="ace5_lite",
+                data_width=32,
+                id_width=5,
+                len_width=8,
+                attributes="amba",
+                axi5=sc_axi5,
+                mappings=[dict(base="0x00020000", size="0x10000", local_address="0x0")],
+            ),
+            dict(
+                name="plain_ace",
+                clock_domain="main",
+                protocol="ace5_lite",
+                data_width=64,
+                id_width=5,
+                len_width=8,
+                attributes="amba",
+                mappings=[dict(base="0x00030000", size="0x10000", local_address="0x0")],
+            ),
+            dict(
+                name="cut_l3",
+                clock_domain="main",
+                protocol="ace5_lite",
+                data_width=64,
+                id_width=5,
+                len_width=8,
+                attributes="amba",
+                axi5=sc_axi5,
+                mappings=[dict(base="0x00040000", size="0x10000", local_address="0x0")],
+            ),
+        ],
+        transport=dict(
+            data_width=64,
+            packet_limits=[dict(source="cpu128", target="cut_l3", max_bytes=32)],
+        ),
+        connectivity="all",
+        output=dict(backend="verilog", language="verilog_2001"),
+    )
+    ports = generate_network(cli, work, "ace5_sc_bench", cfg)
+    decls, inits, conn = sv_decls(ports)
+    tb = f'''`timescale 1ns/1ps
+module tb;
+reg clk_main = 0;
+always #5 clk_main = ~clk_main;
+{decls}
+nocloom_ace5_sc_bench dut({conn});
+
+integer errors = 0;
+task automatic check(input ok, input string msg);
+  if (!ok) begin
+    errors = errors + 1;
+    $display("CHECK_FAIL: %0s at %0t", msg, $time);
+  end
+endtask
+
+integer l3_128_aw = 0, l3_128_ar = 0, l3_32_ar = 0, pace_aw = 0, pace_ar = 0, cut_aw = 0, cut_ar = 0;
+reg [3:0] l3_128_wsnp, l3_128_rsnp, l3_32_rsnp, pace_wsnp;
+reg [3:0] cut_wsnp [0:3];
+
+// Target l3_128
+initial begin : t_l3_128_w
+  reg [4:0] id; integer rem, i;
+  nl_t_l3_128_awready = 0; nl_t_l3_128_wready = 0; nl_t_l3_128_bvalid = 0;
+  wait (reset_n);
+  forever begin
+    @(negedge clk_main); nl_t_l3_128_awready = 1;
+    @(posedge clk_main); while (!nl_t_l3_128_awvalid) @(posedge clk_main);
+    id = nl_t_l3_128_awid; l3_128_wsnp = nl_t_l3_128_awsnoop; rem = nl_t_l3_128_awlen + 1;
+    l3_128_aw = l3_128_aw + 1;
+    @(negedge clk_main); nl_t_l3_128_awready = 0; nl_t_l3_128_wready = 1;
+    for (i = 0; i < rem; i = i + 1) begin
+      @(posedge clk_main); while (!nl_t_l3_128_wvalid) @(posedge clk_main);
+    end
+    @(negedge clk_main); nl_t_l3_128_wready = 0;
+    nl_t_l3_128_bid = id; nl_t_l3_128_bresp = 2'd0; nl_t_l3_128_bvalid = 1;
+    @(posedge clk_main); while (!nl_t_l3_128_bready) @(posedge clk_main);
+    @(negedge clk_main); nl_t_l3_128_bvalid = 0;
+  end
+end
+
+initial begin : t_l3_128_r
+  reg [4:0] id; integer rem, i;
+  nl_t_l3_128_arready = 0; nl_t_l3_128_rvalid = 0;
+  wait (reset_n);
+  forever begin
+    @(negedge clk_main); nl_t_l3_128_arready = 1;
+    @(posedge clk_main); while (!nl_t_l3_128_arvalid) @(posedge clk_main);
+    id = nl_t_l3_128_arid; l3_128_rsnp = nl_t_l3_128_arsnoop; rem = nl_t_l3_128_arlen + 1;
+    l3_128_ar = l3_128_ar + 1;
+    @(negedge clk_main); nl_t_l3_128_arready = 0;
+    for (i = 0; i < rem; i = i + 1) begin
+      @(negedge clk_main);
+      nl_t_l3_128_rid = id; nl_t_l3_128_rdata = 128'hdeadbeef_cafebabe_11223344_55660000 | i;
+      nl_t_l3_128_rresp = (l3_128_rsnp == 4'd1) ? 3'd6 : 3'd0;
+      nl_t_l3_128_rlast = (i == rem - 1); nl_t_l3_128_rvalid = 1;
+      @(posedge clk_main); while (!nl_t_l3_128_rready) @(posedge clk_main);
+      @(negedge clk_main); nl_t_l3_128_rvalid = 0;
+    end
+  end
+end
+
+// Target l3_32 (32-bit, returns OKAYDIRTY on every beat!)
+initial begin : t_l3_32_r
+  reg [4:0] id; integer rem, i;
+  nl_t_l3_32_arready = 0; nl_t_l3_32_rvalid = 0;
+  wait (reset_n);
+  forever begin
+    @(negedge clk_main); nl_t_l3_32_arready = 1;
+    @(posedge clk_main); while (!nl_t_l3_32_arvalid) @(posedge clk_main);
+    id = nl_t_l3_32_arid; l3_32_rsnp = nl_t_l3_32_arsnoop; rem = nl_t_l3_32_arlen + 1;
+    l3_32_ar = l3_32_ar + 1;
+    @(negedge clk_main); nl_t_l3_32_arready = 0;
+    for (i = 0; i < rem; i = i + 1) begin
+      @(negedge clk_main);
+      nl_t_l3_32_rid = id; nl_t_l3_32_rdata = 32'hcafe_0000 | i;
+      nl_t_l3_32_rresp = 3'd6; nl_t_l3_32_rlast = (i == rem - 1); nl_t_l3_32_rvalid = 1;
+      @(posedge clk_main); while (!nl_t_l3_32_rready) @(posedge clk_main);
+      @(negedge clk_main); nl_t_l3_32_rvalid = 0;
+    end
+  end
+end
+
+// Target plain_ace (no shareable_cache)
+initial begin : t_pace_w
+  reg [4:0] id; integer rem, i;
+  nl_t_plain_ace_awready = 0; nl_t_plain_ace_wready = 0; nl_t_plain_ace_bvalid = 0;
+  wait (reset_n);
+  forever begin
+    @(negedge clk_main); nl_t_plain_ace_awready = 1;
+    @(posedge clk_main); while (!nl_t_plain_ace_awvalid) @(posedge clk_main);
+    id = nl_t_plain_ace_awid; pace_wsnp = nl_t_plain_ace_awsnoop; rem = nl_t_plain_ace_awlen + 1;
+    pace_aw = pace_aw + 1;
+    @(negedge clk_main); nl_t_plain_ace_awready = 0; nl_t_plain_ace_wready = 1;
+    for (i = 0; i < rem; i = i + 1) begin
+      @(posedge clk_main); while (!nl_t_plain_ace_wvalid) @(posedge clk_main);
+    end
+    @(negedge clk_main); nl_t_plain_ace_wready = 0;
+    nl_t_plain_ace_bid = id; nl_t_plain_ace_bresp = 2'd0; nl_t_plain_ace_bvalid = 1;
+    @(posedge clk_main); while (!nl_t_plain_ace_bready) @(posedge clk_main);
+    @(negedge clk_main); nl_t_plain_ace_bvalid = 0;
+  end
+end
+always @(posedge clk_main) if (reset_n && nl_t_plain_ace_arvalid) pace_ar <= pace_ar + 1;
+
+// Target cut_l3 (pair max_bytes=32)
+initial begin : t_cut_w
+  reg [4:0] id; integer rem, i;
+  nl_t_cut_l3_awready = 0; nl_t_cut_l3_wready = 0; nl_t_cut_l3_bvalid = 0;
+  wait (reset_n);
+  forever begin
+    @(negedge clk_main); nl_t_cut_l3_awready = 1;
+    @(posedge clk_main); while (!nl_t_cut_l3_awvalid) @(posedge clk_main);
+    id = nl_t_cut_l3_awid; rem = nl_t_cut_l3_awlen + 1;
+    if (cut_aw < 4) cut_wsnp[cut_aw] = nl_t_cut_l3_awsnoop;
+    cut_aw = cut_aw + 1;
+    @(negedge clk_main); nl_t_cut_l3_awready = 0; nl_t_cut_l3_wready = 1;
+    for (i = 0; i < rem; i = i + 1) begin
+      @(posedge clk_main); while (!nl_t_cut_l3_wvalid) @(posedge clk_main);
+    end
+    @(negedge clk_main); nl_t_cut_l3_wready = 0;
+    nl_t_cut_l3_bid = id; nl_t_cut_l3_bresp = 2'd0; nl_t_cut_l3_bvalid = 1;
+    @(posedge clk_main); while (!nl_t_cut_l3_bready) @(posedge clk_main);
+    @(negedge clk_main); nl_t_cut_l3_bvalid = 0;
+  end
+end
+always @(posedge clk_main) if (reset_n && nl_t_cut_l3_arvalid) cut_ar <= cut_ar + 1;
+
+task automatic sc_read(input [31:0] addr, input [7:0] len, input [3:0] cache, input lock,
+                       input [1:0] dom, input [3:0] snoop, input [2:0] exp_resp,
+                       input [1:0] data_mode, input string tag);
+  integer i;
+  reg [127:0] exp_data;
+  reg [31:0] w0, w1, w2, w3;
+  @(negedge clk_main);
+  nl_i_cpu128_arid = 2'd0; nl_i_cpu128_araddr = addr; nl_i_cpu128_arlen = len;
+  nl_i_cpu128_arsize = 3'd4; nl_i_cpu128_arburst = 2'd1; nl_i_cpu128_arcache = cache;
+  nl_i_cpu128_arlock = lock; nl_i_cpu128_arprot = 3'b010; nl_i_cpu128_ardomain = dom;
+  nl_i_cpu128_arsnoop = snoop; nl_i_cpu128_arvalid = 1;
+  @(posedge clk_main); while (!nl_i_cpu128_arready) @(posedge clk_main);
+  @(negedge clk_main); nl_i_cpu128_arvalid = 0;
+  for (i = 0; i <= len; i = i + 1) begin
+    nl_i_cpu128_rready = 1;
+    @(posedge clk_main); while (!nl_i_cpu128_rvalid) @(posedge clk_main);
+    check(nl_i_cpu128_rresp === exp_resp, $sformatf("%0s rresp[%0d] got=%0d exp=%0d", tag, i, nl_i_cpu128_rresp, exp_resp));
+    if (data_mode == 2'd1) begin
+      exp_data = 128'hdeadbeef_cafebabe_11223344_55660000 | i;
+      check(nl_i_cpu128_rdata === exp_data, $sformatf("%0s rdata[%0d] got=%0h", tag, i, nl_i_cpu128_rdata));
+    end else if (data_mode == 2'd2) begin
+      w0 = 32'hcafe_0000 | (i * 4 + 0);
+      w1 = 32'hcafe_0000 | (i * 4 + 1);
+      w2 = 32'hcafe_0000 | (i * 4 + 2);
+      w3 = 32'hcafe_0000 | (i * 4 + 3);
+      exp_data = {{w3, w2, w1, w0}};
+      check(nl_i_cpu128_rdata === exp_data, $sformatf("%0s rdata32[%0d] got=%0h", tag, i, nl_i_cpu128_rdata));
+    end
+    check(nl_i_cpu128_rlast === (i == len), $sformatf("%0s rlast", tag));
+    @(negedge clk_main); nl_i_cpu128_rready = 0;
+  end
+endtask
+
+task automatic sc_write(input [31:0] addr, input [7:0] len, input [3:0] cache, input lock,
+                        input [1:0] dom, input [3:0] snoop, input [1:0] exp_resp, input string tag);
+  integer i;
+  @(negedge clk_main);
+  nl_i_cpu128_awid = 2'd1; nl_i_cpu128_awaddr = addr; nl_i_cpu128_awlen = len;
+  nl_i_cpu128_awsize = 3'd4; nl_i_cpu128_awburst = 2'd1; nl_i_cpu128_awcache = cache;
+  nl_i_cpu128_awlock = lock; nl_i_cpu128_awprot = 3'b010; nl_i_cpu128_awdomain = dom;
+  nl_i_cpu128_awsnoop = snoop; nl_i_cpu128_awvalid = 1;
+  @(posedge clk_main); while (!nl_i_cpu128_awready) @(posedge clk_main);
+  @(negedge clk_main); nl_i_cpu128_awvalid = 0;
+  for (i = 0; i <= len; i = i + 1) begin
+    nl_i_cpu128_wdata = 128'ha5a5a5a5_5a5a5a5a_01234567_89abcdef;
+    nl_i_cpu128_wstrb = 16'hffff; nl_i_cpu128_wlast = (i == len); nl_i_cpu128_wvalid = 1;
+    @(posedge clk_main); while (!nl_i_cpu128_wready) @(posedge clk_main);
+    @(negedge clk_main); nl_i_cpu128_wvalid = 0;
+  end
+  nl_i_cpu128_bready = 1;
+  @(posedge clk_main); while (!nl_i_cpu128_bvalid) @(posedge clk_main);
+  check(nl_i_cpu128_bresp === exp_resp, $sformatf("%0s bresp got=%0d exp=%0d", tag, nl_i_cpu128_bresp, exp_resp));
+  @(negedge clk_main); nl_i_cpu128_bready = 0;
+endtask
+
+integer pre_aw, pre_ar;
+initial begin
+  {inits}
+  reset_n = 0;
+  repeat (8) @(negedge clk_main);
+  reset_n = 1;
+  repeat (2) @(posedge clk_main);
+
+  // 1) Supporting target l3_128: ReadShared (OKAYDIRTY=6 + RDATA), ReadClean (OKAY=0 + RDATA), WBF (3), WEF (5), WNSF (1)
+  sc_read(32'h00010000, 8'd3, 4'b1111, 0, 2'd1, 4'd1, 3'd6, 2'd1, "L3_READSHARED_DIRTY");
+  check(l3_128_rsnp == 4'd1, "L3_RS_SNP");
+  sc_read(32'h00010040, 8'd3, 4'b1111, 0, 2'd2, 4'd2, 3'd0, 2'd1, "L3_READCLEAN");
+  check(l3_128_rsnp == 4'd2, "L3_RC_SNP");
+  sc_write(32'h00010080, 8'd3, 4'b1111, 0, 2'd1, 4'd3, 2'd0, "L3_WBF");
+  check(l3_128_wsnp == 4'd3, "L3_WBF_SNP");
+  sc_write(32'h000100c0, 8'd3, 4'b1111, 0, 2'd2, 4'd5, 2'd0, "L3_WEF");
+  check(l3_128_wsnp == 4'd5, "L3_WEF_SNP");
+  // shareable_cache alone enables WriteNoSnoopFull (AWSNOOP=1 in NSH) and passes it to l3_128:
+  sc_write(32'h00010140, 8'd3, 4'b0010, 0, 2'd0, 4'd1, 2'd0, "L3_WNSF_VIA_SC");
+  check(l3_128_wsnp == 4'd1, "L3_WNSF_VIA_SC_SNP");
+
+  // 2) 128->32 downsize to l3_32 preserves OKAYDIRTY (6) and RDATA; cpu_plain clamps to 2-bit OKAY with RDATA!
+  sc_read(32'h00020000, 8'd3, 4'b1111, 0, 2'd1, 4'd1, 3'd6, 2'd2, "L3_32_READSHARED_DIRTY");
+  check(l3_32_rsnp == 4'd1, "L3_32_RS_SNP");
+  @(negedge clk_main);
+  nl_i_cpu_plain_arid = 2'd0; nl_i_cpu_plain_araddr = 32'h00020040; nl_i_cpu_plain_arlen = 8'd0;
+  nl_i_cpu_plain_arsize = 3'd3; nl_i_cpu_plain_arburst = 2'd1; nl_i_cpu_plain_arcache = 4'b1111;
+  nl_i_cpu_plain_ardomain = 2'd1; nl_i_cpu_plain_arsnoop = 4'd0; nl_i_cpu_plain_arvalid = 1;
+  @(posedge clk_main); while (!nl_i_cpu_plain_arready) @(posedge clk_main);
+  @(negedge clk_main); nl_i_cpu_plain_arvalid = 0; nl_i_cpu_plain_rready = 1;
+  @(posedge clk_main); while (!nl_i_cpu_plain_rvalid) @(posedge clk_main);
+  check(nl_i_cpu_plain_rresp === 2'd0, "PLAIN_OKAYDIRTY_CLAMP");
+  check(nl_i_cpu_plain_rdata === 64'hcafe0001_cafe0000, "PLAIN_OKAYDIRTY_DATA");
+  @(negedge clk_main); nl_i_cpu_plain_rready = 0;
+
+  // 3) Non-supporting target plain_ace: RS/RC -> SLVERR (0 AR), WBF -> WUF (1), WEF -> OKAY (0 AW), WNSF -> WNS (0)!
+  sc_read(32'h00030000, 8'd3, 4'b1111, 0, 2'd1, 4'd1, 3'd2, 2'd0, "PACE_RS_SLVERR");
+  sc_read(32'h00030040, 8'd3, 4'b1111, 0, 2'd1, 4'd2, 3'd2, 2'd0, "PACE_RC_SLVERR");
+  check(pace_ar == 0, "PACE_NO_AR");
+  sc_write(32'h00030080, 8'd3, 4'b1111, 0, 2'd1, 4'd3, 2'd0, "PACE_WBF_TO_WUF");
+  check(pace_aw == 1 && pace_wsnp == 4'd1, "PACE_WBF_SNP");
+  sc_write(32'h000300c0, 8'd3, 4'b1111, 0, 2'd1, 4'd5, 2'd0, "PACE_WEF_LOCAL_OKAY");
+  check(pace_aw == 1, "PACE_WEF_NO_AW");
+  sc_write(32'h00030140, 8'd3, 4'b0010, 0, 2'd0, 4'd1, 2'd0, "PACE_WNSF_VIA_SC");
+  check(pace_aw == 2 && pace_wsnp == 4'd0, "PACE_WNSF_TO_WNS");
+
+  // 4) Cutting pair cut_l3 (max_bytes=32): RS/RC -> SLVERR (0 AR), WEF -> OKAY (0 AW), WBF -> 2x WUPtl (0)!
+  sc_read(32'h00040000, 8'd3, 4'b1111, 0, 2'd1, 4'd1, 3'd2, 2'd0, "CUT_RS_SLVERR");
+  sc_read(32'h00040040, 8'd3, 4'b1111, 0, 2'd1, 4'd2, 3'd2, 2'd0, "CUT_RC_SLVERR");
+  check(cut_ar == 0, "CUT_NO_AR");
+  sc_write(32'h00040080, 8'd3, 4'b1111, 0, 2'd1, 4'd5, 2'd0, "CUT_WEF_LOCAL_OKAY");
+  check(cut_aw == 0, "CUT_WEF_NO_AW");
+  sc_write(32'h000400c0, 8'd3, 4'b1111, 0, 2'd1, 4'd3, 2'd0, "CUT_WBF_TO_WUPTL");
+  check(cut_aw == 2 && cut_wsnp[0] == 4'd0 && cut_wsnp[1] == 4'd0, "CUT_WBF_SNP");
+
+  // 5) Malformed requests (NSH, Device, lock=1, wrong len) -> local SLVERR, 0 leak to l3_128!
+  pre_aw = l3_128_aw; pre_ar = l3_128_ar;
+  sc_read(32'h00010100, 8'd3, 4'b1111, 0, 2'd0, 4'd1, 3'd2, 2'd0, "ERR_RS_NSH");
+  sc_read(32'h00010100, 8'd3, 4'b0000, 0, 2'd1, 4'd2, 3'd2, 2'd0, "ERR_RC_DEV");
+  sc_read(32'h00010100, 8'd1, 4'b1111, 0, 2'd1, 4'd1, 3'd2, 2'd0, "ERR_RS_LEN");
+  sc_write(32'h00010100, 8'd3, 4'b1111, 0, 2'd0, 4'd3, 2'd2, "ERR_WBF_NSH");
+  sc_write(32'h00010100, 8'd3, 4'b1111, 1, 2'd1, 4'd5, 2'd2, "ERR_WEF_LOCK");
+  sc_write(32'h00010100, 8'd1, 4'b1111, 0, 2'd1, 4'd5, 2'd2, "ERR_WEF_LEN");
+  check(l3_128_aw == pre_aw && l3_128_ar == pre_ar, "SC_MALFORMED_NO_LEAK");
+
+  if (errors == 0) $display("CHECK_PASS ACE5_SHAREABLE_CACHE");
+  else $display("CHECK_FAIL ACE5_SHAREABLE_CACHE errors=%0d", errors);
+  $finish;
+end
+initial begin #1000000; $display("CHECK_FAIL TIMEOUT_SC"); $finish; end
+endmodule
+'''
+    return run_sim(work, cache, tb, "CHECK_PASS ACE5_SHAREABLE_CACHE")
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--cli", type=Path, required=True)
@@ -2271,6 +2618,7 @@ def main():
         "bits_cdc": run_bits_cdc,
         "persist": run_persist,
         "check": run_check,
+        "shareable_cache": run_shareable_cache,
     }
     return runners[args.mode](args.cli.resolve(), work, cache)
 
