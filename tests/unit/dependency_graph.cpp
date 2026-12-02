@@ -314,15 +314,16 @@ TEST_CASE("The graph's grants and stages are the plan's", "[dependency]") {
           r.role == "endpoint_pipeline")
         planned.insert(r.id);
     for (const auto &n : plan.dependency.nodes)
-      if (!n.binding.empty())
+      if (!n.binding.empty() &&
+          (n.kind == "grant.held" || n.kind == "occupancy.pipe" || n.kind == "occupancy.adapter" ||
+           n.kind == "occupancy.endpoint_pipe" || n.kind == "marker.control" ||
+           n.kind == "marker.packet"))
         graphed.insert(n.binding);
     for (const auto &source : plan.sources)
       if (source.qos.picks()) {
         planned.insert("source/" + source.name + "/marker.control_valid");
         planned.insert("source/" + source.name + "/marker.data_held");
       }
-    // A crossing has its own record: its stage names its clock cut.
-    std::erase_if(graphed, [&](const std::string &b) { return b.starts_with("cut/"); });
     CHECK(planned == graphed);
     std::set<std::string> cuts, cut_nodes;
     for (const auto &cut : plan.cuts)
@@ -1788,4 +1789,229 @@ TEST_CASE("Hardware cycle notes give readable names, rules, exclusions and unmet
   CHECK(joined.find("Exclusion X2 on target/t0") != std::string::npos);
   CHECK(joined.find("Unmet completion premise answer on target/t0") != std::string::npos);
   CHECK(joined.find("Unmet completion premise pool_fair on target/t0") != std::string::npos);
+}
+
+namespace {
+bool is_hardware_dependency_node(const DependencyNode &n) {
+  return !n.kind.starts_with("endpoint.") && !n.kind.starts_with("env.") &&
+         n.kind != "grant.before" && n.kind != "grant.after" && n.kind != "grant.other" &&
+         n.kind != "target.behind";
+}
+
+// Resolve a hardware dependency node's binding to its anchor value(s) in lowered hardware.
+std::vector<ValueId> hardware_binding_anchors(const ExchangeHardware &h, const DependencyNode &n) {
+  std::vector<ValueId> out;
+  const auto add = [&](const std::string &key) {
+    if (const auto it = h.bindings.find(key); it != h.bindings.end())
+      out.push_back(it->second);
+  };
+  const auto &b = n.binding;
+  if (n.kind == "grant.held") {
+    add(b + ".held");
+    add(b + ".ready");
+  } else if (n.kind == "output.wire") {
+    add(b + ".ready");
+  } else if (n.kind == "join.held") {
+    add(b + ".held");
+    add(b + ".ready");
+  } else if (n.kind == "occupancy.pipe" || n.kind == "occupancy.endpoint_pipe") {
+    add(b + ".input.ready");
+    add(b + ".output.ready");
+  } else if (n.kind == "occupancy.adapter") {
+    add("dep/" + b + ".input.ready");
+    add("dep/" + b + ".output.ready");
+  } else if (n.kind == "occupancy.crossing") {
+    add(b + "/input.ready");
+    add(b + "/output.ready");
+  } else if (n.kind == "link.word") {
+    add("view/" + b + ".in.ready");
+    add("view/" + b + ".out.ready");
+  } else if (n.kind == "source.merge") {
+    add("dep/" + b + ".write.ready");
+    add("dep/" + b + ".read.ready");
+    add("dep/" + b + ".out.ready");
+  } else if (n.kind == "source.entry") {
+    add("dep/" + b + ".in.ready");
+    add("dep/" + b + ".out.ready");
+  } else if (n.kind == "source.pool") {
+    add("dep/" + b + ".count");
+    add("dep/" + b + ".write_state");
+    add("dep/" + b + ".read_state");
+  } else if (n.kind == "source.id_table") {
+    add("dep/" + b + ".count0");
+  } else if (n.kind == "source.return") {
+    add("dep/" + b + ".write.ready");
+    add("dep/" + b + ".read.ready");
+  } else if (n.kind == "source.staging") {
+    add("dep/" + b + ".ready");
+    add("dep/" + b + ".write.ready");
+    add("dep/" + b + ".read.ready");
+  } else if (n.kind == "gather.single" || n.kind == "gather.tag") {
+    add("dep/" + b + ".in.ready");
+    add("dep/" + b + ".write.in.ready");
+    add("dep/" + b + ".read.in.ready");
+  } else if (n.kind == "marker.control" || n.kind == "marker.packet") {
+    add(b);
+  } else if (n.kind == "target.join") {
+    add("dep/" + b + ".ready");
+  } else if (n.kind == "target.pool") {
+    add("dep/" + b + ".ready");
+    add("dep/" + b + ".write.ready");
+    add("dep/" + b + ".read.ready");
+  } else if (n.kind == "target.head") {
+    add("dep/" + b + ".ready");
+  } else if (n.kind == "merge.single") {
+    add("dep/" + b + ".up_rrsp.ready");
+    add("dep/" + b + ".down_rrsp.ready");
+  } else if (n.kind == "merge.stored") {
+    add("dep/" + b + ".state");
+    add("dep/" + b + ".rrsp.ready");
+  } else if (n.kind == "log_bank.output") {
+    add("dep/" + b + ".in.ready");
+    add("dep/" + b + ".out.ready");
+  } else if (n.kind == "logger.slot") {
+    add(b + ".hold");
+    add(b + ".valid");
+  } else if (n.kind == "logger.assembly") {
+    add(b);
+    add(b + "_last");
+  } else if (n.kind == "observe.head") {
+    add(b + "/pending");
+    add("dep/" + b + ".pending");
+    add("dep/" + b + ".ready");
+  }
+  return out;
+}
+} // namespace
+
+TEST_CASE("Every hardware dependency node binds to lowered logic", "[dependency]") {
+  std::set<std::string> seen_hardware_kinds;
+  const auto check_plan = [&](const std::string &label, const NetworkPlan &plan) {
+    INFO(label);
+    const auto hardware = lower_axi4_exchange_composition(plan);
+    REQUIRE(hardware);
+    const auto &h = hardware.value();
+    const auto limit = h.ir.values.size();
+    for (const auto &n : plan.dependency.nodes) {
+      INFO(n.kind << " " << n.key << " -> " << n.binding);
+      if (!is_hardware_dependency_node(n)) {
+        CHECK(n.binding.empty());
+        continue;
+      }
+      seen_hardware_kinds.insert(n.kind);
+      REQUIRE_FALSE(n.binding.empty());
+      const auto anchors = hardware_binding_anchors(h, n);
+      REQUIRE_FALSE(anchors.empty());
+      for (const auto v : anchors)
+        CHECK(v.index < limit);
+    }
+  };
+  for (const auto &file : example_files())
+    check_plan(file.filename().string(), plan_of(read_text(file)));
+  for (const auto &shape : model_shapes())
+    check_plan("model_shape", plan_of(shape));
+  for (const auto &yaml : liveness_shapes())
+    check_plan("liveness_shape", plan_of(yaml));
+  const auto matrix_dir =
+      std::filesystem::path(NOCLOOM_SOURCE_DIR) / "tests/data/dependency_matrix";
+  for (const auto &entry : std::filesystem::directory_iterator(matrix_dir))
+    if (entry.path().extension() == ".yaml")
+      check_plan(entry.path().filename().string(), plan_of(read_text(entry.path())));
+  // Extra shapes to cover target.join, gather.single, gather.tag, source.id_table,
+  // log_bank.output, and crossed/chained/parity error loggers.
+  check_plan("separate_lite_target_join",
+             plan_of("{schema_version: 10, name: sep_lite, address_width: 32, clock_gating: false,"
+                     " reset_ports: [{name: reset_n}], test_ports: [{name: test}],"
+                     " clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n,"
+                     " test_port: test}], initiators: [{name: s0, clock_domain: main,"
+                     " protocol: axi4, data_width: 32, id_width: 2, len_width: 4,"
+                     " max_outstanding: 4, id_table_entries: 2}], targets: [{name: t0,"
+                     " clock_domain: main, protocol: axi4_lite, data_width: 32, attributes: amba,"
+                     " max_outstanding: 2, mappings: [{base: '0x0', size: '0x1000'}]}],"
+                     " connectivity: all, read_write: separate,"
+                     " output: {backend: verilog, language: verilog_2001}}"));
+  check_plan("clamp_single_and_tag",
+             plan_of("{schema_version: 10, name: clamp_both, address_width: 32,"
+                     " clock_gating: false, reset_ports: [{name: reset_n}],"
+                     " test_ports: [{name: test}], clock_domains: [{name: main,"
+                     " clock_port: clk_main, reset_port: reset_n, test_port: test}],"
+                     " initiators: [{name: s0, clock_domain: main, protocol: axi4, data_width: 64,"
+                     " id_width: 2, len_width: 4, max_outstanding: 1}, {name: s1,"
+                     " clock_domain: main, protocol: axi4, data_width: 64, id_width: 2,"
+                     " len_width: 4, max_outstanding: 2}], targets: [{name: t0,"
+                     " clock_domain: main, protocol: axi4, data_width: 32, attributes: amba,"
+                     " max_outstanding: 2, id_width: 4, len_width: 4,"
+                     " mappings: [{base: '0x0', size: '0x1000'}]}], connectivity: all,"
+                     " output: {backend: verilog, language: verilog_2001}}"));
+  check_plan("log_bank_switch_same_domain",
+             plan_of("{schema_version: 10, name: obs_switch, address_width: 32,"
+                     " clock_gating: false, reset_ports: [{name: reset_n}],"
+                     " test_ports: [{name: test}], clock_domains: [{name: main,"
+                     " clock_port: clk_main, reset_port: reset_n, test_port: test}],"
+                     " initiators: [{name: cfg, clock_domain: main, protocol: apb4,"
+                     " data_width: 32}, {name: data, clock_domain: main, protocol: apb4,"
+                     " data_width: 32}], targets: [{name: t0, clock_domain: main,"
+                     " protocol: apb4, data_width: 32, attributes: amba,"
+                     " mappings: [{base: '0x0', size: '0x1000'}]}, {name: t1,"
+                     " clock_domain: main, protocol: apb4, data_width: 32, attributes: amba,"
+                     " mappings: [{base: '0x1000', size: '0x1000'}]}],"
+                     " error_logging: {registers: {name: csr, base: '0x100000', size: '0x10000',"
+                     " clock_domain: main}, logs: [{name: log0, watch: [t0],"
+                     " loggers: [{}, {}]}, {name: log1, watch: [t1], loggers: [{}]}]},"
+                     " connectivity: {cfg: [csr], data: [t0, t1]},"
+                     " output: {backend: verilog, language: verilog_2001}}"));
+  check_plan("crossed_logger_assembly",
+             plan_of("{schema_version: 10, name: obs_crossed, address_width: 32,"
+                     " clock_gating: false, reset_ports: [{name: reset_n}],"
+                     " test_ports: [{name: test}], clock_domains: [{name: main,"
+                     " clock_port: clk_main, reset_port: reset_n, test_port: test,"
+                     " period_ps: 1250}, {name: slow, clock_port: clk_slow, reset_port: reset_n,"
+                     " test_port: test, period_ps: 3333}],"
+                     " initiators: [{name: cfg, clock_domain: main, protocol: apb4,"
+                     " data_width: 32}, {name: data, clock_domain: main, protocol: apb4,"
+                     " data_width: 32}], targets: [{name: t0, clock_domain: main,"
+                     " protocol: apb4, data_width: 32, attributes: amba,"
+                     " mappings: [{base: '0x0', size: '0x1000'}]}],"
+                     " error_logging: {registers: {name: csr, base: '0x100000', size: '0x10000',"
+                     " clock_domain: main}, logs: [{name: log0, watch: [t0],"
+                     " clock_domain: slow, loggers: [{}, {}]}]},"
+                     " connectivity: {cfg: [csr], data: [t0]},"
+                     " topology: {request: {nodes: [{name: q, clock_domain: main}], links: [],"
+                     " entries: [{endpoint: cfg, node: q}, {endpoint: data, node: q}],"
+                     " exits: [{endpoint: csr, node: q}, {endpoint: t0, node: q}]},"
+                     " response: {nodes: [{name: p, clock_domain: main}], links: [],"
+                     " entries: [{endpoint: csr, node: p}, {endpoint: t0, node: p}],"
+                     " exits: [{endpoint: cfg, node: p}, {endpoint: data, node: p}]}},"
+                     " output: {backend: verilog, language: verilog_2001}}"));
+  // All 24 hardware resource node kinds must be bound and exercised.
+  for (const char *expected_kind : {"grant.held",
+                                    "output.wire",
+                                    "join.held",
+                                    "occupancy.pipe",
+                                    "occupancy.adapter",
+                                    "occupancy.crossing",
+                                    "occupancy.endpoint_pipe",
+                                    "link.word",
+                                    "source.merge",
+                                    "source.entry",
+                                    "source.pool",
+                                    "source.id_table",
+                                    "source.return",
+                                    "source.staging",
+                                    "gather.single",
+                                    "gather.tag",
+                                    "marker.control",
+                                    "marker.packet",
+                                    "target.join",
+                                    "target.pool",
+                                    "target.head",
+                                    "merge.single",
+                                    "merge.stored",
+                                    "log_bank.output",
+                                    "logger.slot",
+                                    "logger.assembly",
+                                    "observe.head"}) {
+    INFO("expected kind: " << expected_kind);
+    CHECK(seen_hardware_kinds.contains(expected_kind));
+  }
 }

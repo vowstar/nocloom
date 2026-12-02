@@ -1685,6 +1685,7 @@ public:
     step_counter(p.count, p.incr, decr);
     // Formal-observation anchor: a unit leaves the pool, before the counter's floor at zero.
     bind(id + ".pool_release", decr);
+    bind("dep/" + id.substr(0, id.rfind("/request")) + "/return.release", decr);
     if (p.id_count.empty())
       return;
     // The ID table: the starting unit joins its key's entry or takes the lowest free one; the
@@ -1841,6 +1842,8 @@ public:
     p.head_held = held[0];
     p.more = {held[1], narrow_held[1], piece_wait[1], hold, owner, last_read};
     result.held = held;
+    bind("dep/" + id + "/write.takes", takes[0]);
+    bind("dep/" + id + "/read.takes", takes[1]);
     bind(id + ".pool", p.count);
     bind(id + ".hold", hold);
     bind(id + ".owner", owner);
@@ -1857,7 +1860,8 @@ public:
   }
   // pool_answers with separate read and write paths: arriving[0] carries the write responses,
   // arriving[1] the reads; each may free a unit in one cycle, of different ID table keys.
-  void pool_answers_split(const Pool &p, const std::array<Channel, 2> &arriving, unsigned word) {
+  void pool_answers_split(const std::string &id, const Pool &p,
+                          const std::array<Channel, 2> &arriving, unsigned word) {
     std::array<ValueId, 2> decr{bit(0), bit(0)}, freed_key{};
     for (unsigned f = 0; f < 2; ++f) {
       const auto &a = arriving[f];
@@ -1884,6 +1888,8 @@ public:
       }
     }
     b.update(p.count, stepped(stepped(p.count, p.incr, decr[0]), bit(0), decr[1]));
+    bind("dep/" + id + "/return.release_write", decr[0]);
+    bind("dep/" + id + "/return.release_read", decr[1]);
     if (p.id_count.empty())
       return;
     auto known = bit(0);
@@ -2075,6 +2081,10 @@ public:
         out.bindings.at(spec.name + (spec.serializer ? "/ser.accept" : "/des.low_accept"));
     record.release =
         out.bindings.at(spec.name + (spec.serializer ? "/ser.wide_accept" : "/des.wide_accept"));
+    bind("dep/" + spec.name + ".input.ready", up.ready);
+    bind("dep/" + spec.name + ".output.ready", down.ready);
+    bind("dep/" + spec.name + ".input.valid", up.valid);
+    bind("dep/" + spec.name + ".output.valid", down.valid);
     out.storage.push_back(std::move(record));
   }
   // One link: its stages in data flow order, each on its own domain's clock; a link without
@@ -3521,6 +3531,25 @@ private:
     }
     if (packetize_write)
       release_response(side, taken_wrsp, splitter);
+    if (plan.exchange.split_endpoint(sp.name, true)) {
+      c.bind("dep/" + key + "/staging/write.ready", front_wrsp.ready);
+      c.bind("dep/" + key + "/staging/read.ready", front_rrsp.ready);
+      if (convert) {
+        c.bind("dep/" + key + "/gather/write.in.ready", taken_wrsp.ready);
+        c.bind("dep/" + key + "/gather/write.out.ready", front_wrsp.ready);
+        c.bind("dep/" + key + "/gather/read.in.ready", side.rrsp_ep.ready);
+        c.bind("dep/" + key + "/gather/read.out.ready", front_rrsp.ready);
+      }
+    } else {
+      c.bind("dep/" + key + "/staging.write.ready", front_wrsp.ready);
+      c.bind("dep/" + key + "/staging.read.ready", front_rrsp.ready);
+      if (convert) {
+        c.bind("dep/" + key + "/gather.write.in.ready", taken_wrsp.ready);
+        c.bind("dep/" + key + "/gather.write.out.ready", front_wrsp.ready);
+        c.bind("dep/" + key + "/gather.read.in.ready", side.rrsp_ep.ready);
+        c.bind("dep/" + key + "/gather.read.out.ready", front_rrsp.ready);
+      }
+    }
     bind_source_charges(sp, side, splitter, init_wreq, init_rreq);
     join_source(si, side, {wreq_ep, rreq_ep}, convert, converter, splitter);
     // The transport zone: the splitter, the converter and the request merger; it wakes on a
@@ -3926,6 +3955,20 @@ private:
     if (!sp.qos.axqos_map.empty())
       c.bind(key + "/request.packet_level",
              side.req_tr.data[c.burst_field_index(false, word, "level")]);
+    c.bind("dep/" + key + "/request.write.ready", framed[0].ready);
+    c.bind("dep/" + key + "/request.read.ready", framed[1].ready);
+    c.bind("dep/" + key + "/request.sink.ready", rejoined.sink.ready);
+    c.bind("dep/" + key + "/request.out.ready", side.req_tr.ready);
+    c.bind("dep/" + key + "/request.out.valid", side.req_tr.valid);
+    if (side.pool) {
+      c.bind("dep/" + key + "/pool.count", side.pool->count);
+      c.bind("dep/" + key + "/pool.admit", side.pool->incr);
+      if (!side.pool->id_count.empty())
+        c.bind("dep/" + key + "/id_table.count0", side.pool->id_count.front());
+    } else {
+      c.bind("dep/" + key + "/pool.write_state", side.ep.states.at("wr.state"));
+      c.bind("dep/" + key + "/pool.read_state", side.ep.states.at("rr.state"));
+    }
     close_source_entry(si, side, {stamp_w, stamp_r}, convert, converter, splitter);
   }
   // The end of join_source: the source stamps, the source's storage records and the anchors of its
@@ -3980,6 +4023,21 @@ private:
     if (side.miss_dropping)
       side.req_tr = drop_miss_beats(key + "/miss_drop", side.req_tr, side, word);
     side.pool = std::move(split.pool);
+    c.bind("dep/" + key + "/request/write.in.ready", framed[0].ready);
+    c.bind("dep/" + key + "/request/write.out.ready", side.req_tr.ready);
+    c.bind("dep/" + key + "/request/write.out.valid", side.req_tr.valid);
+    c.bind("dep/" + key + "/request/read.in.ready", framed[1].ready);
+    c.bind("dep/" + key + "/request/read.out.ready", side.read_tr->ready);
+    c.bind("dep/" + key + "/request/read.out.valid", side.read_tr->valid);
+    if (side.pool) {
+      c.bind("dep/" + key + "/pool.count", side.pool->count);
+      c.bind("dep/" + key + "/pool.admit", side.pool->incr);
+      if (!side.pool->id_count.empty())
+        c.bind("dep/" + key + "/id_table.count0", side.pool->id_count.front());
+    } else {
+      c.bind("dep/" + key + "/pool.write_state", side.ep.states.at("wr.state"));
+      c.bind("dep/" + key + "/pool.read_state", side.ep.states.at("rr.state"));
+    }
     close_source_entry(
         si, side, {b.constant(plan.source_bits, 2 * si), b.constant(plan.source_bits, 2 * si + 1)},
         convert, converter, splitter);
@@ -4206,6 +4264,8 @@ private:
     for (const auto &[name, value] : r.bindings)
       c.bind(key + "/marker." + name, value);
     c.bind(key + "/request.packet_upgrade", r.upgrade);
+    c.bind("dep/" + key + "/marker.in.ready", normal.ready);
+    c.bind("dep/" + key + "/marker.out.ready", out.ready);
     if (auto *zone = c.region(key))
       zone->idle.push_back(r.idle);
     return out;
@@ -4268,6 +4328,8 @@ private:
     for (const auto &[name, value] : r.bindings)
       c.bind(key + "/marker." + name, value);
     c.bind(key + "/request.packet_upgrade", r.upgrade);
+    c.bind("dep/" + key + "/marker.in.ready", in.ready);
+    c.bind("dep/" + key + "/marker.out.ready", out.ready);
     if (auto *zone = c.region(key))
       zone->idle.push_back(r.idle);
     return out;
@@ -4980,9 +5042,13 @@ private:
     for (const auto *lane : {&paths.first, &*paths.read})
       c.consume(region, owner, lane->valid);
     auto joined = c.like(paths.first);
-    c.graph_merge(planned.join_id(receiver), {*paths.read, paths.first}, joined,
+    const auto join_id = planned.join_id(receiver);
+    c.graph_merge(join_id, {*paths.read, paths.first}, joined,
                   c.burst_field_index(planned.response, word, "last"), treadle::Spec{},
                   planned.response);
+    c.bind("dep/" + join_id + ".read.ready", paths.read->ready);
+    c.bind("dep/" + join_id + ".write.ready", paths.first.ready);
+    c.bind("dep/" + join_id + ".out.ready", joined.ready);
     if (region)
       region->claim(b, first);
     c.producers[joined.valid.index] = owner;
@@ -5552,6 +5618,15 @@ private:
       c.producers[sent.valid.index] = "target/" + target;
     }
     attach_engine(o, t, sent);
+    c.bind("dep/" + t.key + "/pool.ready", taken.ready);
+    c.bind("dep/" + t.key + "/pool.wreq.ready", t.wreq.ready);
+    c.bind("dep/" + t.key + "/pool.rreq.ready", t.rreq.ready);
+    if (t.shared_bus)
+      c.bind("dep/" + t.key + "/pool.count", t.count);
+    c.bind("dep/" + t.key + "/head.ready", framed.ready);
+    c.bind("dep/" + t.key + "/head.valid", framed.valid);
+    c.bind("dep/" + t.key + "/head.wrsp.ready", t.wrsp.ready);
+    c.bind("dep/" + t.key + "/head.rrsp.ready", t.rrsp.ready);
     c.bind("view/target/" + target + ".req.ready", arriving.ready);
     c.bind("view/target/" + target + ".rsp.ready", sent.ready);
     return sent;
@@ -5591,6 +5666,13 @@ private:
       // Candidate 0 is the read path: the join serves a read first after reset.
       c.graph_merge(t.key + "/join", {read_offered, write_offered}, joined,
                     c.burst_field_index(false, t.word, "last"), treadle::Spec{}, false);
+      c.bind("dep/" + t.key + "/join/write.ready", write_offered.ready);
+      c.bind("dep/" + t.key + "/join/write.valid", write_offered.valid);
+      c.bind("dep/" + t.key + "/join/read.ready", read_offered.ready);
+      c.bind("dep/" + t.key + "/join/read.valid", read_offered.valid);
+      c.bind("dep/" + t.key + "/join.out.ready", joined.ready);
+      c.bind("dep/" + t.key + "/pool.ready", joined.ready);
+      c.bind("dep/" + t.key + "/pool.count", t.count);
       auto open = bus_open(t, tp, joined);
       if (const auto pending = miss_gate(o, t, joined, open); t.miss_answer) {
         miss_offered = pending;
@@ -5599,6 +5681,8 @@ private:
       faces = c.steer(joined, c.not_(joined.data[c.burst_field_index(false, t.word, "write")]),
                       open, 1, false, t.word);
     } else {
+      c.bind("dep/" + t.key + "/pool.write.ready", write_offered.ready);
+      c.bind("dep/" + t.key + "/pool.read.ready", read_offered.ready);
       std::array<ValueId, 2> open{c.bit(1), c.bit(1)};
       if (const auto miss = miss_gate_split(o, t, {write_offered, read_offered}, open)) {
         miss_offered = miss->first;
@@ -5640,6 +5724,14 @@ private:
         c.producers[leaving.valid.index] = "target/" + target;
     }
     attach_engine(o, t, sent[0]);
+    c.bind("dep/" + t.key + "/pool.wreq.ready", t.wreq.ready);
+    c.bind("dep/" + t.key + "/pool.rreq.ready", t.rreq.ready);
+    c.bind("dep/" + t.key + "/head/write.ready", sent[0].ready);
+    c.bind("dep/" + t.key + "/head/write.valid", sent[0].valid);
+    c.bind("dep/" + t.key + "/head/read.ready", sent[1].ready);
+    c.bind("dep/" + t.key + "/head/read.valid", sent[1].valid);
+    c.bind("dep/" + t.key + "/head/write.wrsp.ready", t.wrsp.ready);
+    c.bind("dep/" + t.key + "/head/read.rrsp.ready", t.rrsp.ready);
     c.bind("view/target/" + target + ".req.ready", write_offered.ready);
     c.bind("view/target/" + target + ".req_read.ready", read_offered.ready);
     c.bind("view/target/" + target + ".rsp.ready", sent[0].ready);
@@ -5758,6 +5850,17 @@ private:
         // The merge's last beat of a read may leave while the outlet's protocol zone rests.
         if (auto *zone = c.region("target/" + target + "/protocol"))
           zone->wake.push_back(tail_wake(t, hints.at("read_tail")));
+      }
+      c.bind("dep/" + t.key + "/merge.up_wreq.ready", t.wreq.ready);
+      c.bind("dep/" + t.key + "/merge.up_rreq.ready", t.rreq.ready);
+      c.bind("dep/" + t.key + "/merge.up_wrsp.ready", t.wrsp.ready);
+      c.bind("dep/" + t.key + "/merge.up_rrsp.ready", t.rrsp.ready);
+      c.bind("dep/" + t.key + "/merge.down_wrsp.ready", out_wrsp.ready);
+      c.bind("dep/" + t.key + "/merge.down_rrsp.ready", out_rrsp.ready);
+      if (stored) {
+        c.bind("dep/" + t.key + "/merge/stored.state", t.merge.bound.at("read_stored"));
+        c.bind("dep/" + t.key + "/merge/stored.rrsp.ready", t.rrsp.ready);
+        c.bind("dep/" + t.key + "/merge/stored.wrsp.ready", t.wrsp.ready);
       }
     }
     return ep;
@@ -5954,6 +6057,12 @@ private:
         });
     for (unsigned k = 0; k < branch_count; ++k) {
       const auto out = "out" + std::to_string(k) + "_";
+      if (registered) {
+        const auto stem = "dep/" + t.key + "/switch/branch" + std::to_string(k);
+        c.bind(stem + ".in.ready", to.ready);
+        c.bind(stem + ".out.ready", branches[k].ready);
+        c.bind(stem + ".out.valid", faces.at(out + "valid"));
+      }
       const BankRequest face{
           [&faces, out](const std::string &signal) { return faces.at(out + signal); },
           from.answer_ready};
@@ -6738,6 +6847,18 @@ private:
               c.drive(at->second, value);
             }
           });
+      if (!parity) {
+        if (observer.logger.crossed) {
+          for (std::size_t k = 0; k < words.size(); ++k)
+            c.bind("dep/observe/" + name + "/logger.serial.word" + std::to_string(k) + ".ready",
+                   words[k].ready);
+        } else {
+          for (std::size_t k = 0; k < observer.observed.size(); ++k)
+            c.bind("dep/observe/" + name + "/target/" +
+                       plan.targets[observer.observed[k].target].name + ".pending",
+                   imported.bound.at("probe" + std::to_string(k) + ".pending"));
+        }
+      }
       std::tie(c.clock, c.reset) = kept;
     }
   }
@@ -6763,6 +6884,8 @@ private:
           else
             word.data.push_back(value);
         });
+    c.bind("dep/observe/" + name + "/target/" + target.name + ".ready", word.ready);
+    c.bind("dep/observe/" + name + "/target/" + target.name + ".valid", word.valid);
     std::tie(c.clock, c.reset) = kept;
     return c.cross_async(serial_cut("log_bank/observe/" + name + "/" + target.name),
                          {error_record_word_bits(observer.logger), 1}, word, {});
@@ -7285,9 +7408,17 @@ private:
         c.bind(at + ".return_result", ep.data[c.endpoint_field_index(true, "result")]);
         c.bind(at + ".return_error", ep.data[c.endpoint_field_index(true, "error")]);
       }
+      c.bind("dep/source/" + source + "/return.write.ready", arriving.ready);
+      c.bind("dep/source/" + source + "/return.write.valid", arriving.valid);
+      if (split) {
+        c.bind("dep/source/" + source + "/return.read.ready", read->second.ready);
+        c.bind("dep/source/" + source + "/return.read.valid", read->second.valid);
+      }
+      c.bind("dep/source/" + source + "/return.wrsp.valid", side.wrsp_ep.valid);
+      c.bind("dep/source/" + source + "/return.rrsp.valid", side.rrsp_ep.valid);
       // A response packet tail at the source answers its burst's unit of the pool.
       if (side.pool && split)
-        c.pool_answers_split(*side.pool, {arriving, read->second}, word);
+        c.pool_answers_split("source/" + source, *side.pool, {arriving, read->second}, word);
       else if (side.pool)
         c.pool_answers("source/" + source + "/request", *side.pool, arriving, word);
     }

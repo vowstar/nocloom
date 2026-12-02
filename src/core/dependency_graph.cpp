@@ -214,6 +214,13 @@ private:
   // The scope at the start of a scoped output or link key.
   static std::string scope_of(const std::string &key) { return key.substr(0, key.find('/') + 1); }
   unsigned source_index(const std::string &name) const { return sources.at(name); }
+  static std::string tail_way(std::string_view key) {
+    if (key.ends_with("/write"))
+      return "/write";
+    if (key.ends_with("/read"))
+      return "/read";
+    return {};
+  }
   std::uint32_t node(const std::string &kind, const std::string &key, std::string component = {},
                      std::string binding = {}) {
     const auto [at, added] = index.try_emplace({kind, key}, std::uint32_t(nodes.size()));
@@ -222,6 +229,8 @@ private:
       nodes.push_back({kind, key, std::move(component),
                        placed != plan.object_domains.end() ? placed->second : plan.domain.name,
                        std::move(binding)});
+    } else if (nodes[at->second].binding.empty() && !binding.empty()) {
+      nodes[at->second].binding = std::move(binding);
     }
     return at->second;
   }
@@ -361,12 +370,12 @@ private:
   std::uint32_t grant_at(const std::string &key, const std::string &input) {
     const auto &o = *outputs.at(key);
     const auto component = key.substr(0, key.find('>'));
+    const auto out_binding = path_lane("graph/" + scope_of(key) + o.node + ">" +
+                                           (o.endpoint ? "endpoint/" : "node/") + o.output,
+                                       plan.exchange.mixed && key.ends_with("/read"));
     if (o.inputs.size() < 2)
-      return node("output.wire", key + "/" + input, component);
-    return node("grant.held", key + "/" + input, component,
-                path_lane("graph/" + scope_of(key) + o.node + ">" +
-                              (o.endpoint ? "endpoint/" : "node/") + o.output,
-                          plan.exchange.mixed && key.ends_with("/read")));
+      return node("output.wire", key + "/" + input, component, out_binding + ".hop/" + input);
+    return node("grant.held", key + "/" + input, component, out_binding);
   }
   // Both paths of a link divided at its sender and joined at its receiver with no stage between
   // carry the words of one stream (a join at a sender takes its paths from two arbiters). The join
@@ -465,7 +474,7 @@ private:
       if (i + 1 < route.nodes.size()) {
         const auto physical = scope + to + ">" + route.nodes[i + 1];
         const auto linkname = path_lane(physical, read && link_named(physical).split);
-        slot = node("link.word", linkname, scope + to);
+        slot = node("link.word", linkname, scope + to, "link/" + linkname);
         slot_name = linkname;
         slot_links.try_emplace(slot_name, linkname);
         stall = link_wait(physical, held, read, route);
@@ -541,21 +550,24 @@ private:
 
   // A source's merged requests, or with separate paths the requests of one direction.
   std::uint32_t request_start(const SwitchRoute &route, const std::string &way) {
-    return node(way.empty() ? "source.merge" : "source.entry", route.entry + way,
-                "source/" + route.entry);
+    const auto component = "source/" + route.entry;
+    return node(way.empty() ? "source.merge" : "source.entry", route.entry + way, component,
+                component + "/request" + way);
   }
   // The target's pool, or the word of one direction at the packet arbiter joining both paths
   // (joins()).
   std::uint32_t request_end(const SwitchRoute &route, const std::string &way) {
     if (joins_paths(plan, plan.target(route.exit)))
-      return node("target.join", route.exit + way, "target/" + route.exit);
-    return node("target.pool", route.exit, "target/" + route.exit);
+      return node("target.join", route.exit + way, "target/" + route.exit,
+                  "burst_service/" + route.exit + "/join" + way);
+    return node("target.pool", route.exit, "target/" + route.exit,
+                "burst_service/" + route.exit + "/pool");
   }
   // The target's own word for this source, of one direction with separate paths.
   std::uint32_t response_start(const SwitchRoute &route, const std::string &way) {
     const auto &t = plan.target(route.entry);
-    const auto head =
-        node("target.head", head_key(route, per_flow_target(t)) + way, "target/" + t.name);
+    const auto head = node("target.head", head_key(route, per_flow_target(t)) + way,
+                           "target/" + t.name, "burst_service/" + t.name + "/head" + way);
     answer_of(t, head, route.exit);
     return head;
   }
@@ -571,14 +583,17 @@ private:
           next_slots.contains(next_key(pass)))
         continue;
       const auto component = "target/" + pass.exit;
-      const auto pool = node("target.pool", pass.exit, component);
-      const auto word = node("target.join", pass.exit + pass.way, component);
-      const auto holder = node("join.held", pass.exit + pass.way, component);
+      const auto service = "burst_service/" + pass.exit;
+      const auto pool = node("target.pool", pass.exit, component, service + "/pool");
+      const auto word =
+          node("target.join", pass.exit + pass.way, component, service + "/join" + pass.way);
+      const auto holder = node("join.held", pass.exit + pass.way, component, service + "/join");
       const auto other = pass.way == "/write" ? "/read" : "/write";
       edge(pool, word, DependencyRule::Downstream);
       edge(pool, holder, DependencyRule::Downstream);
       if (!plan.exchange.mixed || link_named(pass.key).split)
-        edge(holder, node("target.join", pass.exit + other, component), DependencyRule::Contention);
+        edge(holder, node("target.join", pass.exit + other, component, service + "/join" + other),
+             DependencyRule::Contention);
       if (pass.way != "/write")
         continue;
       edge(pass.slot, holder, DependencyRule::Continuation);
@@ -604,11 +619,12 @@ private:
     const auto si = source_index(route.exit);
     const auto &s = plan.sources[si];
     const auto component = "source/" + s.name;
-    const auto staging = node("source.staging", s.name + way, component);
+    const auto staging =
+        node("source.staging", s.name + way, component, component + "/staging" + way);
     if (!s.clamp)
       return staging;
     const auto kind = facts.reassembles[si] ? "gather.tag" : "gather.single";
-    const auto gather = node(kind, s.name + way, component);
+    const auto gather = node(kind, s.name + way, component, component + "/gather" + way);
     edge(staging, gather, DependencyRule::ReturnStage);
     return gather;
   }
@@ -644,7 +660,8 @@ private:
     const auto component = "target/" + t.name;
     std::vector<std::uint32_t> before, after;
     for (const auto &d : destinations) {
-      const auto head = node("target.head", t.name + "/" + d, component);
+      const auto head = node("target.head", t.name + "/" + d, component,
+                             "burst_service/" + t.name + "/head" + tail_way(d));
       before.push_back(node("target.behind", t.name + "/before/" + d, component));
       after.push_back(node("target.behind", t.name + "/after/" + d, component));
       edge(head, before.back(), DependencyRule::QueueOrder);
@@ -705,18 +722,19 @@ private:
       split_side(s);
       return;
     }
-    const auto merge = node("source.merge", s.name, component);
-    const auto pool = node("source.pool", s.name, component);
-    const auto returns = node("source.return", s.name, component);
+    const auto merge = node("source.merge", s.name, component, component + "/request");
+    const auto pool = node("source.pool", s.name, component, component + "/pool");
+    const auto returns = node("source.return", s.name, component, component + "/return");
     edge(pool, merge, DependencyRule::SourceUnit);
     edge(returns, pool, DependencyRule::SourceUnit);
     if (s.id_table != 0 && s.id_table < s.id_keys) {
-      const auto table = node("source.id_table", s.name, component);
+      const auto table = node("source.id_table", s.name, component, component + "/id_table");
       edge(table, merge, DependencyRule::SourceUnit);
       edge(returns, table, DependencyRule::SourceUnit);
     }
     edge(node("env.source_data", s.name, component), merge, DependencyRule::Environment);
-    edge(node("env.consumer", s.name, component), node("source.staging", s.name, component),
+    edge(node("env.consumer", s.name, component),
+         node("source.staging", s.name, component, component + "/staging"),
          DependencyRule::Environment);
     if (s.qos.picks())
       marker_waits(s, merge);
@@ -729,21 +747,25 @@ private:
   // and each entry stalls the pipes of its own channels.
   void split_side(const SourcePlan &s) {
     const auto component = "source/" + s.name;
-    const auto pool = node("source.pool", s.name, component);
-    const auto returns = node("source.return", s.name, component);
+    const auto pool = node("source.pool", s.name, component, component + "/pool");
+    const auto returns = node("source.return", s.name, component, component + "/return");
     edge(returns, pool, DependencyRule::SourceUnit);
     const bool table = s.id_table != 0 && s.id_table < s.id_keys;
     if (table)
-      edge(returns, node("source.id_table", s.name, component), DependencyRule::SourceUnit);
+      edge(returns, node("source.id_table", s.name, component, component + "/id_table"),
+           DependencyRule::SourceUnit);
     for (const std::string way : {"/write", "/read"}) {
-      const auto entry = node("source.entry", s.name + way, component);
+      const auto entry =
+          node("source.entry", s.name + way, component, component + "/request" + way);
       edge(pool, entry, DependencyRule::SourceUnit);
       if (table)
-        edge(node("source.id_table", s.name, component), entry, DependencyRule::SourceUnit);
+        edge(node("source.id_table", s.name, component, component + "/id_table"), entry,
+             DependencyRule::SourceUnit);
       if (way == "/write")
         edge(node("env.source_data", s.name, component), entry, DependencyRule::Environment);
       edge(node("env.consumer", s.name + way, component),
-           node("source.staging", s.name + way, component), DependencyRule::Environment);
+           node("source.staging", s.name + way, component, component + "/staging" + way),
+           DependencyRule::Environment);
       for (const auto &pipe : s.pipes) {
         const auto place = pipe.name.substr(pipe.name.rfind("/pipe/") + 6);
         const bool reads = place == "ar" || place == "r" || place == "packets/read";
@@ -794,7 +816,8 @@ private:
   }
   void target_side(const TargetPlan &t) {
     const auto component = "target/" + t.name;
-    const auto pool = node("target.pool", t.name, component);
+    const auto service = "burst_service/" + t.name;
+    const auto pool = node("target.pool", t.name, component, service + "/pool");
     // Past a crossing the word waits in the crossing's output register for its bank, whatever its
     // branch; one packet is on the path, so no other word contends for it.
     const bool crossed = t.log_bank && serial_crossed(t);
@@ -815,7 +838,8 @@ private:
         // One output per branch: its first bank names it.
         if (&bank != &t.log_bank->banks.front() && bank.branch == (&bank - 1)->branch)
           continue;
-        const auto output = node("log_bank.output", bank.plan.name, component);
+        const auto output = node("log_bank.output", bank.plan.name, component,
+                                 service + "/switch/branch" + std::to_string(bank.branch));
         edge(node("env.bank_done", t.name, component), output, DependencyRule::Occupancy);
         edge(output, pool, DependencyRule::Occupancy);
       }
@@ -827,16 +851,19 @@ private:
   // A word still at a target blocks its pool entry, and the source's unit behind it.
   void answer_of(const TargetPlan &t, std::uint32_t head, const std::string &source) {
     const auto component = "target/" + t.name;
+    const auto service = "burst_service/" + t.name;
     // A bank's bus is always done: its serial path answers one packet with no wait of its own.
     if (t.log_bank && serial_crossed(t))
       crossing_wait(t, "response", node("env.bank_done", t.name, component), head);
     else
       edge(node(t.log_bank ? "env.bank_done" : "env.target_response", t.name, component), head,
            DependencyRule::Environment);
-    edge(head, node("target.pool", t.name, component), DependencyRule::PoolWait);
-    edge(head, node("source.return", source, "source/" + source), DependencyRule::SourceUnit);
+    edge(head, node("target.pool", t.name, component, service + "/pool"), DependencyRule::PoolWait);
+    edge(head, node("source.return", source, "source/" + source, "source/" + source + "/return"),
+         DependencyRule::SourceUnit);
     if (t.upsize)
-      edge(head, node("merge.single", t.name, component), DependencyRule::MergeOrder);
+      edge(head, node("merge.single", t.name, component, service + "/merge"),
+           DependencyRule::MergeOrder);
   }
   // Each read descriptor owns its saved word. Saved beats wait for their return path and keep
   // their descriptor occupied. While they drain, the return stage blocks other read words and,
@@ -850,15 +877,17 @@ private:
   }
   void stored_words_of(const TargetPlan &t) {
     const auto component = "target/" + t.name;
+    const auto service = "burst_service/" + t.name;
     std::vector<const Pass *> first;
     for (const auto &pass : passes)
       if (uses_read_stage(pass) && pass.previous.empty() && pass.entry == t.name)
         first.push_back(&pass);
     const auto destinations = distinct_exits(first);
-    const auto pool = node("target.pool", t.name, component);
+    const auto pool = node("target.pool", t.name, component, service + "/pool");
     std::vector<std::uint32_t> before, after;
     for (const auto &d : destinations) {
-      const auto stored = node("merge.stored", t.name + "/" + d, component);
+      const auto stored =
+          node("merge.stored", t.name + "/" + d, component, service + "/merge/stored");
       edge(stored, pool, DependencyRule::StoredRequest);
       before.push_back(node("target.behind", t.name + "/stored_before/" + d, component));
       after.push_back(node("target.behind", t.name + "/stored_after/" + d, component));
@@ -870,7 +899,8 @@ private:
       edge(after[i], after[i - 1], DependencyRule::StoredWord);
     }
     for (std::size_t k = 0; k < destinations.size(); ++k) {
-      const auto head = node("target.head", t.name + "/" + destinations[k], component);
+      const auto head = node("target.head", t.name + "/" + destinations[k], component,
+                             service + "/head" + tail_way(destinations[k]));
       if (k > 0)
         edge(before[k - 1], head, DependencyRule::StoredWord);
       if (k + 1 < destinations.size())
@@ -881,7 +911,7 @@ private:
                    node("merge.stored",
                         t.name + "/" + pass->exit +
                             (plan.exchange.mixed ? endpoint_way(t.name, false, pass->way) : ""),
-                        component));
+                        component, service + "/merge/stored"));
   }
   void stored_waits(const Pass &pass, std::uint32_t stored) {
     const auto other = index.find({"grant.other", pass.key + "/endpoint/" + pass.entry});
@@ -889,11 +919,12 @@ private:
       edge(other->second, stored, DependencyRule::Contention);
     const auto next = next_slots.find(next_key(pass));
     if (next != next_slots.end()) {
-      edge(node("link.word", next->second,
-                scope_of(pass.key) +
-                    pass.key.substr(scope_of(pass.key).size(),
-                                    pass.key.find('>') - scope_of(pass.key).size())),
-           stored, DependencyRule::Downstream);
+      edge(
+          node("link.word", next->second,
+               scope_of(pass.key) + pass.key.substr(scope_of(pass.key).size(),
+                                                    pass.key.find('>') - scope_of(pass.key).size()),
+               "link/" + next->second),
+          stored, DependencyRule::Downstream);
       return;
     }
     const auto source = "source/" + pass.exit;
@@ -902,7 +933,9 @@ private:
                       : facts.reassembles[si] ? "gather.tag"
                                               : "gather.single";
     const auto way = plan.exchange.mixed ? endpoint_way(pass.exit, true, pass.way) : "";
-    edge(node(kind, pass.exit + way, source), stored, DependencyRule::Downstream);
+    edge(node(kind, pass.exit + way, source,
+              source + (plan.sources[si].clamp ? "/gather" : "/staging") + way),
+         stored, DependencyRule::Downstream);
   }
   void endpoint_sides() {
     for (unsigned si = 0; si < plan.sources.size(); ++si)
@@ -913,11 +946,11 @@ private:
     // network waits on it (error_logger.hpp). Its nodes stay apart from the data path.
     for (const auto &observer : plan.error_logs) {
       const auto component = "observe/" + observer.logger.name;
-      const auto slot = node("logger.slot", observer.logger.name, component);
+      const auto slot = node("logger.slot", observer.logger.name, component, component + "/logger");
       edge(node("env.logger_wait", observer.logger.name, component), slot,
            DependencyRule::Environment);
       for (const auto &domain : observer.parity_domains) {
-        const auto head = node("observe.head", domain, component);
+        const auto head = node("observe.head", domain, component, component + "/parity/" + domain);
         nodes[head].domain = domain;
         const auto segment = "log_bank/parity/" + observer.logger.name + "/" + domain;
         if (const auto crossing = serial_crossing(segment, component)) {
@@ -929,10 +962,11 @@ private:
       }
       for (const auto &observed : observer.observed) {
         const auto &name = plan.targets[observed.target].name;
-        const auto head = node("observe.head", name, component);
+        const auto head = node("observe.head", name, component, component + "/target/" + name);
         if (const auto crossing = serial_crossing(
                 "log_bank/observe/" + observer.logger.name + "/" + name, component)) {
-          const auto assembly = node("logger.assembly", observer.logger.name, component);
+          const auto assembly = node("logger.assembly", observer.logger.name, component,
+                                     component + "/logger.serial");
           edge(slot, assembly, DependencyRule::Occupancy);
           edge(assembly, *crossing, DependencyRule::Occupancy);
           edge(*crossing, head, DependencyRule::Occupancy);
@@ -943,8 +977,8 @@ private:
       // A record not deleted waits for the next logger's room; a chain ends at its last slot.
       auto waiting = slot;
       for (std::size_t n = 0; n < observer.logger.chain.size(); ++n) {
-        const auto next =
-            node("logger.slot", observer.logger.name + "/" + std::to_string(n + 1), component);
+        const auto next = node("logger.slot", observer.logger.name + "/" + std::to_string(n + 1),
+                               component, component + "/logger" + std::to_string(n + 1));
         edge(next, waiting, DependencyRule::Occupancy);
         edge(node("env.logger_wait", observer.logger.name + "/" + std::to_string(n + 1), component),
              next, DependencyRule::Environment);
