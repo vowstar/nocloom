@@ -1327,6 +1327,40 @@ TEST_CASE("A configuration opens filters, chains and whole records", "[error-log
             .find("aligned and apart") != std::string::npos);
 }
 
+TEST_CASE("Omitted target address bits generate the same log as eight bits", "[error-log]") {
+  const std::string prefix = R"(schema_version: 10
+name: log_low_bits
+address_width: 32
+reset_ports: [{name: reset_n}]
+test_ports: [{name: test}]
+clock_domains: [{name: main, clock_port: clk, reset_port: reset_n, test_port: test}]
+initiators:
+  - {name: cfg, clock_domain: main, protocol: apb4, data_width: 32}
+  - {name: data, clock_domain: main, protocol: apb4, data_width: 32}
+targets:
+  - {name: ram, clock_domain: main, protocol: apb4, data_width: 32, attributes: amba,
+     mappings: [{base: '0x0', size: '0x100'}]}
+error_logging:
+  registers: {name: csr, base: '0x100000', size: '0x1000', clock_domain: main}
+  logs: [{name: errors, watch: [ram])";
+  const std::string suffix = R"(}]
+connectivity:
+  cfg: [csr]
+  data: [ram, csr]
+output: {backend: verilog, language: verilog_2001}
+)";
+  const auto default_bits = parsed_definition(prefix + suffix);
+  const auto explicit_bits = parsed_definition(prefix + ", target_address_bits: 8" + suffix);
+  const auto plan = build_network_plan(default_bits);
+  REQUIRE(plan);
+  REQUIRE(plan.value().error_logs.at(0).logger.shape.address_bits == 8U);
+  const auto omitted = generate(default_bits, {.verify_manifest = true});
+  const auto explicit_eight = generate(explicit_bits, {.verify_manifest = true});
+  REQUIRE(omitted);
+  REQUIRE(explicit_eight);
+  CHECK(omitted.value() == explicit_eight.value());
+}
+
 TEST_CASE("A configuration names its mistakes", "[error-log]") {
   const auto rejected = [&](const std::string &yaml) {
     const auto status = validate(parsed_definition(yaml));
@@ -2412,8 +2446,7 @@ nlohmann::json header_decode_table(const ArtifactSet &files, const std::string &
 }
 } // namespace
 
-TEST_CASE("Software reconstructs addresses and detects misses across D1, D2 and D3 cases",
-          "[error-log]") {
+TEST_CASE("Software reconstructs physical addresses and detects decode misses", "[error-log]") {
   const auto run_yaml = [](const std::string &yaml) {
     const auto parsed = config::parse(yaml);
     REQUIRE(parsed);
@@ -2429,11 +2462,10 @@ TEST_CASE("Software reconstructs addresses and detects misses across D1, D2 and 
     return std::tuple{plan.value(), nlohmann::json::parse(map_it->text), files.value()};
   };
 
-  // Case 1 (D1 same-target unreachable entry): narrow initiator sees entry 0 only, misses use
-  // (0,1).
+  // A narrow initiator reaches only entry 0. Misses use entry 1 of the same target.
   {
     const auto [plan, map, files] = run_yaml(
-        "schema_version: 10\nname: d1_narrow\naddress_width: 32\n"
+        "schema_version: 10\nname: narrow_entry\naddress_width: 32\n"
         "reset_ports: [{name: reset_n}]\ntest_ports: [{name: test}]\n"
         "clock_domains: [{name: main, clock_port: clk, reset_port: reset_n, test_port: test}]\n"
         "initiators:\n"
@@ -2478,10 +2510,10 @@ TEST_CASE("Software reconstructs addresses and detects misses across D1, D2 and 
     }
   }
 
-  // Case 2 (D1 cross-target unreachable pair m ^ 1): two watched targets, zero extra entry bits.
+  // With two watched targets, the miss uses the other target without widening the entry.
   {
     const auto [plan, map, files] = run_yaml(
-        "schema_version: 10\nname: d1_cross\naddress_width: 32\n"
+        "schema_version: 10\nname: cross_target_miss\naddress_width: 32\n"
         "reset_ports: [{name: reset_n}]\ntest_ports: [{name: test}]\n"
         "clock_domains: [{name: main, clock_port: clk, reset_port: reset_n, test_port: test}]\n"
         "initiators:\n"
@@ -2521,10 +2553,10 @@ TEST_CASE("Software reconstructs addresses and detects misses across D1, D2 and 
     CHECK(header_decode_table(files, "fault").at("miss_values") == log_json.at("miss_values"));
   }
 
-  // Case 3 (D1 reserved-value fallback): multiple initiators reach all 2^k entries of one target.
+  // When every entry is reachable on the only target, widen the entry for the miss value.
   {
     const auto [plan, map, files] = run_yaml(
-        "schema_version: 10\nname: d1_fallback\naddress_width: 32\n"
+        "schema_version: 10\nname: wider_entry\naddress_width: 32\n"
         "reset_ports: [{name: reset_n}]\ntest_ports: [{name: test}]\n"
         "clock_domains: [{name: main, clock_port: clk, reset_port: reset_n, test_port: test}]\n"
         "initiators:\n"
@@ -2558,10 +2590,10 @@ TEST_CASE("Software reconstructs addresses and detects misses across D1, D2 and 
     CHECK(header_decode_table(files, "fault").at("miss_values") == log_json.at("miss_values"));
   }
 
-  // Case 4 (D2 per-log compact numbering <= flow width): unwatched multi-flow initiator excluded.
+  // Per-log numbering excludes an unwatched initiator with multiple target flows.
   {
     const auto [plan, map, files] = run_yaml(
-        "schema_version: 10\nname: d2_compact\naddress_width: 32\n"
+        "schema_version: 10\nname: compact_log_ids\naddress_width: 32\n"
         "reset_ports: [{name: reset_n}]\ntest_ports: [{name: test}]\n"
         "clock_domains: [{name: main, clock_port: clk, reset_port: reset_n, test_port: test}]\n"
         "initiators:\n"
@@ -2605,10 +2637,10 @@ TEST_CASE("Software reconstructs addresses and detects misses across D1, D2 and 
     (void)files;
   }
 
-  // Case 5 (D3 native DECERR vs decode miss when capture_class=true and whole_record=true).
+  // With class and whole address enabled, distinguish target DECERR from a decode miss.
   {
     const auto [plan, map, files] = run_yaml(
-        "schema_version: 10\nname: d3_distinguish\naddress_width: 32\n"
+        "schema_version: 10\nname: distinguish_decerr\naddress_width: 32\n"
         "reset_ports: [{name: reset_n}]\ntest_ports: [{name: test}]\n"
         "clock_domains: [{name: main, clock_port: clk, reset_port: reset_n, test_port: test}]\n"
         "initiators:\n"

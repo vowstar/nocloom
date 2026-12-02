@@ -6157,9 +6157,7 @@ private:
     const auto mask_bits = [](unsigned bits) -> std::uint64_t {
       return bits == 0 ? 0ULL : bits >= 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << bits) - 1;
     };
-    const auto low_bits = observer.target_address_bits
-                              ? std::min(*observer.target_address_bits, shape.address_bits)
-                              : std::min(8U, shape.address_bits - 1);
+    const auto low_bits = std::min(observer.target_address_bits.value_or(8U), shape.address_bits);
     const auto low_mask = mask_bits(low_bits);
     const auto field_of = [&](const Channel &request, const char *name) {
       return request.data[c.endpoint_field_index(false, name)];
@@ -6467,9 +6465,7 @@ private:
                  b.slice(axi4 ? read_field("address") : response("address"), 0, shape.address_bits),
                  b.constant(shape.address_bits, low_mask));
     event["address"] = b.select(partial, word, event.at("address"));
-    const bool full_target_address =
-        observer.whole_record ||
-        (observer.target_address_bits && *observer.target_address_bits >= shape.address_bits);
+    const bool full_target_address = observer.whole_record || low_bits == shape.address_bits;
     const auto low_only = full_target_address ? b.constant(1, 0) : c.not_(kept_fields.at("miss"));
     event["address_partial"] = c.or_(partial, low_only);
     if (shape.class_bits) {
