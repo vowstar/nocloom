@@ -24,3 +24,4 @@ import GenericNoC.Import
 import GenericNoC.WormholeLive
 
 import GenericNoC.Arbitration
+import GenericNoC.ComponentBuffer

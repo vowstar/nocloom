@@ -162,4 +162,35 @@ theorem no_return {t : EdgeTable} (h : t.checkRank = true) {e : Nat × Nat}
   simp only [EdgeTable.edgeOk, Bool.and_eq_true, decide_eq_true_eq] at he
   exact Nat.lt_asymm (EdgeTable.Path.rank_lt h p) he.2
 
+/-- Closure check over an array of tagged `(u, v, epRule)` triples (`epRule ≠ 0`
+    for endpoint rules, `0` for hardware rules). -/
+def checkViewClosed (isEp : Nat → Bool) (edges : Array (Nat × Nat × Nat)) : Bool :=
+  edges.all fun e => EdgeTable.Kernel.viewEdgeClosed isEp e.1 e.2.1 (e.2.2 != 0)
+
+theorem checkViewClosed_sound {isEp : Nat → Bool} {edges : Array (Nat × Nat × Nat)}
+    (h : checkViewClosed isEp edges = true) {u v f : Nat} (hm : (u, v, f) ∈ edges) :
+    ((f != 0) = true → isEp u = true ∧ isEp v = true) ∧
+    ((f != 0) = false → isEp u = false ∧ isEp v = false) := by
+  obtain ⟨i, hi, heq⟩ := Array.mem_iff_getElem.1 hm
+  have hall : ∀ (j : Nat) (hj : j < edges.size),
+      EdgeTable.Kernel.viewEdgeClosed isEp edges[j].1 edges[j].2.1 (edges[j].2.2 != 0) = true := by
+    simpa [checkViewClosed] using h
+  have hcl := hall i hi
+  rw [heq] at hcl
+  cases hf : (f != 0) <;> simp [EdgeTable.Kernel.viewEdgeClosed, hf] at hcl ⊢
+  · exact hcl
+  · exact hcl
+
+/-- The endpoint-view subgraph induced by `isEp` inherits the full table's rank
+    certificate and is therefore acyclic. -/
+def endpointViewTable (t : EdgeTable) (isEp : Nat → Bool) : EdgeTable :=
+  ⟨t.size, t.edges.filter (fun e => isEp e.1 && isEp e.2), t.rank⟩
+
+theorem endpointView_acyclic {t : EdgeTable} (isEp : Nat → Bool) (h : t.checkRank = true)
+    (u : Nat) : ¬ (endpointViewTable t isEp).Path u u := by
+  have hsub : (endpointViewTable t isEp).checkRank = true :=
+    EdgeTable.checkRank_mono (t := t) (t' := endpointViewTable t isEp) rfl rfl
+      (fun e he => (List.mem_filter.1 he).1) h
+  exact no_cycle hsub u
+
 end Wormhole.Import

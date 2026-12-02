@@ -235,10 +235,18 @@ def check_proofs(source, work, graphs):
     falls = copy.deepcopy(graphs['declared'])
     u, v = falls['external_components'][0]['waits'][0]['edge']
     falls['nodes'][v]['rank'] = falls['nodes'][u]['rank']
+    # Forged edge crossing the endpoint-view boundary with rising ranks: rejected at
+    # endpoint_view_closed.
+    cross = copy.deepcopy(graphs['ordinary'])
+    ep_idx = next(i for i, n in enumerate(cross['nodes']) if n['kind'].startswith('endpoint.'))
+    hw_idx = next(i for i, n in enumerate(cross['nodes'])
+                  if not n['kind'].startswith('endpoint.') and n['rank'] > cross['nodes'][ep_idx]['rank'])
+    cross['edges'].append([ep_idx, hw_idx, 'request_path', 0])
     cases += [('Declared', graphs['declared'], (), True),
               ('KernelDeclared', graphs['declared'], ('--kernel', '--graph-only'), True),
-              ('DeclaredFalls', falls, (), False)]
-    for name, graph, options, valid in cases:
+              ('DeclaredFalls', falls, (), 'theorem chunk'),
+              ('ViewBoundaryCross', cross, ('--graph-only',), 'theorem endpoint_view_closed')]
+    for name, graph, options, expected in cases:
         converted, out = convert(source, work, name, graph, options)
         require(converted.returncode == 0, f'{name}: conversion failed: {converted.stderr}')
         if name == 'Ordinary':
@@ -248,7 +256,7 @@ def check_proofs(source, work, graphs):
                            encoding='utf-8')
         result = run(['lake', 'env', 'lean', str(out)], package, work / (name + '-lean.log'))
         text = result.stdout + result.stderr
-        if valid:
+        if expected is True:
             theorems, absent = checks.expected_theorems(out, '--graph-only' in options)
             require((theorems == checks.WITHDRAWN_THEOREMS) == (name in ('Withdrawn', 'Shaped')),
                     f'{name}: wrong completion scope')
@@ -261,12 +269,13 @@ def check_proofs(source, work, graphs):
                     and not wanted - checks.listed(text) and not unwanted & checks.listed(text)
                     and not checks.check_axioms(name, text), f'{name}: proof check failed: {text}')
         else:
+            prefix = 'theorem chunk' if expected is False else expected
             line = checks.first_error_line(out, text)
             require(result.returncode != 0 and line is not None
-                    and line.startswith('theorem chunk')
+                    and line.startswith(prefix)
                     and 'Tactic `decide` proved that the proposition' in text,
-                    f'{name}: rank was not rejected at a certificate chunk: {text}')
-        print(f'PASS {name}: Lean {"checked the certificate" if valid else "rejected the rank"}')
+                    f'{name}: was not rejected at {prefix}: {text}')
+        print(f'PASS {name}: Lean {"checked the certificate" if expected is True else "rejected the fault"}')
 
 
 def main():

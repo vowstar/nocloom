@@ -32,6 +32,12 @@ MUST_FAIL = {
                                  "theorem declared_ranked"),
     "declared_wait_absent.lean": ("Tactic `decide` proved that the proposition",
                                   "theorem declared_in_table"),
+    "buffer_no_reservation.lean": ("omega could not prove the goal",
+                                   "    · dsimp only; omega"),
+    "buffer_early_release.lean": ("omega could not prove the goal",
+                                  "    · dsimp only; omega"),
+    "buffer_small_capacity.lean": ("omega could not prove the goal",
+                                   "    simp [State.empty]; omega"),
 }
 
 # (name, graph, model, expected).  The Kernel cases use the chunked kernel route.
@@ -80,12 +86,16 @@ CASES = [
     ("DeclaredModel", "graph_declared", "model_per_word", "ok"),
     # A declared wait whose edge the graph does not have.
     ("DeclaredDropped", "graph_declared_dropped", None, ("gen", "NCL_CERTIFICATE_DECLARATION")),
+    # Forged edges crossing the endpoint-view boundary must fail endpoint_view_closed.
+    ("ViewCrossEp", "graph_view_cross_ep", None, "endpoint_view_closed"),
+    ("ViewCrossHw", "graph_view_cross_hw", None, "endpoint_view_closed"),
 ]
 
 # Theorems every instance with a model has to end up with, and those of an instance
 # whose completion scope withdraws the completion theorems.
-MODEL_THEOREMS = ("certificate", "acyclic", "structural_ok", "completes", "delivered")
-WITHDRAWN_THEOREMS = ("certificate", "acyclic", "structural_ok", "completion_withdrawn")
+BASE_THEOREMS = ("certificate", "acyclic", "endpoint_view_closed", "endpoint_view_acyclic")
+MODEL_THEOREMS = BASE_THEOREMS + ("structural_ok", "completes", "delivered")
+WITHDRAWN_THEOREMS = BASE_THEOREMS + ("structural_ok", "completion_withdrawn")
 COMPLETION = ("completes", "delivered")
 # The theorems of an instance whose artifact lists waits of external components.
 DECLARED_THEOREMS = ("declared_in_table", "declared_ranked", "declared_no_return")
@@ -96,7 +106,7 @@ def expected_theorems(source, graph_only=False):
     text = pathlib.Path(source).read_text(encoding="utf-8")
     declared = DECLARED_THEOREMS if "\ndef declared : " in text else ()
     if graph_only or "def config : Config" not in text:
-        return ("certificate", "acyclic") + declared, COMPLETION
+        return BASE_THEOREMS + declared, COMPLETION
     if "theorem completion_withdrawn" in text:
         return WITHDRAWN_THEOREMS + declared, COMPLETION
     return MODEL_THEOREMS + declared, ()

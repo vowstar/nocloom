@@ -160,4 +160,71 @@ def chunkIndex (size : Nat) (rk : Nat → Nat) (l : List Chunk) :
   mem := chunksMem l
   sound _ h := chunksMem_sound h
 
+/-- Bit `u` from pages of 4096 bits each: `true` when node `u` belongs to the
+    endpoint view. -/
+def bitOfPages (pages : List Nat) (u : Nat) : Bool :=
+  ((pageAt pages (u >>> 12)) >>> (u % 4096)) % 2 == 1
+
+/-- Closure condition of one tagged edge `(u, v, epRule)`: endpoint rules join two
+    endpoint nodes, and hardware rules touch neither. -/
+def viewEdgeClosed (isEp : Nat → Bool) (u v : Nat) (epRule : Bool) : Bool :=
+  if epRule then isEp u && isEp v else !isEp u && !isEp v
+
+/-- Tagged edges `(u, v, epRule)` in a chunk of 32-bit fields (3 fields per edge). -/
+def decodeTagged (c : Nat) : Nat → Nat → List (Nat × Nat × Bool)
+  | 0, _ => []
+  | n + 1, i =>
+    (fld c (3 * i), fld c (3 * i + 1), fld c (3 * i + 2) != 0) :: decodeTagged c n (i + 1)
+
+/-- Check closure of one tagged chunk. -/
+def viewChunkOk (isEp : Nat → Bool) (c : Nat) : Nat → Nat → Bool
+  | 0, _ => true
+  | n + 1, i =>
+    viewEdgeClosed isEp (fld c (3 * i)) (fld c (3 * i + 1)) (fld c (3 * i + 2) != 0) &&
+      viewChunkOk isEp c n (i + 1)
+
+/-- Every tagged chunk passes endpoint-view closure. -/
+def ViewAllClosed (isEp : Nat → Bool) : List Chunk → Prop
+  | [] => True
+  | c :: cs => viewChunkOk isEp c.lit c.n 0 = true ∧ ViewAllClosed isEp cs
+
+/-- All tagged edges across a chunk list. -/
+def taggedEdgesOf : List Chunk → List (Nat × Nat × Bool)
+  | [] => []
+  | c :: cs => decodeTagged c.lit c.n 0 ++ taggedEdgesOf cs
+
+theorem viewChunkOk_sound {isEp : Nat → Bool} {c : Nat} :
+    ∀ {n i : Nat}, viewChunkOk isEp c n i = true →
+      ∀ u v r, (u, v, r) ∈ decodeTagged c n i →
+        (r = true → isEp u = true ∧ isEp v = true) ∧
+        (r = false → isEp u = false ∧ isEp v = false) := by
+  intro n
+  induction n with
+  | zero => intro i _ u v r hm; simp [decodeTagged] at hm
+  | succ n ih =>
+    intro i h u v r hm
+    simp only [viewChunkOk, Bool.and_eq_true] at h
+    simp only [decodeTagged, List.mem_cons] at hm
+    rcases hm with hEq | hm
+    · cases hEq
+      have hcl := h.1
+      cases hr : (fld c (3 * i + 2) != 0) <;> simp [viewEdgeClosed, hr] at hcl ⊢
+      · exact hcl
+      · exact hcl
+    · exact ih h.2 u v r hm
+
+theorem viewAllClosed_sound {isEp : Nat → Bool} :
+    ∀ {l : List Chunk}, ViewAllClosed isEp l →
+      ∀ u v r, (u, v, r) ∈ taggedEdgesOf l →
+        (r = true → isEp u = true ∧ isEp v = true) ∧
+        (r = false → isEp u = false ∧ isEp v = false) := by
+  intro l
+  induction l with
+  | nil => intro _ u v r hm; simp [taggedEdgesOf] at hm
+  | cons c cs ih =>
+    intro h u v r hm
+    rcases List.mem_append.1 hm with h1 | h2
+    · exact viewChunkOk_sound h.1 u v r h1
+    · exact ih h.2 u v r h2
+
 end EdgeTable.Kernel
