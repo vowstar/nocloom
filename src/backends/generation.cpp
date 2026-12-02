@@ -54,7 +54,7 @@ Result<ArtifactSet> emit(const Plan &plan, const GenerationOptions &options) {
   nlohmann::json map;
   auto emitted =
       detail::emit_axi4_network(*plan.data_, options.register_reset, extra ? &map : nullptr,
-                                options.netlist, options.refinement);
+                                options.netlist, options.refinement, options.verify_manifest);
   if (!emitted)
     return emitted;
   // Timing results are checked against the plan and this RTL before any output uses them.

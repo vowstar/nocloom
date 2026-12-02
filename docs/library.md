@@ -139,6 +139,7 @@ the bundle.
 | `address_table` | [Address tables](outputs.md#address-table) in JSON and CSV |
 | `ipxact` | [IP-XACT component](outputs.md#ip-xact) with the default component identifier |
 | `netlist` | [Netlist](netlist.md) that the top module prints |
+| `verify_manifest` | Netlist and its [verify manifest](netlist.md#verify-manifest) |
 | `path_report` | [Path report](path-report.md) |
 | `refinement` | [AXI4 read refinement map and netlist](read-refinement.md) |
 

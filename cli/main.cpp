@@ -70,6 +70,7 @@ int run(int argc, char **argv) {
   bool cdc_constraints = false;
   bool c_header = false;
   bool netlist = false;
+  bool verify_manifest = false;
   bool refinement = false;
   bool path_report = false;
   nocloom::ValidationOptions limits;
@@ -90,6 +91,8 @@ int run(int argc, char **argv) {
                       "Request C headers for address windows and error log registers");
     command->add_flag("--netlist", netlist,
                       "Request the hardware that the Verilog prints as text records");
+    command->add_flag("--verify-manifest", verify_manifest,
+                      "Request the netlist with its lowering steps, channels and named signals");
     command->add_flag("--refinement", refinement,
                       "Request a direct AXI4 read refinement map and its netlist");
     command->add_flag("--path-report", path_report,
@@ -164,6 +167,7 @@ int run(int argc, char **argv) {
   options.address_table = address_table;
   options.ipxact = ipxact;
   options.netlist = netlist;
+  options.verify_manifest = verify_manifest;
   options.refinement = refinement;
   options.path_report = path_report;
   auto sources = definition.sources;

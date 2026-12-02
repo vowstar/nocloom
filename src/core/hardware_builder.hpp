@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <utility>
 
 namespace nocloom::detail {
@@ -13,8 +15,33 @@ public:
   ValueId add(const Value &value) {
     const ValueId id{ir.values.size()};
     ir.values.push_back(value);
+    ir.values.back().origin = origin_;
     return id;
   }
+  // The lowering step that names the values added now ("" outside every step).
+  const std::string &step() const { return ir.origins[origin_]; }
+  // Values added while a Step lives take its lowering step as origin. A step inside another step
+  // is named "<outer>:<inner>"; an absolute step takes its name as given.
+  class Step {
+  public:
+    Step(Builder &b, std::string_view name, bool absolute = false) : b_(b), outer_(b.origin_) {
+      auto full = absolute ? std::string() : b.step();
+      full += full.empty() ? "" : ":";
+      full += name;
+      const auto [it, added] =
+          b.steps_.try_emplace(full, static_cast<std::uint32_t>(b.ir.origins.size()));
+      if (added)
+        b.ir.origins.push_back(full);
+      b.origin_ = it->second;
+    }
+    Step(const Step &) = delete;
+    Step &operator=(const Step &) = delete;
+    ~Step() { b_.origin_ = outer_; }
+
+  private:
+    Builder &b_;
+    std::uint32_t outer_;
+  };
   ValueId input(std::string name, unsigned width, std::string endpoint, std::string signal) {
     const PortId id{ir.ports.size()};
     ir.ports.push_back({std::move(name), true, width, std::move(endpoint), std::move(signal)});
@@ -116,6 +143,8 @@ public:
   }
 
 private:
+  std::uint32_t origin_ = 0;
+  std::map<std::string, std::uint32_t, std::less<>> steps_;
   // A widened, zero_low or replicated view: its state and the bits below it.
   std::map<std::size_t, std::pair<ValueId, unsigned>> widened_states;
 };

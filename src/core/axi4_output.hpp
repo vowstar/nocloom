@@ -11,5 +11,5 @@ Status check_axi4_network(const NetworkPlan &plan, const Definition &definition,
 Result<ArtifactSet> emit_axi4_network(const NetworkPlan &plan,
                                       RegisterReset register_reset = RegisterReset::Asynchronous,
                                       nlohmann::json *output_map = nullptr, bool netlist = false,
-                                      bool refinement = false);
+                                      bool refinement = false, bool verify_manifest = false);
 } // namespace nocloom::detail

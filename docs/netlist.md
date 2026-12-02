@@ -53,6 +53,37 @@ is no `x` or `z`, and the cell models are the ones that NocLoom writes.
 The three tests are in tier `release`. `rtl_differential_small` runs four small
 designs and the signed order change, with label `focused`.
 
+## Verify manifest
+
+`--verify-manifest` writes the netlist and `nocloom_<name>.verify_manifest.json`.
+The bundle lists them with the roles `netlist` and `verify_manifest`. The flag
+adds nothing else to the other files. The manifest names netlist values by
+their number. Like the other JSON files, it starts with the field `_license`.
+
+| Field | Content |
+| --- | --- |
+| `format_version` | 1 |
+| `module` | Top module name |
+| `netlist`, `map` | The netlist file and the map file. The map lists the storage resources |
+| `reset` | `asynchronous` or `synchronous`, as in the netlist |
+| `ports` | Each port: `name`, `input` (true for an input), `width` and `value`, the input value or the value that drives the output |
+| `parts` | Per lowering step: `step`, `kind`, `registers`, the `clocks` and `resets` of those registers, `inputs` (values of other parts that it reads) and `outputs` (its values that other parts or output ports read) |
+| `origins` | For each value, the number of its part |
+| `channels` | Each channel at a pipe, switch output, link, crossing or width adapter boundary: `name`, `valid`, `ready`, `clock`, `reset` and `fields`. Each field has a `name`, a `width` and a `value`. A field that the hardware does not use has the value `null`. Transport fields carry their names, such as `last`. Fields after the transport fields keep their position as name, such as `field21`. The fields of a pipe on an AXI channel at an endpoint port are `field0` and up |
+| `signals` | Named internal values that no channel names, for example arbiter owners and pipe slot flags |
+
+The `clock` and `reset` of a channel are those of the domain that samples its
+handshake. The clock is the clock port of the domain. For a divided or enabled
+domain it is the domain clock gate, before power gating of regions.
+
+A step is named by the place the generator lowered it, such as
+`switch/req/n1>node/n0:arbiter`. A step inside another step adds its name after
+a colon. The kind is the first word of the innermost name, for example
+`arbiter`, `multiplexer`, `input`, `pipe`, `crossing`, `switch`, `source`,
+`target`, `component` or `clock_gates`. Values outside every step have kind
+`glue`. Glue holds no register. A driven wire and its zero constant belong to
+the step of the value that finally drives the wire.
+
 ## Component cuts
 
 `formal/lean/tools/split_netlist.py` takes a netlist, its map, and a path for

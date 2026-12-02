@@ -16,12 +16,25 @@ struct ParityCheck {
   unsigned word_bytes = 0;
   bool kept = false;
 };
+// A channel at the boundary of a lowering step: its valid, ready and fields (fragment fields,
+// then parity fields) with their names. Records only; they keep no logic.
+struct NamedChannel {
+  std::string name;
+  ValueId valid, ready;
+  std::vector<ValueId> data;
+  std::vector<std::string> fields;
+  std::vector<unsigned> widths;
+  // The domain clock and reset that sample the channel's handshake. The domain clock is the clock
+  // port, or the domain clock gate of a divided or enabled domain, before any region gate.
+  ValueId clock, reset;
+};
 struct ExchangeHardware {
   HardwareIR ir;
   NetworkPlan plan;
   std::map<std::string, ValueId> bindings;
   std::vector<CrossStorageBinding> storage;
   std::vector<ParityCheck> parity_checks;
+  std::vector<NamedChannel> channels;
 };
 // Transport word bytes at which an endpoint attaches to the exchange.
 unsigned endpoint_word(const NetworkPlan &plan, const std::string &endpoint);

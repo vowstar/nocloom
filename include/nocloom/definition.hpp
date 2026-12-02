@@ -1303,6 +1303,12 @@ struct GenerationOptions {
   // Adds <top>.netlist.txt: the hardware that <top>.v prints, as text records. Off leaves every
   // artifact unchanged.
   bool netlist = false;
+  // Adds <top>.netlist.txt and <top>.verify_manifest.json: the ports, the lowering step of every
+  // netlist value, the registers, clocks, resets and boundary values of each step, the channels at
+  // step boundaries with their fields, clock and reset, and named internal signals. The map keeps
+  // the storage resources (docs/netlist.md#verify-manifest). Every other artifact but the bundle
+  // keeps its bytes.
+  bool verify_manifest = false;
   // Adds <top>.path_report.json: link stages, clock domains and pipe cycles of every path, the
   // delays of Definition::link_timing and the proposed stage lists. Every other artifact but the
   // bundle keeps its bytes.

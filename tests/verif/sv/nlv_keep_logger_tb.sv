@@ -8,6 +8,9 @@ module tb;
   always #5 clk = ~clk;
   reg rst_n = 0;
   integer failures = 0, checks = 0, cycle = 0, returned_reads = 0, reads_before = 0;
+`ifdef LOG_RESPONSE_MONITORS
+  reg saw_full_pool = 0;
+`endif
   reg [31:0] c_addr = 0, c_wdata = 0;
   reg [3:0] c_strb = 0, lanes = 4'hf; // lanes: the strobes of the next write
   reg c_sel = 0, c_en = 0, c_wr = 0;
@@ -406,6 +409,9 @@ module tb;
     if ($test$plusargs("response_segments")) begin
       response_segments;
       full_pool_turnover;
+`ifdef LOG_RESPONSE_MONITORS
+      check(saw_full_pool, "both_log_contexts_live");
+`endif
       if (failures != 0) $fatal(1, "response segment checks failed");
       $display("CHECK_PASS checks=%0d", checks);
       $finish;

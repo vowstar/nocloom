@@ -4,6 +4,7 @@
 #include "backends/clock_period_json.hpp"
 #include "backends/optional_outputs.hpp"
 #include "backends/output_license.hpp"
+#include "backends/verify_manifest.hpp"
 #include "cone_walk.hpp"
 #include "diagnostic.hpp"
 #include "network_plan_profiles.hpp"
@@ -324,7 +325,8 @@ public:
   MapWriter(const NetworkPlan &network, const ExchangeHardware &hardware)
       : p(network), h(hardware), topology(Json::parse(network.topology_record)),
         generated_cells(cell_files(h.ir, p.cells)) {}
-  Result<ArtifactSet> run(Json *output_map, bool netlist, bool observe_refinement) {
+  Result<ArtifactSet> run(Json *output_map, bool netlist, bool observe_refinement,
+                          bool verify_manifest) {
     auto map = checked_map();
     if (!map)
       return Result<ArtifactSet>::failure(map.diagnostics());
@@ -335,7 +337,8 @@ public:
         return Result<ArtifactSet>::failure(mapped.diagnostics());
       refinement = std::move(mapped).value();
     }
-    auto out = artifacts(map.value(), netlist || observe_refinement, refinement);
+    auto out = artifacts(map.value(), netlist || observe_refinement || verify_manifest, refinement,
+                         verify_manifest);
     if (output_map)
       *output_map = std::move(map).value();
     return Result<ArtifactSet>::success(std::move(out));
@@ -2582,8 +2585,8 @@ private:
   }
   // A swappable cell model file instantiated by the module (the clock gate) joins the sources.
   // The netlist text, when requested, follows the cell files in the bundle.
-  ArtifactSet artifacts(const Json &map, bool netlist,
-                        const std::optional<Json> &refinement) const {
+  ArtifactSet artifacts(const Json &map, bool netlist, const std::optional<Json> &refinement,
+                        bool verify_manifest) const {
     const auto &top = h.ir.name;
     const auto rtl = top + ".v", mapping = top + ".map.json", manifest = top + ".bundle.json",
                dependency = top + ".dependency.json";
@@ -2625,6 +2628,11 @@ private:
       bundle["files"].push_back({{"path", top + ".netlist.txt"}, {"role", "netlist"}});
       out.push_back({top + ".netlist.txt", emit_netlist(h.ir)});
     }
+    if (verify_manifest) {
+      const auto path = top + ".verify_manifest.json";
+      bundle["files"].push_back({{"path", path}, {"role", "verify_manifest"}});
+      out.push_back({path, emit_verify_manifest(h)});
+    }
     if (refinement) {
       const auto path = top + ".refinement.json";
       bundle["files"].push_back({{"path", path}, {"role", "refinement_map"}});
@@ -2655,13 +2663,14 @@ Status check_axi4_network(const NetworkPlan &p, const Definition &definition,
 }
 
 Result<ArtifactSet> emit_axi4_network(const NetworkPlan &p, RegisterReset register_reset,
-                                      Json *output_map, bool netlist, bool refinement) {
+                                      Json *output_map, bool netlist, bool refinement,
+                                      bool verify_manifest) {
   if (refinement)
     if (auto status = check_read_refinement_scope(p); !status)
       return Result<ArtifactSet>::failure(status.diagnostics());
   auto lowered = lower_axi4_exchange_composition(p, register_reset, refinement);
   if (!lowered)
     return Result<ArtifactSet>::failure(lowered.diagnostics());
-  return MapWriter(p, lowered.value()).run(output_map, netlist, refinement);
+  return MapWriter(p, lowered.value()).run(output_map, netlist, refinement, verify_manifest);
 }
 } // namespace nocloom::detail

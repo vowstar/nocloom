@@ -295,6 +295,7 @@ public:
   }
   // Each gated region's gate, once the network is complete.
   void gate_regions() {
+    const Builder::Step step(b, "clock_gates");
     for (auto it = regions.begin(); it != regions.end();) {
       const auto owner = gate_owner(it->first);
       if (owner == it->first ||
@@ -358,6 +359,7 @@ public:
   // release_stages registers on the domain clock port that shift in one. Domains share a reset
   // port. Test and ungate ports no domain names follow as inputs without load.
   void add_domains(const std::vector<DomainPlan> &plans) {
+    const Builder::Step step(b, "domains");
     std::map<std::string, ValueId> ports, root_inputs;
     auto input_of = [&](const std::string &name, const std::string &endpoint,
                         const std::string &signal) {
@@ -458,14 +460,20 @@ public:
     const auto cut = std::ranges::find(placement.cuts, name, &ClockCut::name);
     if (cut == placement.cuts.end())
       throw std::logic_error("Missing planned crossing " + name);
-    if (!std::holds_alternative<AsyncClockCut>(cut->options))
-      return cross_related(*cut, bytes, input, ends);
-    return cross_async(*cut, burst_fragment_widths(response_scope(cut->segment), bytes), input,
-                       ends);
+    const auto output =
+        std::holds_alternative<AsyncClockCut>(cut->options)
+            ? cross_async(*cut, burst_fragment_widths(response_scope(cut->segment), bytes), input,
+                          ends)
+            : cross_related(*cut, bytes, input, ends);
+    const auto transport = std::pair{response_scope(cut->segment), bytes};
+    name_channel("crossing/" + name + "/in", input, transport, cut->from_domain);
+    name_channel("crossing/" + name + "/out", output, transport, cut->to_domain);
+    return output;
   }
   // The clock adapter of an asynchronous cut, its output of the given field widths.
   Channel cross_async(const ClockCut &planned, const std::vector<unsigned> &widths,
                       const Channel &input, const std::array<std::string, 2> &ends) {
+    const Builder::Step step(b, "crossing/" + planned.name);
     const auto *cut = &planned;
     const auto &placement = out.plan;
     const auto &options = std::get<AsyncClockCut>(cut->options);
@@ -557,6 +565,7 @@ public:
 
   Channel cross_related(const ClockCut &cut, unsigned bytes, const Channel &input,
                         const std::array<std::string, 2> &ends) {
+    const Builder::Step step(b, "crossing/" + cut.name);
     const auto from = std::ranges::find(out.plan.domains, cut.from_domain, &DomainPlan::name);
     const auto to = std::ranges::find(out.plan.domains, cut.to_domain, &DomainPlan::name);
     const bool edge_aligned = std::holds_alternative<EdgeAlignedCut>(cut.options);
@@ -775,7 +784,52 @@ public:
     auto zero = b.constant(width, 0);
     b.ir.values.at(to.index) = {width, Op::BitOr, {from, zero, {}}};
   }
+  // A driven wire and its zero belong to the step of the value that finally drives it, through
+  // wires driven by wires. Runs once every wire is driven.
+  void settle_wire_steps() {
+    std::map<std::size_t, std::uint32_t> settled;
+    std::set<std::size_t> visiting;
+    const auto origin = [&](std::size_t driven, auto &&self) -> std::uint32_t {
+      if (const auto it = settled.find(driven); it != settled.end())
+        return it->second;
+      if (!visiting.insert(driven).second)
+        throw std::logic_error("Composition wires drive each other in a cycle");
+      const auto from = b.ir.values[driven].operands[0].index;
+      const auto step = driven_wires.contains(from) ? self(from, self) : b.ir.values[from].origin;
+      b.ir.values[driven].origin = step;
+      b.ir.values[b.ir.values[driven].operands[1].index].origin = step;
+      return settled[driven] = step;
+    };
+    for (const auto driven : driven_wires)
+      origin(driven, origin);
+  }
   void bind(const std::string &id, ValueId v) { out.bindings.emplace(id, v); }
+  // Records a channel at a step boundary. A channel that starts with the fragment fields of a
+  // transport word names them; other fields are field<i>, then parity<i>.
+  // The clock and reset of the channel are its domain's, or the current ones without a domain.
+  void name_channel(const std::string &name, const Channel &c,
+                    std::optional<std::pair<bool, unsigned>> transport = std::nullopt,
+                    const std::string &domain = {}) {
+    const auto it = domains.find(domain);
+    const auto [at_clock, at_reset] = it == domains.end() ? std::pair{clock, reset} : it->second;
+    NamedChannel named{name, c.valid, c.ready, with_parity(c), {}, {}, at_clock, at_reset};
+    for (const auto q : named.data)
+      named.widths.push_back(b.ir.values.at(q.index).width);
+    if (transport) {
+      const auto fields = fragment_fields(transport->first, transport->second, out.plan.source_bits,
+                                          burst_profile());
+      const auto fits = fields.size() <= c.data.size() &&
+                        std::ranges::equal(fields, std::span(named.widths).first(fields.size()), {},
+                                           &std::pair<std::string, unsigned>::second);
+      for (std::size_t i = 0; fits && i < fields.size(); ++i)
+        named.fields.push_back(fields[i].first);
+    }
+    for (auto i = named.fields.size(); i < c.data.size(); ++i)
+      named.fields.push_back("field" + decimal(i));
+    for (std::size_t i = 0; i < c.parity.size(); ++i)
+      named.fields.push_back("parity" + decimal(i));
+    out.channels.push_back(std::move(named));
+  }
   Channel channel(const std::vector<unsigned> &widths) {
     Channel c{wire(1), wire(1), {}};
     for (auto width : widths)
@@ -831,8 +885,10 @@ public:
     b.update(q, next);
     return q;
   }
+  // A pipe on a transport channel of word bytes names its fields.
   Channel pipeline(const std::string &id, const Channel &input, LinkPipeline mode,
-                   bool response = false) {
+                   bool response = false, std::optional<unsigned> word = std::nullopt) {
+    const Builder::Step step(b, "pipe/" + id);
     const auto ready = wire(1);
     std::optional<ValueId> bypass;
     if (!mode.bypass_port.empty()) {
@@ -870,6 +926,14 @@ public:
     out.storage.push_back({id, clock, p.payload, p.control, p.push, p.pop});
     Channel piped{p.valid, ready, {p.data.begin(), p.data.begin() + count}};
     piped.parity.assign(p.data.begin() + count, p.data.end());
+    const auto name = [&](const char *end, const Channel &named) {
+      if (word)
+        name_channel("pipe/" + id + end, named, std::pair{response, *word});
+      else
+        name_channel("pipe/" + id + end, named);
+    };
+    name("/in", input);
+    name("/out", piped);
     if (input.inherited_level)
       piped.inherited_level = InheritedLevelPath{b, inherited_level_width()}.follow(
           *input.inherited_level, p.ready, p.positions,
@@ -1024,6 +1088,7 @@ public:
   // Each domain with checkers: a register set by any of their events until reset, on the
   // domain's parity error port.
   void parity_outputs() {
+    const Builder::Step step(b, "parity_outputs");
     const auto &p = out.plan;
     const auto list = p.clocked() ? p.domains : std::vector<DomainPlan>{p.domain};
     for (const auto &domain : list) {
@@ -1052,14 +1117,18 @@ public:
     auto terms = std::make_shared<std::vector<std::vector<ValueId>>>(sink.data.size());
     treadle::Datapath d;
     d.open = [] {};
-    d.candidate = [this, terms, inputs = std::move(inputs), sink](unsigned i, ValueId selected) {
+    const auto at = (b.step().empty() ? "" : b.step() + ":") + "multiplexer";
+    d.candidate = [this, terms, inputs = std::move(inputs), sink, at](unsigned i,
+                                                                      ValueId selected) {
+      const Builder::Step step(b, at, true);
       drive(inputs[i].ready, and_(selected, sink.ready));
       for (std::size_t f = 0; f < terms->size(); ++f) {
         const auto width = b.ir.values.at(sink.data[f].index).width;
         (*terms)[f].push_back(b.select(selected, inputs[i].data[f], b.constant(width, 0)));
       }
     };
-    d.close = [this, terms, sink](ValueId valid) {
+    d.close = [this, terms, sink, at](ValueId valid) {
+      const Builder::Step step(b, at, true);
       drive(sink.valid, valid);
       for (std::size_t f = 0; f < terms->size(); ++f)
         drive(sink.data[f], treadle::join(b, (*terms)[f]));
@@ -1108,8 +1177,9 @@ public:
     levelled.thermometer = inherited_level_width() > 0;
     if (spec.policy == treadle::Policy::LevelRoundRobin)
       levelled.levels = out.plan.level_count();
-    const auto arbiters =
-        treadle::lower_output(b, clock, reset, levelled, candidates, multiplexer(inputs, sink));
+    auto datapath = multiplexer(inputs, sink);
+    const Builder::Step step(b, "arbiter");
+    const auto arbiters = treadle::lower_output(b, clock, reset, levelled, candidates, datapath);
     for (std::size_t g = 0, i = 0; g + (arbiters.size() > 1) < arbiters.size(); ++g)
       for (const auto e : arbiters[g].eligible)
         bind(id + ".eligible" + std::to_string(i++), e);
@@ -1262,7 +1332,8 @@ public:
     pipe_input.data.resize(merged.sink.data.size());
     pipe_input.data[burst_field_index(false, word, "level")] = front->request_level;
     drive(pipe_input.valid, actual);
-    auto head = pipeline(id.substr(0, id.rfind("/request")) + "/pipe/packets", pipe_input, mode);
+    auto head = pipeline(id.substr(0, id.rfind("/request")) + "/pipe/packets", pipe_input, mode,
+                         false, word);
     drive(raw.ready, and_(pipe_input.ready, not_(head_waits)));
     drive(front->taken, and_(actual, raw.ready));
     const auto qp = lower_qos_inherited_level(b, clock, reset, raw.valid, request, inherited_level,
@@ -1417,8 +1488,12 @@ public:
           {offered[i].valid, and_(offered[i].data[last], final[i == 0 ? first : 1 - first])});
     const auto merge_policy =
         lite ? treadle::Policy::RotatingPriority : treadle::Policy::RoundRobin;
-    const auto a = treadle::lower_arbiter(b, clock, reset, {merge_policy, {}, 1, false, true},
-                                          candidates, multiplexer({offered[0], offered[1]}, head));
+    auto datapath = multiplexer({offered[0], offered[1]}, head);
+    const auto a = [&] {
+      const Builder::Step step(b, "arbiter");
+      return treadle::lower_arbiter(b, clock, reset, {merge_policy, {}, 1, false, true}, candidates,
+                                    datapath);
+    }();
     for (const auto &[suffix, q] : a.state)
       bind(id + suffix, q);
     bind(id + ".owner", a.owner);
@@ -1895,6 +1970,7 @@ public:
   template <typename Input, typename Output>
   void import_component(const NodeHardware &component, const std::string &prefix,
                         ImportedEndpoint &result, Input input, Output output) {
+    const Builder::Step step(b, "component/" + prefix.substr(0, prefix.find_last_not_of('/') + 1));
     IrComponent imported(b, component.ir);
     for (std::size_t i = 0; i < component.ir.values.size(); ++i) {
       const auto &v = component.ir.values[i];
@@ -1952,7 +2028,13 @@ public:
     return gate;
   }
   void import_adapter(const StagePlan &spec, const Channel &up, const Channel &down) {
+    const Builder::Step step(b, "adapter/" + spec.name);
     const bool response = spec.response;
+    const auto narrow = spec.serializer ? down : up, wide = spec.serializer ? up : down;
+    name_channel("adapter/" + spec.name + "/" + (spec.serializer ? "in" : "out"), wide,
+                 std::pair{response, spec.wide_bytes});
+    name_channel("adapter/" + spec.name + "/" + (spec.serializer ? "out" : "in"), narrow,
+                 std::pair{response, spec.narrow_bytes});
     WidthAdapterParameters parameters{spec.wide_bytes, spec.narrow_bytes, response,
                                       out.plan.source_bits, burst_profile()};
     std::optional<ValueId> gate;
@@ -2022,12 +2104,15 @@ public:
       return false;
     };
     bool kept = !registered(0);
+    // The word of the channel between stages.
+    unsigned at_word = link.from_bytes;
     if (parity)
       current = launch_parity(segment_id(), current, link.from_bytes, link.response, kept);
     for (std::size_t at = 0; at < link.stages.size(); ++at) {
       const auto &stage = link.stages[at];
       if (stage.kind == StageKind::Crossing) {
         current = cross_fragment(stage.name, link.crossing_bytes(), current, {link.from, link.to});
+        at_word = link.crossing_bytes();
         continue;
       }
       const auto &owner = stage.receiver ? link.to : link.from;
@@ -2044,7 +2129,7 @@ public:
         consume(r, owner, current.valid);
       std::tie(clock, reset) = domains.at(stage.domain);
       if (stage.kind == StageKind::Pipe) {
-        current = pipeline(stage.name, current, stage.pipe, stage.response);
+        current = pipeline(stage.name, current, stage.pipe, stage.response, at_word);
         if (ungated)
           consume(r, owner, current.valid);
         else
@@ -2062,6 +2147,7 @@ public:
                                : or_(masked(*current.inherited_level, next.valid),
                                      head_inherited_level(next.valid, next.data, stage.response));
         current = next;
+        at_word = stage.serializer ? stage.narrow_bytes : stage.wide_bytes;
         kept = !registered(at + 1);
         if (parity)
           current = launch_parity(segment_id(), current,
@@ -2535,6 +2621,14 @@ Status order_exchange_ir(ExchangeHardware &h) {
   auto remap = [&](ValueId &id) { id.index = mapped[id.index]; };
   for (auto &[key, id] : h.bindings)
     remap(id);
+  for (auto &channel : h.channels) {
+    remap(channel.valid);
+    remap(channel.ready);
+    remap(channel.clock);
+    remap(channel.reset);
+    for (auto &q : channel.data)
+      remap(q);
+  }
   for (auto &s : h.storage) {
     remap(s.clock);
     remap(s.acquire);
@@ -2932,7 +3026,11 @@ public:
       transport_uniform();
     c.parity_outputs();
     c.gate_regions();
-    add_axi5_interface_checks(b, c.out);
+    {
+      const Builder::Step step(b, "interface_checks");
+      add_axi5_interface_checks(b, c.out);
+    }
+    c.settle_wire_steps();
     c.out.ir = std::move(b.ir);
     if (auto status = order_exchange_ir(c.out); !status)
       return Result<ExchangeHardware>::failure(status.diagnostics());
@@ -3122,13 +3220,15 @@ private:
     return *it;
   }
 
-  // The planned pipe of an endpoint at place on a channel, in the gate region object.
+  // The planned pipe of an endpoint at place on a channel, in the gate region object. A channel
+  // in the transport layout gives its word.
   Channel endpoint_pipe(const std::vector<EndpointPipe> &pipes, std::string_view place,
-                        const std::string &object, const Channel &in, bool response = false) {
+                        const std::string &object, const Channel &in, bool response = false,
+                        std::optional<unsigned> word = std::nullopt) {
     const auto it = std::ranges::find(pipes, place, pipe_place);
     if (it == pipes.end())
       return in;
-    auto piped = c.pipeline(it->name, in, it->mode, response);
+    auto piped = c.pipeline(it->name, in, it->mode, response, word);
     c.hold_open(c.region(object), c.out.storage.size() - 1);
     return piped;
   }
@@ -3136,6 +3236,7 @@ private:
   // Selector k is bit k in plan order, set when all listed address inputs match.
   std::optional<ValueId> address_selectors;
   void add_address_selectors() {
+    const Builder::Step step(b, "address_selectors");
     std::vector<ValueId> ports;
     std::ranges::transform(plan.address_inputs, std::back_inserter(ports), [&](const auto &port) {
       return b.input(port.name, port.width, "address_input:" + port.name, "address_input");
@@ -3260,6 +3361,7 @@ private:
   // One source: the initiator, its packet splitter and its width converter, from the AXI face to
   // the endpoint-layout request and response faces at the source's attachment word.
   void attach_source(unsigned si) {
+    const Builder::Step step(b, "source/" + plan.sources[si].name);
     const auto &sp = plan.sources[si];
     const auto &source = sp.name;
     c.select_object("source/" + source);
@@ -3632,7 +3734,7 @@ private:
                        rejoined.source_level, rejoined.qos_words);
     side.req_tr = marker_front && issue_mode.forward_stage()
                       ? entry
-                      : endpoint_pipe(sp.pipes, "issue", key, entry);
+                      : endpoint_pipe(sp.pipes, "issue", key, entry, false, word);
     if (side.miss_dropping)
       side.req_tr = drop_miss_beats(key + "/miss_drop", side.req_tr, side, word);
     // The entry drives an inherited level of its packet head's level, a marker its own.
@@ -3735,7 +3837,7 @@ private:
       with.data.push_back(final[d]);
       if (d == 1 && reads_by_granule)
         with.data.push_back(read_taken);
-      with = endpoint_pipe(sp.pipes, d ? "packets/read" : "packets/write", key, with);
+      with = endpoint_pipe(sp.pipes, d ? "packets/read" : "packets/write", key, with, false, word);
       if (d == 1 && reads_by_granule) {
         read_taken = with.data.back();
         with.data.pop_back();
@@ -4011,7 +4113,7 @@ private:
       const auto head = c.masked(c.inherited_level_of(allocated.data[field("level")]),
                                  c.and_(allocated.valid, allocated.data[field("first")]));
       normal.inherited_level.reset();
-      normal = c.pipeline(key + "/pipe/issue", normal, {PipeSlice::Forward});
+      normal = c.pipeline(key + "/pipe/issue", normal, {PipeSlice::Forward}, false, word);
       auto &stored = c.out.storage.back();
       stored.control.insert(stored.control.end(),
                             stored.payload.end() - static_cast<long>(sp.outstanding),
@@ -4765,7 +4867,8 @@ private:
   }
   using SwitchInput = std::pair<std::string, std::string>;
   using SwitchChannels = std::map<SwitchInput, PathChannels>;
-  using SwitchReadies = std::map<SwitchInput, std::array<ValueId, 2>>;
+  // Per switch input and lane (write, read): the ready of each output that selects it.
+  using SwitchReadies = std::map<SwitchInput, std::array<std::vector<ValueId>, 2>>;
   using SwitchRoutes = std::map<SwitchInput, std::map<std::string, Leaving>>;
 
   // One physical switch output chooses its destination candidates and grants one packet.
@@ -4777,6 +4880,7 @@ private:
     const auto prefix = g.scope();
     const auto at = path_lane(
         prefix + node + ">" + (output.endpoint ? "endpoint/" : "node/") + output.output, read);
+    const Builder::Step step(b, "switch/" + at);
     const auto widths = c.burst_fragment_widths(response, word_of(node));
     const auto last = c.burst_field_index(response, word_of(node), "last");
     const bool routed = response || plan.target_bits;
@@ -4808,8 +4912,7 @@ private:
       // An input drives an inherited level only on the output its packet takes.
       if (in.inherited_level)
         filtered.inherited_level = c.masked(*in.inherited_level, selected);
-      readies.at({node, key})[read] =
-          c.or_(readies.at({node, key})[read], c.and_(selected, filtered.ready));
+      readies[{node, key}][read].push_back(c.and_(selected, filtered.ready));
       // The hop of this input through this output and its selection, named for inspection.
       const auto hop = "graph/" + at + ".hop/" + key;
       c.bind(hop + ".valid", filtered.valid);
@@ -4817,6 +4920,7 @@ private:
       c.bind(hop + ".select", selected);
       name_candidate(hop.substr(0, hop.find(".hop/")), output, candidates.size(), in, response,
                      word_of(node));
+      c.name_channel("switch/" + at + "/in/" + key, filtered, std::pair{response, word_of(node)});
       candidates.push_back(filtered);
     }
     auto sink = c.channel(widths);
@@ -4827,6 +4931,7 @@ private:
     c.graph_merge(id, candidates, sink, last,
                   arbiter == plan.arbiters.end() ? treadle::Spec{} : arbiter->second.spec,
                   response);
+    c.name_channel("switch/" + at + "/out", sink, std::pair{response, word_of(node)});
     if (gated)
       gated->claim(b, first);
     // A single candidate passes through: the sink keeps its producer.
@@ -4876,13 +4981,27 @@ private:
   }
 
   PathChannels lower_paths_link(const LinkPlan &planned, PathChannels paths) {
-    if (!plan.exchange.mixed)
-      return {c.lower_link(planned, paths.first), std::nullopt};
-    paths = adapt_paths(planned, std::move(paths), false);
-    paths.first = c.lower_link(planned, paths.first);
-    if (paths.read)
-      paths.read = c.lower_link(link(path_lane(planned.name, true)), *paths.read);
-    return adapt_paths(planned, std::move(paths), true);
+    const Builder::Step step(b, "link/" + planned.name);
+    const auto ends = [&](const std::string &end, const PathChannels &lanes, unsigned word) {
+      const auto transport = std::pair{planned.response, word};
+      const auto &domain = end == "in" ? planned.from_domain : planned.to_domain;
+      c.name_channel("link/" + planned.name + "/" + end, lanes.first, transport, domain);
+      if (lanes.read)
+        c.name_channel("link/" + planned.name + "/" + end + "/read", *lanes.read, transport,
+                       domain);
+    };
+    ends("in", paths, planned.from_bytes);
+    if (plan.exchange.mixed) {
+      paths = adapt_paths(planned, std::move(paths), false);
+      paths.first = c.lower_link(planned, paths.first);
+      if (paths.read)
+        paths.read = c.lower_link(link(path_lane(planned.name, true)), *paths.read);
+      paths = adapt_paths(planned, std::move(paths), true);
+    } else {
+      paths = {c.lower_link(planned, paths.first), std::nullopt};
+    }
+    ends("out", paths, planned.to_bytes);
+    return paths;
   }
 
   Channels compose_transport(const SwitchGraphPlan &g, const Channels &entries) {
@@ -4946,11 +5065,6 @@ private:
             ready.push_back(&output);
         if (ready.empty())
           continue;
-        for (const auto &[key, ch] : incoming)
-          if (key.first == node && !readies.contains(key)) {
-            const auto zero = c.bit(0);
-            readies.emplace(key, std::array{zero, zero});
-          }
         for (const auto *at_output : ready) {
           const auto &output = *at_output;
           done.insert(at_output);
@@ -4966,12 +5080,18 @@ private:
         }
         if (std::ranges::none_of(
                 g.outputs, [&](const auto &o) { return o.node == node && !done.contains(&o); }))
-          for (const auto &[key, ready_bit] : readies)
+          for (const auto &[key, input] : incoming)
             if (key.first == node) {
-              const auto &input = incoming.at(key);
-              c.drive(input.first.ready, ready_bit[0]);
+              // A switch input is ready when the output that selects its packet is ready.
+              const Builder::Step step(b, "switch/" + prefix + node + ":input/" + key.second, true);
+              const auto zero = c.bit(0);
+              std::array taken{zero, zero};
+              for (const bool read : {false, true})
+                for (const auto term : readies[key][read])
+                  taken[read] = c.or_(taken[read], term);
+              c.drive(input.first.ready, taken[0]);
               if (input.read)
-                c.drive(input.read->ready, ready_bit[1]);
+                c.drive(input.read->ready, taken[1]);
             }
       }
     if (refinement) {
@@ -5312,6 +5432,7 @@ private:
              c.or_(c.and_(pending, taken.ready), c.and_(*t.miss_answer, c.not_(done))));
   }
   Channel attach_target(unsigned o, const Channel &offered) {
+    const Builder::Step step(b, "target/" + plan.targets[o].name);
     const auto &tp = plan.targets[o];
     const auto &target = tp.name;
     c.select_object("target/" + target);
@@ -5342,11 +5463,11 @@ private:
     c.bind(t.key + "/offer_write", write);
     c.bind(t.key + "/offer_error", arriving.data[c.burst_field_index(false, t.word, "error")]);
     const auto object = "target/" + target;
-    auto arrived = endpoint_pipe(tp.pipes, "arrival", object, arriving);
+    auto arrived = endpoint_pipe(tp.pipes, "arrival", object, arriving, false, t.word);
     const auto arrival = arrived;
     arrived = gate_dispatch(t, tp, arrived);
-    const auto taken =
-        discard_upgrades(endpoint_pipe(tp.pipes, "dispatch", object, arrived), t.word);
+    const auto taken = discard_upgrades(
+        endpoint_pipe(tp.pipes, "dispatch", object, arrived, false, t.word), t.word);
     auto open = bus_open(t, tp, taken);
     const auto pending = miss_gate(o, t, taken, open);
     const auto faces =
@@ -5401,7 +5522,7 @@ private:
                                 std::nullopt, 0, level, segment, t.wrap_end);
     if (target_inherited_level)
       framed.inherited_level = target_inherited_level->inherited_level;
-    const auto sent = endpoint_pipe(tp.pipes, "response", object, framed, true);
+    const auto sent = endpoint_pipe(tp.pipes, "response", object, framed, true, t.word);
     if (feedback)
       b.update(*feedback, b.concat(*next_offer, b.select(sent.valid, c.not_(sent.ready),
                                                          b.slice(*feedback, 0, 1))));
@@ -5432,6 +5553,7 @@ private:
   // error logs (the definition checks reject them with separate paths).
   std::array<Channel, 2> attach_target_paths(unsigned o, const Channel &write_offered,
                                              const Channel &read_offered) {
+    const Builder::Step step(b, "target/" + plan.targets[o].name);
     const auto &tp = plan.targets[o];
     const auto &target = tp.name;
     c.select_object("target/" + target);
@@ -6543,6 +6665,7 @@ private:
                          widths, channel, {});
   }
   void attach_error_logs(bool parity) {
+    const Builder::Step step(b, "error_logs");
     for (const auto &observer : plan.error_logs) {
       if (parity != !observer.parity_domains.empty())
         continue;
@@ -7121,6 +7244,7 @@ private:
   void return_responses(const Channels &returns, const Channels &read_returns = {}) {
     for (unsigned si = 0; si < plan.sources.size(); ++si) {
       const auto &source = plan.sources[si].name;
+      const Builder::Step step(b, "source/" + source);
       const auto &side = sides[si];
       const auto word = word_at(source);
       // The source slot names the direction (2i + 1 reads): the head packet's

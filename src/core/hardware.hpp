@@ -53,6 +53,8 @@ struct Value {
   std::uint64_t literal = 0;
   PortId input_port{};
   StateId state{};
+  // The lowering step that added the value: an index into HardwareIR::origins.
+  std::uint32_t origin = 0;
 };
 struct Port {
   std::string name;
@@ -90,6 +92,8 @@ struct HardwareIR {
   // serve analysis and observation only and the Verilog backend leaves them
   // out. A caller that rewires the IR afterwards resets it.
   std::optional<std::size_t> emitted;
+  // The lowering steps that values name by Value::origin; step 0 is the glue outside any step.
+  std::vector<std::string> origins{""};
 };
 Status verify_structure(const HardwareIR &ir);
 Status verify(const HardwareIR &ir);

@@ -5,6 +5,11 @@
 #include <nlohmann/json.hpp>
 #include <nocloom/config.hpp>
 #include <nocloom/generation.hpp>
+#include <numeric>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
 
 TEST_CASE("Clocked public graph validates ownership and domain depths", "[graph-clocked-example]") {
   using namespace nocloom;
@@ -358,6 +363,153 @@ TEST_CASE("The netlist text is an explicit, deterministic addition", "[graph-clo
   REQUIRE(count(netlist, "\nvalue ") >= count(rtl, "\nwire ") + count(rtl, "\nreg "));
   REQUIRE(count(netlist, "\nsynchronizer ") > 0);
   REQUIRE(count(netlist, " clock_gate ") == count(rtl, "\nnocloom_clock_gate "));
+}
+
+TEST_CASE("The verify manifest splits the netlist by lowering step", "[graph-clocked-example]") {
+  using namespace nocloom;
+  using nlohmann::json;
+  const auto d = graph_clocked_definition();
+  GenerationOptions netlist;
+  netlist.netlist = true;
+  const auto off = generate(d, netlist);
+  REQUIRE(off);
+  GenerationOptions options;
+  options.verify_manifest = true;
+  const auto on = generate(d, options);
+  REQUIRE(on);
+  REQUIRE(generate(d, options).value() == on.value());
+  // Every artifact but the bundle keeps its bytes; the manifest is the one new file.
+  REQUIRE(on.value().size() == off.value().size() + 1);
+  for (const auto &a : off.value())
+    if (!a.path.ends_with(".bundle.json"))
+      REQUIRE(std::ranges::find(on.value(), a) != on.value().end());
+  const auto text = [&](const std::string &path) {
+    const auto it = std::ranges::find(on.value(), path, &Artifact::path);
+    REQUIRE(it != on.value().end());
+    return it->text;
+  };
+  const auto manifest = json::parse(text("nocloom_graph.verify_manifest.json"));
+  REQUIRE(manifest["netlist"] == "nocloom_graph.netlist.txt");
+  const auto netlist_text = text("nocloom_graph.netlist.txt");
+  // Each value record "value <width> <operation> ..." and each register record "state <value>
+  // <next> <clock> [<reset> <reset value>]".
+  std::vector<std::string> ops;
+  std::vector<unsigned> widths;
+  std::map<std::size_t, std::vector<std::size_t>> registers;
+  std::size_t ports = 0;
+  std::istringstream lines(netlist_text);
+  for (std::string line; std::getline(lines, line);) {
+    std::istringstream record(line);
+    std::string kind;
+    record >> kind;
+    if (kind == "port")
+      ++ports;
+    if (unsigned width = 0; kind == "value" && record >> width) {
+      widths.push_back(width);
+      ops.emplace_back();
+      record >> ops.back();
+    }
+    if (std::size_t value = 0; kind == "state" && record >> value)
+      for (std::size_t field = 0; record >> field;)
+        registers[value].push_back(field);
+  }
+  const auto &origins = manifest["origins"];
+  const auto &parts = manifest["parts"];
+  const auto part_of = [&](std::size_t value) -> const json & {
+    return parts.at(origins.at(value).get<std::size_t>());
+  };
+  const auto lists = [](const json &list, std::size_t value) {
+    return std::ranges::count(list, json(value)) == 1;
+  };
+  REQUIRE(origins.size() == ops.size());
+  REQUIRE(manifest["ports"].size() == ports);
+  // Every register is in one step, never in the glue, and its step lists its clock and reset,
+  // or reads them from another step.
+  const auto listed = std::accumulate(
+      parts.begin(), parts.end(), std::size_t{0},
+      [](std::size_t sum, const json &part) { return sum + part["registers"].size(); });
+  REQUIRE(listed == registers.size());
+  for (const auto &[value, fields] : registers) {
+    const auto &part = part_of(value);
+    REQUIRE(part["kind"] != "glue");
+    REQUIRE(lists(part["registers"], value));
+    REQUIRE(lists(part["clocks"], fields.at(1)));
+    if (fields.size() > 2)
+      REQUIRE(lists(part["resets"], fields[2]));
+    // The next value, clock and reset: fields 0 to 2. Field 3 is the reset value.
+    for (std::size_t k = 0; k < std::min<std::size_t>(fields.size(), 3); ++k)
+      if (part_of(fields[k])["step"] != part["step"])
+        REQUIRE(lists(part["inputs"], fields[k]));
+  }
+  // Each arbiter step has its multiplexer step beside it inside the same outer step, and the
+  // other way round. Every value belongs to a step.
+  std::size_t arbiters = 0;
+  for (const auto &part : parts) {
+    const auto step = part["step"].get<std::string>();
+    REQUIRE(part["kind"] != "glue");
+    for (const auto &[kind, twin] :
+         {std::pair{"arbiter", ":multiplexer"}, std::pair{"multiplexer", ":arbiter"}})
+      if (part["kind"] == kind) {
+        arbiters += part["kind"] == "arbiter";
+        REQUIRE(step.find(':') != std::string::npos);
+        REQUIRE(std::ranges::count_if(parts, [&](const json &p) {
+                  return p["step"] == step.substr(0, step.rfind(':')) + twin;
+                }) == 1);
+      }
+  }
+  REQUIRE(arbiters > 0);
+  REQUIRE(manifest["reset"] == "asynchronous");
+  REQUIRE(manifest["format_version"] == 1);
+  REQUIRE(manifest["map"] == "nocloom_graph.map.json");
+  // Channels carry 1-bit handshakes and named fields of the netlist widths. A pipe drives the
+  // ready of its input.
+  REQUIRE_FALSE(manifest["channels"].empty());
+  for (const auto &c : manifest["channels"]) {
+    const auto name = c["name"].get<std::string>();
+    REQUIRE(widths.at(c["valid"].get<std::size_t>()) == 1);
+    REQUIRE(widths.at(c["ready"].get<std::size_t>()) == 1);
+    REQUIRE_FALSE(c["fields"].empty());
+    for (const auto &f : c["fields"])
+      if (!f["value"].is_null())
+        REQUIRE(widths.at(f["value"].get<std::size_t>()) == f["width"].get<unsigned>());
+    if (name.starts_with("pipe/") && name.ends_with("/in"))
+      REQUIRE(part_of(c["ready"].get<std::size_t>())["kind"] == "pipe");
+    // A switch or link channel names the transport fields. Its clock is a clock port.
+    if (!name.starts_with("pipe/"))
+      REQUIRE(std::ranges::count(c["fields"], json("last"),
+                                 [](const json &f) { return f["name"]; }) == 1);
+    REQUIRE(std::ranges::any_of(manifest["ports"], [&](const json &p) {
+      return p["input"] == true && p["value"] == c["clock"];
+    }));
+  }
+  // A crossing samples its input in the sending domain and its output in the receiving one.
+  std::size_t crossings = 0;
+  for (const auto &in : manifest["channels"]) {
+    const auto name = in["name"].get<std::string>();
+    if (!name.starts_with("crossing/") || !name.ends_with("/in"))
+      continue;
+    const auto out = std::ranges::find_if(manifest["channels"], [&](const json &c) {
+      return c["name"] == name.substr(0, name.size() - 3) + "/out";
+    });
+    REQUIRE(out != manifest["channels"].end());
+    REQUIRE((*out)["clock"] != in["clock"]);
+    REQUIRE((*out)["reset"] != in["reset"]);
+    ++crossings;
+  }
+  REQUIRE(crossings > 0);
+  // A crossing or link channel uses a reset that registers on its clock use.
+  std::map<std::size_t, std::set<std::size_t>> resets_on;
+  for (const auto &[value, fields] : registers)
+    if (fields.size() > 2)
+      resets_on[fields[1]].insert(fields[2]);
+  for (const auto &c : manifest["channels"]) {
+    const auto name = c["name"].get<std::string>();
+    if (name.starts_with("crossing/") || name.starts_with("link/"))
+      REQUIRE(resets_on[c["clock"].get<std::size_t>()].contains(c["reset"].get<std::size_t>()));
+  }
+  REQUIRE_FALSE(manifest["signals"].empty());
+  for (const auto &[signal, value] : manifest["signals"].items())
+    REQUIRE_FALSE((signal.starts_with("cut/") && signal.find("/ir/") != std::string::npos));
 }
 
 TEST_CASE("CDC constraints are an explicit, deterministic addition", "[graph-clocked-example]") {
