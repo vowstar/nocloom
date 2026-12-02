@@ -1600,6 +1600,17 @@ add_test(NAME external_components_cli
     --cli $<TARGET_FILE:nocloom_cli> --examples ${PROJECT_SOURCE_DIR}/examples
     --work ${CMAKE_CURRENT_BINARY_DIR}/external_components_cli)
 set_tests_properties(external_components_cli PROPERTIES TIMEOUT 120 LABELS "config;quick;ci")
+add_test(NAME component_wait_bench
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/component_wait_bench.py
+    --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/component_wait_bench)
+set_tests_properties(component_wait_bench PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+  TIMEOUT 300 LABELS "rtl;focused;ci" ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
+nocloom_test_memory(1024 component_wait_bench)
+add_test(NAME component_wait_formal
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/component_wait_formal.py
+    --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/component_wait_formal)
+set_tests_properties(component_wait_formal PROPERTIES TIMEOUT 900 LABELS "formal;focused")
+nocloom_test_memory(2816 component_wait_formal)
 # The synthesis inputs: the bundle sources, the kept wrapper modules, the preserve list and the
 # cells of the CDC constraints after Yosys synthesis.
 if(NOCLOOM_TOOL_yosys)
