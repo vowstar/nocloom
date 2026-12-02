@@ -24,6 +24,8 @@ Verilog](#fair-and-generated-verilog) for run assumptions.
 | While a request is open, some handshake occurs within 10 cycles | Generated Verilog of 11 AXI4 network shapes | Tests `liveness_formal_*` with SymbiYosys | A bounded check to depth 24 by default. A case name gives another depth, and L4 and L8_merged_contexts stop before most traffic ends. On L1 and L2, F1 to F4 are each needed, keep the states they must allow, and lose them in a stronger form. Data is not checked |
 | A known hang is detected | The `holding` release policy of `GenericNoC/Instances/TwoTargets.lean`, which keeps a grant across segments, the same fault in generated Verilog, and its graph form | `GenericNoC/Instances/TwoTargets.lean`, `GenericNoC/Instances/MultiHop.lean`, tests `liveness_formal_hang_*` and `hang_controls` | One fault on four shapes. Its graph form is a cycle on the same shapes. This does not describe every hang |
 | Each declared wait is an edge of the checked table. No chain of waits leads from the waiting channel of a declared wait back to the channel that it waits for | The waits in `external_components` of a dependency file | `declared_in_table`, `declared_ranked` and `declared_no_return` of the generated file, by `Wormhole.Import.no_return`, tests `dependency_certificate_lean` and `formal_lean_examples` | Lean takes the declaration as given |
+| No edge crosses between the endpoint-level view and the hardware wait graph, so table ranks certify the endpoint-level view. Non-external endpoint-level view edges match the lowered netlist ready cones in both directions | Endpoint-level view of a dependency file and the lowered netlist | `endpoint_view_closed` (with `EdgeTable.Kernel.viewChunkOk_sound`, `EdgeTable.Kernel.viewAllClosed_sound` and `Wormhole.Import.checkViewClosed_sound`) and `endpoint_view_acyclic` by `Wormhole.Import.endpointView_acyclic`, tests `formal_lean`, `dependency_certificate_lean`, `formal_lean_examples` and `dependency_view_cone` | Lean checks run on every example and the 11 liveness shapes. `dependency_view_cone` checks every example, 6 model shapes and 5 additional shapes including links with pipes, width adapters and crossings |
+| A [response buffer](../../docs/external-component-buffers.md) sized to `min_bytes` and `min_write_responses` with admission reservation fits every arriving response. A data-returning atomic AW reserves R and B room together. A modeled bridge keeping these duties makes bounded progress on a shared response link | `GenericNoC/ComponentBuffer.lean` and a generated bridge network | `ComponentBuffer.response_always_fits`, `ComponentBuffer.run_response_never_waits`, `ComponentBuffer.can_admit_max_read`, `ComponentBuffer.can_admit_write`, `ComponentBuffer.can_admit_atomic`, `ComponentBuffer.atomic_checking_write_only_overflows` and three `tests/fail` premise checks, test `formal_lean`, plus tests `component_wait_formal` and `component_wait_bench` | Lean proves the buffer model, not external RTL. In the model, early release frees a reservation before response arrival. `component_wait_formal` runs bounded model checking to depth 30 with SymbiYosys and expects a counterexample without reservation |
 | Each net and output port of the printed top module carries the netlist value of the module inputs, registers and cell outputs | Generated Verilog and its netlist, see [netlist](../../docs/netlist.md) | `NetlistCheck.check_sound`, test `netlist_roundtrip` | Every example and liveness shape. Registers, clock gates and synchronizer cells are compared one by one. Cell files are not read |
 | A checked edge takes zero or more transport steps and preserves the matching invariant | The [AXI4 read refinement map](../../docs/read-refinement.md) and its model | `NetlistCheck.ReadRefinement.edge_sound`, test `read_refinement` | Single-beat reads on a direct path. Lean evaluates the check on one idle edge. SymbiYosys proves the check on every edge of two designs under endpoint assumptions, see the next table |
 | A checked transaction edge preserves the transport invariant and its transferred payload | The [AXI4 transaction observations](../../docs/read-refinement.md) and their model | `NetlistCheck.TransactionRefinement.edge_sound`, test `transaction_refinement` | One single-beat read or write at a time on a direct path. Lean evaluates the check on one idle edge. SymbiYosys proves the check on every edge of two designs under endpoint assumptions |
@@ -53,12 +55,11 @@ python3 tools/run_checks.py
 ```
 
 `run_checks.py` rejects missing `lean` or `lake` and another Lean version. It
-writes beneath `.lake/build/checks`, or `--work DIR`, and does not clear that
-directory first. CTest registers `formal_lean` and `netlist_roundtrip` in tier
-`release`. `dependency_certificate_import` (`quick`, `ci`) checks edge import
-without Lean. `dependency_certificate_lean` (`formal`, `release`) checks
-certificates and rank rejection with Lean, and fails without Lean or with
-another version.
+writes beneath `.lake/build/checks`, or `--work DIR`, without clearing it first.
+CTest registers `formal_lean` and `netlist_roundtrip` in tier `release`.
+`dependency_certificate_import` (`quick`, `ci`) checks edge import without Lean.
+`dependency_certificate_lean` (`formal`, `release`) checks certificates and rank
+rejection with Lean, and fails without Lean or with another version.
 
 ## Model and assumptions
 
@@ -243,7 +244,6 @@ corresponding multi-hop hang.
 Files in `tests/fail` and designated `tests/data` cases must fail for the reason
 checked by `run_checks.py`.
 
-Alternative groups have no model representation. A timeout rule requires timer
-expiry in `env` and a corresponding rule lemma.
-During the timer, the slow blocker contributes a bounded `ready` delay. Only the
-certificate-selected branch contributes a `need`.
+Alternative groups have no model representation. A timeout rule needs timer
+expiry in `env` and a rule lemma. During the timer, the slow blocker adds a
+bounded `ready` delay. Only the certificate-selected branch adds a `need`.

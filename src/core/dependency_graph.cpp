@@ -113,26 +113,26 @@ std::vector<DependencyPremise> unmet_premises(const NetworkPlan &plan) {
 // reads at an endpoint. A target that can keep back a response does not answer by itself, so a
 // context it holds may never free. An initiator that starts a request later breaks no clause,
 // and so does one whose buffer takes every response.
-void declared_premises(const std::vector<ExternalComponent> &components,
-                       std::vector<DependencyPremise> &out) {
-  for (const auto &c : components)
-    for (const auto &wait : c.waits) {
-      const bool source = wait.channel.role == EndpointRole::Initiator;
-      const bool request = wait.channel.direction == ChannelDirection::Request;
-      // A buffered response is always taken: the wait stands on the request.
-      if (source && (request || wait.buffer))
-        continue;
-      const auto subject = (source ? "source/" : "target/") + wait.channel.endpoint;
-      const auto reason = "external_component_" + c.name + "_declares_a_wait";
-      if (source || request)
-        out.push_back({"room", subject, reason});
-      else
-        for (const char *clause : {"answer", "pool_fair"})
-          out.push_back({clause, subject, reason});
-    }
-  std::ranges::sort(
-      out, {}, [](const DependencyPremise &p) { return std::tie(p.clause, p.subject, p.reason); });
-  out.erase(std::unique(out.begin(), out.end()), out.end());
+void declared_premises(DependencyGraph &g) {
+  for (const auto &edge : g.declared) {
+    const auto &c = g.components[edge.component];
+    const auto &wait = c.waits[edge.wait];
+    const bool source = wait.channel.role == EndpointRole::Initiator;
+    const bool request = wait.channel.direction == ChannelDirection::Request;
+    if (edge.removed || (source && request))
+      continue;
+    const auto subject = (source ? "source/" : "target/") + wait.channel.endpoint;
+    const auto reason = "external_component_" + c.name + "_declares_a_wait";
+    if (source || request)
+      g.unmet.push_back({"room", subject, reason});
+    else
+      for (const char *clause : {"answer", "pool_fair"})
+        g.unmet.push_back({clause, subject, reason});
+  }
+  std::ranges::sort(g.unmet, {}, [](const DependencyPremise &p) {
+    return std::tie(p.clause, p.subject, p.reason);
+  });
+  g.unmet.erase(std::unique(g.unmet.begin(), g.unmet.end()), g.unmet.end());
 }
 struct NodeHash {
   std::size_t operator()(const std::pair<std::string, std::string> &k) const {
@@ -181,7 +181,7 @@ public:
     declared_waits();
     auto g = finish();
     g.unmet = unmet_premises(plan);
-    declared_premises(facts.components, g.unmet);
+    declared_premises(g);
     return g;
   }
 
@@ -1310,6 +1310,7 @@ private:
         const auto from = channel_node(wait.waits_for), waiting = channel_node(wait.channel);
         if (wait.buffer) {
           const auto &source = plan.sources[source_index(wait.channel.endpoint)];
+          // ReserveBeforeRequest covers both R and B for a data-returning atomic AW.
           declared.push_back({c, w, from, endpoint(true, wait.channel.endpoint, false), waiting,
                               buffer_min_bytes(source), buffer_min_write_responses(source)});
         } else {
@@ -1716,7 +1717,7 @@ std::string declared_fix(bool steps, bool routed, bool self_loop) {
     return "Fix: disconnect the endpoint pair of every listed route of one wait, or " + component;
   return "Fix: " + component;
 }
-// The report of a cycle through a declared wait (docs/external-components.md#cycle-report): one
+// The report of a cycle through a declared wait (docs/external-components.md#rejected-cycles): one
 // line for each wait in cycle order, with the routes or the declarations that give it. Empty for
 // a cycle without a declared wait.
 std::vector<std::string> declared_cycle(const DependencyGraph &g, const DependencyFinding &f,
@@ -1893,12 +1894,13 @@ void emit_components(std::string &o, const DependencyGraph &g) {
     for (std::size_t k = 0; k < c.waits.size(); ++k, ++edge) {
       o += std::string(k ? ",\n" : "\n") + "   {\"channel\": " + channel(c.waits[k].channel) +
            ", \"waits_for\": " + channel(c.waits[k].waits_for);
-      if (edge->removed)
+      if (c.waits[k].buffer)
         o += ", \"buffer\": {\"admission\": \"reserve_before_request\", \"release\": "
              "\"after_awaited_transfer\"}, \"min_bytes\": " +
              std::to_string(edge->min_bytes.value_or(0)) +
-             ", \"min_write_responses\": " + std::to_string(edge->min_write_responses.value_or(0)) +
-             ", \"removed\": [" + std::to_string(edge->from) + "," +
+             ", \"min_write_responses\": " + std::to_string(edge->min_write_responses.value_or(0));
+      if (edge->removed)
+        o += ", \"removed\": [" + std::to_string(edge->from) + "," +
              std::to_string(*edge->removed) + "]";
       o += ", \"edge\": [" + std::to_string(edge->from) + "," + std::to_string(edge->to) + "]}";
     }

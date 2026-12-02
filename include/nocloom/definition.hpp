@@ -1277,11 +1277,12 @@ struct Definition {
   // Field by field, in order: equal definitions generate the same bytes.
   bool operator==(const Definition &) const = default;
 };
-// The limits of the route cycle report (docs/network.md#route-cycle-report). A limit in its range
-// changes the diagnostics of a rejected definition only.
+// The limits of the route cycle report (docs/network.md#route-cycle-report) and rejected component
+// wait cycles (docs/external-components.md#rejected-cycles). A limit in its range changes the
+// diagnostics of a rejected definition only.
 struct ValidationOptions {
-  // The cycles reported for each direction, 1 to 1024: any other value is rejected. A note tells
-  // when a direction has more.
+  // The cycles reported for each route direction and for declared component waits, 1 to 1024: any
+  // other value is rejected. A note tells when more cycles were omitted.
   unsigned cycle_limit = 4;
   // The routes listed for each wait of a cycle. 0 lists every route.
   unsigned contributor_limit = 8;

@@ -28,20 +28,23 @@ requested [output files](outputs.md).
 give [timing results](timing-results.md) of the design to both commands.
 
 `validate` and `generate` accept two limits of the
-[route cycle report](network.md#route-cycle-report).
+[route cycle report](network.md#route-cycle-report) and of
+[rejected component wait cycles](external-components.md#rejected-cycles).
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--cycle-limit` | 4 | Cycles reported for each direction, 1 to 1024 |
+| `--cycle-limit` | 4 | Cycles reported for each route direction, and for declared component waits, 1 to 1024 |
 | `--contributor-limit` | 8 | Contributors listed for each wait. A contributor is a route. 0 lists all |
 
 A negative number, a fraction, a word or a value above 4294967295 is a command
 syntax error. A cycle limit of 0, or from 1025 to 4294967295, is rejected with
 `NCL_VALIDATION_OPTION` and exit code 1.
 
-After generation, `Dependency cycle reported in <file>` names a dependency file
-that has a cycle. For a cycle through a declared wait, notes list the
-[waits of the cycle](external-components.md#cycle-report).
+A cycle through a declared wait fails validation and generation with
+`NCL_COMPONENT_WAIT_CYCLE` and notes that list the
+[waits of the cycle](external-components.md#rejected-cycles). After generation,
+`Dependency cycle reported in <file>` names a dependency file that has a cycle
+in the [hardware wait graph](outputs.md#dependency-graph).
 
 `--version` reports the generator version.
 

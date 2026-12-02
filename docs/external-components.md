@@ -6,9 +6,10 @@ is an example. Such a component can keep one endpoint waiting until another
 endpoint moves. `external_components` declares these waits.
 
 NocLoom adds each declared wait to the
-[dependency graph](outputs.md#dependency-graph). The declarations affect the
-dependency file only. They do not affect the Verilog, the map or the bundle.
-`nocloom diff` compares maps, so it reports no change of `external_components`.
+[dependency graph](outputs.md#dependency-graph) and rejects cycles through
+declared waits during validation and generation. Declarations do not affect the
+Verilog, the map or the bundle. `nocloom diff` compares maps, so it reports no
+change of `external_components`.
 
 ## Declaration
 
@@ -66,7 +67,7 @@ the network takes a transfer on `waits_for`.
 | A channel on which it sends | It does not start the next transfer |
 
 `waits_for` is always a channel on which the component sends. The two channels
-of a wait belong to different endpoints.
+of a wait belong to different endpoints. A wait cannot be declared twice.
 
 The bridge above has two waits. It accepts no request on `bridge_in` until the
 network takes its request on `bridge_out`. It accepts no response on
@@ -99,7 +100,7 @@ network to its response.
 ## Buffers
 
 A component with a buffer of whole responses can accept every response of an
-initiator without a wait. Declare the buffer on the wait of that initiator's
+initiator without a wait. Declare `buffer` on the wait of that initiator's
 `response`.
 
 ```yaml
@@ -108,41 +109,31 @@ initiator without a wait. Declare the buffer on the wait of that initiator's
         buffer: {admission: reserve_before_request, release: after_awaited_transfer}
 ```
 
-| Field | Value | Duty of the component |
-| --- | --- | --- |
-| `admission` | `reserve_before_request` | It starts a request on the initiator only after it has reserved buffer room for the whole response of that request |
-| `release` | `after_awaited_transfer` | Free each response's reserved room only after the whole response arrives and the network takes the corresponding transfer on `waits_for` |
+YAML requires `admission: reserve_before_request` and
+`release: after_awaited_transfer`. The C++ `WaitBuffer` sets both as defaults.
+See [external component buffers](external-component-buffers.md) for the four
+buffer duties, the `min_bytes` and `min_write_responses` capacity of each
+protocol and the proof scope.
 
-YAML requires both fields. The C++ `WaitBuffer` has these two rules as its
-defaults. The buffer must hold the whole response of the largest request that
-the component sends.
-
-Before issuing an atomic AW that returns data, reserve the full R payload and
-one B entry together. The buffer accepts either response first. An R or B
-response still in flight keeps its own reservation. An AtomicStore requires
-one B entry.
-
-While responses wait in the buffer, the component continues to present and
-complete transfers on `waits_for` without an undeclared wait.
-
-With these duties the component accepts each response at once. The graph then
-has no wait of the initiator's `response`. A new request waits for buffer room,
-so the initiator's `request` waits for `waits_for` in its place.
+The component must accept each response at once. A data-returning atomic AW
+requires the full R payload and one B entry to be reserved together.
+The buffer moves the response wait to the initiator's request.
+A buffer on any other channel is rejected.
 
 | Declaration | Wait in the graph |
 | --- | --- |
 | Without `buffer` | `initiator bridge_out response` waits for `target bridge_in response` |
 | With `buffer` | `initiator bridge_out request` waits for `target bridge_in response` |
 
-A buffer on another channel is rejected, because it removes no wait there.
-
 ## Effect on the dependency file
 
 The dependency file lists the components in `external_components`. Each wait has
 an `edge`, a pair of node numbers. The edge has rule `external_wait` and points
-from the `waits_for` channel to the waiting `channel`. A wait with a buffer also
-has `buffer` and `removed`. `removed` is the pair of the wait that the buffer
-removes, and `edge` is the wait of the initiator's request.
+from `waits_for` to the waiting `channel`. A wait with a buffer also has
+`buffer`, [`min_bytes`](external-component-buffers.md#minimum-capacity),
+`min_write_responses`. When the graph moves the wait to the initiator's
+request, `removed` gives the original response edge and `edge` gives the
+request edge.
 
 | Channel | Node kind |
 | --- | --- |
@@ -153,21 +144,23 @@ removes, and `edge` is the wait of the initiator's request.
 
 A wait of a channel other than an initiator's request removes an endpoint
 assumption of the [completion theorems](outputs.md#dependency-graph). Then
-`completion.applies` is false. A wait with a buffer removes no assumption.
+`completion.applies` is false. A wait moved to an initiator's request leaves
+the completion assumptions intact.
 
-## Cycle report
+## Rejected cycles
 
-A cycle through a declared wait sets `result.status` to `cycle`, as other
-cycles do. Generation does not fail. The finding has one line for each wait of
-the cycle and a last line with the fix. The first line is a declared wait. The
-other lines follow in cycle order. The CLI prints these lines as notes.
+A cycle in the [endpoint-level view](outputs.md#dependency-graph) through a
+declared component wait fails validation and generation with
+`NCL_COMPONENT_WAIT_CYCLE`. No output directory is created. The CLI exits with
+status 1 and prints the file, line and column of the first declared wait in the
+cycle. Notes follow in cycle order and end with a fix line.
 
 In this network `cpu` reaches `bridge_in` and `bridge_out` reaches `mem`. Both
-request routes take the link from switch `qa` to switch `qb`. The bridge
+request routes take the link from switch `qa` to switch `qb`, and the bridge
 declares the first wait of the example above.
 
 ```text
-Dependency cycle reported in nocloom_bridged.dependency.json
+bridged.yaml:23:9: NCL_COMPONENT_WAIT_CYCLE [external_components[0].waits[0]]: Declared waits and network routes form a cycle
 note: target bridge_in request waits for initiator bridge_out request in external component bridge at external_components[0].waits[0]
 note: request link qb -> bridge_in waits for target bridge_in request in 1 request route: cpu to bridge_in
 note: request output qb -> bridge_in waits for request link qb -> bridge_in in 1 request route: cpu to bridge_in
@@ -181,19 +174,21 @@ note: Fix: take every listed route of one wait off its link or output, or change
 | Part of a line | Meaning |
 | --- | --- |
 | `target bridge_in request waits for initiator bridge_out request` | The object that waits, then the object that it waits for |
-| `in external component bridge at external_components[0].waits[0]` | The declaration that gives the wait: the component and the field path |
-| `in 2 request routes: bridge_out to mem, cpu to bridge_in` | The routes that give the wait, with the exact count. The initiator is first in both directions |
-| `and 3 more` | The routes that the line does not list. A line lists eight routes at most |
-| `request link qa -> qb` | A link of the request graph, from its sender to its receiver |
+| `in external component bridge at external_components[0].waits[0]` | The component name and field path of the wait |
+| `in 2 request routes: bridge_out to mem, cpu to bridge_in` | The contributing routes of the wait, with the exact count. The initiator is first in both directions |
+| `and 3 more` | Omitted routes past `ValidationOptions::contributor_limit` (`--contributor-limit`, default 8, 0 lists all) |
+| `request link qa -> qb` | A link of the request graph, from sender to receiver |
 | `request output qa -> qb` | The output of switch `qa` toward `qb` |
 | `read request link qa -> qb` | With [separate read and write paths](read-write-paths.md), the link of the read path. `write` names the write path |
 
-The route names have the form of the
-[route cycle report](network.md#route-cycle-report). Its limits do not apply to
-these lines. Each strongly connected set of the graph with a cycle gives one
-finding. Such a set is a largest set of nodes in which each node reaches every
-other along waits. The finding shows the shortest cycle through the first
-declared wait in that set.
+Each strongly connected set of the endpoint-level view with a cycle gives one
+diagnostic in order of its first declared wait. Such a set is a largest set of
+nodes where each node reaches every other along waits. The diagnostic shows the
+shortest cycle through that wait. `ValidationOptions::cycle_limit`
+(`--cycle-limit`, default 4) limits the sets reported and appends
+`and 1 more cycle of declared waits` or `and N more cycles of declared waits` on
+the last diagnostic. Route names use the form of the
+[route cycle report](network.md#route-cycle-report).
 
 | Waits of the cycle | Fix line |
 | --- | --- |
@@ -201,27 +196,27 @@ declared wait in that set.
 | One route closes the cycle, or a wait that routes give without links | Disconnect the endpoint pair of every listed route of one wait |
 | Declared waits only | Change the component |
 
-Each fix line also allows a change of the component that removes a declared
-wait of the cycle. To remove the cycle above, give the two request routes
-different links. With each wait of the bridge, a connection from `bridge_out`
-to `bridge_in` closes a cycle along its own route. Its fix line asks to
-disconnect that pair.
+Each fix line also allows changing the component to remove a declared wait of
+the cycle. Giving the two request routes different links removes the cycle
+above. A connection from `bridge_out` to `bridge_in` closes a cycle along its
+own route, so its fix line asks to disconnect that pair.
 
 ## Certificate
 
 The [Lean certificate](../formal/lean/README.md) of a dependency file without a
-cycle states the declared waits as `declared`, a list of node pairs.
-`declared_in_table` proves that each pair is an edge of the checked table.
-`declared_ranked` proves that each pair rises in rank. `declared_no_return`
-proves that no chain of waits leads from the waiting channel back to the
-channel that it waits for.
+cycle states the declared waits as `declared`. `declared_in_table`,
+`declared_ranked` and `declared_no_return` prove that each wait is ranked in the
+table with no return path. `endpoint_view_closed` proves that no edge crosses
+between the endpoint-level view and the hardware wait graph, and
+`endpoint_view_acyclic` certifies the endpoint-level view from those ranks.
 
-The certificate reads the declaration as given. It does not show that the
-component keeps the declaration.
+The certificate reads the declaration as given. It does not check that the
+external component keeps its declaration.
 
 ## Diagnostics
 
 | Code | Condition |
 | --- | --- |
-| `NCL_EXTERNAL_COMPONENT` | An unknown or repeated endpoint, or fewer than two endpoints. A channel outside the component. A wait inside one endpoint, a wait for a transfer that the network delivers, or a repeated wait. A buffer on a channel other than an initiator's response |
+| `NCL_COMPONENT_WAIT_CYCLE` | Declared waits and network routes form a cycle |
+| `NCL_EXTERNAL_COMPONENT` | An unknown or repeated endpoint, or fewer than two endpoints. A channel outside the component. A wait inside one endpoint, for a transfer that the network delivers, or declared twice. A buffer on a channel other than an initiator's response |
 | `NCL_NAME_INVALID`, `NCL_NAME_COLLISION` | An invalid or repeated component name |

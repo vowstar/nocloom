@@ -26,6 +26,7 @@ struct Bridge {
   std::string components = "{name: bridge, initiators: [bridge_out], targets: [bridge_in], "
                            "waits: [{channel: {target: bridge_in, direction: request}, "
                            "waits_for: {initiator: bridge_out, direction: request}}]}";
+  bool atomic = false;
 };
 std::string bridge_text(const Bridge &b) {
   std::ostringstream y;
@@ -37,12 +38,15 @@ std::string bridge_text(const Bridge &b) {
   for (unsigned n = 1; n <= b.more; ++n)
     initiators.push_back("cpu" + std::to_string(n));
   for (const auto &name : initiators)
-    y << "  - {name: " << name << ", clock_domain: main, protocol: axi4, data_width: 32, "
-      << "id_width: 2, len_width: 8}\n";
+    y << "  - {name: " << name << ", clock_domain: main, "
+      << (b.atomic && name == "bridge_out" ? "protocol: axi5, axi5: {atomic: true}, "
+                                           : "protocol: axi4, ")
+      << "data_width: 32, id_width: 2, len_width: 8}\n";
   y << "targets:\n";
   unsigned base = 0;
   for (const auto *name : {"bridge_in", "mem"})
     y << "  - {name: " << name << ", clock_domain: main, protocol: axi4, data_width: 32, "
+      << (b.atomic && std::string_view{name} == "mem" ? "atomic: network, " : "")
       << "attributes: amba, id_width: 4, len_width: 8, mappings: [{base: '0x" << base++
       << "0000', size: '0x10000'}]}\n";
   y << "connectivity:\n  cpu: [bridge_in]\n  bridge_out: [" << (b.loops ? "bridge_in, mem" : "mem")
@@ -799,6 +803,47 @@ TEST_CASE("The dependency file states a buffer and the wait that it removes",
   // Only the request wait withdraws an assumption.
   CHECK(file.at("completion").at("unmet").size() == 1);
   CHECK(file.at("completion").at("unmet")[0].at("subject") == "target/bridge_in");
+}
+
+TEST_CASE("Joint R and B reservation removes an atomic wait on a shared response link",
+          "[external-components]") {
+  Bridge b{.shared = true, .components = component(response_wait), .atomic = true};
+  const auto unbuffered = rejected_yaml(bridge_text(b));
+  REQUIRE(unbuffered.size() == 1);
+  CHECK(unbuffered.front().code == "NCL_COMPONENT_WAIT_CYCLE");
+
+  b.components = component(response_wait.substr(0, response_wait.size() - 1) +
+                           ", buffer: {admission: reserve_b_only, "
+                           "release: after_awaited_transfer}}");
+  const auto only_b = config::parse(bridge_text(b), "bridged");
+  REQUIRE_FALSE(only_b);
+  CHECK(only_b.diagnostics().front().code == "NCL_SCHEMA_TYPE");
+  CHECK(only_b.diagnostics().front().field == "external_components[0].waits[0].buffer.admission");
+
+  b.components = component(buffered_wait);
+  const auto files = generate(parsed(bridge_text(b)).definition);
+  REQUIRE(files);
+  const auto artifact = std::ranges::find_if(
+      files.value(), [](const Artifact &a) { return a.path.ends_with(".dependency.json"); });
+  REQUIRE(artifact != files.value().end());
+  const auto file = nlohmann::json::parse(artifact->text);
+  const auto &wait = file.at("external_components")[0].at("waits")[0];
+  CHECK(wait.at("min_bytes") == 1024);
+  CHECK(wait.at("min_write_responses") == 1);
+  const auto &edge = wait.at("edge");
+  const auto &removed = wait.at("removed");
+  const auto &nodes = file.at("nodes");
+  CHECK(removed[0] == edge[0]);
+  CHECK(nodes.at(edge[0].get<std::size_t>()).at("kind") == "endpoint.target.rsp");
+  CHECK(nodes.at(edge[1].get<std::size_t>()).at("kind") == "endpoint.source.req");
+  CHECK(nodes.at(removed[1].get<std::size_t>()).at("kind") == "endpoint.source.rsp");
+  const auto has_wait = [&](const nlohmann::json &pair) {
+    return std::ranges::find(file.at("edges"), nlohmann::json{pair[0], pair[1], "external_wait",
+                                                              0}) != file.at("edges").end();
+  };
+  CHECK(has_wait(edge));
+  CHECK_FALSE(has_wait(removed));
+  CHECK(file.at("completion").at("unmet").empty());
 }
 
 TEST_CASE("Buffered waits state read byte and write response room from the initiator port",

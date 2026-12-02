@@ -74,7 +74,8 @@ operation. See [explicit routes](../examples/explicit_routes.yaml).
 
 ## Route cycle report
 
-NocLoom rejects a cycle of waits with `NCL_SWITCH_ROUTE_CYCLE`.
+NocLoom rejects a cycle of waits with `NCL_SWITCH_ROUTE_CYCLE`. See
+[wait checks](#wait-checks) for all four wait scopes.
 
 | Term | Meaning |
 | --- | --- |
@@ -224,6 +225,17 @@ stops at FIXED or the WRAP container end. Narrowing sends successive portions of
 each word. Packing requires full-word beats or a target that accepts several
 beats per transfer word. See
 [response gathering](interface-timing.md#shared-response-words).
+
+## Wait checks
+
+NocLoom checks wait cycles at four scopes.
+
+| Scope | Result | Diagnostic or artifact |
+| --- | --- | --- |
+| Route link cycles in one graph | Rejects | `NCL_SWITCH_ROUTE_CYCLE`, [route cycle report](#route-cycle-report) |
+| Declared waits of external components with routes | Rejects | `NCL_COMPONENT_WAIT_CYCLE`, [rejected cycles](external-components.md#rejected-cycles) |
+| Hardware wait graph | Reports | [Dependency graph](outputs.md#dependency-graph) |
+| Planned resource obligations (including clock crossings) | Rejects (internal check) | `NCL_RESOURCE_CYCLE`, [diagnostics](diagnostics.md#diagnostics) |
 
 ## Related topics
 

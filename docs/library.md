@@ -146,10 +146,10 @@ C headers need no address table output. A macro name conflict produces
 identifier.
 
 `ValidationOptions` has the members `cycle_limit` and `contributor_limit`.
-They are the limits of the
-[route cycle report](network.md#route-cycle-report). `validate` and `generate`
-read them from `GenerationOptions::validation`. `make_plan` takes them as its
-third argument.
+They limit both the [route cycle report](network.md#route-cycle-report) and
+[rejected component wait cycles](external-components.md#rejected-cycles).
+`validate` and `generate` read them from `GenerationOptions::validation`.
+`make_plan` takes them as its third argument.
 
 Configuration errors and expected file errors return diagnostics. Allocation
 failures and other exceptional runtime failures can throw exceptions. The core
