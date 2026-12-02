@@ -44,7 +44,7 @@ READS, WRITES = 2, 1
 
 
 def shape(name, sources, targets, topology=None, gating=False, wrap=0, reads=READS, length=0, slow=P,
-          history=False):
+          history=False, read_write=None):
     cfg = {'schema_version': 10, 'name': 'live', 'address_width': 32,
            'arbitration': {'policy': 'round_robin'},
            'reset_ports': [{'name': 'reset_n'}], 'test_ports': [{'name': 'test'}],
@@ -59,6 +59,8 @@ def shape(name, sources, targets, topology=None, gating=False, wrap=0, reads=REA
                         'mappings': [{'base': hex(0x1000 * i), 'size': '0x1000'}]}
                        for i, t in enumerate(targets)],
            'connectivity': 'all', 'output': {'backend': 'verilog', 'language': 'verilog_2001'}}
+    if read_write:
+        cfg['read_write'] = read_write
     if topology:
         cfg['topology'] = topology
     if not gating:
@@ -92,6 +94,7 @@ MULTI_HOP = {
 SHAPES = {s['name']: s for s in [
     shape('L1_plain', [S(), S()], [T(), T()]),
     shape('L2_read_write', [S(w=64), S(w=64)], [T(), T()]),
+    shape('L2s_read_write', [S(w=64), S(w=64)], [T(), T()], read_write='separate'),
     shape('L3_one_burst', [S(w=64), S(w=64)], [T(k=1), T(k=1)]),
     shape('L4_gated_merge', [S(access='read_only', len=8)], [T(w=256), T()], gating=True, reads=3, length=16, slow=4),
     shape('L5_long_wrap', [S(w=64, o=1, access='read_only', len=8)], [T(k=1)], wrap=16),
@@ -99,6 +102,8 @@ SHAPES = {s['name']: s for s in [
     shape('L6_multi_hop', [S(w=64, id=0), S(w=64, id=0)], [T(), T()], topology=MULTI_HOP),
     shape('L7_single_answer', [S(w=64, id=0, access='read_only'), S(w=64, id=0, access='read_only')],
           [T(), T()]),
+    shape('L7s_single_answer', [S(w=64, id=0, access='read_only'), S(w=64, id=0, access='read_only')],
+          [T(), T()], read_write='separate'),
     # Four beats make two words of a 64-bit target: one word per read has nothing to alternate with.
     shape('L9_merged_reads', [S(), S()], [T(w=64), T(w=64)], length=4),
     shape('L8_upgrade', [S(o=2, qos=dict(shaper=dict(bytes_per_1024_cycles=4096, burst_bytes=16),
@@ -541,6 +546,7 @@ FAIR_COVERS = ('C_F1_0', 'C_F1_1', 'C_F2_0', 'C_F3', 'C_F4')
 CASES = [
     ('L1_prove', 'L1_plain', False, [], 'bmc', D, PASS),
     ('L2_prove', 'L2_read_write', False, [], 'bmc', D, PASS),
+    ('L2s_prove', 'L2s_read_write', False, [], 'bmc', D, PASS),
     ('L2_hang', 'L2_read_write', True, [], 'bmc', D, CEX),
     *[(f'L2_covers_{label[2:]}', 'L2_read_write', False, [], 'cover', 14, PASS)
       for label in FAIR_COVERS],
@@ -552,6 +558,7 @@ CASES = [
     ('L6_hang', 'L6_single_id', True, [], 'bmc', D, CEX),
     ('L6_multi_hop_hang', 'L6_multi_hop', True, [], 'bmc', D, CEX),
     ('L7_prove', 'L7_single_answer', False, [], 'bmc', D, PASS),
+    ('L7s_prove', 'L7s_single_answer', False, [], 'bmc', D, PASS),
     ('L8_upgrade_depth32_prove', 'L8_upgrade', False, [], 'bmc', 32, PASS),
     ('L8_upgrade_cover', 'L8_upgrade', False, [], 'cover', 40, PASS),
     ('L8_upgrade_missing_cover', 'L8_upgrade', 'no_upgrade', [], 'cover', 40, CEX),

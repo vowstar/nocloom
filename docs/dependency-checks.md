@@ -34,7 +34,7 @@ hardware wait coverage contract omits it.
 | Packet splitting | Pair packet limits, WRAP split | `M3`, `M14`, `M17`, `M18` | Covered |
 | Route classes and flows | One class, AxID route classes, per-flow target ports | Endpoint and hardware rules per route | Covered |
 | Routes | Automatic, explicit XY, YX, acyclic mixed turns, non-XY paths | All graph rules | Covered |
-| Read and write paths | Shared paths, separate paths, mixed links | Exclusions name no liveness shape on separate or mixed paths | Shared paths covered. Separate and mixed paths outside exclusion coverage |
+| Read and write paths | Shared paths, separate paths, mixed links | `X1` (`L7s_single_answer`), `X2` and `X3` (`L2s_read_write`) on separate and mixed paths | Shared paths covered. Separate and mixed paths covered for `X1` to `X3` (bounded checks). `X4` to `X7` outside exclusion coverage |
 | Clocks | Single domain, related clocks, asynchronous crossings, dividers | `M15` (`occupancy.crossing`) | Covered |
 | Clock gating | Zone gates and endpoint gates | `X7` | Covered with a bounded exclusion check |
 | Inserted stages | Link pipes, bypass, stage lists, endpoint pipes | `M15` (`occupancy.pipe`, `occupancy.endpoint_pipe`) | Covered |
@@ -51,7 +51,7 @@ pass. The items below fall outside the hardware wait contract.
 
 | Item | Reason |
 | --- | --- |
-| Separate and mixed read/write path exclusions | Exclusions omit a liveness shape when a network splits read and write paths |
+| Separate and mixed read/write path exclusions | `X1` to `X3` use bounded `L2s_read_write` and `L7s_single_answer` checks. `X4` to `X7` omit a separate-path liveness shape |
 | Clock gating exclusion `X7` | Checked to a bounded depth only |
 | External component waits against hardware pools | Declared waits sit in the endpoint view without edges into hardware resource nodes |
 | External component compliance | NocLoom takes declared waits and buffer duties as input and cannot inspect external RTL |

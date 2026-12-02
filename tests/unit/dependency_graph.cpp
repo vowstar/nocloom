@@ -414,6 +414,54 @@ TEST_CASE("Every exclusion names a liveness shape of the formal test", "[depende
   }
   CHECK(rules.contains("X1"));
   CHECK(rules.contains("X2"));
+  // Separate read and write paths name L2s_read_write for X2/X3 and L7s_single_answer for X1.
+  const auto sep_rw = plan_of(
+      "{schema_version: 10, name: sep_x, address_width: 32, clock_gating: false,"
+      " read_write: separate, reset_ports: [{name: reset_n}], test_ports: [{name: test}],"
+      " clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n, test_port: test}],"
+      " initiators: [{name: s0, clock_domain: main, protocol: axi4, data_width: 64, id_width: 1,"
+      " len_width: 4, max_outstanding: 2}], targets: [{name: t0, clock_domain: main,"
+      " protocol: axi4, data_width: 32, attributes: amba, id_width: 4, len_width: 4,"
+      " max_outstanding: 2, mappings: [{base: '0x0', size: '0x1000'}]}], connectivity: all,"
+      " output: {backend: verilog, language: verilog_2001}}");
+  bool saw_l2s_x2 = false, saw_l2s_x3 = false;
+  for (const auto &x : sep_rw.dependency.excluded) {
+    if (x.rule == "X2") {
+      CHECK(x.liveness == "L2s_read_write");
+      saw_l2s_x2 = true;
+    } else if (x.rule == "X3") {
+      CHECK(x.liveness == "L2s_read_write");
+      saw_l2s_x3 = true;
+    }
+    if (!x.liveness.empty())
+      CHECK(shapes.find("shape('" + x.liveness + "'") != std::string::npos);
+  }
+  CHECK((saw_l2s_x2 && saw_l2s_x3));
+  const auto sep_one = plan_of(
+      "{schema_version: 10, name: sep_x1, address_width: 32, clock_gating: false,"
+      " read_write: separate, reset_ports: [{name: reset_n}], test_ports: [{name: test}],"
+      " clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n, test_port: test}],"
+      " initiators: [{name: s0, clock_domain: main, protocol: axi4, data_width: 64, id_width: 0,"
+      " len_width: 4, max_outstanding: 2, access: read_only}, {name: s1, clock_domain: main,"
+      " protocol: axi4, data_width: 64, id_width: 0, len_width: 4, max_outstanding: 2,"
+      " access: read_only}], targets: [{name: t0, clock_domain: main, protocol: axi4,"
+      " data_width: 32, attributes: amba, id_width: 4, len_width: 4, max_outstanding: 2,"
+      " mappings: [{base: '0x0', size: '0x1000'}]}, {name: t1, clock_domain: main, protocol: axi4,"
+      " data_width: 32, attributes: amba, id_width: 4, len_width: 4, max_outstanding: 2,"
+      " mappings: [{base: '0x1000', size: '0x1000'}]}], connectivity: all,"
+      " output: {backend: verilog, language: verilog_2001}}");
+  DependencyGraph sep_one_graph;
+  checked(sep_one, held(sep_one), &sep_one_graph);
+  bool saw_l7s_x1 = false;
+  for (const auto &x : sep_one_graph.excluded) {
+    if (x.rule == "X1") {
+      CHECK(x.liveness == "L7s_single_answer");
+      saw_l7s_x1 = true;
+    }
+    if (!x.liveness.empty())
+      CHECK(shapes.find("shape('" + x.liveness + "'") != std::string::npos);
+  }
+  CHECK(saw_l7s_x1);
 }
 
 namespace {

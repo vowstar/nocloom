@@ -561,7 +561,7 @@ private:
   void contend(const std::string &key, const std::string &input, std::uint32_t slot,
                std::uint32_t stall, std::optional<unsigned> single,
                std::optional<std::uint32_t> mirror = std::nullopt) {
-    if (single && holds_anywhere && !separate() && !answered_by_two(*single)) {
+    if (single && holds_anywhere && !answered_by_two(*single)) {
       ++suppressed[*single];
       return;
     }
@@ -1212,13 +1212,15 @@ private:
   std::map<std::string, const SwitchOutputPlan *> pending_contention;
 
   // Each exclusion names the liveness shape that checks it.
-  // The liveness shapes run on networks of shared paths: with separate read and write paths an
-  // exclusion names none.
+  // Separate and mixed read/write paths use L2s_read_write (X2, X3) and L7s_single_answer (X1);
+  // exclusions without a separate-path liveness shape keep an empty name.
   void exclusions() {
-    const auto shape = [&](const char *name) { return separate() ? "" : name; };
+    const auto shape = [&](const char *shared, const char *split = "") {
+      return separate() ? split : shared;
+    };
     for (const auto &[si, count] : suppressed)
-      excluded.push_back(
-          {"X1", "source/" + plan.sources[si].name, count, shape("L7_single_answer")});
+      excluded.push_back({"X1", "source/" + plan.sources[si].name, count,
+                          shape("L7_single_answer", "L7s_single_answer")});
     for (unsigned i = 0; i < plan.targets.size(); ++i) {
       const auto &t = plan.targets[i];
       const auto subject = "target/" + t.name;
@@ -1229,10 +1231,11 @@ private:
       else if (!facts.interleaved[i])
         excluded.push_back({"X4", subject, 0, shape("L8_merged_contexts")});
       if (!t.read_only && !t.write_only)
-        excluded.push_back({"X2", subject, 0, shape("L2_read_write")});
+        excluded.push_back({"X2", subject, 0, shape("L2_read_write", "L2s_read_write")});
     }
     std::ranges::transform(plan.sources, std::back_inserter(excluded), [&](const auto &s) {
-      return DependencyExclusion{"X3", "source/" + s.name, 0, shape("L2_read_write")};
+      return DependencyExclusion{"X3", "source/" + s.name, 0,
+                                 shape("L2_read_write", "L2s_read_write")};
     });
     if (plan.clock_gating)
       excluded.push_back({"X7", "network", 0, shape("L4_gated_merge")});

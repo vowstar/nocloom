@@ -1,8 +1,8 @@
 """Read and write paths in a definition (docs/read-write-paths.md): read_write is shared or
 separate, and an explicit shared generates the bytes of the default. With separate paths the
 map names the read graphs and the paths of each arbitrated output, and the dependency file
-states no transport model and no liveness check. Each option without a form for two paths is
-refused with NCL_READ_WRITE_PATHS at its field."""
+states no transport model while naming L2s_read_write on X2 and X3 exclusions. Each option
+without a form for two paths is refused with NCL_READ_WRITE_PATHS at its field."""
 
 import copy
 import json
@@ -63,7 +63,10 @@ def mixed_outputs(mapping, out, peers):
     graph = json.loads(next(out.glob("*.dependency.json")).read_text())
     assert graph["model_omitted"] == "mixed read and write paths", "mixed dependency model"
     assert not graph["completion"]["applies"], "mixed completion applicability"
-    assert all(x["liveness"] == "" for x in graph["excluded"]), "dependency exclusions"
+    assert all(
+        (x["liveness"] == "L2s_read_write" if x["rule"] in ("X2", "X3") else x["liveness"] == "")
+        for x in graph["excluded"]
+    ), "dependency exclusions"
     for boundary in boundaries:
         if boundary["kind"] != "join":
             continue
@@ -89,7 +92,10 @@ def separate_outputs(mapping, out, peers):
     assert sorted({o["carries"] for o in outputs}) == ["reads", "writes"], "arbitrated outputs"
     graph = json.loads(next(out.glob("*.dependency.json")).read_text())
     assert graph["model_omitted"] == "separate read and write paths", "dependency model"
-    assert all(x["liveness"] == "" for x in graph["excluded"]), "dependency exclusions"
+    assert all(
+        (x["liveness"] == "L2s_read_write" if x["rule"] in ("X2", "X3") else x["liveness"] == "")
+        for x in graph["excluded"]
+    ), "dependency exclusions"
 
 
 def shared_outputs(mapping, out, peers):
