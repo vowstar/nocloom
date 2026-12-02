@@ -17,6 +17,7 @@ def run(argv, log, timeout=180):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--unit')
+    p.add_argument('--tag', help='Catch2 test spec for --unit, such as a hidden tag')
     p.add_argument('--example')
     p.add_argument('--cli')
     p.add_argument('--case')
@@ -28,7 +29,7 @@ def main():
     work = Path(tempfile.mkdtemp(prefix='mesh-', dir=base))
     (base / 'latest.txt').write_text(str(work) + '\n')
     if args.unit:
-        run([args.unit], work / 'unit.log')
+        run([args.unit, *([args.tag] if args.tag else [])], work / 'unit.log', timeout=540)
         return
     generated = work / 'helper'
     run([args.example, generated], work / 'example.log')

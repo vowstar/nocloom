@@ -1,3 +1,4 @@
+#include "../mesh_cell.hpp"
 #include "core/network_plan.hpp"
 #include <algorithm>
 #include <array>
@@ -6,6 +7,7 @@
 #include <limits>
 #include <nocloom/generation.hpp>
 #include <nocloom/topology.hpp>
+#include <numeric>
 #include <set>
 #include <tuple>
 
@@ -363,5 +365,182 @@ TEST_CASE("Mesh route wait validation rejects a closed rectangle", "[mesh-topolo
     const auto checked = validate(altered);
     REQUIRE_FALSE(checked);
     CHECK(checked.diagnostics().front().code == "NCL_SWITCH_ROUTE_CYCLE");
+  }
+}
+
+namespace {
+using Cell = MeshCell;
+// The cell of a node name, which must name a cell of the grid of rows by columns.
+Cell cell(const std::string &name, unsigned rows, unsigned columns) {
+  const auto parsed = mesh_cell(name, rows, columns);
+  if (!parsed)
+    FAIL("Not a cell of the " << rows << " by " << columns << " grid: " << name);
+  return *parsed;
+}
+// The rank of one link along an axis of n cells: it rises along a route in both directions.
+unsigned axis_rank(unsigned n, unsigned from, unsigned to) {
+  return from < to ? from : n - 1 - from;
+}
+// Link ranks of a graph of one order. Every link of the first dimension ranks below every link of
+// the second, so a route of that order takes links of rising rank.
+unsigned link_rank(MeshOrder order, unsigned rows, unsigned columns, Cell a, Cell b) {
+  if (a.row == b.row)
+    return (order == MeshOrder::XThenY ? 0 : rows - 1) + axis_rank(columns, a.column, b.column);
+  return (order == MeshOrder::XThenY ? columns - 1 : 0) + axis_rank(rows, a.row, b.row);
+}
+// A rank that ignores the link direction: west and north links fall along a route.
+unsigned undirected_rank(MeshOrder order, unsigned rows, unsigned columns, Cell a, Cell b) {
+  if (a.row == b.row)
+    return (order == MeshOrder::XThenY ? 0 : rows - 1) + std::min(a.column, b.column);
+  return (order == MeshOrder::XThenY ? columns - 1 : 0) + std::min(a.row, b.row);
+}
+using Rank = unsigned (*)(MeshOrder, unsigned, unsigned, Cell, Cell);
+// The waits of the routes of one graph whose second link does not rank above the first.
+std::size_t falling_waits(const ExchangeTopology &topology, bool response, MeshOrder order,
+                          unsigned rows, unsigned columns, Rank rank = link_rank) {
+  std::size_t falling = 0;
+  for (const auto &route : topology.routes) {
+    const auto &path = response ? route.response : route.request;
+    for (std::size_t i = 2; i < path.size(); ++i) {
+      const auto a = cell(path[i - 2], rows, columns), b = cell(path[i - 1], rows, columns),
+                 c = cell(path[i], rows, columns);
+      falling += rank(order, rows, columns, a, b) >= rank(order, rows, columns, b, c);
+    }
+  }
+  return falling;
+}
+// The helper routes of one grid with an endpoint of each role on every cell, for all four order
+// pairs: counts the waits, the waits whose second link does not rank above the first, and the
+// routes that do not start and end at the cells of their endpoints.
+void check_shape(unsigned rows, unsigned columns, std::size_t &waits, std::size_t &falling,
+                 std::size_t &misplaced) {
+  const auto sources = endpoints(rows, columns, "i"), targets = endpoints(rows, columns, "t");
+  for (const auto orders : all_orders) {
+    const auto result = mesh_topology(rows, columns, sources, targets, {.all = true}, {}, orders);
+    REQUIRE(result);
+    const auto &routes = result.value().routes;
+    REQUIRE(routes.size() == rows * columns * rows * columns);
+    for (const auto &route : routes) {
+      const auto source = std::ranges::find(sources, route.initiator, &MeshEndpoint::name);
+      const auto target = std::ranges::find(targets, route.target, &MeshEndpoint::name);
+      if (source == sources.end() || target == targets.end()) {
+        ++misplaced;
+        continue;
+      }
+      const auto at = [](const std::string &name, const MeshEndpoint &endpoint) {
+        return name == node(endpoint.row, endpoint.column);
+      };
+      misplaced += !at(route.request.front(), *source) || !at(route.request.back(), *target) ||
+                   !at(route.response.front(), *target) || !at(route.response.back(), *source);
+      waits += (route.request.size() > 2 ? route.request.size() - 2 : 0) +
+               (route.response.size() > 2 ? route.response.size() - 2 : 0);
+    }
+    falling += falling_waits(result.value(), false, orders.request, rows, columns) +
+               falling_waits(result.value(), true, orders.response, rows, columns);
+  }
+}
+// Every grid shape with at most `cells` cells.
+void check_ranks(unsigned cells, unsigned expected_shapes) {
+  unsigned shapes = 0;
+  std::size_t waits = 0, falling = 0, misplaced = 0;
+  for (unsigned rows = 1; rows <= cells; ++rows)
+    for (unsigned columns = 1; rows * columns <= cells; ++columns) {
+      ++shapes;
+      check_shape(rows, columns, waits, falling, misplaced);
+    }
+  CHECK(shapes == expected_shapes);
+  CHECK(waits > 0);
+  CHECK(falling == 0);
+  CHECK(misplaced == 0);
+}
+} // namespace
+
+TEST_CASE("Mesh routes take links of rising rank on small grids", "[mesh-topology]") {
+  check_ranks(16, 50);
+}
+
+// Rows from 9 on with more than one column. The small grids above have one column there.
+TEST_CASE("Mesh routes take links of rising rank on tall grids", "[mesh-topology]") {
+  std::size_t waits = 0, falling = 0, misplaced = 0;
+  for (const auto &[rows, columns] : {std::pair{9U, 2U}, {12U, 3U}, {16U, 2U}})
+    check_shape(rows, columns, waits, falling, misplaced);
+  CHECK(waits > 0);
+  CHECK(falling == 0);
+  CHECK(misplaced == 0);
+}
+
+// All 645 grid shapes of 1 to 128 cells. Hidden: test mesh_topology_ranks runs it.
+TEST_CASE("Mesh routes take links of rising rank on every grid shape", "[.][mesh-topology-ranks]") {
+  check_ranks(128, 645);
+}
+
+TEST_CASE("Mesh rank check finds routes against the graph order", "[mesh-topology]") {
+  const auto sources = endpoints(3, 3, "i"), targets = endpoints(3, 3, "t");
+  const auto xy = mesh_topology(3, 3, sources, targets, {.all = true});
+  const auto yx = mesh_topology(3, 3, sources, targets, {.all = true}, {},
+                                {MeshOrder::YThenX, MeshOrder::YThenX});
+  REQUIRE(xy);
+  REQUIRE(yx);
+  for (const bool response : {false, true}) {
+    CHECK(falling_waits(xy.value(), response, MeshOrder::XThenY, 3, 3) == 0);
+    CHECK(falling_waits(yx.value(), response, MeshOrder::YThenX, 3, 3) == 0);
+    // A rank that ignores direction, and ranks of the other order, both fail.
+    CHECK(falling_waits(xy.value(), response, MeshOrder::XThenY, 3, 3, undirected_rank) > 0);
+    CHECK(falling_waits(xy.value(), response, MeshOrder::YThenX, 3, 3) > 0);
+    CHECK(falling_waits(yx.value(), response, MeshOrder::XThenY, 3, 3) > 0);
+  }
+  // Routes that take an order by the parity of the source cell mix both orders in one graph.
+  auto mixed = xy.value();
+  for (std::size_t i = 0; i < mixed.routes.size(); ++i) {
+    const auto source = cell(mixed.routes[i].request.front(), 3, 3);
+    if ((source.row + source.column) % 2)
+      mixed.routes[i] = yx.value().routes[i];
+  }
+  CHECK(falling_waits(mixed, false, MeshOrder::XThenY, 3, 3) > 0);
+  CHECK(falling_waits(mixed, false, MeshOrder::YThenX, 3, 3) > 0);
+}
+
+TEST_CASE("Mesh routes of both orders in one graph can close a wait cycle", "[mesh-topology]") {
+  // Cells a (0,0), b (0,1), c (1,0), d (1,1). The routes a to d and d to a come from an X-then-Y
+  // result, b to c and c to b from a Y-then-X result. Together they close the cycle a b d c a.
+  const std::vector<MeshEndpoint> sources{{"a", 0, 0}, {"b", 0, 1}, {"c", 1, 0}, {"d", 1, 1}};
+  const std::vector<MeshEndpoint> targets{{"ta", 0, 0}, {"tb", 0, 1}, {"tc", 1, 0}, {"td", 1, 1}};
+  const Connectivity connected{.pairs = {{"a", "td"}, {"d", "ta"}, {"b", "tc"}, {"c", "tb"}}};
+  for (const bool response : {false, true}) {
+    const auto order = [&](MeshOrder graph) {
+      return response ? MeshOrders{MeshOrder::XThenY, graph} : MeshOrders{graph, MeshOrder::XThenY};
+    };
+    auto d = definition(sources, targets, connected, order(MeshOrder::XThenY));
+    d.name = "mesh_mixed";
+    const auto xy =
+        mesh_topology(2, 2, sources, targets, connected, "main", order(MeshOrder::XThenY));
+    const auto yx =
+        mesh_topology(2, 2, sources, targets, connected, "main", order(MeshOrder::YThenX));
+    REQUIRE(xy);
+    REQUIRE(yx);
+    auto mixed = xy.value();
+    for (std::size_t i = 0; i < mixed.routes.size(); ++i)
+      if (mixed.routes[i].initiator == "b" || mixed.routes[i].initiator == "c")
+        mixed.routes[i] = yx.value().routes[i];
+    auto &graph = response ? mixed.response : mixed.request;
+    graph.links.clear();
+    std::set<std::pair<std::string, std::string>> links;
+    for (const auto &route : mixed.routes) {
+      const auto &path = response ? route.response : route.request;
+      for (std::size_t i = 1; i < path.size(); ++i)
+        links.emplace(path[i - 1], path[i]);
+    }
+    for (const auto &[from, to] : links)
+      graph.links.push_back({from, to});
+    for (const auto *single : {&xy.value(), &yx.value()}) {
+      d.topology = *single;
+      REQUIRE(validate(d));
+    }
+    d.topology = mixed;
+    const auto checked = validate(d);
+    REQUIRE_FALSE(checked);
+    CHECK(checked.diagnostics().front().code == "NCL_SWITCH_ROUTE_CYCLE");
+    CHECK(checked.diagnostics().front().field ==
+          (response ? "topology.response.links" : "topology.request.links"));
   }
 }

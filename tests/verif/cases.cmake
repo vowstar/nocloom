@@ -1026,6 +1026,11 @@ nocloom_verif_case(NAME mesh_topology_structure LAYER unit TIER quick TIMEOUT 12
   FEATURES topology MEMORY_MB 1024
   COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/run_mesh_topology.py
     --unit $<TARGET_FILE:nocloom_mesh_topology_unit>)
+# The link ranks of every helper route on all 645 grid shapes of 1 to 128 cells.
+nocloom_verif_case(NAME mesh_topology_ranks LAYER unit TIER release TIMEOUT 600
+  FEATURES topology MEMORY_MB 1024
+  COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/run_mesh_topology.py
+    --unit $<TARGET_FILE:nocloom_mesh_topology_unit> --tag [mesh-topology-ranks])
 if(TARGET nocloom_mesh_example)
   nocloom_verif_case(NAME mesh_topology_example LAYER structure TIER quick TIMEOUT 120
     FEATURES topology MEMORY_MB 1024
