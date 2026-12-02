@@ -2059,6 +2059,11 @@ target_compile_definitions(nocloom_traffic_unit PRIVATE NOCLOOM_SOURCE_DIR="${PR
 add_test(NAME traffic_structure COMMAND nocloom_traffic_unit)
 set_tests_properties(traffic_structure PROPERTIES TIMEOUT 120 LABELS "unit;quick;ci")
 
+add_test(NAME link_loads_cli
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/link_loads_cli.py
+    --cli $<TARGET_FILE:nocloom_cli> --examples ${PROJECT_SOURCE_DIR}/examples/link_loads
+    --work ${CMAKE_CURRENT_BINARY_DIR}/link_loads_cli)
+set_tests_properties(link_loads_cli PROPERTIES TIMEOUT 120 LABELS "config;quick;ci")
 # Unified verification environment; see tests/verif/CMakeLists.txt.
 add_subdirectory(verif)
 # The resource specification for the memory reservations above.

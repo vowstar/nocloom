@@ -57,6 +57,36 @@ nocloom::Result<nocloom::TimingResults> timing_results(const TimingInput &input,
     return Results::failure(plan.diagnostics());
   return nocloom::timing_results(plan.value(), reports, input.design, options);
 }
+std::string load_range(const nocloom::LoadValue &load) {
+  if (load.status == nocloom::LoadStatus::Unknown)
+    return "unknown";
+  const auto low = nocloom::decimal_text(*load.low);
+  return !load.high              ? "at least " + low
+         : load.low == load.high ? low
+                                 : low + " to " + nocloom::decimal_text(*load.high);
+}
+// The load intervals printed by loads and validate --traffic.
+std::string peak_lines(const nocloom::LoadReport &loads) {
+  auto lines = "Network peak load: " + load_range(loads.peak_load);
+  if (!loads.peak_link.empty())
+    lines += "\nRanked link " + loads.peak_link + ": " + load_range(loads.peak_link_load) +
+             "\nPosition " + loads.peak_link + " " + loads.peak_position + ": " +
+             load_range(loads.peak_position_load);
+  return lines;
+}
+// The link loads of a traffic file on a parsed definition.
+nocloom::Result<nocloom::LoadReport> traffic_loads(const std::string &traffic,
+                                                   const nocloom::ParsedDefinition &definition,
+                                                   const nocloom::ValidationOptions &limits) {
+  using Report = nocloom::Result<nocloom::LoadReport>;
+  auto matrix = nocloom::io::load_traffic(traffic);
+  if (!matrix)
+    return Report::failure(matrix.diagnostics());
+  auto plan = nocloom::make_plan(definition.definition, &definition.sources, limits);
+  if (!plan)
+    return Report::failure(plan.diagnostics());
+  return nocloom::link_loads(plan.value(), matrix.value().matrix, &matrix.value().sources);
+}
 int run(int argc, char **argv) {
   CLI::App app{"NocLoom: weave your interconnect"};
   app.set_version_flag("--version", std::string(nocloom::version()));
@@ -74,11 +104,25 @@ int run(int argc, char **argv) {
   bool path_report = false;
   nocloom::ValidationOptions limits;
   TimingInput timing;
+  std::string traffic;
+  std::vector<std::string> formats{"json", "csv"};
+  unsigned listed = 8;
   auto *validate = app.add_subcommand("validate", "Validate an interconnect definition");
   validate->add_option("input", input, "YAML definition")->required();
   auto *generate = app.add_subcommand("generate", "Generate Verilog-2001 and metadata");
   generate->add_option("input", input, "YAML definition")->required();
   generate->add_option("--out-dir", output, "New output directory (parent must exist)")->required();
+  auto *loads = app.add_subcommand("loads", "Report the link loads of a traffic matrix");
+  loads->add_option("input", input, "YAML definition")->required();
+  loads->add_option("--traffic", traffic, "YAML traffic matrix")->required();
+  loads->add_option("--out-dir", output, "New output directory (parent must exist)")->required();
+  loads->add_option("--format", formats, "Report files: json, csv or both (default both)")
+      ->delimiter(',')
+      ->check(CLI::IsMember({"json", "csv"}));
+  loads->add_option("--contributor-limit", listed,
+                    "Flows listed per position, 0 for all (default 8)");
+  validate->add_option("--traffic", traffic,
+                       "Check a YAML traffic matrix and print the peak link load");
   for (auto *command : {validate, generate}) {
     command->add_option("--target", target, "Backend: verilog");
     command->add_flag("--ipxact", ipxact, "Request an IEEE 1685-2009 IP-XACT component");
@@ -160,6 +204,23 @@ int run(int argc, char **argv) {
   if (!parsed)
     return report(parsed.diagnostics());
   const auto &definition = parsed.value();
+  if (*loads) {
+    const auto result = traffic_loads(traffic, definition, limits);
+    if (!result)
+      return report(result.diagnostics());
+    const auto stem = result.value().module + ".link_loads.";
+    nocloom::ArtifactSet files;
+    if (std::ranges::find(formats, "csv") != formats.end())
+      files.push_back({stem + "csv", nocloom::link_loads_csv(result.value())});
+    if (std::ranges::find(formats, "json") != formats.end())
+      files.push_back({stem + "json", nocloom::link_loads_json(result.value(), listed)});
+    auto written = nocloom::io::write_artifacts(files, output, definition);
+    if (!written)
+      return report(written.diagnostics());
+    std::cout << "Generated " << written.value().written_paths.size() << " files\n"
+              << peak_lines(result.value()) << "\n";
+    return 0;
+  }
   auto options = definition.options;
   options.validation = limits;
   options.cdc_constraints = cdc_constraints;
@@ -182,6 +243,12 @@ int run(int argc, char **argv) {
     if (!status)
       return report(status.diagnostics());
     std::cout << "Definition is valid\n";
+    if (!traffic.empty()) {
+      const auto result = traffic_loads(traffic, definition, limits);
+      if (!result)
+        return report(result.diagnostics());
+      std::cout << "Traffic matrix is valid\n" << peak_lines(result.value()) << "\n";
+    }
     // As generate does: the limits that the stage plan does not meet (docs/path-report.md).
     if (path_report)
       if (auto plan = nocloom::make_plan(definition.definition, &sources, limits))

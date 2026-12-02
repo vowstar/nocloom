@@ -216,4 +216,8 @@ struct LoadReport {
 // locations affect diagnostics only.
 Result<LoadReport> link_loads(const Plan &plan, const TrafficMatrix &traffic,
                               const SourceMap *sources = nullptr);
+// The text of <top>.link_loads.json and <top>.link_loads.csv. Each list of contributors holds at
+// most contributor_limit entries, or every entry with 0.
+std::string link_loads_json(const LoadReport &report, unsigned contributor_limit = 8);
+std::string link_loads_csv(const LoadReport &report);
 } // namespace nocloom

@@ -169,4 +169,4 @@ target_sources(nocloom_core PRIVATE src/core/axi4_width_clamp.cpp)
 target_sources(nocloom_core PRIVATE src/core/axi4_packetizer.cpp)
 target_sources(nocloom_core PRIVATE src/core/axi4_upsize.cpp)
 target_sources(nocloom_core PRIVATE src/core/traffic_text.cpp src/core/link_loads.cpp
-  src/core/link_load_resources.cpp)
+  src/core/link_load_resources.cpp src/core/link_load_text.cpp)

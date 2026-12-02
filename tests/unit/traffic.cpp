@@ -398,6 +398,8 @@ TEST_CASE("an unknown clock period gives an unknown capacity", "[traffic]") {
   CHECK(report.peak_link.empty());
   CHECK(report.peak_load.status == LoadStatus::Unknown);
   CHECK(report.initiators.at(0).entries.status == LoadStatus::Unknown);
+  const auto json = link_loads_json(report);
+  CHECK(json.find("\"value\": null") != std::string::npos);
 }
 
 // Two initiators send 600 M transfers each into one link of 1 G transfers per second.
@@ -1193,4 +1195,35 @@ TEST_CASE("the order of mesh routes changes the peak link load", "[traffic]") {
   CHECK(y_cut.links.size() == 3);
   CHECK(text(x_cut.load) == "8/5");
   CHECK(text(y_cut.load) == "16/15");
+}
+
+// The CSV file lists a crossing between the sender and the receiver positions of its link.
+TEST_CASE("the CSV file lists crossings", "[traffic]") {
+  const auto csv = link_loads_csv(example("clocks"));
+  CHECK(csv.find("rsp/rsp_node0>rsp_node1,response,both,switch_link,sender,0,8,slow,false,") !=
+        std::string::npos);
+  const auto crossing = csv.find("rsp/rsp_node0>rsp_node1,response,both,switch_link,crossing,0,8,"
+                                 ",false,400000000,400000000,400000000,400000000,0,0,"
+                                 "3200000000,0,0,,,0.64,,bounded\n");
+  CHECK(crossing != std::string::npos);
+  CHECK(crossing < csv.find("rsp/rsp_node0>rsp_node1,response,both,switch_link,receiver,0,"));
+}
+
+TEST_CASE("the report text does not depend on the order of the flows", "[traffic]") {
+  auto parsed = config::parse(single(), "test.yaml");
+  const auto plan = make_plan(parsed.value().definition);
+  auto m = matrix(single_traffic());
+  const auto first = link_loads(plan.value(), m);
+  std::ranges::reverse(m.flows);
+  const auto second = link_loads(plan.value(), m);
+  REQUIRE(first);
+  REQUIRE(second);
+  CHECK(link_loads_json(first.value()) == link_loads_json(second.value()));
+  CHECK(link_loads_csv(first.value()) == link_loads_csv(second.value()));
+  CHECK(link_loads_json(first.value(), 1).find("\"contributors_total\": 2") != std::string::npos);
+  CHECK(
+      link_loads_csv(first.value())
+          .find("req/req_node0>req_node1,request,both,switch_link,sender,0,8,main,false,500000000,"
+                "500000000,100000000,100000000,400000000,400000000,3200000000,800000000,800000000,"
+                "1000000000,8000000000,0.5,0.5,exact\n") != std::string::npos);
 }
