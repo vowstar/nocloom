@@ -34,6 +34,25 @@ scope. CTest runs `netlist_roundtrip` on every example and on definitions
 with link parity enabled. See the [read refinement map](read-refinement.md)
 for the transport step checker.
 
+## Checks of the Verilog meaning
+
+`check_sound` uses the Lean meaning of the printed subset. Three tests compare
+that meaning with other tools. They are evidence, not proof.
+
+| Test | What it compares |
+| --- | --- |
+| `rtl_differential` | Each design of `netlist_roundtrip` runs in the simulator of `NOCLOOM_SIM`, and its netlist runs in Lean with `netlist_trace`, on one random stimulus. Every port and register is compared at every step, and every net at sampled steps |
+| `rtl_differential_mutants` | 17 changes of the Lean meaning. Each change must give a different value on some design. One change, signed order in the netlist and the Verilog reading, passes `check_sound` |
+| `rtl_second_parser` | slang elaborates each design as IEEE 1364-2005. Its ports, nets, drivers, registers and cells must equal the netlist |
+
+The theorems `Trace.evalAll_eq` and `Trace.next_eq` prove that `netlist_trace`
+computes `Netlist.eval` and `Split.update`. The comparison covers the values
+that the stimulus reaches. Inputs change only while every clock is low. There
+is no `x` or `z`, and the cell models are the ones that NocLoom writes.
+
+The three tests are in tier `release`. `rtl_differential_small` runs four small
+designs and the signed order change, with label `focused`.
+
 ## Component cuts
 
 `formal/lean/tools/split_netlist.py` takes a netlist, its map, and a path for
