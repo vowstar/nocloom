@@ -1278,6 +1278,28 @@ private:
     return endpoint(channel.role == EndpointRole::Initiator, channel.endpoint,
                     channel.direction == ChannelDirection::Response);
   }
+  // Minimum read response data room in bytes for one largest request on source s, from the same
+  // SourcePlan fields that size the source engine. A write-only initiator receives no read data
+  // (its write responses are counted by buffer_min_write_responses).
+  static std::uint64_t buffer_min_bytes(const SourcePlan &s) {
+    if (s.write_only)
+      return 0;
+    if (s.apb)
+      return s.apb_bits / 8;
+    if (s.external_protocol == Protocol::TlUl || s.external_protocol == Protocol::TlUh)
+      return s.tl_max_transfer_bytes;
+    const std::uint64_t beat = s.engine_bits / 8;
+    if (s.external_protocol == Protocol::Wishbone || s.external_protocol == Protocol::Axi4Lite)
+      return beat;
+    if (s.ahb)
+      return std::min<std::uint64_t>(beat << s.axi_len_bits.value_or(0), 1024);
+    return std::min<std::uint64_t>(beat << s.axi_len_bits.value_or(0), 4096);
+  }
+  // Minimum write response entry count for one write on source s (one B entry on AXI, or one
+  // write completion entry on single-channel protocols). A read-only initiator receives none.
+  static std::uint64_t buffer_min_write_responses(const SourcePlan &s) {
+    return s.read_only ? 0 : 1;
+  }
   // Each declared wait: the awaited channel blocks the waiting one (external_wait). A buffer of
   // whole responses, with room reserved before each request, takes every response of its initiator:
   // the response has no wait, and the next request waits for the room instead.
@@ -1286,10 +1308,13 @@ private:
       for (std::uint32_t w = 0; w < facts.components[c].waits.size(); ++w) {
         const auto &wait = facts.components[c].waits[w];
         const auto from = channel_node(wait.waits_for), waiting = channel_node(wait.channel);
-        if (wait.buffer)
-          declared.push_back({c, w, from, endpoint(true, wait.channel.endpoint, false), waiting});
-        else
-          declared.push_back({c, w, from, waiting, std::nullopt});
+        if (wait.buffer) {
+          const auto &source = plan.sources[source_index(wait.channel.endpoint)];
+          declared.push_back({c, w, from, endpoint(true, wait.channel.endpoint, false), waiting,
+                              buffer_min_bytes(source), buffer_min_write_responses(source)});
+        } else {
+          declared.push_back({c, w, from, waiting, std::nullopt, std::nullopt, std::nullopt});
+        }
         edge(from, declared.back().to, DependencyRule::External);
       }
   }
@@ -1870,8 +1895,11 @@ void emit_components(std::string &o, const DependencyGraph &g) {
            ", \"waits_for\": " + channel(c.waits[k].waits_for);
       if (edge->removed)
         o += ", \"buffer\": {\"admission\": \"reserve_before_request\", \"release\": "
-             "\"after_awaited_transfer\"}, \"removed\": [" +
-             std::to_string(edge->from) + "," + std::to_string(*edge->removed) + "]";
+             "\"after_awaited_transfer\"}, \"min_bytes\": " +
+             std::to_string(edge->min_bytes.value_or(0)) +
+             ", \"min_write_responses\": " + std::to_string(edge->min_write_responses.value_or(0)) +
+             ", \"removed\": [" + std::to_string(edge->from) + "," +
+             std::to_string(*edge->removed) + "]";
       o += ", \"edge\": [" + std::to_string(edge->from) + "," + std::to_string(edge->to) + "]}";
     }
     o += std::string(c.waits.empty() ? "]}" : "\n  ]}") +

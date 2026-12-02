@@ -88,11 +88,14 @@ struct DependencyPremise {
 };
 // The edge of a declared wait (Definition::external_components): the awaited channel blocks the
 // waiting one. component and wait are its positions in the definition. With a buffer the edge
-// ends at the initiator's request, and `removed` is the node of its response, where the edge
-// would end without the buffer.
+// ends at the initiator's request, `removed` is the node of its response, where the edge
+// would end without the buffer, `min_bytes` is the read response data room and
+// `min_write_responses` is the write response entry count for one largest request on that port.
 struct DeclaredWait {
   std::uint32_t component = 0, wait = 0, from = 0, to = 0;
   std::optional<std::uint32_t> removed = std::nullopt;
+  std::optional<std::uint64_t> min_bytes = std::nullopt;
+  std::optional<std::uint64_t> min_write_responses = std::nullopt;
   bool operator==(const DeclaredWait &) const = default;
 };
 // The routes that give an endpoint level edge, by flow pair name. Kept only with declared external

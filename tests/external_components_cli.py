@@ -187,6 +187,8 @@ def main():
     wait = json.loads(files[dependency])["external_components"][0]["waits"][0]
     assert wait["buffer"] == {"admission": "reserve_before_request",
                               "release": "after_awaited_transfer"}, wait
+    assert wait["min_bytes"] == 1024, wait
+    assert wait["min_write_responses"] == 1, wait
     assert wait["removed"][0] == wait["edge"][0] and wait["removed"][1] != wait["edge"][1], wait
     # A buffer on the request wait is rejected: a target cannot limit what the network delivers.
     refused = work / "refused.yaml"
@@ -201,7 +203,13 @@ def main():
     assert "cycle" not in stdout, stdout
     graph = json.loads(files["nocloom_external_bridge.dependency.json"])
     waits = graph["external_components"][0]["waits"]
-    assert [("buffer" in w, "removed" in w) for w in waits] == [(False, False), (True, True)]
+    assert [("buffer" in w, "min_bytes" in w, "min_write_responses" in w, "removed" in w)
+            for w in waits] == [
+        (False, False, False, False),
+        (True, True, True, True),
+    ]
+    assert waits[1]["min_bytes"] == 1024, waits[1]
+    assert waits[1]["min_write_responses"] == 1, waits[1]
     assert all([*w["edge"], "external_wait", 0] in graph["edges"] for w in waits), waits
     assert all(graph["nodes"][e[0]]["rank"] < graph["nodes"][e[1]]["rank"]
                for e in graph["edges"]), "ranks"

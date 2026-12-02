@@ -495,7 +495,8 @@ TEST_CASE("A buffer of whole responses takes the wait off the response", "[exter
   // The response has no wait. The next request waits for the room in its place.
   CHECK_FALSE(has_edge(g, in_response, out_response, DependencyRule::External));
   CHECK(has_edge(g, in_response, out_request, DependencyRule::External));
-  CHECK(g.declared == std::vector<DeclaredWait>{{0, 0, in_response, out_request, out_response}});
+  CHECK(g.declared ==
+        std::vector<DeclaredWait>{{0, 0, in_response, out_request, out_response, 1024ULL, 1ULL}});
   // The buffer takes every response, so no endpoint assumption goes.
   CHECK(g.unmet.empty());
   // A buffer on the response leaves the request wait: the shared request link still closes it.
@@ -773,9 +774,13 @@ TEST_CASE("The dependency file states a buffer and the wait that it removes",
   const auto file = nlohmann::json::parse(text->text);
   const auto &listed = file.at("external_components")[0].at("waits");
   CHECK_FALSE(listed[0].contains("buffer"));
+  CHECK_FALSE(listed[0].contains("min_bytes"));
+  CHECK_FALSE(listed[0].contains("min_write_responses"));
   CHECK_FALSE(listed[0].contains("removed"));
   CHECK(listed[1].at("buffer") == nlohmann::json{{"admission", "reserve_before_request"},
                                                  {"release", "after_awaited_transfer"}});
+  CHECK(listed[1].at("min_bytes") == 1024);
+  CHECK(listed[1].at("min_write_responses") == 1);
   const auto &nodes = file.at("nodes");
   const auto kind = [&](const nlohmann::json &index) {
     return nodes[index.get<std::size_t>()].at("kind").get<std::string>();
@@ -794,6 +799,116 @@ TEST_CASE("The dependency file states a buffer and the wait that it removes",
   // Only the request wait withdraws an assumption.
   CHECK(file.at("completion").at("unmet").size() == 1);
   CHECK(file.at("completion").at("unmet")[0].at("subject") == "target/bridge_in");
+}
+
+TEST_CASE("Buffered waits state read byte and write response room from the initiator port",
+          "[external-components]") {
+  using Room = std::pair<std::uint64_t, std::uint64_t>;
+  const auto room_of = [&](const std::string &bridge_out_spec,
+                           const std::string &bridge_in_spec =
+                               "{name: bridge_in, clock_domain: main, protocol: axi4, "
+                               "data_width: 32, attributes: amba, id_width: 4, len_width: 8, "
+                               "mappings: [{base: '0x0', size: '0x10000'}]}",
+                           const std::string &mem_spec =
+                               "{name: mem, clock_domain: main, protocol: axi4, data_width: "
+                               "32, attributes: amba, id_width: 4, len_width: 8, mappings: "
+                               "[{base: '0x10000', size: '0x10000'}]}",
+                           const std::string &extra = "") -> Room {
+    const std::string yaml =
+        "schema_version: 10\nname: sized\naddress_width: 32\n"
+        "reset_ports: [{name: reset_n}]\ntest_ports: [{name: test}]\n"
+        "clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n, test_port: "
+        "test}]\n" +
+        extra +
+        "initiators:\n"
+        "  - {name: cpu, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, "
+        "len_width: 8}\n"
+        "  - " +
+        bridge_out_spec + "\ntargets:\n  - " + bridge_in_spec + "\n  - " + mem_spec +
+        "\nconnectivity:\n  cpu: [bridge_in]\n  bridge_out: [mem]\n"
+        "external_components:\n  - " +
+        component(buffered_wait) + "\noutput: {backend: verilog, language: verilog_2001}\n";
+    INFO(bridge_out_spec);
+    const auto def = parsed(yaml);
+    const auto files = generate(def.definition);
+    INFO((files ? std::string() : files.diagnostics().front().message));
+    REQUIRE(files);
+    const auto dep = std::ranges::find_if(
+        files.value(), [](const Artifact &a) { return a.path.ends_with(".dependency.json"); });
+    REQUIRE(dep != files.value().end());
+    const auto wait = nlohmann::json::parse(dep->text).at("external_components")[0].at("waits")[0];
+    REQUIRE(wait.contains("min_bytes"));
+    REQUIRE(wait.contains("min_write_responses"));
+    return {wait.at("min_bytes").get<std::uint64_t>(),
+            wait.at("min_write_responses").get<std::uint64_t>()};
+  };
+
+  // Downsizing bridge: 64-bit target bridge_in and 32-bit initiator bridge_out must use the
+  // initiator width (1024), not the target width (2048).
+  const std::string target_64 =
+      "{name: bridge_in, clock_domain: main, protocol: axi4, data_width: 64, attributes: amba, "
+      "id_width: 4, len_width: 8, mappings: [{base: '0x0', size: '0x10000'}]}";
+  CHECK(room_of("{name: bridge_out, clock_domain: main, protocol: axi4, data_width: 32, "
+                "id_width: 2, len_width: 8}",
+                target_64) == Room{1024, 1});
+  // Upsizing bridge: 32-bit target bridge_in and 64-bit initiator bridge_out uses 64-bit width.
+  CHECK(room_of("{name: bridge_out, clock_domain: main, protocol: axi4, data_width: 64, "
+                "id_width: 2, len_width: 8}") == Room{2048, 1});
+
+  // Full AXI protocols: 2^len_bits beats bounded by the 4 KiB AXI boundary, plus one B entry.
+  CHECK(room_of("{name: bridge_out, clock_domain: main, protocol: axi4, data_width: 32, "
+                "id_width: 2, len_width: 4}") == Room{64, 1});
+  CHECK(room_of("{name: bridge_out, clock_domain: main, protocol: axi4, data_width: 128, "
+                "id_width: 2, len_width: 8}") == Room{4096, 1});
+  CHECK(room_of("{name: bridge_out, clock_domain: main, protocol: axi4, data_width: 256, "
+                "id_width: 2, len_width: 8}") == Room{4096, 1});
+  CHECK(room_of("{name: bridge_out, clock_domain: main, protocol: axi3, data_width: 32, "
+                "id_width: 2, len_width: 4}") == Room{64, 1});
+  CHECK(room_of("{name: bridge_out, clock_domain: main, protocol: axi3, data_width: 64, "
+                "id_width: 2, len_width: 4}") == Room{128, 1});
+  CHECK(room_of("{name: bridge_out, clock_domain: main, protocol: axi5, data_width: 64, "
+                "id_width: 2, len_width: 8}") == Room{2048, 1});
+  CHECK(room_of("{name: bridge_out, clock_domain: main, protocol: ace5_lite, data_width: 64, "
+                "id_width: 2, len_width: 8}") == Room{2048, 1});
+
+  // Single-beat protocols: one beat of the initiator port width, plus one write response entry.
+  CHECK(room_of("{name: bridge_out, clock_domain: main, protocol: axi4_lite, data_width: 32}") ==
+        Room{4, 1});
+  CHECK(room_of("{name: bridge_out, clock_domain: main, protocol: axi4_lite, data_width: 64}") ==
+        Room{8, 1});
+  CHECK(room_of("{name: bridge_out, clock_domain: main, protocol: apb4, data_width: 8}") ==
+        Room{1, 1});
+  CHECK(room_of("{name: bridge_out, clock_domain: main, protocol: apb4, data_width: 16}") ==
+        Room{2, 1});
+  CHECK(room_of("{name: bridge_out, clock_domain: main, protocol: apb4, data_width: 32}") ==
+        Room{4, 1});
+  CHECK(room_of("{name: bridge_out, clock_domain: main, protocol: wishbone, data_width: 32, "
+                "address_unit: byte, cycles: classic}") == Room{4, 1});
+  CHECK(room_of("{name: bridge_out, clock_domain: main, protocol: wishbone, data_width: 64, "
+                "address_unit: byte, cycles: pipelined}") == Room{8, 1});
+
+  // AHB-Lite and AHB5: up to 16 beats of port width (bounded by 1 KiB), plus one write response.
+  CHECK(room_of("{name: bridge_out, clock_domain: main, protocol: ahb_lite, data_width: 32}") ==
+        Room{64, 1});
+  CHECK(room_of("{name: bridge_out, clock_domain: main, protocol: ahb5, data_width: 64}") ==
+        Room{128, 1});
+
+  // TileLink: one beat for TL-UL, max_transfer_bytes for TL-UH, plus one write response entry.
+  CHECK(room_of("{name: bridge_out, clock_domain: main, protocol: tl_ul, data_width: 32}") ==
+        Room{4, 1});
+  CHECK(room_of("{name: bridge_out, clock_domain: main, protocol: tl_uh, data_width: 32, "
+                "max_transfer_bytes: 256, size_width: 4}") == Room{256, 1});
+
+  // One-direction AXI initiators: write_only requires one B entry (no read payload), and
+  // read_only requires read payload room (no write responses).
+  CHECK(room_of("{name: bridge_out, clock_domain: main, protocol: axi4, data_width: 32, "
+                "id_width: 2, len_width: 8, access: write_only}") == Room{0, 1});
+  CHECK(room_of("{name: bridge_out, clock_domain: main, protocol: axi4_lite, data_width: 32, "
+                "access: write_only}") == Room{0, 1});
+  CHECK(room_of("{name: bridge_out, clock_domain: main, protocol: axi4, data_width: 32, "
+                "id_width: 2, len_width: 8, access: read_only}") == Room{1024, 0});
+  CHECK(room_of("{name: bridge_out, clock_domain: main, protocol: axi4_lite, data_width: 32, "
+                "access: read_only}") == Room{4, 0});
 }
 
 TEST_CASE("A buffer is accepted on an initiator's response only", "[external-components]") {
