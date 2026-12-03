@@ -93,6 +93,45 @@ class Metrics(unittest.TestCase):
         self.assertEqual(r.returncode, -9)
         self.assertEqual(sim_metrics.finish(ticket, r.returncode)['exit_code'], -9)
 
+    def test_python_ignored_signals_are_restored_for_children(self):
+        import signal
+        if os.name != 'posix' or not Path('/bin/sh').is_file():
+            self.skipTest('POSIX shell signal contract')
+        targets = [('PIPE', signal.SIGPIPE)]
+        if hasattr(signal, 'SIGXFSZ'):
+            targets.append(('XFSZ', signal.SIGXFSZ))
+        for sig_name, sig_val in targets:
+            with self.subTest(signal=sig_name):
+                ticket = sim_metrics.prepare(
+                    ['/bin/sh', '-c', f'kill -{sig_name} $$; exit 0'], self.work, 'simulation')
+                r = subprocess.run(ticket['command'])
+                self.assertEqual(r.returncode, -int(sig_val))
+                record = sim_metrics.finish(ticket, r.returncode)
+                self.assertEqual(record['exit_code'], -int(sig_val))
+                self.assertEqual(record['status'], 'EXIT_NONZERO')
+
+                run_work = self.work / f'sig-{sig_name.lower()}'
+                run_work.mkdir()
+                (run_work / 'network.v').write_text('unused')
+                (run_work / 'tb.sv').write_text('unused')
+                cfg = run_work / 'config.json'
+                cfg.write_text(json.dumps(dict(
+                    version=1,
+                    compile=['/bin/sh', '-c', "printf 'compiled\\n'"],
+                    run=['/bin/sh', '-c',
+                         f"printf 'MATRIX_PASS\\n'; kill -{sig_name} $$; exit 0",
+                         'sh', '{options}'])))
+                engine = Simulation(run_work, 'network.v', engine='external', config=cfg)
+                result = engine.run()
+                self.assertEqual(result.returncode, -int(sig_val))
+                self.assertIn('MATRIX_PASS', (run_work / 'simulation.log').read_text())
+                receipt = json.loads((run_work / 'sim-engine.json').read_text())
+                self.assertEqual(receipt['status'], 'FAIL')
+                self.assertEqual(receipt['raw_exit_code'], -int(sig_val))
+                self.assertEqual(receipt['steps'][-1]['exit_code'], -int(sig_val))
+                self.assertEqual(receipt['steps'][-1]['metrics']['exit_code'], -int(sig_val))
+                self.assertEqual(receipt['steps'][-1]['metrics']['status'], 'EXIT_NONZERO')
+
     def test_not_started_has_no_zero_memory_claim(self):
         ticket = sim_metrics.prepare([str(self.work/'missing-executable')], self.work, 'compile')
         r = subprocess.run(ticket['command'])

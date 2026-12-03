@@ -1,6 +1,7 @@
 """Check physical entry numbers and APB register access on wide addresses."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import subprocess
@@ -152,6 +153,9 @@ if __name__ == "__main__":
     parser.add_argument("--cli", required=True)
     parser.add_argument("--work", type=Path, required=True)
     args = parser.parse_args()
-    for bits in (32, 33, 48):
-        check_regions(args.cli, args.work / str(bits), bits)
+    with ThreadPoolExecutor(max_workers=3) as workers:
+        cases = [workers.submit(check_regions, args.cli, args.work / str(bits), bits)
+                 for bits in (32, 33, 48)]
+        for case in cases:
+            case.result()
     check_wide_window(args.cli, args.work)

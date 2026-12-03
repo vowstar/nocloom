@@ -345,8 +345,8 @@ add_test(NAME log_region_transactions
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/log_region_bench.py
     --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/log_region_transactions)
 set_tests_properties(log_region_transactions PROPERTIES TIMEOUT 180
-  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} LABELS "rtl;focused;ci" PROCESSORS 1)
-nocloom_test_memory(1536 log_region_transactions)
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} LABELS "rtl;focused;ci" PROCESSORS 3)
+nocloom_test_memory(4608 log_region_transactions)
 add_test(NAME canonical_ir COMMAND nocloom_unit "[canonical]")
 set_tests_properties(canonical_ir PROPERTIES TIMEOUT 60 LABELS "unit;quick")
 add_test(NAME connectivity_structure COMMAND nocloom_unit "[connectivity]")
@@ -646,6 +646,9 @@ set_tests_properties(axi5_mte_same_id_1 axi5_mte_same_id_2 PROPERTIES TIMEOUT 30
   LABELS "rtl;axi5;focused;ci" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(axi5_mte_same_id_3 PROPERTIES TIMEOUT 900
   LABELS "rtl;axi5;release" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(axi5_mte_same_id_2 axi5_mte_same_id_3 PROPERTIES PROCESSORS 2)
+nocloom_test_memory(3072 axi5_mte_same_id_1)
+nocloom_test_memory(6144 axi5_mte_same_id_2 axi5_mte_same_id_3)
 add_test(NAME axi5_mte_formal
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/axi5_mte_formal.py
     --cli $<TARGET_FILE:nocloom_cli> --fixture $<TARGET_FILE:nocloom_verif_fixture>
@@ -718,6 +721,7 @@ foreach(atomic_mode IN ITEMS matrix_native native_response_timing matrix_engine 
       --mode ${atomic_mode})
   set_tests_properties(axi5_atomic_${atomic_mode} PROPERTIES TIMEOUT 600
     LABELS "rtl;axi5;focused;ci" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+  nocloom_test_memory(3072 axi5_atomic_${atomic_mode})
 endforeach()
 # TL-UH atomic messages: an independent TileLink memory model across AXI5, adapter and TL-UH
 # targets, both port widths, local answers, target errors and concurrent traffic.
@@ -738,6 +742,7 @@ foreach(tl_atomic_mode IN ITEMS matrix32 matrix64 reverse errors32 errors64 cont
   endif()
   set_tests_properties(tilelink_atomic_${tl_atomic_mode} PROPERTIES TIMEOUT 600
     LABELS "${tl_atomic_labels}" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+  nocloom_test_memory(3072 tilelink_atomic_${tl_atomic_mode})
 endforeach()
 add_test(NAME axi5_atomic_wide_1024
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/axi5_atomic_bench.py
@@ -746,6 +751,7 @@ add_test(NAME axi5_atomic_wide_1024
     --mode wide_1024)
 set_tests_properties(axi5_atomic_wide_1024 PROPERTIES TIMEOUT 600
   LABELS "rtl;axi5;focused" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+nocloom_test_memory(4096 axi5_atomic_wide_1024)
 # Extended ACE5-Lite opcodes: conversions, walking bits across width/CDC, two-part Persist B and
 # interface checks. Fast modes join quick; longer matrices stay in ci.
 foreach(op_mode IN ITEMS opcodes bits_cdc persist check shareable_cache)
@@ -759,6 +765,7 @@ foreach(op_mode IN ITEMS opcodes bits_cdc persist check shareable_cache)
       --mode ${op_mode})
   set_tests_properties(ace5_opcode_${op_mode} PROPERTIES TIMEOUT 180
     LABELS "${op_labels}" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+  nocloom_test_memory(3072 ace5_opcode_${op_mode})
 endforeach()
 foreach(tag_level IN ITEMS none basic simplified standard)
   add_test(NAME ace5_tag_admission_${tag_level}
@@ -768,6 +775,7 @@ foreach(tag_level IN ITEMS none basic simplified standard)
       --level ${tag_level})
   set_tests_properties(ace5_tag_admission_${tag_level} PROPERTIES TIMEOUT 180
     LABELS "rtl;axi5;focused;ci" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+  nocloom_test_memory(3072 ace5_tag_admission_${tag_level})
 endforeach()
 add_test(NAME ace5_lite_sva_syntax
   COMMAND slang --std 1800-2017 ${CMAKE_CURRENT_SOURCE_DIR}/ace5_lite_properties.sv)
@@ -1097,7 +1105,11 @@ add_test(NAME simulation_engine_contract COMMAND ${Python3_EXECUTABLE}
   ${CMAKE_CURRENT_SOURCE_DIR}/test_sim_engine.py Contract)
 add_test(NAME simulation_process_contract COMMAND ${Python3_EXECUTABLE}
   ${CMAKE_CURRENT_SOURCE_DIR}/test_sim_engine.py ProcessContract)
-set_tests_properties(simulation_engine_contract simulation_process_contract PROPERTIES
+set_tests_properties(simulation_engine_contract PROPERTIES
+  TIMEOUT ${NOCLOOM_FRAMEWORK_TIMEOUT} PROCESSORS 4
+  LABELS "unit;simulation" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+nocloom_test_memory(256 simulation_engine_contract)
+set_tests_properties(simulation_process_contract PROPERTIES
   TIMEOUT ${NOCLOOM_FRAMEWORK_TIMEOUT}
   LABELS "unit;simulation" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
@@ -2070,7 +2082,7 @@ set_tests_properties(link_loads_cli PROPERTIES TIMEOUT 120 LABELS "config;quick;
 # The report against an independent model on 200 generated matrices.
 add_test(NAME traffic_model
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/traffic_model.py
-    --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/traffic_model
+    --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/traffic_model --jobs 4
     ${PROJECT_SOURCE_DIR}/examples/link_loads/single.yaml
     ${PROJECT_SOURCE_DIR}/examples/link_loads/shared.yaml
     ${PROJECT_SOURCE_DIR}/examples/link_loads/clocks.yaml
@@ -2083,7 +2095,8 @@ add_test(NAME traffic_model
     ${CMAKE_CURRENT_SOURCE_DIR}/link_loads/merge.yaml
     ${CMAKE_CURRENT_SOURCE_DIR}/link_loads/packets.yaml
     ${CMAKE_CURRENT_SOURCE_DIR}/link_loads/depth.yaml)
-set_tests_properties(traffic_model PROPERTIES TIMEOUT 900 LABELS "config;ci")
+set_tests_properties(traffic_model PROPERTIES TIMEOUT 900 LABELS "config;ci" PROCESSORS 4)
+nocloom_test_memory(2048 traffic_model link_loads_cli)
 # The width adapters of the link load definitions send the runs of the count rule (SymbiYosys).
 add_executable(nocloom_load_adapters_fixture generate_load_adapters.cpp)
 target_link_libraries(nocloom_load_adapters_fixture PRIVATE nocloom_config nocloom_core
@@ -2098,6 +2111,7 @@ add_test(NAME link_load_adapter_counts
     ${CMAKE_CURRENT_SOURCE_DIR}/link_loads/up.yaml)
 set_tests_properties(link_load_adapter_counts PROPERTIES TIMEOUT 1800 PROCESSORS 3
   LABELS "formal;focused" ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
+nocloom_test_memory(3072 link_load_adapter_counts)
 # Unified verification environment; see tests/verif/CMakeLists.txt.
 add_subdirectory(verif)
 # The resource specification for the memory reservations above.

@@ -2,39 +2,49 @@
 
 import json
 import os
-from pathlib import Path
-import subprocess
 import sys
-import tempfile
 import time
 
 
 def check_owner(path, owner):
-    directory = path.parent
-    info = directory.stat(follow_symlinks=False)
-    if (path.name != "receipt.json" or not directory.name.startswith("stage-")
-            or directory.resolve() != directory or path.is_symlink()
+    raw = os.fspath(path)
+    directory, name = os.path.split(raw)
+    info = os.lstat(directory)
+    if (name != "receipt.json" or not os.path.basename(directory).startswith("stage-")
+            or os.path.realpath(directory) != directory or os.path.islink(raw)
             or (info.st_dev, info.st_ino) != owner):
         raise ValueError(f"Resource receipt is outside its invocation directory: {path}")
 
 
 def read(path, owner):
     check_owner(path, owner)
-    return json.loads(path.read_text())
+    with open(path, encoding="utf-8") as stream:
+        return json.load(stream)
 
 
 def write(path, record, owner):
-    check_owner(path, owner)
-    with tempfile.NamedTemporaryFile(mode="w", prefix=".publish-", dir=path.parent,
-                                     delete=False) as pending:
-        pending.write(json.dumps(record, indent=2) + "\n")
-    temporary = Path(pending.name)
-    assert not temporary.is_symlink() and temporary.resolve().parent == path.parent
-    check_owner(path, owner)
-    temporary.replace(path)
+    raw = os.fspath(path)
+    check_owner(raw, owner)
+    directory = os.path.dirname(raw)
+    payload = (json.dumps(record, indent=2) + "\n").encode("utf-8")
+    temporary = os.path.join(directory, f".publish-{os.getpid()}-{os.urandom(4).hex()}")
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        view = memoryview(payload)
+        written = 0
+        while written < len(view):
+            written += os.write(fd, view[written:])
+    finally:
+        os.close(fd)
+    assert not os.path.islink(temporary) and os.path.dirname(os.path.realpath(temporary)) == directory
+    check_owner(raw, owner)
+    os.replace(temporary, raw)
 
 
-def prepare(argv, cwd, stage, env=None):
+def prepare(argv, cwd, stage, env=None, *, timeout_seconds=None):
+    from pathlib import Path
+    import tempfile
+
     environment = os.environ if env is None else env
     work = Path(cwd or Path.cwd()).resolve()
     directory = Path(environment.get("NOCLOOM_SIM_METRICS_DIR", work / "simulation-metrics")).resolve()
@@ -49,16 +59,22 @@ def prepare(argv, cwd, stage, env=None):
                   system_seconds=None, max_rss_bytes=None, exit_code=None,
                   memory_scope="RUSAGE_CHILDREN maximum individual process RSS, not concurrent tree sum",
                   resource_status="NOT_MEASURED", tree_rss_peak_bytes=None)
+    if timeout_seconds is not None:
+        record["timeout_seconds"] = timeout_seconds
     write(path, record, owner)
-    return dict(path=path, owner=owner, start=time.monotonic(),
-                command=[sys.executable, str(Path(__file__).resolve()),
-                         str(path), *map(str, owner)])
+    ticket = dict(path=path, owner=owner, start=time.monotonic(),
+                  command=[sys.executable, "-S", os.path.realpath(__file__),
+                           str(path), *map(str, owner)])
+    if timeout_seconds is not None:
+        ticket["timeout_seconds"] = timeout_seconds
+    return ticket
 
 
 def finish(ticket, exit_code=None, error=None):
     path = ticket["path"]
     owner = ticket["owner"]
     record = read(path, owner)
+    changed = False
     if record.get("interruption") == "TimeoutExpired":
         error = "TimeoutExpired"
     if record["status"] in ("STARTING", "RUNNING"):
@@ -66,13 +82,17 @@ def finish(ticket, exit_code=None, error=None):
                       elapsed_seconds=time.monotonic() - ticket["start"],
                       elapsed_scope="parent observed invocation including helper startup",
                       resource_status="UNAVAILABLE_HELPER_INTERRUPTED", exit_code=exit_code)
-    if "timeout_seconds" in ticket:
+        changed = True
+    if "timeout_seconds" in ticket and record.get("timeout_seconds") != ticket["timeout_seconds"]:
         record["timeout_seconds"] = ticket["timeout_seconds"]
+        changed = True
     if error:
         record["error"] = error
         if error == "TimeoutExpired":
             record["status"] = "TIMEOUT"
-    write(path, record, owner)
+        changed = True
+    if changed:
+        write(path, record, owner)
     return dict(path=str(path), **record)
 
 
@@ -80,41 +100,41 @@ def actual_argv(argv):
     """Expose the translated engine command inside a routing helper."""
     value = os.environ.get("NOCLOOM_STAGE_METRICS_RECEIPT")
     if value:
-        path = Path(value)
         owner = tuple(map(int, os.environ["NOCLOOM_STAGE_METRICS_OWNER"].split()))
-        record = read(path, owner)
+        record = read(value, owner)
         record["invocation_argv"] = record["argv"]
         record["argv"] = list(map(os.fspath, argv))
-        write(path, record, owner)
+        write(value, record, owner)
 
 
 def interrupted(timeout):
     value = os.environ.get("NOCLOOM_STAGE_METRICS_RECEIPT")
     if value:
-        path = Path(value)
         owner = tuple(map(int, os.environ["NOCLOOM_STAGE_METRICS_OWNER"].split()))
-        record = read(path, owner)
+        record = read(value, owner)
         record.update(interruption="TimeoutExpired", timeout_seconds=timeout)
-        write(path, record, owner)
+        write(value, record, owner)
+
+
+def _run_child(argv, cwd, environment):
+    import subprocess
+    try:
+        return subprocess.run(argv, cwd=cwd, env=environment).returncode, None
+    except OSError as failure:
+        return 127, type(failure).__name__
 
 
 def main():
-    path = Path(sys.argv[1])
+    path = sys.argv[1]
     owner = tuple(map(int, sys.argv[2:4]))
     record = read(path, owner)
     argv = record["argv"]
     record["status"] = "RUNNING"
     write(path, record, owner)
-    environment = dict(os.environ, NOCLOOM_STAGE_METRICS_RECEIPT=str(path),
+    environment = dict(os.environ, NOCLOOM_STAGE_METRICS_RECEIPT=path,
                        NOCLOOM_STAGE_METRICS_OWNER=" ".join(map(str, owner)))
     start = time.monotonic()
-    try:
-        completed = subprocess.run(argv, cwd=record["cwd"], env=environment)
-        code = completed.returncode
-        error = None
-    except OSError as failure:
-        code = 127
-        error = type(failure).__name__
+    code, error = _run_child(argv, record["cwd"], environment)
     record = read(path, owner)
     record.update(status="EXITED" if code == 0 else "EXIT_NONZERO", exit_code=code,
                   elapsed_seconds=time.monotonic() - start,

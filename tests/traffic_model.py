@@ -9,9 +9,12 @@ and one target flow, mappings of whole pages and default packet limits. Fixed ca
 single-packet, split-packet and cross-target bursts.
 """
 import argparse
+from concurrent.futures import ProcessPoolExecutor
 import csv
 from fractions import Fraction
+import itertools
 import json
+import multiprocessing
 from pathlib import Path
 import random
 import subprocess
@@ -790,14 +793,35 @@ def regular_cases(cli, work):
     print('PASS regular AXI5 beat counts, aligned starts and load values')
 
 
+def check_matrix(item):
+    index, work, cli, path, top, network, matrix = item
+    stem = work / f'matrix{index}'
+    stem.with_suffix('.traffic.yaml').write_text(json.dumps(matrix, indent=1) + '\n')
+    run([cli, 'loads', path, '--traffic', stem.with_suffix('.traffic.yaml'), '--out-dir',
+         stem, '--contributor-limit', '0'])
+    actual = json.loads((stem / f'{top}.link_loads.json').read_text())
+    del actual['_license']
+    expected = json.loads(json.dumps(report(network, matrix, top)))
+    if actual != expected:
+        (stem / 'expected.json').write_text(json.dumps(expected, indent=1, sort_keys=True))
+        (stem / 'actual.json').write_text(json.dumps(actual, indent=1, sort_keys=True))
+        return 0, 0, f'MISMATCH matrix {index} of {path}: see {stem}/expected.json and actual.json'
+    check_csv(stem / f'{top}.link_loads.csv', expected)
+    serialized = json.dumps(expected)
+    return serialized.count('"bounded"'), serialized.count('"unknown"'), None
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--cli', required=True)
     p.add_argument('--work', required=True)
+    p.add_argument('--jobs', type=int, default=1)
     p.add_argument('--count', type=int, default=200)
     p.add_argument('--seed', type=int, default=1)
     p.add_argument('definitions', nargs='+')
     args = p.parse_args()
+    if args.jobs < 1:
+        p.error('--jobs must be positive')
     root = Path(args.work)
     root.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix='run-', dir=root))
@@ -813,26 +837,23 @@ def main():
         networks.append((path, definition, top, Network(
             definition, json.loads((generated / f'{top}.path_report.json').read_text()),
             json.loads((generated / f'{top}.map.json').read_text()))))
+    matrices = ((index, work, args.cli, path, top, network, random_matrix(rng, definition))
+                for index, (path, definition, top, network) in
+                enumerate(itertools.islice(itertools.cycle(networks), args.count)))
     bounded_values = unknown_values = 0
-    for index in range(args.count):
-        path, definition, top, network = networks[index % len(networks)]
-        matrix = random_matrix(rng, definition)
-        stem = work / f'matrix{index}'
-        stem.with_suffix('.traffic.yaml').write_text(json.dumps(matrix, indent=1) + '\n')
-        run([args.cli, 'loads', path, '--traffic', stem.with_suffix('.traffic.yaml'), '--out-dir',
-             stem, '--contributor-limit', '0'])
-        actual = json.loads((stem / f'{top}.link_loads.json').read_text())
-        del actual['_license']
-        expected = json.loads(json.dumps(report(network, matrix, top)))
-        text = json.dumps(expected)
-        bounded_values += text.count('"bounded"')
-        unknown_values += text.count('"unknown"')
-        if actual != expected:
-            (work / 'expected.json').write_text(json.dumps(expected, indent=1, sort_keys=True))
-            (work / 'actual.json').write_text(json.dumps(actual, indent=1, sort_keys=True))
-            print(f'MISMATCH matrix {index} of {path}: see {work}/expected.json and actual.json')
+    if args.jobs == 1:
+        results = list(map(check_matrix, matrices))
+    else:
+        # spawn needs no socket under TMPDIR, so a long TMPDIR stays valid.
+        with ProcessPoolExecutor(max_workers=args.jobs,
+                                 mp_context=multiprocessing.get_context('spawn')) as workers:
+            results = list(workers.map(check_matrix, matrices))
+    for bounded, unknown_count, mismatch in results:
+        if mismatch:
+            print(mismatch)
             return 1
-        check_csv(stem / f'{top}.link_loads.csv', expected)
+        bounded_values += bounded
+        unknown_values += unknown_count
     assert bounded_values and unknown_values, (bounded_values, unknown_values)
     print(f'PASS {args.count} matrices on {len(networks)} definitions, {bounded_values} bounded '
           f'and {unknown_values} unknown values')

@@ -211,13 +211,14 @@ class Simulation:
     def save(self):
         (self.work / "sim-engine.json").write_text(json.dumps(self.record, indent=2) + "\n")
 
-    def execute(self, argv, cwd, log_name, timeout):
+    def execute(self, argv, cwd, log_name, timeout, *, save_after=True):
         argv = list(map(str, argv))
         step = dict(argv=argv, cwd=str(cwd), timeout=timeout, log=str(cwd / log_name))
         self.record["steps"].append(step)
         self.save()
-        ticket = sim_metrics.prepare(argv, cwd, "compile" if log_name == "compile.log" else "simulation")
-        ticket["timeout_seconds"] = timeout
+        ticket = sim_metrics.prepare(
+            argv, cwd, "compile" if log_name == "compile.log" else "simulation",
+            timeout_seconds=timeout)
         step["metrics_path"] = str(ticket["path"])
         try:
             with (cwd / log_name).open("w") as log:
@@ -246,15 +247,17 @@ class Simulation:
                 step["log_sha256"] = hashlib.sha256((cwd / log_name).read_bytes()).hexdigest()
             self.save()
             raise
-        text = (cwd / log_name).read_text(errors="replace")
-        step["log_sha256"] = hashlib.sha256((cwd / log_name).read_bytes()).hexdigest()
-        self.save()
+        raw = (cwd / log_name).read_bytes()
+        text = raw.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+        step["log_sha256"] = hashlib.sha256(raw).hexdigest()
+        if save_after:
+            self.save()
         return subprocess.CompletedProcess(argv, result.returncode, text, "")
 
     def run(self, options=()):
         argv = (self.expand(self.command, options) if self.engine == "external"
                 else [*self.command, *options])
-        result = self.execute(argv, self.work, "simulation.log", self.run_timeout)
+        result = self.execute(argv, self.work, "simulation.log", self.run_timeout, save_after=False)
         failure = bool(re.search(FAILURE, result.stdout) or any(
             re.search(p, result.stdout) for p in self.extra_failure))
         reached = [marker for marker in self.success if marker in result.stdout]

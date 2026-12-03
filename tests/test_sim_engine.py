@@ -2,10 +2,12 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
 import select
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -71,6 +73,9 @@ def limit_expires_when(ready, method, wait_seconds=0.05):
         yield limits
 
 
+POSIX_SH = "/bin/sh" if os.name == "posix" and Path("/bin/sh").is_file() else None
+
+
 class Contract(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="engine contract ", dir=Path.cwd())
@@ -80,56 +85,91 @@ class Contract(unittest.TestCase):
         (self.work / "tb.sv").write_text("module tb; endmodule\n")
         self.config = self.work / "adapter.json"
 
-    def engine(self, program, **extra):
-        cfg = dict(version=1, compile=[sys.executable, "-c", "print('compiled')"],
-                   run=[sys.executable, "-c", program, "{options}"])
+    def _engine_in(self, work, program, *, shell=None, **extra):
+        if work != self.work:
+            work.mkdir(exist_ok=True)
+            (work / "network.v").write_text("module dut; endmodule\n")
+            (work / "tb.sv").write_text("module tb; endmodule\n")
+        config = work / "adapter.json"
+        compile_cmd = ([POSIX_SH, "-c", "printf 'compiled\\n'"]
+                       if POSIX_SH else [sys.executable, "-c", "print('compiled')"])
+        run_cmd = ([POSIX_SH, "-c", shell, "sh", "{options}"]
+                   if shell is not None and POSIX_SH else [sys.executable, "-c", program, "{options}"])
+        cfg = dict(version=1, compile=compile_cmd, run=run_cmd)
         cfg.update(extra)
-        self.config.write_text(json.dumps(cfg))
-        return Simulation(self.work, "network.v", engine="external", config=self.config)
+        config.write_text(json.dumps(cfg))
+        return Simulation(work, "network.v", engine="external", config=config)
+
+    def engine(self, program, *, shell=None, **extra):
+        return self._engine_in(self.work, program, shell=shell, **extra)
 
     def test_fifo_diagnostic_requires_a_verdict(self):
         import random
         import run_async_fifo as fifo
 
-        class DiagnosticDesigns:
-            def get(self, depth, stages, fault="none", handshake=False):
-                return fault, handshake
+        cases = (
+            ("", 0, False), ("", 3, False), ("ASYNC_FIFO_PASS", 0, False),
+            ("ASYNC_FIFO_PASS delivered=400 canceled=0 generations=1 "
+             "meta_events=1 latency_min=4 latency_max=8 lost=0", 0, True),
+            ("ASYNC_FIFO_PASS delivered=399 canceled=0 generations=1 "
+             "meta_events=1 latency_min=4 latency_max=8 lost=0", 0, False),
+            ("ASYNC_FIFO_PASS delivered=400 canceled=0 generations=1 "
+             "meta_events=1 latency_min=4 latency_max=8 lost=1", 0, False),
+            ("ASSERT_FAIL:ASYNC_FIFO.ORDER", 1, True),
+            ("ASSERT_FAIL:ASYNC_FIFO.TIMEOUT", 1, False),
+            ("ASSERT_FAIL:ASYNC_FIFO.BENCH_ARGUMENTS", 1, False),
+            ("ASSERT_FAIL:ASYNC_FIFO.UNKNOWN", 1, False),
+            ("ASSERT_FAIL:ASYNC_FIFO.CDC_ONE_BIT", 1, False),
+        )
 
-            def run(self, design, name, args):
-                if name == "binary_count_end_to_end":
-                    return fifo.Designs.run(observed, name, args)
-                fault, handshake = design
-                if fault != "none":
-                    labels = next((labels for key, labels, _ in fifo.FAULTS
-                                   if key == fault), fifo.ONE_SIDE_LABELS)
-                    return dict(passed=False, failure=sorted(labels)[0])
-                if "no_handshake" in name:
-                    return dict(passed=False, failure="FALSE_DATA")
-                return dict(passed=True)
+        def run_bucket(item):
+            bucket, subset = item
+            work = self.work / f"diag-{bucket}"
+            response = work / "diagnostic.json"
+            script = work / "diagnostic.sh"
+            engine = self._engine_in(
+                work,
+                "import json; from pathlib import Path; "
+                "output, code = json.loads(Path('diagnostic.json').read_text()); "
+                "print(output); raise SystemExit(code)",
+                shell=". ./diagnostic.sh")
+            observed = dict(work=work, engine=engine, runs=0,
+                            generated_sha256="synthetic", rtl_sha256="synthetic",
+                            tb_sha256="synthetic")
 
-        response = self.work / "diagnostic.json"
-        engine = self.engine("import json; from pathlib import Path; "
-                             "output, code = json.loads(Path('diagnostic.json').read_text()); "
-                             "print(output); raise SystemExit(code)")
-        observed = dict(work=self.work, engine=engine, runs=0,
-                        generated_sha256="synthetic", rtl_sha256="synthetic",
-                        tb_sha256="synthetic")
-        for output, code, accepted in (
-                ("", 0, False), ("", 3, False), ("ASYNC_FIFO_PASS", 0, False),
-                ("ASYNC_FIFO_PASS delivered=400 canceled=0 generations=1 "
-                 "meta_events=1 latency_min=4 latency_max=8 lost=0", 0, True),
-                ("ASYNC_FIFO_PASS delivered=399 canceled=0 generations=1 "
-                 "meta_events=1 latency_min=4 latency_max=8 lost=0", 0, False),
-                ("ASYNC_FIFO_PASS delivered=400 canceled=0 generations=1 "
-                 "meta_events=1 latency_min=4 latency_max=8 lost=1", 0, False),
-                ("ASSERT_FAIL:ASYNC_FIFO.ORDER", 1, True),
-                ("ASSERT_FAIL:ASYNC_FIFO.TIMEOUT", 1, False),
-                ("ASSERT_FAIL:ASYNC_FIFO.BENCH_ARGUMENTS", 1, False),
-                ("ASSERT_FAIL:ASYNC_FIFO.UNKNOWN", 1, False),
-                ("ASSERT_FAIL:ASYNC_FIFO.CDC_ONE_BIT", 1, False)):
-            with self.subTest(output=output, exit=code):
-                response.write_text(json.dumps([output, code]))
+            class DiagnosticDesigns:
+                def get(self, depth, stages, fault="none", handshake=False):
+                    return fault, handshake
+
+                def run(self, design, name, args):
+                    if name == "binary_count_end_to_end":
+                        return fifo.Designs.run(observed, name, args)
+                    fault, handshake = design
+                    if fault != "none":
+                        labels = next((labels for key, labels, _ in fifo.FAULTS
+                                       if key == fault), fifo.ONE_SIDE_LABELS)
+                        return dict(passed=False, failure=sorted(labels)[0])
+                    if "no_handshake" in name:
+                        return dict(passed=False, failure="FALSE_DATA")
+                    return dict(passed=True)
+
+            out = []
+            for idx, output, code, accepted in subset:
+                if POSIX_SH:
+                    script.write_text(f"printf '%s\\n' {shlex.quote(output)}\nexit {code}\n")
+                else:
+                    response.write_text(json.dumps([output, code]))
                 rows = fifo.case_faults(DiagnosticDesigns(), random.Random(1))
+                out.append((idx, output, code, accepted, rows))
+            return out
+
+        indexed = [(i, *case) for i, case in enumerate(cases)]
+        buckets = [indexed[i::4] for i in range(4)]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            merged = sorted((row for chunk in pool.map(run_bucket, enumerate(buckets)) for row in chunk),
+                            key=lambda row: row[0])
+        for _, output, code, accepted, rows in merged:
+            with self.subTest(output=output, exit=code):
                 diagnostic = [row for row in rows if row.get("expected") == "report"]
                 self.assertEqual(len(diagnostic), 1)
                 self.assertEqual(diagnostic[0]["accepted"], accepted)
@@ -166,7 +206,8 @@ class Contract(unittest.TestCase):
                     qos_inherited_level_bench.check(log, [dict(fields=[])])
 
     def test_pass_and_argv_with_spaces(self):
-        engine = self.engine("import sys; print(sys.argv[1:]); print('MATRIX_PASS')")
+        engine = self.engine("import sys; print(sys.argv[1:]); print('MATRIX_PASS')",
+                             shell="printf '%s\\n' \"$@\" MATRIX_PASS")
         result = engine.run(["+ONLY=a b", "+COMPETE"])
         self.assertEqual(result.returncode, 0)
         receipt = json.loads((self.work / "sim-engine.json").read_text())
@@ -190,7 +231,8 @@ class Contract(unittest.TestCase):
 
     def test_switch_marker_is_accepted(self):
         # A testbench that prints SWITCH_PASS and exits zero passes.
-        engine = self.engine("print('SWITCH_PASS deliveries=22')")
+        engine = self.engine("print('SWITCH_PASS deliveries=22')",
+                             shell="printf 'SWITCH_PASS deliveries=22\\n'")
         result = engine.run()
         self.assertEqual(result.returncode, 0)
         self.assertEqual(
@@ -213,43 +255,96 @@ class Contract(unittest.TestCase):
         self.assertEqual(missing, {}, "unregistered success markers: %r" % (missing,))
 
     def test_nonterminal_markers_do_not_complete_simulations(self):
-        engine = self.engine("import sys; print(sys.argv[1])")
-        for marker in NONTERMINAL_MARKERS:
+        markers = list(NONTERMINAL_MARKERS)
+
+        def run_bucket(item):
+            bucket, subset = item
+            engine = self._engine_in(self.work / f"nonterm-{bucket}",
+                                     "import sys; print(sys.argv[1])", shell='printf "%s\\n" "$1"')
+            return [(marker, engine.run([marker]).returncode) for marker in subset]
+
+        buckets = [markers[i::3] for i in range(3) if markers[i::3]]
+        with ThreadPoolExecutor(max_workers=len(buckets)) as pool:
+            outcomes = dict(pair for chunk in pool.map(run_bucket, enumerate(buckets)) for pair in chunk)
+        for marker in markers:
             with self.subTest(marker=marker):
-                result = engine.run([marker])
-                self.assertNotEqual(result.returncode, 0)
+                self.assertNotEqual(outcomes[marker], 0)
 
     def test_zero_exit_assertion_is_failure(self):
-        engine = self.engine("import sys; print(sys.argv[1])")
-        for marker in ("ASSERT_FAIL:x", "CHECK_FAIL x", "Fatal: x", "Error: x", "%Error: x"):
+        markers = ("ASSERT_FAIL:x", "CHECK_FAIL x", "Fatal: x", "Error: x", "%Error: x")
+
+        def run_bucket(item):
+            bucket, subset = item
+            engine = self._engine_in(self.work / f"assert-{bucket}",
+                                     "import sys; print(sys.argv[1])", shell='printf "%s\\n" "$1"')
+            return [(marker, engine.run(["MATRIX_PASS\n" + marker]).returncode) for marker in subset]
+
+        buckets = [markers[i::3] for i in range(3) if markers[i::3]]
+        with ThreadPoolExecutor(max_workers=len(buckets)) as pool:
+            outcomes = dict(pair for chunk in pool.map(run_bucket, enumerate(buckets)) for pair in chunk)
+        for marker in markers:
             with self.subTest(marker=marker):
-                self.assertNotEqual(engine.run(["MATRIX_PASS\n" + marker]).returncode, 0)
+                self.assertNotEqual(outcomes[marker], 0)
 
     def test_no_success_marker_is_failure(self):
-        self.assertNotEqual(self.engine("print('finished')").run().returncode, 0)
+        self.assertNotEqual(
+            self.engine("print('finished')", shell="printf 'finished\\n'").run().returncode, 0)
 
     def test_nonzero_with_success_is_failure(self):
-        result = self.engine("print('MATRIX_PASS'); raise SystemExit(7)").run()
+        result = self.engine("print('MATRIX_PASS'); raise SystemExit(7)",
+                             shell="printf 'MATRIX_PASS\\n'; exit 7").run()
         self.assertEqual(result.returncode, 7)
 
     def test_extra_failure_pattern(self):
-        result = self.engine("print('MATRIX_PASS engine_fault')", failure_patterns=["engine_fault"]).run()
+        result = self.engine("print('MATRIX_PASS engine_fault')",
+                             shell="printf 'MATRIX_PASS engine_fault\\n'",
+                             failure_patterns=["engine_fault"]).run()
         self.assertNotEqual(result.returncode, 0)
 
+    def test_raw_log_cr_and_crlf_failure_markers(self):
+        cases = (
+            ("cr_default", b"MATRIX_PASS\rError: probe\r",
+             r"printf 'MATRIX_PASS\rError: probe\r'", []),
+            ("crlf_default", b"MATRIX_PASS\r\nFatal: probe\r\n",
+             r"printf 'MATRIX_PASS\r\nFatal: probe\r\n'", []),
+            ("cr_adapter", b"MATRIX_PASS\rError-probe\r",
+             r"printf 'MATRIX_PASS\rError-probe\r'", [r"(?m)^Error-probe$"]),
+        )
+        for name, raw, shell_cmd, patterns in cases:
+            with self.subTest(case=name):
+                work = self.work / f"raw-{name}"
+                py_cmd = f"import sys; sys.stdout.buffer.write({raw!r})"
+                extra = {"failure_patterns": patterns} if patterns else {}
+                engine = self._engine_in(work, py_cmd, shell=shell_cmd, **extra)
+                result = engine.run()
+                self.assertEqual((work / "simulation.log").read_bytes(), raw)
+                self.assertNotEqual(result.returncode, 0)
+                receipt = json.loads((work / "sim-engine.json").read_text())
+                self.assertEqual(receipt["status"], "FAIL")
+                self.assertEqual(receipt["raw_exit_code"], 0)
+                self.assertTrue(receipt["failure_marker"])
+                self.assertEqual(receipt["steps"][-1]["log_sha256"],
+                                 hashlib.sha256(raw).hexdigest())
+
     def test_shared_parameter_adapter_with_no_overrides(self):
-        engine = self.engine("print('MATRIX_PASS')",
-                         compile=[sys.executable, "-c", "import sys; print(sys.argv[1:])", "{parameters}"],
-                         parameter=["--set", "{top}.{name}={value}"])
+        compile_cmd = ([POSIX_SH, "-c", "printf '[%s]\\n' \"$*\"", "sh", "{parameters}"]
+                       if POSIX_SH else [sys.executable, "-c", "import sys; print(sys.argv[1:])",
+                                         "{parameters}"])
+        engine = self.engine("print('MATRIX_PASS')", shell="printf 'MATRIX_PASS\\n'",
+                             compile=compile_cmd,
+                             parameter=["--set", "{top}.{name}={value}"])
         self.assertEqual(engine.run().returncode, 0)
         self.assertEqual((self.work / "compile.log").read_text().strip(), "[]")
 
     def test_compile_failure_is_not_mutation_evidence(self):
+        compile_cmd = [POSIX_SH, "-c", "exit 3"] if POSIX_SH else [sys.executable, "-c", "raise SystemExit(3)"]
         with self.assertRaises(RuntimeError):
-            self.engine("print('MATRIX_PASS')", compile=[sys.executable, "-c", "raise SystemExit(3)"])
+            self.engine("print('MATRIX_PASS')", shell="printf 'MATRIX_PASS\\n'", compile=compile_cmd)
         self.assertFalse((self.work / "simulation.log").exists())
 
     def test_timeout_preserves_output(self):
-        engine = self.engine("import time; print('started', flush=True); time.sleep(600)", run_timeout=10)
+        engine = self.engine("import time; print('started', flush=True); time.sleep(600)",
+                             shell="printf 'started\\n'; exec sleep 600", run_timeout=10)
         log = self.work / "simulation.log"
         with limit_expires_when(lambda process: "started" in log.read_text(), "wait") as limits:
             with self.assertRaises(subprocess.TimeoutExpired):

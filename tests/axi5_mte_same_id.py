@@ -12,6 +12,7 @@ testbench per ID policy runs all orders one after another, with a reset before e
   axi5_mte_same_id.py --cli CLI --work DIR --writes N [--policy fields|pooled ...]
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import itertools
 import sys
 import tempfile
@@ -194,6 +195,28 @@ endmodule
 """
 
 
+def check_policy(cli, root, writes, policy):
+    cfg = definition(policy, writes)
+    cases = list(orders(writes))
+    if writes == 1 and policy == 'fields':
+        cfg['targets'][0]['max_outstanding'] = 1
+        comp, match = (0, 3, 1, 1), (0, 2, 0, 2)
+        cases.extend((name, [(3, 2)], seq) for name, seq in (
+            ('both_fail_comp_first', [comp, match]), ('both_fail_match_first', [match, comp])))
+    work = root / policy
+    work.mkdir(parents=True)
+    ports = bench.generate_network(cli, work, 'mte_same_id', cfg)
+    decls, inits, conn = bench.sv_decls(ports)
+    (work / 'tb.sv').write_text(bench_text(decls, inits, conn, cases, writes,
+                                           cfg['targets'][0]['id_width']))
+    code = simulate(work, work / 'cache')
+    log = (work / 'simulation.log').read_text() if (work / 'simulation.log').exists() else ''
+    failures = [line for line in log.splitlines() if 'CHECK_FAIL' in line]
+    if code != 0 or 'CHECK_PASS SAME_ID' not in log or failures:
+        return len(cases), failures[-4:] or ['no pass line, exit %d' % code]
+    return len(cases), []
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--cli', required=True)
@@ -204,27 +227,14 @@ def main():
     base = Path(args.work).resolve()
     base.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix='mte-same-id-', dir=base))
-    failures, runs = [], 0
-    for policy in args.policy or (['fields'] if args.writes == 1 else ['fields', 'pooled']):
-        cfg = definition(policy, args.writes)
-        cases = list(orders(args.writes))
-        if args.writes == 1 and policy == 'fields':
-            cfg['targets'][0]['max_outstanding'] = 1
-            comp, match = (0, 3, 1, 1), (0, 2, 0, 2)
-            cases.extend((name, [(3, 2)], seq) for name, seq in (
-                ('both_fail_comp_first', [comp, match]), ('both_fail_match_first', [match, comp])))
-        work = root / policy
-        work.mkdir(parents=True)
-        ports = bench.generate_network(args.cli, work, 'mte_same_id', cfg)
-        decls, inits, conn = bench.sv_decls(ports)
-        (work / 'tb.sv').write_text(bench_text(decls, inits, conn, cases, args.writes,
-                                               cfg['targets'][0]['id_width']))
-        code = simulate(work, root / 'cache')
-        log = (work / 'simulation.log').read_text() if (work / 'simulation.log').exists() else ''
-        runs += len(cases)
-        bad = [l for l in log.splitlines() if 'CHECK_FAIL' in l]
-        if code != 0 or 'CHECK_PASS SAME_ID' not in log or bad:
-            failures.append((policy, bad[-4:] or ['no pass line, exit %d' % code]))
+    policies = tuple(dict.fromkeys(args.policy or
+                                   (['fields'] if args.writes == 1 else ['fields', 'pooled'])))
+    with ThreadPoolExecutor(max_workers=len(policies)) as workers:
+        results = [workers.submit(check_policy, args.cli, root, args.writes, policy)
+                   for policy in policies]
+        results = [result.result() for result in results]
+    runs = sum(count for count, _ in results)
+    failures = [(policy, lines) for policy, (_, lines) in zip(policies, results) if lines]
     for policy, lines in failures:
         print('FAIL', policy, lines)
     print(f'{runs} orders, {len(failures)} policies failed')

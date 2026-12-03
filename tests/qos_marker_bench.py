@@ -138,7 +138,7 @@ def check(log):
     for line in log.splitlines():
         f = line.split()
         if f and f[0] == 'C':
-            rows.append(tuple(int(x) for x in f[1:]))
+            rows.append(tuple(map(int, f[1:])))
     passed = re.search(r'CHECK_PASS qos_marker (\d+) (\d+) (\d+)', log)
     if not (passed) or len(rows) <= 100000:
         raise RuntimeError('incomplete simulation')
