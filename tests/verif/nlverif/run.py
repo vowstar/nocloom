@@ -394,6 +394,7 @@ def run_negative(args, module, case, state, work, label, seeds, results, failed)
     faults = [f for f in selected if f["op"] != "scenario"]
     # ---- scenario faults: the baseline build, a tape that breaks an
     # endpoint premise ----
+    fault_seconds = 0.0
     for f in selected:
         if f["op"] != "scenario":
             continue
@@ -411,10 +412,10 @@ def run_negative(args, module, case, state, work, label, seeds, results, failed)
             res["check"]["mismatches"] = res["check"]["mismatches"][:10]
         res["designated"] = True
         results["variants"].append(res)
+        fault_seconds += res["run"]["seconds"]
         failed = failed or res["class"] != "CAUGHT"
     if not faults:
-        timings["run_faults_total"] = round(sum(
-            v["run"]["seconds"] for v in results["variants"] if "operator" in v), 3)
+        timings["run_faults_total"] = round(fault_seconds, 3)
         return failed
     # ---- fault build ----
     t0 = time.monotonic()
@@ -495,10 +496,10 @@ def run_negative(args, module, case, state, work, label, seeds, results, failed)
         if "check" in res:
             res["check"]["mismatches"] = res["check"]["mismatches"][:10]
         results["variants"].append(res)
+        fault_seconds += res["run"]["seconds"]
         res["designated"] = True
         failed = failed or res["class"] != "CAUGHT"
-    timings["run_faults_total"] = round(sum(
-        v["run"]["seconds"] for v in results["variants"] if "operator" in v), 3)
+    timings["run_faults_total"] = round(fault_seconds, 3)
     return failed
 
 
@@ -562,69 +563,70 @@ def main():
             # one sets negative_runs_all, or negative_run on a configuration).
             configs = configs[:1] + [c for c in configs[1:] if c.get("negative_run")]
             seeds = seeds[:1]
-        def baseline(config):
+        control_count = len(configs) if case.get("negative_faults_all") else 1
+
+        def run_config(item):
+            index, config = item
             merged = dict(case, **{key: v for key, v in config.items()
                                    if key not in ("label", "seeds", "negative_run")})
             label = config.get("label", "")
             own = (config.get("seeds", seeds)
                    if args.seed is None and (not args.negative or runs_all)
                    else seeds)
-            part = results
+            base_part = results
             if args.jobs > 1:
                 # The DUT can update its model. Each worker owns its case and results.
                 merged = deepcopy(merged)
-                part = dict(timings={}, inputs={}, variants=[])
+                base_part = dict(timings={}, inputs={}, variants=[])
             try:
-                st = run_baseline(args, module, merged, work / (label or "main"), label, own, part)
-                return st, merged, label, part, None
+                st = run_baseline(args, module, merged, work / (label or "main"), label, own,
+                                  base_part)
             except Exception as error:
-                return None, merged, label, part, error
+                return None, merged, label, base_part, error, None, False, None
+            if args.jobs == 1 or not args.negative or st["infra"] or index >= control_count:
+                return st, merged, label, base_part, None, None, False, None
+            neg_part = dict(timings={}, variants=[])
+            try:
+                bad = run_negative(args, module, merged, st, work, label, seeds, neg_part, False)
+                return st, merged, label, base_part, None, neg_part, bad, None
+            except Exception as error:
+                return st, merged, label, base_part, None, neg_part, False, error
 
-        states, failed = [], False
+        states, negatives, failed = [], [], False
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-            runs = (pool.map if args.jobs > 1 else map)(baseline, configs)
-            for st, merged, label, part, error in runs:
-                if part is not results:
-                    results["timings"].update(part["timings"])
-                    results["inputs"].update(part["inputs"])
-                    results["variants"].extend(part["variants"])
-                    if "engine" in part:
-                        results["engine"] = part["engine"]
-                if error is not None:
-                    raise error
-                if st["infra"]:
-                    return save(2)
-                failed = failed or st["failed"]
-                states.append((st, merged, label))
+            outcomes = list((pool.map if args.jobs > 1 else map)(run_config, enumerate(configs)))
+        for st, merged, label, base_part, error, neg_part, bad, neg_error in outcomes:
+            if base_part is not results:
+                results["timings"].update(base_part["timings"])
+                results["inputs"].update(base_part["inputs"])
+                results["variants"].extend(base_part["variants"])
+                if "engine" in base_part:
+                    results["engine"] = base_part["engine"]
+            if error is not None:
+                raise error
+            if st["infra"]:
+                return save(2)
+            failed = failed or st["failed"]
+            states.append((st, merged, label))
+            if neg_part is not None:
+                negatives.append((neg_part, bad, neg_error))
         if not args.negative:
             return save(1 if failed else 0)
         # The negative control runs on the main configuration, or on every one
         # with negative_faults_all (a fault each configuration must catch).
-        controls = states[:None if case.get("negative_faults_all") else 1]
         if args.jobs == 1:
-            for st, merged, label in controls:
+            for st, merged, label in states[:control_count]:
                 failed = run_negative(args, module, merged, st, work, label, seeds, results, failed)
             return save(1 if failed else 0)
-
-        def negative(item):
-            st, merged, label = item
-            part = dict(timings={}, variants=[])
-            try:
-                bad = run_negative(args, module, merged, st, work, label, seeds, part, False)
-                return part, bad, None
-            except Exception as error:
-                return part, False, error
-
-        with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-            for part, bad, error in pool.map(negative, controls):
-                for label, timings in part["timings"].items():
-                    results["timings"][label].update(timings)
-                results["variants"].extend(part["variants"])
-                if "fault_build" in part:
-                    results["fault_build"] = part["fault_build"]
-                if error is not None:
-                    raise error
-                failed = failed or bad
+        for part, bad, error in negatives:
+            for label, timings in part["timings"].items():
+                results["timings"][label].update(timings)
+            results["variants"].extend(part["variants"])
+            if "fault_build" in part:
+                results["fault_build"] = part["fault_build"]
+            if error is not None:
+                raise error
+            failed = failed or bad
         return save(1 if failed else 0)
     except Infra as error:
         results["error"] = str(error)

@@ -674,6 +674,85 @@ def test_wrapper():
     expect("NLV_FAULT=%d" in text and "(nlv_sel == 8'd2) ? v2_nl_y : core_nl_y" in text, "wrapper")
     expect(".nl_a(nlv_v2_on ? nl_a : 1'd0)" in text and ".nl_a(nlv_core_on ? nl_a : 1'd0)" in text
            and "nlv_core_on = !(nlv_sel == 8'd2)" in text, "only the selected copy sees the inputs")
+    rtl = ("module nocloom_x (\n  input wire nl_a,\n  output wire [3:0] nl_y\n);\n"
+           "  wire [3:0] v0 = {4{nl_a}};\n  reg r;\n"
+           "  always @(posedge nl_a)\n    r <= nl_a;\nassign nl_y = v0;\nendmodule\n")
+    tf, tsrc = faults.text_faults(comps[0], rtl, [
+        dict(id="f1", op="text", subs=[(r"^(assign nl_y = )([^;]+);$", r"\1(\2 ^ 4'h1);", 1)]),
+        dict(id="f2", op="text", subs=[(r"^(assign nl_y = )([^;]+);$", r"\1(\2 ^ 4'h2);", 1)]),
+        dict(id="f3", op="text", subs=[(r"^(\s*r <= )nl_a;$", r"\g<1>1'b0;", 1)]),
+    ])
+    expect(tf["modules"][0].get("sel_port") == "nl_nlv_fault_sel", "inline assign faults add sel_port")
+    expect([v["index"] for v in tf["modules"][0]["variants"]] == [3], "non-assign fault keeps variant copy")
+    expect("nl_nlv_fault_sel == 8'd1" in tsrc and "nl_nlv_fault_sel == 8'd2" in tsrc
+           and "module nocloom_x__nlvf3 (" in tsrc and "module nocloom_x__nlvf1 (" not in tsrc,
+           "inline faults mux into core while non-assign fault stays separate")
+    wrapped = faults.wrapper(comps, tf)
+    expect(".nl_nlv_fault_sel(nlv_sel)" in wrapped and "nlv_core_on = !(nlv_sel == 8'd3)" in wrapped,
+           "wrapper connects inline sel_port alongside variant copies")
+    sub_rtl = ("module nocloom_sub (input wire a, output wire y);\nassign y = a;\nendmodule\n" + rtl)
+    sf, ssrc = faults.text_faults(comps[0], sub_rtl, [
+        dict(id="fsub", op="text", subs=[(r"^assign y = a;$", "assign y = 1'b0;", 1)]),
+    ])
+    expect("sel_port" not in sf["modules"][0] and [v["index"] for v in sf["modules"][0]["variants"]] == [1],
+           "assign outside top module falls back to variant copy")
+    vec_comp = dict(label="v", module="nocloom_v", ports=[
+        dict(name="nl_a", width=4, input=True), dict(name="nl_y", width=4, input=False)])
+    base_vec = ("module nocloom_v (\n  input wire [3:0] nl_a,\n  output wire [3:0] nl_y\n);\n"
+                "assign nl_y = nl_a;\nendmodule\n")
+    long_zero = "0" * 4400
+    long_three = "0" * 4399 + "3"
+    long_four = "0" * 4399 + "4"
+    long_one = "0" * 4399 + "1"
+    decl_fallbacks = [
+        ("long_port_range",
+         f"module nocloom_v (\n  input wire [{long_three}:0] nl_a,\n  output wire [3:0] nl_y\n);\n"
+         "assign nl_y = nl_a;\nendmodule\n"),
+        ("long_wire_range",
+         "module nocloom_v (\n  input wire [3:0] nl_a,\n  output wire [3:0] nl_y\n);\n"
+         f"  wire [{long_three}:0] v0 = nl_a;\nassign nl_y = nl_a;\nendmodule\n"),
+        ("deep_always_if",
+         "module nocloom_v (\n  input wire [3:0] nl_a,\n  output wire [3:0] nl_y\n);\n"
+         "  reg r;\n  always @(nl_a) " + "if (nl_a) " * 64 + "r = 1'b0;\n"
+         "assign nl_y = nl_a;\nendmodule\n"),
+        ("deep_always_begin",
+         "module nocloom_v (\n  input wire [3:0] nl_a,\n  output wire [3:0] nl_y\n);\n"
+         "  reg r;\n  always @(nl_a) " + "begin " * 64 + "r = 1'b0;" + " end" * 64 + "\n"
+         "assign nl_y = nl_a;\nendmodule\n"),
+        ("utf8_comment", "// caf\u00e9\n" + base_vec),
+        ("surrogate_comment", "// \udc80\n" + base_vec),
+        ("nul_comment", "// \x00\n" + base_vec),
+        ("crlf_source", base_vec.replace("\n", "\r\n")),
+        ("unicode_sep_comment", "// line\u2028break\n" + base_vec),
+    ]
+    for label, src in decl_fallbacks:
+        df, _ = faults.text_faults(vec_comp, src, [
+            dict(id=label, op="text", subs=[(r"^assign nl_y = nl_a;\r?$", "assign nl_y = 4'h0;", 1)]),
+        ])
+        mod = df["modules"][0]
+        expect("sel_port" not in mod and [v["index"] for v in mod["variants"]] == [1],
+               f"decl fallback {label}: {mod!r}")
+    expr_fallbacks = [
+        ("long_bit_select", f"nl_a[{long_zero}]"),
+        ("long_part_select", f"nl_a[3:{long_zero}]"),
+        ("long_literal_width", f"{long_four}'h1"),
+        ("long_replication", f"{{{long_one}{{nl_a}}}}"),
+        ("long_shift", f"nl_a >> {long_zero}"),
+        ("replication_width_overflow", "{100000000{{100000000{1'b0}}}}"),
+        ("deep_unary", "~" * 64 + "nl_a"),
+        ("deep_concat", "{" * 64 + "nl_a" + "}" * 64),
+        ("unicode_digit_index", "nl_a[\u0660]"),
+        ("surrogate_rhs", "nl_a[\udc80]"),
+        ("long_bad_digits", "0" * 50000 + "z"),
+        ("long_dangling_tick", "0" * 50000 + "'"),
+    ]
+    for label, rhs in expr_fallbacks:
+        ef, _ = faults.text_faults(vec_comp, base_vec, [
+            dict(id=label, op="text", subs=[(r"^assign nl_y = nl_a;$", f"assign nl_y = {rhs};", 1)]),
+        ])
+        mod = ef["modules"][0]
+        expect("sel_port" not in mod and [v["index"] for v in mod["variants"]] == [1],
+               f"expr fallback {label}: {mod!r}")
     r = dict(status="FAIL", verdict=dict(first_rule="AXI.W.HOLD"), check=dict(mismatches=[]))
     expect(faults.classify(dict(expect=["AXI.W.HOLD"]), r) == "CAUGHT", "classify caught")
     expect(faults.classify(dict(expect=["X"]), r) == "CAUGHT_OTHER", "classify other")
@@ -835,6 +914,279 @@ endmodule
     expect("CHECK_PASS idle_function" in output, "idle function reached completion")
 
 
+def test_text_fault_equivalence(work):
+    """Simulate text_faults + wrapper at sel=0 and every fault index against
+    standalone direct copies for safe inline and fallback cases."""
+    import re
+
+    deep_rhs = "(" * 120 + "nl_a" + ")" * 120
+    long_zero = "0" * 4400
+    cases = [
+        dict(
+            name="unsigned_inline",
+            in_width=8,
+            out_width=8,
+            rtl=("module nlv_eq (\n  input wire [7:0] nl_a,\n  output wire [7:0] nl_y\n);\n"
+                 "  wire [7:0] v0;\n  assign v0 = nl_a;\nassign nl_y = v0;\nendmodule\n"),
+            entries=[
+                dict(id="xor", op="text", subs=[(r"^(assign nl_y = )([^;]+);$", r"\1(\2 ^ 8'h5a);", 1)]),
+                dict(id="swap", op="text",
+                     subs=[(r"^(assign nl_y = )([^;]+);$",
+                            r"\1((\2 & 8'hf0) | ((\2 & 8'h03) << 2) | ((\2 & 8'h0c) >> 2));", 1)]),
+                dict(id="const", op="text", subs=[(r"^assign nl_y = [^;]+;$", "assign nl_y = 8'h00;", 1)]),
+            ],
+            want_inline=True,
+            want_variants=[],
+            vectors=[("8'h00", None), ("8'h35", None), ("8'ha5", None), ("8'hff", None)],
+        ),
+        dict(
+            name="narrow_lhs_widen_safe",
+            in_width=4,
+            out_width=4,
+            rtl=("module nlv_eq (\n  input wire [3:0] nl_a,\n  output wire [3:0] nl_y\n);\n"
+                 "  wire [3:0] v0;\n  assign v0 = nl_a;\nassign nl_y = v0;\nendmodule\n"),
+            entries=[
+                dict(id="wide_xor", op="text",
+                     subs=[(r"^(assign nl_y = )([^;]+);$", r"\1(\2 ^ 8'h5a);", 1)]),
+            ],
+            want_inline=True,
+            want_variants=[],
+            vectors=[("4'h0", None), ("4'h5", None), ("4'ha", None), ("4'hf", None),
+                     ("4'bx", None)],
+        ),
+        dict(
+            name="signed_orig_fallback",
+            in_width=8,
+            out_width=8,
+            rtl=("module nlv_eq (\n  input wire [7:0] nl_a,\n  output wire [7:0] nl_y\n);\n"
+                 "  wire signed [3:0] s = -4'sd1;\nassign nl_y = s;\nendmodule\n"),
+            entries=[
+                dict(id="zero", op="text", subs=[(r"^assign nl_y = s;$", "assign nl_y = 4'd0;", 1)]),
+            ],
+            want_inline=False,
+            want_variants=[1],
+            vectors=[("8'h00", None), ("8'h55", None)],
+            first_expect={0: "8'hff", 1: "8'h00"},
+        ),
+        dict(
+            name="signed_mut_fallback",
+            in_width=8,
+            out_width=8,
+            rtl=("module nlv_eq (\n  input wire [7:0] nl_a,\n  output wire [7:0] nl_y\n);\n"
+                 "  wire [3:0] u = 4'h5;\n  wire signed [3:0] s = -4'sd1;\nassign nl_y = u;\nendmodule\n"),
+            entries=[
+                dict(id="signed_rhs", op="text", subs=[(r"^assign nl_y = u;$", "assign nl_y = s;", 1)]),
+            ],
+            want_inline=False,
+            want_variants=[1],
+            vectors=[("8'h00", None), ("8'haa", None)],
+            first_expect={0: "8'h05", 1: "8'hff"},
+        ),
+        dict(
+            name="context_width_shift_fallback",
+            in_width=4,
+            out_width=4,
+            rtl=("module nlv_eq (\n  input wire [3:0] nl_a,\n  output wire [3:0] nl_y\n);\n"
+                 "  wire [3:0] b = 4'h1;\nassign nl_y = 8'h5a;\nendmodule\n"),
+            entries=[
+                dict(id="add_shift", op="text",
+                     subs=[(r"^assign nl_y = 8'h5a;$", "assign nl_y = (nl_a + b) >> 1;", 1)]),
+            ],
+            want_inline=False,
+            want_variants=[1],
+            vectors=[("4'hf", None), ("4'h7", None), ("4'h0", None)],
+            first_expect={0: "4'ha", 1: "4'h0"},
+        ),
+        dict(
+            name="unknown_shift_fallback",
+            in_width=4,
+            out_width=4,
+            has_sh=True,
+            language="-g2001",
+            rtl=("module nlv_eq (\n  input wire [3:0] nl_a,\n  input wire nl_sh,\n"
+                 "  output wire [3:0] nl_y\n);\n"
+                 "assign nl_y = (nl_a >> nl_sh) >> 4;\nendmodule\n"),
+            entries=[
+                dict(id="zero8", op="text",
+                     subs=[(r"^assign nl_y = \(nl_a >> nl_sh\) >> 4;$", "assign nl_y = 8'h00;", 1)]),
+            ],
+            want_inline=False,
+            want_variants=[1],
+            vectors=[("4'ha", "1'bx"), ("4'ha", "1'b0"), ("4'hf", "1'b1")],
+            first_expect={0: "4'h0", 1: "4'h0"},
+        ),
+        dict(
+            name="implicit_generate_shadow_fallback",
+            in_width=4,
+            out_width=8,
+            has_sh=True,
+            language="-g2005",
+            rtl=("module nlv_eq (\n  input wire [3:0] nl_a,\n  input wire nl_sh,\n"
+                 "  output wire [7:0] nl_y\n);\n"
+                 "if (1) begin : narrow\n  wire signed [3:0]\n    nl_a = -4'sd1;\n"
+                 "assign nl_y = nl_a;\nend\nendmodule\n"),
+            entries=[
+                dict(id="zero4", op="text",
+                     subs=[(r"^assign nl_y = nl_a;$", "assign nl_y = 4'h0;", 1)]),
+            ],
+            want_inline=False,
+            want_variants=[1],
+            vectors=[("4'ha", "1'bx"), ("4'ha", "1'b0")],
+            first_expect={0: "8'hff", 1: "8'h00"},
+        ),
+        dict(
+            name="deep_parentheses_fallback",
+            in_width=4,
+            out_width=4,
+            language="-g2001",
+            rtl=("module nlv_eq (\n  input wire [3:0] nl_a,\n  output wire [3:0] nl_y\n);\n"
+                 f"assign nl_y = {deep_rhs};\nendmodule\n"),
+            entries=[
+                dict(id="zero4", op="text",
+                     subs=[(r"^" + re.escape(f"assign nl_y = {deep_rhs};") + r"$",
+                            "assign nl_y = 4'h0;", 1)]),
+            ],
+            want_inline=False,
+            want_variants=[1],
+            vectors=[("4'ha", None), ("4'h5", None)],
+            first_expect={0: "4'ha", 1: "4'h0"},
+        ),
+        dict(
+            name="short_decimal_select_inline",
+            in_width=4,
+            out_width=4,
+            language="-g2001",
+            rtl=("module nlv_eq (\n  input wire [3:0] nl_a,\n  output wire [3:0] nl_y\n);\n"
+                 "assign nl_y = nl_a;\nendmodule\n"),
+            entries=[
+                dict(id="short_idx", op="text",
+                     subs=[(r"^assign nl_y = nl_a;$", "assign nl_y = nl_a[0];", 1)]),
+            ],
+            want_inline=True,
+            want_variants=[],
+            vectors=[("4'h2", None), ("4'h5", None), ("4'h0", None)],
+            first_expect={0: "4'h2", 1: "4'h0"},
+        ),
+        dict(
+            name="long_decimal_select_fallback",
+            in_width=4,
+            out_width=4,
+            language="-g2001",
+            rtl=("module nlv_eq (\n  input wire [3:0] nl_a,\n  output wire [3:0] nl_y\n);\n"
+                 "assign nl_y = nl_a;\nendmodule\n"),
+            entries=[
+                dict(id="long_idx", op="text",
+                     subs=[(r"^assign nl_y = nl_a;$", f"assign nl_y = nl_a[{long_zero}];", 1)]),
+            ],
+            want_inline=False,
+            want_variants=[1],
+            vectors=[("4'h2", None), ("4'h5", None), ("4'h0", None)],
+            first_expect={0: "4'h2", 1: "4'h0"},
+        ),
+        dict(
+            name="mixed_inline_and_unsized_fallback",
+            in_width=4,
+            out_width=4,
+            rtl=("module nlv_eq (\n  input wire [3:0] nl_a,\n  output wire [3:0] nl_y\n);\n"
+                 "  wire [3:0] v0;\n  assign v0 = nl_a;\nassign nl_y = v0;\nendmodule\n"),
+            entries=[
+                dict(id="safe_xor", op="text",
+                     subs=[(r"^(assign nl_y = )([^;]+);$", r"\1(\2 ^ 4'h3);", 1)]),
+                dict(id="unsized_zero", op="text",
+                     subs=[(r"^assign nl_y = [^;]+;$", "assign nl_y = 0;", 1)]),
+            ],
+            want_inline=True,
+            want_variants=[2],
+            vectors=[("4'h0", None), ("4'h5", None), ("4'hc", None), ("4'hf", None)],
+        ),
+    ]
+
+    for spec in cases:
+        name = spec["name"]
+        in_width, out_width = spec["in_width"], spec["out_width"]
+        has_sh = spec.get("has_sh", False)
+        language = spec.get("language", "-g2012")
+        rtl, entries = spec["rtl"], spec["entries"]
+        directory = Path(work) / f"text-fault-eq-{name}"
+        directory.mkdir(parents=True, exist_ok=True)
+        ports = [dict(name="nl_a", width=in_width, input=True)]
+        if has_sh:
+            ports.append(dict(name="nl_sh", width=1, input=True))
+        ports.append(dict(name="nl_y", width=out_width, input=False))
+        comp = dict(label="eq", module="nlv_eq", ports=ports)
+        fjson, faulted = faults.text_faults(comp, rtl, entries)
+        mod = fjson["modules"][0]
+        expect(bool(mod.get("sel_port")) == spec["want_inline"],
+               f"{name}: sel_port={mod.get('sel_port')!r}")
+        expect([v["index"] for v in mod["variants"]] == spec["want_variants"],
+               f"{name}: variants={mod['variants']!r}")
+        wrapped = faulted + "\n" + faults.wrapper([comp], fjson)
+        refs = [re.sub(r"^module nlv_eq \(", "module nlv_ref0 (", rtl, count=1, flags=re.M)]
+        for k, entry in enumerate(entries, 1):
+            mut = rtl
+            for pat, repl, _ in entry["subs"]:
+                mut = re.sub(pat, repl, mut, flags=re.M)
+            refs.append(re.sub(r"^module nlv_eq \(", f"module nlv_ref{k} (", mut, count=1, flags=re.M))
+        sh_conn = ", .nl_sh(sh)" if has_sh else ""
+        ref_insts = [
+            f"  wire [{out_width-1}:0] ref_{k}; "
+            f"nlv_ref{k} u_ref{k}(.nl_a(a){sh_conn}, .nl_y(ref_{k}));"
+            for k in range(len(entries) + 1)]
+        ref_mux = "ref_0"
+        for k in range(len(entries), 0, -1):
+            ref_mux = f"(sel == {k} ? ref_{k} : {ref_mux})"
+        checks = []
+        first_expect = spec.get("first_expect")
+        for idx, (vec_a, vec_sh) in enumerate(spec["vectors"]):
+            drive = f"    a = {vec_a};"
+            if has_sh:
+                drive += f" sh = {vec_sh};"
+            checks.append(drive + " #1;")
+            checks.append(
+                f"    if (y !== ref_y) $fatal(1, \"{name} sel=%0d vec=%h got=%h want=%h\", "
+                "sel, a, y, ref_y);")
+            if idx == 0 and first_expect is not None:
+                for sel_val, expected_lit in sorted(first_expect.items()):
+                    checks.append(
+                        f"    if (sel == {sel_val} && y !== {expected_lit}) "
+                        f"$fatal(1, \"{name} fixed sel={sel_val} got=%h want=%h\", "
+                        f"y, {expected_lit});")
+        sh_decl = "  reg sh = 1'b0;\n" if has_sh else ""
+        tb = (
+            "module tb;\n"
+            f"  reg [{in_width-1}:0] a = {in_width}'d0;\n"
+            + sh_decl
+            + f"  wire [{out_width-1}:0] y;\n"
+            "  integer sel = 0;\n"
+            f"  nlv_eq dut(.nl_a(a){sh_conn}, .nl_y(y));\n"
+            + "\n".join(ref_insts) + "\n"
+            f"  wire [{out_width-1}:0] ref_y = {ref_mux};\n"
+            "  initial begin\n"
+            "    if (!$value$plusargs(\"NLV_FAULT=%d\", sel)) sel = 0;\n"
+            + "\n".join(checks) + "\n"
+            f"    $display(\"CHECK_PASS {name} sel=%0d\", sel);\n"
+            "    $finish;\n"
+            "  end\n"
+            "endmodule\n"
+        )
+        rtl_file = directory / "dut.v"
+        tb_file = directory / "tb.v"
+        binary = directory / "sim.vvp"
+        rtl_file.write_text(wrapped + "\n" + "\n".join(refs) + "\n")
+        tb_file.write_text(tb)
+        comp_res = subprocess.run(["iverilog", language, "-s", "tb", "-o", binary, rtl_file, tb_file],
+                                  capture_output=True, text=True, timeout=120)
+        expect(comp_res.returncode == 0, f"{name} compile: {(comp_res.stdout + comp_res.stderr)[-500:]}")
+        if comp_res.returncode:
+            continue
+        for k in range(len(entries) + 1):
+            run_res = subprocess.run(["vvp", binary, f"+NLV_FAULT={k}"],
+                                     capture_output=True, text=True, timeout=120)
+            out = run_res.stdout + run_res.stderr
+            expect(run_res.returncode == 0 and f"CHECK_PASS {name} sel={k}" in out,
+                   f"{name} sim sel={k}: {out[-500:]}")
+
+
 def test_rule_selection(work):
     # A refused selection leaves no work directory: nothing was generated or simulated.
     path = Path(__file__).with_name("rulecheck.py")
@@ -920,6 +1272,7 @@ def main():
     test_wrapper()
     test_bench(a.fixture, work)
     test_idle_function(work)
+    test_text_fault_equivalence(work)
     test_install_timeout(work)
     test_parallel_install_report(work)
     test_rule_selection(work)

@@ -1095,10 +1095,11 @@ nocloom_test_memory(2560 verif_wishbone_classic_negative)
 
 foreach(network IN ITEMS 32 64)
   nocloom_verif_case(NAME verif_wishbone_64_network_${network} LAYER negative TIER focused
-    TIMEOUT 180 FEATURES wishbone width ci MEMORY_MB 2048
+    TIMEOUT 180 FEATURES wishbone width ci PROCESSORS 4 MEMORY_MB 2560
     CONTRACTS AXI.ROUTE.LOCAL_OFFSET AXI.ERR.READ_ZERO AXI.W.UNSTROBED_ZERO
     COMMAND ${NLV_RUN} --case ${NLV_CASES}/wishbone_widths.py --cli $<TARGET_FILE:nocloom_cli>
-      --param network=${network} --negative)
+      --param network=${network} --negative --jobs 4 --processors 4)
+  nocloom_test_memory(2560 verif_wishbone_64_network_${network})
 endforeach()
 # Narrow reads into a 64-bit tagged target beside a 32-bit tagged target.
 nocloom_verif_case(NAME verif_wishbone_tagged_narrow LAYER rtl TIER focused TIMEOUT 300
