@@ -179,13 +179,18 @@ The values return with every response, including a target response and a
 local response for a decode miss or a refused burst. For a split request, the
 values return in the single B response or R stream.
 
-Each request in flight keeps its own values. Several requests can be in flight.
-Their responses can return in any order that the AXI ordering rules allow.
+Each request in flight keeps its own values and follows AXI response ordering.
 
 An `axi5` target with these fields has the same ports. The network drives
 AWLOOP and ARLOOP zero and does not read BIDUNQ, RIDUNQ, BLOOP and RLOOP.
-AWIDUNQ and ARIDUNQ are 1 for tagged requests at a tag-capable target and 0
-otherwise. The network does not use AWIDUNQ and ARIDUNQ for ordering.
+A tag-capable target drives AWIDUNQ and ARIDUNQ high on tagged writes and
+reads, respectively.
+
+An `axi5` or `ace5_lite` target with `unique_id: true`
+also drives AWIDUNQ high on enabled Prefetch, WriteZero, InvalidateHint,
+WriteDeferrable and UnstashTranslation requests.
+See [ACE5-Lite opcodes](ace5-lite-opcodes.md). Both signals are zero on
+other requests. Each direction uses AxID for ordering.
 
 ## Target AxREGION and AxQOS
 
