@@ -115,6 +115,7 @@ both. A parent CMake project can use `add_subdirectory` and link
 | `add_address_table` | Artifact set with one map and bundle. Adds address table files |
 | `plan_link_stages` | Plan and an optional source location map. Returns the definition with the [planned stage lists](path-report.md#plan). With generation options it plans from their [timing results](timing-results.md) |
 | `timing_results` | Plan, timing reports, design fingerprint and generation options. Returns the [timing results](timing-results.md#timing-reports) of the reports |
+| `link_loads` | Plan, traffic matrix and an optional source location map. Returns the [link load report](link-loads.md). `config::parse_traffic` and `io::load_traffic` read a matrix. `link_loads_json` and `link_loads_csv` print the report |
 | `config::parse_timing_results`, `config::parse_timing_report` | Text of a results file or a timing report. Return typed results or a typed report |
 | `add_ipxact` | Definition, artifact set and IP-XACT options. Adds a component XML file |
 | `version` | Returns the generator version |

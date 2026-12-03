@@ -46,6 +46,12 @@ A cycle through a declared wait fails validation and generation with
 `Dependency cycle reported in <file>` names a dependency file that has a cycle
 in the [hardware wait graph](outputs.md#dependency-graph).
 
+`loads <definition> --traffic <file> --out-dir <dir>` writes the
+[link load report](link-loads.md) of a traffic matrix as JSON and CSV. It
+takes `--format` and its own `--contributor-limit`. `validate --traffic <file>`
+checks the matrix. Both commands print the
+[peak load intervals](link-load-report-fields.md#command-output).
+
 `--version` reports the generator version.
 
 | Exit code | Meaning |

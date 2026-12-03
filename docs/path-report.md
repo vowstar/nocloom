@@ -9,7 +9,8 @@ a proposed plan like any other stage list before it returns it.
 [Timing results](timing-results.md) of the generated design replace the
 estimates.
 
-Related manuals: [Pipes](pipes.md), [Network](network.md).
+Related manuals: [Pipes](pipes.md), [Network](network.md). The
+[link load report](link-loads.md) adds the traffic of a matrix to these links.
 
 ## Request the report
 

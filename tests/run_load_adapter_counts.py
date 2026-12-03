@@ -5,7 +5,7 @@ parameters that the exchange gives them (a request deserializer with and without
 Adapters with the same text are proved once. A harness drives one packet into an adapter as the
 runs of the words before it: D bytes of beats of S bytes from start address o, at most four wide
 words, with free stalls on both sides. Each handshake on the other side must carry the next run
-of the packing rule of the link load report on the word after the adapter:
+of the packing rule of docs/link-loads.md on the word after the adapter:
 
 | Adapter | Run |
 | --- | --- |

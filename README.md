@@ -130,6 +130,7 @@ burst tags) and `tilelink_uh_target.yaml` (TL-UH packet contexts).
 | AXI5 interface checks | [Odd parity](docs/axi5-interface-checks.md) on data or on all supported AXI5 and ACE5-Lite port signal groups |
 | Link parity | Optional odd [parity](docs/link-parity.md) on the header and payload of each transfer on a link. An error output for each clock domain that holds an endpoint or a switch, and optional error log records |
 | Timing results | The [path report](docs/path-report.md) and the stage plan can take [timing results](docs/timing-results.md) of static timing analysis in place of delay estimates |
+| Link loads | A [link load report](docs/link-loads.md) for a traffic matrix of AXI INCR bursts. It gives transfers, capacity and load at every link position and at declared cuts. It states limits, not throughput |
 | Transactions | Several AXI transactions in flight, AXI5 atomic transactions, exclusive access, target timeouts and an error response on a decode miss |
 | Scheduling levels | Fixed levels from 0 to 7 on [full AXI](docs/protocols.md), AHB-Lite and AHB5 initiators to full AXI targets, or on 32-bit APB networks. Full AXI initiators support AxQOS maps. AXI5, ACE5-Lite and AXI4 targets can drive AxQOS from the level |
 | Bandwidth limits | A full AXI or 32-bit APB initiator can have a byte budget. A shaper holds requests while the initiator is over the budget. A marker selects the level from the budget instead. See [Scheduling](docs/scheduling.md) |
@@ -177,6 +178,7 @@ field path, a message, the file line and column when known, and a [diagnostic co
 | [Output files](docs/outputs.md) | Map, bundle, dependency graph, [IP-XACT](docs/ipxact.md), address table, CDC constraints, C headers and [path report](docs/path-report.md) |
 | [Dependency checks](docs/dependency-checks.md) | Four wait checks, hardware wait coverage matrix, exclusions and acyclicity limits |
 | [Timing results](docs/timing-results.md) | Slacks and delays of static timing analysis for the path report and the stage plan |
+| [Link loads](docs/link-loads.md) | Traffic matrices, transfer counts, capacity, cuts, occupancy and cache stages |
 | [C headers](docs/c-headers.md) | Address and error log register macros |
 | [Error logging](docs/error-logging.md) | Register windows, [capture](docs/error-log-capture.md), filters and alarms |
 | [Library](docs/library.md) | Build requirements, CMake packages, C++ API, tree and mesh topology helpers |
