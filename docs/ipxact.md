@@ -18,7 +18,7 @@ The component names its elements after the definition:
 | --- | --- |
 | Bus interface | The endpoint name, or `<target>_<flow>` for each port set of an APB, AHB or AXI4-Lite target with several flows |
 | Address space | `<target>_space`, or `<target>_<flow>_space` for a port set |
-| Memory map | `<initiator>_map` for an initiator that reaches a target, and `<initiator>_map_<state>` for each remap |
+| Memory map | `<initiator>_map` for an initiator with a selected target window, and `<initiator>_map_<state>` for each remap with a selected conditional window |
 | Remap state | The selectors of the condition in name order, joined by `_and_`, each with `not_` when it is `false` |
 
 Two elements of one kind with the same name give `NCL_IPXACT_NAME`. Examples
@@ -28,19 +28,29 @@ bus interface. The check applies only when the IP-XACT component is requested.
 
 ## Integration
 
-Each initiator is a subordinate interface with a memory map and opaque bridges
-to connected target manager interfaces. Targets have address spaces, one segment
-per distinct local interval, ending at the highest local segment. Initiator
-memory maps contain reached global windows in 8-bit address units.
+An AMBA initiator has a subordinate interface with opaque bridges to connected
+target manager interfaces. When a target window passes the connectivity and flow
+filters, the interface refers to the initiator memory map.
+
+Targets have address spaces, one segment
+per distinct local interval, ending at the highest local segment. Initiator maps
+list configured target windows in 8-bit address units. Connectivity and target
+flow select the windows. The XML keeps each selected window's full base and
+size and omits log register windows. For ranges clipped to an initiator's
+address width, use its [address table](outputs.md#address-table).
 
 TileLink and Wishbone target windows use address blocks. A TileLink or Wishbone
-initiator has a memory map and no interface. Each block records its global base,
-range and width. The `targetSegment` element in the `urn:nocloom:ipxact`
-namespace links the block to its target address space and local segment.
+initiator with a selected target window has a memory map. Neither protocol has a
+bus interface. Each block records its global base, range and width. The
+`targetSegment` element in the `urn:nocloom:ipxact` namespace links the block to
+its target address space and local segment.
 
 APB, AHB and AXI4-Lite targets with multiple flows have one bus interface per
-flow, named with that flow suffix. AXI targets use one interface with flow in
-the ID. The model has an RTL view and every top-level port. Clock drivers use
+flow, named with that flow suffix. Full AXI targets use one interface. With
+multiple flows, the low ID bits
+identify the target flow.
+
+The model has an RTL view and every top-level port. Clock drivers use
 known input periods and half-period pulse widths in picoseconds. Both values
 are rounded down to a femtosecond. Ports narrower than fixed AMBA logical
 widths map to their low bits.

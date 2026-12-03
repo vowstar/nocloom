@@ -13,7 +13,9 @@ AXI4-Lite issues one access per touched target word.
 | Partial at APB3 or APB2 | Skip that physical word and record SLVERR for the packet. Keep completed write effects and execute later full words, including those in the same beat |
 | Zero or partial at AXI4 or AXI4-Lite | Drive WSTRB with those bits |
 
-APB packet capacity is one per direction.
+APB accepts only `max_outstanding: 1`. One packet uses the bus at a time.
+In back-to-back mode another write can wait in the adapter, and a completed
+response can wait for the network.
 
 ## APB target transfer details
 
@@ -46,7 +48,8 @@ can buffer the following write while the current one runs.
 Two read response slots include any issued read. A full queue stops new reads
 before SETUP. Packets of opposite directions still obey arrival order.
 
-APB drops CACHE. APB3 and APB2 also drop protection. APB2 completes after one
+APB drops CACHE. APB4 and APB5 use their configured PPROT map. APB3 and APB2
+also drop protection. APB2 completes after one
 SETUP and one ACCESS and cannot report a target error. Reset cancels gathers,
 bus phases and pending responses. See
 [reset coordination](clocks-and-resets.md#reset-release).
@@ -54,7 +57,9 @@ bus phases and pending responses. See
 ## AXI4-Lite target transfer details
 
 AW and W are offered together and accepted independently at a word-aligned local
-byte address. PROT and WSTRB pass through, including all-zero writes. The target
+byte address. WSTRB passes through, including all-zero writes. The AMBA preset
+preserves PROT.
+Other mappings follow the [target attribute bits](user-signals.md). The target
 adapter waits for every issued word's B before returning one packet B. Words
 issue back to back without waiting for earlier B or R.
 
@@ -64,8 +69,14 @@ WREADY.
 
 A response passes to the network in its arrival cycle if the response slot is
 empty. A stalled response occupies that slot and backpressures the next R or
-packet-final B. No bus access occurs for window misses, refused shapes, failed
-exclusives or post-timeout work. INCR writes combine consecutive beats within
+packet-final B. Window misses and refused shapes cause no bus access.
+
+Before
+expiry, an unmatched [exclusive write](exclusive-access.md) issues with WSTRB
+zero. See [timeout behavior](timeout-and-progress.md#target-timeouts) for
+pending transfers at expiry.
+
+INCR writes combine consecutive beats within
 each target word, including full-width beats of a narrower initiator. Packet
 boundaries end the combination. An all-zero word still issues one write with
 WSTRB zero.
@@ -75,7 +86,7 @@ WSTRB zero.
 | `fixed_bursts` | Behavior |
 | --- | --- |
 | `reject` (default) | Consume the burst, return errors without target access |
-| `single` | One repeated-address access per beat, one R per initiator beat or one combined B |
+| `single` | Serve each beat at the repeated address using the physical transfers below. Return one R per initiator beat or one combined B |
 
 AXI targets receive supported FIXED bursts directly and reject this option.
 Use `single` for a dedicated target that accepts repeated accesses at one address.
@@ -84,8 +95,13 @@ Use `single` for a dedicated target that accepts repeated accesses at one addres
 
 The window decode precedes FIXED refusal. Unmapped accesses return decode errors
 without a transfer. With `single`, an APB beat visits enabled physical words,
-AXI4-Lite uses an aligned word and AHB uses strobe-shaped SINGLE transfers. A
-target error does not stop later FIXED beats.
+AXI4-Lite uses an aligned word and AHB uses strobe-shaped SINGLE transfers. APB
+and Lite
+errors allow later FIXED beats to run. AHB RETRY or SPLIT aborts the packet.
+
+APB3 and APB2 skip a partially
+selected physical word and flag the packet. Fully selected words in the same
+beat and later beats still execute. Earlier writes retain their effects.
 
 A beat wider than the target engine fails without access. The APB engine word is
 32 bits. FIXED is never packetized, and dedicated targets accept at most 16

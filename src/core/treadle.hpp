@@ -11,9 +11,10 @@
 // Treadle: the shared output arbiter of the switch graph lowering.
 //
 // An arbiter selects one candidate per physical output and holds that grant (owner/held) from the
-// packet head until its tail transfers. Hold and release are common to every policy; a policy
-// decides only the unheld choice and how its own state moves. The output multiplexer stays with the
-// caller, which supplies it as callbacks so the netlist keeps a fixed construction order.
+// first offer until a request tail, response tail or response segment end transfers. Hold and
+// release are common to every policy; a policy decides only the unheld choice and how its own state
+// moves. The output multiplexer stays with the caller, which supplies it as callbacks so the
+// netlist keeps a fixed construction order.
 namespace nocloom::detail::treadle {
 enum class Policy {
   // Search starts after the last released winner.
@@ -95,7 +96,7 @@ inline const char *policy_name(Policy policy) {
 }
 struct Candidate {
   ValueId valid;
-  // Packet tail marker (required).
+  // Request tail, or response tail or cut marker (required).
   std::optional<ValueId> last;
   // Priority level, on every candidate or none, one common width: only valid
   // candidates of the highest valid level are eligible for an unheld choice.

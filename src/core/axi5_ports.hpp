@@ -251,7 +251,8 @@ struct Axi5DataPorts {
 };
 // The values an AXI5 initiator returns with each response of a request
 // (docs/axi5.md#response-echoes): AxIDUNQ on BIDUNQ and RIDUNQ, AxLOOP on BLOOP and RLOOP. A target
-// drives the request signals zero and ignores the response ones. With trace the request's AxTRACE
+// drives AxLOOP low. AxIDUNQ depends on the operation (Axi4OutletProfile::echo). The target
+// outlet ignores the returned IDUNQ and LOOP signals. With trace the request's AxTRACE
 // is stored too: BTRACE and RTRACE hold it OR the trace bits of the response. bits() is the width
 // of one direction's stored value: the unique bit lowest, the loop value above it, the trace bit
 // on top.

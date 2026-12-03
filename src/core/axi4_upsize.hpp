@@ -13,8 +13,8 @@ namespace nocloom::detail {
 //   AxSIZE the full width for several words or the smallest size covering the
 //   bytes of a single word. Source beats merge into target words by lane; a
 //   word goes out when the next beat leaves it or at the last beat.
-// - WRAP whose container fits one word becomes one full-width INCR beat at the
-//   container base. A larger container becomes a full-width target WRAP; a
+// - WRAP whose container fits one word becomes one INCR beat at the container base,
+//   with AxSIZE set to the container size. A larger container becomes a full-width target WRAP; a
 //   write whose start is not word aligned starts one word later and sends the
 //   start word last, merged with the beats that wrap back into it.
 // Read responses fan each target word back out to the source beats it holds,
@@ -22,8 +22,9 @@ namespace nocloom::detail {
 // direction retain original descriptors until upstream completion. With K > 1
 // a read enters only as it passes on (its request never waits here). Joined, each
 // read keeps its own place, and a target word answers the oldest read of the word's
-// {source, AxID}, whatever read the previous word belonged to. Not joined (no ID to
-// tell reads apart, or single words), a shared gather serves the oldest open read.
+// {source, AxID}. Atomic pairs also use the steering tag. The non-joined path shares a gather
+// across reads. Before the first word it can switch to the oldest open read of the returned
+// key. It holds that read until completion.
 // Writes match the oldest retained descriptor of the returning source, ID and tag.
 // A legal outlet returns B only after accepting that packet; no early-B detector is
 // added here. K=1 is the single-descriptor path; joined changes

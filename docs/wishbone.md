@@ -63,7 +63,11 @@ externally.
 Ignoring ERR can leave that master waiting indefinitely.
 
 The target accepts `fixed_bursts`, `read_side_effects`, `access` and `timeout`.
-A target has one flow. Classic targets have capacity one. Pipelined targets
+A target has one flow. Classic targets accept only `max_outstanding: 1`. With
+burst tags, one packet owns the bus and another write can wait in the other
+bank.
+
+Pipelined targets
 accept `max_outstanding` from 1 to 16, with a default of one. A larger value
 produces `NCL_AXI4_CAPACITY`. A refused direction makes no bus access.
 
@@ -112,7 +116,7 @@ before the generator writes output.
 | Other byte order | Rejected | `endianness` is an unknown field. External lane conversion is required |
 | Partial address decode | Supported | See [address mapping](#addresses-and-byte-lanes) |
 | Cycle abort at an initiator | Supported | See [classic](wishbone-classic.md#initiators) and [pipelined](wishbone-pipelined.md) termination |
-| Cycle abort at a target | Not applicable | An issued transfer waits for termination, including after timeout. A tagged burst ends with [End-of-Burst](wishbone-registered-feedback.md#target-timeout) |
+| Cycle abort at a target | Not applicable | An issued transfer waits for termination. After timeout an untagged classic target also issues the remaining words of a started read. A tagged burst ends with [End-of-Burst](wishbone-registered-feedback.md#target-timeout) |
 | SYSCON clock and reset outputs | Not applicable | Integration supplies both |
 
 ## DATASHEET
@@ -190,7 +194,7 @@ synchronous network reset asserted for at least two rising edges. See
 | ACK | OKAY | PSLVERR low | OKAY |
 | ERR or enabled RTY | SLVERR | PSLVERR high | ERROR |
 | Source traffic to a Wishbone target | Burst words use the target cycle mode in packet order | No bursts, one transfer per requested word | Shaped accesses use the target cycle mode |
-| Protection at a Wishbone source | ID zero, LOCK zero, CACHE `0000` and PROT `010` | PPROT `010` on APB4 | HPROT from the request attributes |
+| Protection at a Wishbone source | ID zero, LOCK zero, CACHE `0000` and PROT `010` | PPROT `010` on APB4 with the AMBA preset | HPROT follows the [target attribute map](user-signals.md#target-attributes) |
 | Attributes at a Wishbone target | ID, CACHE, PROT, QoS and user are not bus signals | No protection signal | No HPROT signal |
 | Exclusive or locked sequence | Only a network monitor can preserve AXI exclusive semantics | No atomic RMW | No atomic RMW |
 

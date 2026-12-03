@@ -171,7 +171,7 @@ The network does not check the rules below, so the manager must satisfy them.
 | Feature | Behavior |
 | --- | --- |
 | `unique_id: true` | A tag-capable target drives AxIDUNQ high for tagged requests. Prefetch and [other extended opcodes](ace5-lite-opcodes.md) can require AWIDUNQ high with Invalid. Initiator BIDUNQ and RIDUNQ echo the request value |
-| Decode miss | Returns DECERR with BTAGMATCH Fail for Match writes and zero RTAG for reads |
+| Decode miss | When answered, returns DECERR, or SLVERR with `slverr_only: true`. Match writes return BTAGMATCH Fail and reads return zero RTAG |
 | Target timeout, `on_expiry: error` | Returns SLVERR with BTAGMATCH Fail for Match writes and zero RTAG for reads |
 | Error log | Target logs observe 32-bit targets only ([error logging](error-logging.md#supported-networks)) and do not observe tag-capable targets. Link parity logs work on 32-bit networks with tag-capable endpoints |
 | Interface checks | `interface_check: all` adds AxCTLCHK3 for AxTAGOP, WTAGCHK, RTAGCHK, and covers BCOMP and BTAGMATCH in BRESPCHK. See [interface checks](axi5-interface-checks.md) |

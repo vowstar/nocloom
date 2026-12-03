@@ -565,6 +565,34 @@ TEST_CASE("Targets drive AxREGION from the address map and AxQOS from the level"
                            "[3:0] nl_t_ram_awqos,", "[3:0] nl_t_ram_arqos,"})
     CHECK(rtl.find(port) != std::string::npos);
   CHECK(rtl.find("nl_i_cpu_awregion") == std::string::npos);
+  for (const auto *suffix : {".map.json", ".bundle.json"}) {
+    const auto doc = nlohmann::json::parse(artifact(r.value(), suffix));
+    const auto &contract = doc.at("definition").at("contract");
+    const auto &present = contract.at("omitted_attributes");
+    for (const auto &[field, ports] : present.items()) {
+      const std::string signal = field == "AxQOS_present_on" ? "qos" : "region";
+      CHECK(ports.size() == 2);
+      for (const auto *channel : {"aw", "ar"}) {
+        const auto port = std::string("nl_t_ram_") + channel + signal;
+        CHECK(std::find(ports.begin(), ports.end(), port) != ports.end());
+      }
+    }
+    CHECK(present.contains("AxREGION_present_on"));
+    CHECK(contract.at("arbitration").at("qos").at("physical_AxQOS") ==
+          present.at("AxQOS_present_on"));
+  }
+  auto compact = d;
+  compact.targets[0].name = "ram_DECERR";
+  for (auto &source : compact.initiators)
+    source.slverr_only = true;
+  compact.transport->compact_failure_responses = true;
+  const auto compact_result = generate(compact);
+  REQUIRE(compact_result);
+  const auto compact_map = nlohmann::json::parse(artifact(compact_result.value(), ".map.json"));
+  const auto &ports = compact_map.at("definition").at("contract").at("omitted_attributes");
+  CHECK(ports.at("AxQOS_present_on").size() == 2);
+  for (const auto &port : ports.at("AxQOS_present_on"))
+    CHECK(port.get<std::string>().starts_with("nl_t_ram_DECERR_"));
   const auto refused_at = [&](auto edit, const std::string &code, const std::string &field) {
     auto bad = d;
     edit(bad);
@@ -2166,7 +2194,20 @@ TEST_CASE("AXI5 MTE validation, level compatibility and end-to-end generation", 
       CHECK(has(refused(d), "NCL_TARGET_ID_POLICY", "targets[0].id_policy"));
       // Pooled ID policy works on the same narrow id_width.
       d.targets[0].id_policy = TargetIdPolicy::Pooled;
-      CHECK(generate(d));
+      const auto generated = generate(d);
+      REQUIRE(generated);
+      const auto map = nlohmann::json::parse(artifact(generated.value(), ".map.json"));
+      const auto &contract = map.at("definition").at("contract");
+      CHECK(contract.at("target_id")
+                .at("pooled")
+                .get<std::string>()
+                .ends_with("slot_reusable_when_all_response_credits_of_the_key_retire"));
+      const auto &ids =
+          contract.at("target_outstanding").at("unexpected_response_id").at(d.targets[0].name);
+      CHECK(ids.at("B")
+                .at("completion")
+                .get<std::string>()
+                .find("complete_after_all_required_parts") != std::string::npos);
     }
     // Pair packet limit or boundary below 64 bytes is rejected.
     {
@@ -2544,6 +2585,14 @@ output: {backend: verilog, language: verilog_2001}
     CHECK(rtl.find("nl_i_cpu1_awatop") != std::string::npos);
     CHECK(rtl.find("nl_t_mem_awatop") != std::string::npos);
     const auto &map = artifact(out.value(), ".map.json");
+    for (const auto suffix : {".map.json", ".bundle.json"}) {
+      const auto contract =
+          nlohmann::json::parse(artifact(out.value(), suffix))["definition"]["contract"];
+      CHECK(contract["connectivity"]["atomic_miss"].get<std::string>().find(
+                "even_with_default_target") != std::string::npos);
+      CHECK(contract["ordering"]["decode_miss"].get<std::string>().find(
+                "connectivity.atomic_miss") != std::string::npos);
+    }
     CHECK(map.find("atomic_initiators") != std::string::npos);
     CHECK(map.find("atomic_targets") != std::string::npos);
   }

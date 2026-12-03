@@ -26,9 +26,12 @@ reach the target as zero. Read words gather into each initiator beat as soon as
 that beat is complete. A failed subresponse makes that entire initiator beat
 zero.
 
-Target errors do not cancel the remaining accesses.
+Conversion accumulates errors in the source response. The target protocol
+sets the drain rules, including
+[AHB RETRY and SPLIT](ahb.md#ahb-target-transfers).
 
-A FIXED burst whose transfer is wider than the target is refused. INCR and WRAP
+A FIXED beat wider than the target engine is refused. APB engines use a 32-bit
+container even at 8-bit and 16-bit ports. INCR and WRAP
 pieces retain their byte address sequence under the packet rules. A wide
 physical port does not permit an AxSIZE transfer wider than 128 bytes. Read
 values outside the requested byte lanes are unspecified, except as stated for
@@ -43,9 +46,9 @@ The default `narrow_bursts: merge` packs narrow beats into words regardless of
 AxCACHE. A wider AXI target can merge them again. Packing reduces the number
 of transfers. It can change the address, size, length or burst type beyond the
 rules for non-modifiable transactions in AMBA AXI and ACE IHI 0022E, section A4.3.
-Use this profile only with targets that accept those transformations. On a
-uniform-width path, target width conversion leaves the narrow INCR descriptor
-from the initiator unchanged after initiator packing.
+Use this profile only with targets that accept those transformations. Without
+a target width merger, the target receives the INCR descriptor from the
+initiator's packetizer.
 
 `narrow_bursts: merge_modifiable` sends each eligible non-modifiable narrow INCR
 beat as a separate packet. It also changes the transaction shape. See

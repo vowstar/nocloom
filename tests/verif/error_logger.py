@@ -569,6 +569,11 @@ def offsets(map_path):
     assert set(bank) - {"banks"} == {"access_kinds", "bank", "bank_bytes", "base", "capabilities",
                                      "error_classes", "layout", "log_index", "logger_index",
                                      "registers", "unmapped"}, sorted(bank)
+    assert "requests a clear" in bank["access_kinds"]["rw1c"]
+    for entry in bank.get("banks", [bank]):
+        descriptions = {r["name"]: r["description"] for r in entry["registers"]}
+        assert ("probe loss" in descriptions["record_overflow"]) == (entry["logger_index"] == 0)
+        assert "simultaneous capture" in descriptions["record_held"]
     fields = {r["name"]: r for r in bank["registers"]}
     lines = [f"`define SERIAL_WORD_BITS "
              f"{network['definition']['error_logs']['errors']['serial_word_bits']}\n",

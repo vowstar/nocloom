@@ -38,9 +38,6 @@ def contract(mode, mapping, outstanding=None):
             expected[name] = {'mode': 'network', 'reservations': extra.get('exclusive_monitor', {}).get('reservations', 8),
                               'granule_bytes': granule(mode), 'owner_flags': OWNER_FLAGS}
     if mode in SPLIT_MODES:
-        assert definition['contract']['packets']['narrow_exclusive'] == (
-            'narrow_bursts_merge_modifiable_sources_never_send_a_narrow_INCR_with_AxLOCK_set_one_'
-            'beat_per_packet_packet_limits_still_cut_it_at_targets_without_exclusive')
         assert definition['transport']['narrow_bursts'] == ['s0']
     else:
         # Packets without a splitting source keep the plain contract.
@@ -49,12 +46,10 @@ def contract(mode, mapping, outstanding=None):
         assert 'exclusive_WRAP_sent_as_INCR' in definition['contract']['packets']['wrap']
         assert definition['contract']['packets']['narrow'] == (
             'narrow_bursts_merge_modifiable_sources_send_each_beat_of_a_narrow_INCR_with_'
-            'AxCACHE1_clear_as_a_packet_each_piece_one_unit_of_the_source_pool')
+            'AxCACHE1_and_AxLOCK_clear_and_no_atomic_as_a_packet_each_piece_one_unit_of_the_source_pool')
     if not expected:
         assert 'exclusive_targets' not in definition and \
             'exclusive_access' not in definition['contract']
-        assert definition['contract']['exclusive'] == \
-            'AxLOCK_ignored_normal_access_OKAY_never_EXOKAY_AXI_A7_2_5'
         return
     assert definition['exclusive_targets'] == expected, definition['exclusive_targets']
     rules = definition['contract']['exclusive_access']
@@ -74,8 +69,7 @@ def contract(mode, mapping, outstanding=None):
 
 
 def default_bytes(args, work, mode):
-    """Writing exclusive: none everywhere keeps the bytes of omitting it, and
-    the map then states the default (AxLOCK ignored, never EXOKAY)."""
+    """Writing exclusive: none everywhere keeps the bytes of omitting it."""
     plain = configuration(mode)
     for t in plain['targets']:
         for key in ('exclusive', 'exclusive_monitor', 'exclusive_owner_flags'):
@@ -94,8 +88,6 @@ def default_bytes(args, work, mode):
         definition = mapping['definition']
         assert 'exclusive_targets' not in definition and \
             'exclusive_access' not in definition['contract'], label
-        assert definition['contract']['exclusive'] == \
-            'AxLOCK_ignored_normal_access_OKAY_never_EXOKAY_AXI_A7_2_5'
     assert got[0] == got[1], got
 
 

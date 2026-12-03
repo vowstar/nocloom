@@ -284,6 +284,10 @@ TEST_CASE("Related cuts carry inherited level with the fragment and check admiss
   d.initiators[0].qos.levels.write = 2;
   aligned_clock_edges(d);
   const auto x = public_artifacts(d);
+  const auto &rules = x.map["definition"]["contract"]["arbitration"]["qos"]["inherited_level"];
+  CHECK_FALSE(rules.contains("crossing"));
+  CHECK(rules.at("related_crossing") ==
+        "related_and_edge_aligned_fragments_carry_input_inherited_level_or_valid_head_level");
   bool inherited_level = false;
   for (const auto &cut : x.map["network"]["cdc"]["cuts"])
     for (const auto &field : cut["fields"])

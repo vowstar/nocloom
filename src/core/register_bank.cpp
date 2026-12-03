@@ -106,11 +106,11 @@ RegisterBankPlan error_logger_bank(std::string name, const ErrorRecordShape &sha
     add(field, word, lsb, width, A::Ro, 0, description, unit);
   };
   add("capability_audit_flags", Id, 0, 1, A::RoFixed, shape.audit_bits != 0,
-      "The definition declares audit flags");
+      "The bank has an audit flags field");
   add("capability_user_flags", Id, 1, 1, A::RoFixed, shape.user_bits != 0,
-      "The network has user flags");
+      "The bank has a user flags field");
   add("capability_target_user_flags", Id, 2, 1, A::RoFixed, place.target_user_flags,
-      "The record of a target error keeps its user flags");
+      "The log selects whole_record. Target errors keep user flags when the bank has the field");
   add("capability_next_logger", Id, 3, 1, A::RoFixed, place.next_logger,
       "Another logger follows in the chain");
   add("capability_given_revision", Id, 4, 1, A::RoFixed, place.given_revision.has_value(),
@@ -121,14 +121,19 @@ RegisterBankPlan error_logger_bank(std::string name, const ErrorRecordShape &sha
   add("log_index", Id, 16, 6, A::RoFixed, place.log, "The log's place in error_logging.logs");
   add("layout", Id, 24, 8, A::RoFixed, error_log_layout, "The layout of this register table");
   add("record_held", State, 0, 1, A::Rw1c, 0,
-      "The logger holds a record. A written one clears it. The fields keep their values");
+      "Writing one with its byte strobe clears the held bit. A simultaneous capture sets it and "
+      "replaces the fields");
   add("record_overflow", State, 1, 1, A::Rw1c, 0,
-      "The logger dropped a record that passed its filter while it held one. A written one "
-      "clears it");
+      place.logger == 0
+          ? "The full bank lost a matching arrival or the delivered record reported a probe loss. "
+            "Writing one with its byte strobe clears the bit unless a new loss sets it"
+          : "A matching arrival was lost at the full bank. Writing one with its byte strobe clears "
+            "the bit unless a new loss sets it");
   add("alarm_enable", State, 8, 1, A::Rw, 0,
       "The alarm output follows record_held one cycle later while set");
   add("wait_when_full", State, 9, 1, A::Rw, 0,
-      "A record that finds the logger full waits on its path until the logger is cleared");
+      "While set, a full bank holds delivery of a record that reaches it. Clearing the bank or "
+      "disabling the wait releases this hold");
   ro("record_class", State, 4, shape.class_bits, "One bit per class, see error_classes");
   if (shape.checker_bits) {
     ro("record_parity_checker", Address, 0, shape.checker_bits,
@@ -142,8 +147,10 @@ RegisterBankPlan error_logger_bank(std::string name, const ErrorRecordShape &sha
     ro("record_wrap", State, 13, 1, "The access was a WRAP burst");
     ro("record_exclusive", State, 14, 1, "An exclusive access, on a decode miss only");
     ro("record_address_partial", State, 15, 1,
-       "The address holds only the kept low bits of the access");
-    ro("record_id", State, half, shape.id_bits, "The source AxID");
+       "Lost bits within the stored address width or a cut read. A wider source address can lose "
+       "high bits even when clear");
+    ro("record_id", State, half, shape.id_bits,
+       "Source transaction ID, zero for sources without an ID");
     ro("record_address_low", Address, 0, std::min(shape.address_bits, bus_bits),
        "The address the record keeps");
     ro("record_address_high", Extent, 0,

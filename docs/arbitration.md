@@ -17,7 +17,7 @@ gaps within a segment do not release the output.
 | Policy | Equal-level selection |
 | --- | --- |
 | `round_robin` | Rotate after service |
-| `fifo` | Oldest request arrival. Simultaneous arrivals use the output's deterministic candidate order |
+| `fifo` | Oldest request arrival. Simultaneous arrivals keep their previous relative order, highest candidate first after reset |
 | `rotating_priority` | Rotate priority among candidates |
 | `level_round_robin` | Keep a separate round-robin position per level |
 | `fixed_priority` | Use the declared candidate order |
@@ -26,7 +26,7 @@ gaps within a segment do not release the output.
 | --- | --- | --- |
 | `round_robin` | One position of `ceil(log2(n))` bits | Equal turns with one position |
 | `fifo` | One order bit per pair of candidates | Serve the oldest request |
-| `rotating_priority` | One counter of `ceil(log2(n))` bits | Change priority order after each packet independently of the winner |
+| `rotating_priority` | One counter of `ceil(log2(n))` bits | Advance after each completed packet or response segment, regardless of the winner |
 | `level_round_robin` | One position per scheduling level | Keep each level's turn |
 | `fixed_priority` | No policy state | Give a chosen requester first priority |
 
@@ -34,10 +34,8 @@ These sizes follow the fixed priority, variable priority and matrix arbiters in
 Dally and Towles, Principles and Practices of Interconnection Networks,
 sections 18.3 to 18.5. One bit per candidate pair is `n(n-1)/2` bits.
 
-The DesignWare Building Block library lists the same kinds of arbiter.
-Round robin is `DW_arb_rr`, first come first served is `DW_arb_fcfs` and
-static priority is `DW_arb_sp`. The arbiter with priority tiers and fair
-service among equals is `DW_arb_2t`.
+Common arbiter types include round robin, first come first served, static
+priority and two-level priority with fair service within each level.
 
 A node can override its individual outputs with another explicit policy.
 
@@ -62,11 +60,17 @@ incomplete or duplicate priority entries are rejected.
 
 Only fixed priority accepts `priority`.
 
-| Policy | Other packets served while one candidate waits, with `n` candidates |
+The table counts competing packet or response segment grants that finish
+while a request remains valid and the consumer continues accepting transfers.
+On a link that carries levels, these bounds apply while the request stays at
+the highest eligible level. A lower level has no overall wait bound.
+For `level_round_robin`, the request must also stay at one effective level.
+
+| Policy | Competing grants completed while one of `n` candidates waits |
 | --- | --- |
 | `round_robin`, `fifo` | At most `n - 1` |
 | `rotating_priority` | At most `2^ceil(log2(n))` |
-| `level_round_robin` | At most `n - 1` at the same level |
+| `level_round_robin` | At most `n - 1` other grants at the same level |
 | `fixed_priority` | No bound. Higher-priority candidates must eventually yield |
 
 FIFO simultaneous arrivals keep their previous order, highest candidate first
@@ -82,22 +86,25 @@ Rotating priority is an oblivious arbiter (Dally and Towles, *Principles and
 Practices of Interconnection Networks*, 2004, section 18.4.1). For power-of-two
 candidate counts, its priority order matches the PULP `common_cells`
 `rr_arb_tree` with `FairArb` set to 0. It advances a wrapping
-`ceil(log2(n))`-bit counter from zero after every packet, regardless of the
-winner. Its binary priority tree splits `n` candidates into a lower
+`ceil(log2(n))`-bit counter from zero at each packet or response segment tail transfer.
+Its binary priority tree splits `n` candidates into a lower
 `floor(n/2)` half and an upper half. At each node, the highest remaining counter
 bit selects which half goes first, and lower bits order both halves.
 
-Each split gives both halves equal shares of the `2^ceil(log2(n))`-packet
-period. Power-of-two counts give every candidate equal bandwidth, and every
-candidate takes first place at least once per period. When all candidates
-request, a candidate waits for at most `2^ceil(log2(n)) - 1` other packets
-before its turn, or `2^ceil(log2(n))` including a grant already held.
+Each split gives both halves equal shares of a period of `2^ceil(log2(n))`
+completed grants. Each grant serves one packet or response segment. Assume all
+candidates request continuously at the same highest eligible level and the
+receiver keeps accepting transfers. With a power-of-two count, each candidate
+receives an equal number of grants. The number of bytes depends on the grant's
+length.
+
+Each candidate takes first place at least once per period. It waits for
+at most `2^ceil(log2(n)) - 1` other grants, or `2^ceil(log2(n))` including
+a grant already held.
 
 The map records effective policies, candidate order, override origin, fixed
-priority order and service bounds. Bounds count completed competing packets and
-require eventual consumer acceptance. The level round robin bound applies while
-a request stays valid at one level. A packet counts at the level that received
-its grant. Interleaved response segments compete again after releasing their grants.
+priority order and service bounds. A grant counts at the level that received
+it. Interleaved response segments compete again after releasing their grants.
 
 With shared paths, each initiator merges its reads and writes before the
 network. With separate read and write paths there is no merger. The two

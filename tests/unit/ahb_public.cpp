@@ -326,7 +326,8 @@ TEST_CASE("AHB5 properties are typed and checked at both endpoints", "[ahb-publi
   const auto no_master = public_artifacts(d);
   const std::string writes =
       "bufferable_HPROT2_beats_complete_on_W_acceptance_and_ignore_the_B_unless_"
-      "seven_bit_HPROT6_is_shareable_other_writes_complete_their_last_beat_with_the_B_"
+      "shareable_exclusive_or_HBUSER_with_nonzero_transport_response_user_width_other_writes_"
+      "complete_their_last_beat_with_the_B_"
       "and_preserve_errors";
   CHECK(no_master.map["definition"]["contract"]["ahb_ingress"]["writes"] == writes);
   CHECK(no_master.port_width("nl_i_s0_hprot") == 4);

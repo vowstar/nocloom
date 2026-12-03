@@ -374,7 +374,8 @@ Admission check_admission(logic::Logic &l, const Axi4InitiatorProfile &p, const 
                          ? l.bit(1)
                          : l.b.binary(Op::UnsignedLess, d.size, l.b.constant(3, size_limit)));
   // AXI A7.2.4: at most 16 power-of-two beats, at most 128 bytes, aligned to total bytes.
-  // Window limits and minimum beat sizes also apply. Outside these windows AxLOCK is ignored.
+  // Window limits and minimum beat sizes also apply. Outside these windows no target monitor
+  // handles the access.
   if (p.exclusive_windows.empty() && !p.translation_exclusive) {
     a.locked = l.bind(prefix + ".locked", l.bit(0));
     a.exclusive_ok = l.bind(prefix + ".exclusive_ok", l.bit(1));

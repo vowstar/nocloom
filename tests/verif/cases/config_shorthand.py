@@ -43,8 +43,9 @@ CASES.append(dict(name="example-short", text=read(ROOT / "examples" / "scale_axi
 TEMPLATES = read(PAIRS / "templates_short.yaml")
 BACK_TO_BACK = (
     '+ definition.contract.apb_back_to_back: {"access":"SETUP_then_ACCESS_without_idle_when_ready",'
-    '"packet_capacity_per_direction":1,"read_response_capacity":2,'
-    '"reservation":"reserve_response_space_before_read_SETUP"}\n'
+    '"configured_max_outstanding":1,"read_response_capacity":2,'
+    '"reservation":"reserve_response_space_before_read_SETUP",'
+    '"write_buffering":"one_active_packet_next_write_can_queue_completed_response_can_wait"}\n'
     '+ definition.apb_back_to_back_targets: ["timer"]\n')
 CASES.append(dict(name="templates-back-to-back", expect="accept",
                   text=edit(TEMPLATES, "name: timer, use: regs", "name: timer, use: regs, apb_back_to_back: true"),

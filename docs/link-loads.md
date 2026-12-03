@@ -106,9 +106,8 @@ D bytes and starts at byte offset `o` of a word.
 | Read response from a target wider than the initiator | One for each initiator beat, and S / W for each beat where W is below the beat size S |
 | Write request from an initiator narrower than a target that does not merge narrow writes | The same as the row above |
 
-A target merges narrow writes in three cases. Its data width differs from the
-network data width. The longest packet of the initiator has more beats than the
-target `len_width` allows. Or the target has 32 bits.
+For a narrower initiator, the model packs writes for words of up to four bytes
+or a planned [width merger](width-conversion.md#width-transformation-details).
 
 Useful bytes are D for a write request and a read response, and 0 for the
 other packets. Wasted bytes are transfers times W minus useful bytes.
@@ -184,7 +183,8 @@ Each number is a rate times a time, as Little's law gives it.
 | `targets[]` | Packets | `occupancy_ns` | `limit`, the `max_outstanding` of the target |
 | `caches[]` | Fills | `miss_occupancy_ns` | Nothing. NocLoom has no miss table |
 
-`entries` of an initiator is a lower bound. It leaves out waiting, clock
+For nonzero traffic, `entries` of an initiator is a lower bound when known.
+It leaves out waiting, clock
 crossings, endpoint stages and pipes with a bypass port. A burst that reaches
 two targets counts the longer time.
 

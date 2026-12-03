@@ -7,7 +7,7 @@ Each target declares one or more global address windows. A mapping contains
 ## Target mappings
 
 The window includes addresses greater than or equal to `base` and less than
-`base + size`. The target byte address is
+`base + size`. For an address decoded by this map, the target byte address is
 `local_address + source_address - base`. The local interval must fit the
 target's address width.
 
@@ -70,50 +70,57 @@ Keep address inputs stable during affected traffic. See
 
 ## Decode misses
 
-A decode miss makes no target bus access. Set `default_target` to send misses
-to a connected target's response path. See the
+A decode miss makes no target bus access. For a legal atomic access, a whole
+unmapped page completes at the source, even with a named default target. See
+[atomic decode rules](axi5-atomic.md#supported-classes-and-local-answers). For
+ordinary misses,
+set `default_target` to use a connected target's response path. See the
 [miss packet limit](packets.md#miss-packet-limit). That target takes the role
 of the default subordinate that AMBA AXI recommends for an access that does not
 decode (IHI 0022, Read and write response structure).
 
-Local completion requires one outstanding transaction per direction and no
+Local completion of an ordinary miss requires one outstanding transaction per
+direction and no
 `default_target`. All reachable routing windows must start and end on 4 KiB
 boundaries. Legal AXI bursts stay within one such page.
-Networks with error logging or address selectors use a target response path.
+Address selectors or a target-response log require a target response path.
+Parity-only logging does not force this path.
 Initiators with multiple outstanding transactions and TL-UH also use that path.
 
-Initiators with `qos.shaper` use a target response path. The shaper charges
+Ordinary misses from initiators with `qos.shaper` use a target response path.
+The shaper charges
 the miss at request admission, or the bandwidth marker charges it at
 completion when `qos.marker` is set.
 
-Use `default_target` whenever an initiator needs a specific target to return
-miss responses. If a miss needs a target and `default_target` is omitted,
-NocLoom selects the target of the smallest reached
-[aligned block](#overlap-and-packet-boundaries). The miss then goes to a small
-peripheral window rather than a wide memory space. A block counts only when
-it starts inside the initiator's address space and belongs to a mapping of a
-target flow that the initiator reaches. Equal block sizes select the lowest
-global base, then the target name in lexical order. Target access attributes
-and burst boundaries do not affect this choice.
+If a miss needs a target and `default_target` is omitted, NocLoom selects the
+target of the smallest reached [aligned block](#overlap-and-packet-boundaries).
+A block counts only when it starts inside the initiator's address space and
+belongs to a mapping of a target flow that the initiator reaches. Equal block
+sizes select the lowest global block base, then the lowest target index (targets
+are indexed in name order). Target access attributes and burst boundaries do not
+affect this choice.
 
 Local misses use no network links and complete independently of target state.
-A target that timed out with `on_expiry: report` does not answer later misses.
-See [target timeouts](timeout-and-progress.md#target-timeouts).
+With `on_expiry: report`, TL-UH and multi-context TL-UL targets can still
+answer later misses. Other expired targets discard them. See
+[target timeouts](timeout-and-progress.md#target-timeouts).
 
 ## Error responses
 
 Each full AXI or AXI4-Lite initiator uses the responses below by default.
-Set `slverr_only: true` on an AXI initiator to return SLVERR for every failure,
-including local decode misses and DECERR from a target. OKAY and EXOKAY keep
+With `slverr_only: true`, decode, target and translation failures return
+SLVERR. An eligible WriteDeferrable retains DEFER and UNSUPPORTED. OKAY and
+EXOKAY keep
 their protocol meanings. A failed exclusive write that completes with OKAY
 still returns OKAY.
 
 | Failure | Default AXI response |
 | --- | --- |
-| Address decode or connectivity miss | DECERR |
-| Unmapped part of a decoded page | DECERR |
+| Ordinary address or connectivity miss, including a gap in a decoded page | DECERR |
+| Legal AXI5 atomic to a wholly unmapped page | DECERR on B and any required R |
+| Legal AXI5 atomic to an unmapped part of a decoded page | SLVERR on B and any required R |
 | Target SLVERR, APB PSLVERR, AHB ERROR | SLVERR |
-| Refused transfer or timeout with `on_expiry: error` | SLVERR |
+| Refused ordinary transfer or mapped failure with `on_expiry: error` | SLVERR. An unmatched [network exclusive write](timeout-and-progress.md#timeout-edge-cases) returns OKAY |
 | Target DECERR on a read | DECERR on each initiator beat supplied by that target read |
 | Target DECERR on a write | DECERR write response |
 | Untranslated request to a target window without `axi5.untranslated` | DECERR with no target access. See [AXI5 untranslated transactions](axi5-untranslated.md#target-selection) |
@@ -138,10 +145,12 @@ use it.
 APB initiators report every failure as PSLVERR. AHB initiators report supported
 failures as the two-cycle ERROR response. See [protocols](protocols.md) for
 bufferable AHB writes. Wishbone uses ERR and TileLink uses denied or corrupt.
+
 Internal responses distinguish decode and target failures by default, even
 when every AXI initiator reports failures as SLVERR. A network can use compact
-responses only if every AXI initiator sets `slverr_only: true` and no log
-records failure classes.
+responses only if every AXI initiator sets `slverr_only: true` and no
+target-response log
+records failure classes. Parity logs can still store their class.
 
 In networks with AXI initiators that all report failures as SLVERR, the
 compact format tends to use fewer logic cells. Set
@@ -171,10 +180,10 @@ Mappings can end exactly at the address-space limit.
 
 ## Default-target behavior
 
-An explicit `default_target` must name a connected target. A miss moves its
-address into that target's first routing window and makes no bus access. Its
-read returns the declared number of zero-data beats. Its write consumes all W
-beats before returning B.
+An explicit `default_target` must name a connected target. A miss routed to
+that target uses its selected routing window and makes no bus access. In
+normal operation a read returns the requested number of zero-data beats.
+A write consumes all W beats before returning B.
 
 The smallest reachable mapping whose base fits the initiator's address width
 selects the target flow, with ties resolved by global base and then condition.

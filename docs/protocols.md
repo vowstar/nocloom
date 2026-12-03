@@ -53,9 +53,10 @@ W and B. A write-only AXI initiator or full AXI target omits AR and R. APB, AHB,
 Wishbone and AXI4-Lite targets retain their signals but never access the refused
 direction. APB, AHB and Wishbone initiators reject this option.
 
-A target refuses the direction it does not support without bus access. Refused
-writes return one error after consuming W. Refused reads return zero data and an
-error on every beat.
+An ordinary data transfer in an unsupported direction makes no target access.
+A refused write consumes W and returns one error. A refused read returns zero
+data and an error on each beat. [Dataless operations](ace5-lite-opcodes.md)
+follow their opcode rules.
 
 AHB5 supports four-bit or seven-bit HPROT, optional HNONSEC and HMASTER. See
 [AHB5 basic properties](ahb.md#ahb5-basic-properties) for mappings and limits.

@@ -863,7 +863,7 @@ def wide_episodes(b):
 
 def split_episodes(b):
     """narrow_bursts merge_modifiable: an exclusive narrow INCR of the
-    64-bit source reaches each target as one burst (merged into 64-bit words
+    64-bit source reaches each target as one burst within the packet limit (merged into 64-bit words
     at the AXI4 targets), whatever the target's exclusive support; the same
     burst without AxLOCK goes out one packet per beat."""
     for t in ('tw', 'tx', 'tn'):
@@ -881,6 +881,16 @@ def split_episodes(b):
         b.write('s0', t, 0x80, length=3, size=2, tag=t + '_split_write')
         b.emit(f'  check({t}_awcount == mark_aw + 4, "{t.upper()}_NORMAL_WRITE_PER_BEAT");')
         b.read('s1', t, 0x80, length=3, tag=t + '_split_readback')
+    # tn has no monitor. Four 4-byte beats above fit the 16-byte limit exactly.
+    # Eight beats need a cut. Check all R beats and the B, and both target write channels.
+    for burst, shape in ((1, 'incr'), (2, 'wrap')):
+        b.episode('locked_' + shape + '_over_limit')
+        b.xread('s0', 'tn', 0x100, length=7, size=2, burst=burst)
+        for beat in range(8):
+            b.emit(f'  check(s0_rdata[{beat}] === 0, "REJECTED_RDATA_{beat}");')
+        b.emit('  mark_aw = tn_awcount;')
+        b.xwrite('s0', 'tn', 0x100, length=7, size=2, burst=burst)
+        b.emit('  check(tn_awcount == mark_aw, "REJECTED_NO_AW");')
     b.episode('narrow_exclusive_tp')
     b.xread('s0', 'tp', 0x40, length=3, size=2, ident=1, tag='tp_narrow_read')
     b.xwrite('s0', 'tp', 0x40, length=3, size=2, ident=1, tag='tp_narrow_write')

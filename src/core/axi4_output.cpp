@@ -99,10 +99,10 @@ constexpr const char *direction_capacity =
     "independent_direction_burst_owners_shared_bus_completion_grant";
 // The address contract of targets with sub-page windows or non-32-bit addresses.
 Json address_contract() {
-  return {{"decode", "full_transport_address_then_subtract_base_then_narrow_to_local_port"},
-          {"window", "4KiB_aligned_base_size_4KiB_multiple_or_power_of_two_below_4KiB"},
+  return {{"decode", "local_address_plus_global_byte_address_minus_mapping_base"},
+          {"window", "page_aligned_whole_pages_or_size_aligned_power_of_two_subpage"},
           {"subpage_remainder", "each_beat_DECERR_no_target_access_read_data_zero"},
-          {"routing", "whole_4KiB_page_one_window_per_page"}};
+          {"routing", "subpage_packet_boundaries_follow_reachable_mapping_edges"}};
 }
 template <class Bits> Json attribute_bits(const Bits &bits) {
   static const char *const text[] = {"0",      "1",          "bufferable", "modifiable", "allocate",
@@ -199,8 +199,8 @@ Json arbitration_output(const NetworkPlan &p, const std::string &key, const Arbi
           : std::string("lower_priority_served_when_higher_priority_candidates_yield");
   return entry;
 }
-Json arbitration_contract(const NetworkPlan &p) {
-  Json contract = {{"granularity", "packet_grant_held_from_head_to_tail_transfer"},
+Json arbitration_contract(const NetworkPlan &p, const Json &qos_ports) {
+  Json contract = {{"granularity", "release_on_request_last_or_response_last_or_cut_transfer"},
                    {"channels", p.exchange.separate()
                                     ? "read_and_write_packets_take_separate_graphs_and_arbiters"
                                     : "read_and_write_packets_share_each_output_arbiter"}};
@@ -220,15 +220,14 @@ Json arbitration_contract(const NetworkPlan &p) {
                                       "eventually_yield"
                                     : "every_output_bounded_wait";
   const auto shaped = [](const SourcePlan &s) { return s.qos.holds(); };
-  if (!p.levels() && std::ranges::none_of(p.sources, shaped))
+  if (!p.levels() && qos_ports.empty() && std::ranges::none_of(p.sources, shaped))
     return contract;
   if (p.levels())
     contract["service"] = "lower_levels_require_higher_levels_to_yield_no_global_wait_bound";
   contract["qos"] = {{"selection", "highest_valid_inherited_level_before_unheld_choice"},
-                     {"holding", "grant_kept_through_tail_transfer"},
+                     {"holding", "release_on_request_last_or_response_last_or_cut_transfer"},
                      {"fifo", "arrival_order_records_unfiltered_requests"},
-                     {"physical_AxQOS",
-                      p.mapped() ? "AWQOS_ARQOS_of_mapped_sources_only" : "absent_at_every_port"}};
+                     {"physical_AxQOS", qos_ports}};
   if (p.inherited_level_bits())
     contract["qos"]["inherited_level"] = {
         {"source", "packet_head_level_and_marker_levels"},
@@ -237,8 +236,19 @@ Json arbitration_contract(const NetworkPlan &p) {
         {"width_adapter",
          "serializer_passes_input_inherited_level_deserializer_adds_output_head_level"},
         {"response_level", "context_level_when_first_offered_kept_until_taken"},
-        {"crossing", "synchronized_inherited_level_and_head_levels_of_written_slots"},
         {"target_response", "levels_of_contexts_in_use_and_requests_held_back_a_cycle_later"}};
+  if (p.inherited_level_bits() && !p.cuts.empty()) {
+    const auto async = [](const ClockCut &cut) {
+      return std::holds_alternative<AsyncClockCut>(cut.options);
+    };
+    auto &level = contract["qos"]["inherited_level"];
+    if (std::ranges::any_of(p.cuts, async))
+      level[std::ranges::all_of(p.cuts, async) ? "crossing" : "async_crossing"] =
+          "synchronized_inherited_level_and_head_levels_of_written_slots";
+    if (!std::ranges::all_of(p.cuts, async))
+      level["related_crossing"] =
+          "related_and_edge_aligned_fragments_carry_input_inherited_level_or_valid_head_level";
+  }
   if (p.mapped())
     contract["qos"]["mapped_levels"] = "request_packet_level_field";
   for (const auto &s : p.sources) {
@@ -500,7 +510,7 @@ private:
                        "connectivity_or_source_ID_widths_may_change_all_of_them";
     if (pooled)
       rule["pooled"] = "one_live_key_per_ID_reads_and_writes_have_independent_pools_"
-                       "the_last_bus_response_releases_the_ID";
+                       "slot_reusable_when_all_response_credits_of_the_key_retire";
   }
   void network_record() {
     definition = {{"name", p.name},
@@ -514,6 +524,13 @@ private:
                     {"len_bits", h.plan.packet_len_bits},
                     {"max_outstanding", p.max_outstanding},
                     {"transport_word_bytes", p.transport_word_bytes}}}};
+    Json qos_ports = Json::array(), region_ports = Json::array();
+    for (const auto &port : h.ir.ports) {
+      if (port.signal == "awqos" || port.signal == "arqos")
+        qos_ports.push_back(port.name);
+      if (port.signal == "awregion" || port.signal == "arregion")
+        region_ports.push_back(port.name);
+    }
     contract() = {
         {"profile", "axi4_burst_exchange_v1"},
         {"capacity", "source_bursts_in_flight_shared_by_reads_and_writes"},
@@ -521,7 +538,7 @@ private:
         {"routing", !topology.contains("generated")
                         ? "explicit_independent_unique_route_graphs"
                         : "generated_one_switch_per_direction_connected_inputs_only"},
-        {"arbitration", arbitration_contract(h.plan)},
+        {"arbitration", arbitration_contract(h.plan, qos_ports)},
         {"progress", p.exchange.mixed
                          ? "mixed_routes_need_E1_E2_E3_at_shared_paths_and_endpoint_premises"
                      : p.exchange.separate()
@@ -533,12 +550,17 @@ private:
          {{"address_bits", p.transport_address_bits},
           {"target_bits", p.target_bits},
           {"routing", "requests_by_target_index_decoded_at_source_target_restores_span"}}},
-        {"attributes", "AxLEN_AxSIZE_AxBURST_AxPROT_AxID_preserved_AxCACHE_amba_mapping"},
-        {"omitted_attributes", "AxQOS_AxREGION_absent_at_every_port"},
-        {"exclusive", "AxLOCK_ignored_normal_access_OKAY_never_EXOKAY_AXI_A7_2_5"},
+        {"attributes",
+         "source_ID_restored_on_response_target_ID_follows_target_layout_"
+         "burst_fields_follow_packet_and_target_shape_CACHE_PROT_follow_target_mapping"},
+        {"omitted_attributes",
+         {{"AxQOS_present_on", qos_ports}, {"AxREGION_present_on", region_ports}}},
+        {"exclusive",
+         "no_monitor_admitted_access_ordinary_OKAY_on_success_mapped_locked_INCR_requiring_cut_"
+         "SLVERR_at_source_locked_WRAP_checked_as_INCR"},
         {"burst_admission",
          "size_within_bus_INCR_within_4KiB_FIXED_at_most_16_WRAP_aligned_2_4_8_16"},
-        {"unmapped", "DECERR_no_target_access_read_data_zero"},
+        {"unmapped", "ordinary_miss_DECERR_no_target_access_read_data_zero"},
         {"target_response", "OKAY_SLVERR_DECERR_preserved_EXOKAY_rejected"},
         {"read_error", "zero_error_beat_data_continue_remaining_beats"},
         {"write_error", "complete_all_beats_no_rollback"},
@@ -608,7 +630,8 @@ private:
     if (any(p.targets, [](const auto &t) { return t.external_protocol == Protocol::TlUh; }))
       contract()["tilelink_uh_target"] = {
           {"source", "packet_context_reserved_until_last_network_response"},
-          {"messages", "one_per_packet_multiple_Get_one_Put"},
+          {"messages",
+           "at_most_one_message_in_flight_per_packet_concurrent_Gets_oldest_write_issues_Puts"},
           {"ordering", "same_read_key_serial_write_packet_tickets"},
           {"segments", "multiple_contexts_read_message_end_cut_except_packet_last"}};
     if (any(p.targets, [](const auto &t) {
@@ -628,7 +651,8 @@ private:
           return t.external_protocol == Protocol::TlUl && t.tilelink_packet_outlet();
         }))
       contract()["tilelink"]["source"] =
-          "initiator_source_is_network_transaction_id_target_source_is_packet_context";
+          "initiator_source_is_network_transaction_id_single_context_targets_use_zero_multi_"
+          "context_targets_use_context_index";
     if (any(p.sources, [](const auto &s) { return s.external_protocol == Protocol::TlUh; }))
       contract()["tilelink_uh"] = {
           {"operations", "multibeat_Get_PutFullData_PutPartialData_local_HintAck"},
@@ -774,7 +798,7 @@ private:
     definition["target_attributes"] = targets;
     contract()["target_attributes"] =
         "listed_targets_map_each_attribute_bit_to_0_1_or_a_source_flag_bit0_first_allocate_is_"
-        "AxCACHE2_on_reads_AxCACHE3_on_writes_lookup_is_either_AHB_HPROT0_inverted_AXI4_AxLOCK_0";
+        "AxCACHE2_on_reads_AxCACHE3_on_writes_lookup_is_either_AHB_HPROT0_inverted";
   }
   // Network user flags: each source's driver of every flag and each target's AxUSER bits.
   // The response user field and the BUSER and RUSER widths of the endpoints that have them.
@@ -871,15 +895,18 @@ private:
     auto &packets = contract()["packets"];
     packets = {
         {"cut", "INCR_from_the_start_word_max_source_target_bytes_per_packet_limit_and_"
-                "packet_boundary_of_the_target_window_FIXED_unsplit_locked_SLVERR_if_cut"},
-        {"limit", "AXI4_min_2_pow_AxLEN_words_4KiB_APB_and_Lite_128B_AHB_16_words_a_pair_limit_"
-                  "may_narrow_limit_and_boundary_down_to_the_wider_data_width"},
+                "packet_boundary_of_the_target_window_FIXED_unsplit_locked_INCR_SLVERR_if_"
+                "cut_see_docs/packets.md"},
+        {"limit",
+         "target_baseline_then_endpoint_width_window_and_pair_constraints_see_docs/packets.md"},
         {"wrap", "cut_by_source_and_target_WRAP_limits_exclusive_WRAP_sent_as_INCR"},
         {"boundary", "AXI4_min_4KiB_local_space_AHB_min_1KiB_local_space_APB_and_AXI4_Lite_"
                      "local_space_then_the_largest_power_of_two_dividing_window_base_and_size"},
-        {"wide_to_32", "converter_rejects_an_unaligned_wide_INCR_in_its_first_packet_only"},
+        {"wide_to_32", "admitted_wide_INCR_downsizing_skips_words_below_the_start_word_see_docs/"
+                       "width-conversion.md"},
         {"narrow", "narrow_bursts_merge_modifiable_sources_send_each_beat_of_a_narrow_INCR_with_"
-                   "AxCACHE1_clear_as_a_packet_each_piece_one_unit_of_the_source_pool"},
+                   "AxCACHE1_and_AxLOCK_clear_and_no_atomic_as_a_packet_each_piece_one_unit_of_the_"
+                   "source_pool"},
         {"issue", "up_to_four_packets_of_one_burst_in_flight_per_direction"},
         {"pool",
          "reads_and_writes_share_max_outstanding_transactions_in_flight_the_last_"
@@ -888,9 +915,10 @@ private:
                      "span_the_burst"}};
     if (any(p.targets, &TargetPlan::read_side_effects)) {
       definition["read_side_effects_targets"] = names_if(p.targets, &TargetPlan::read_side_effects);
-      packets["exact"] =
-          "INCR_with_AxCACHE1_and_AxLOCK_clear_starting_in_such_a_target_goes_out_as_naturally_"
-          "aligned_power_of_two_blocks_one_access_each_reads_gathered_into_source_beats";
+      packets["exact"] = "admitted_ordinary_nonatomic_INCR_with_AxCACHE1_and_AxLOCK_clear_starting_"
+                         "in_such_a_target_goes_out_as_naturally_"
+                         "aligned_power_of_two_packet_blocks_reads_gathered_into_source_beats_"
+                         "physical_width_rules_see_docs/packets.md";
     }
     if (any(p.sources,
             [](const auto &s) { return s.outstanding > 1 && s.protocol == Protocol::Axi4; })) {
@@ -898,12 +926,14 @@ private:
                          "pieces_take_pool_units_instead";
       packets["outstanding"] =
           "single_packet_passthrough_preserves_tag_serial_write_or_read_takes_a_vacant_reassembly_"
-          "context_of_its_own_a_write_also_waits_for_packet_room_never_for_older_bursts";
+          "context_of_its_own_write_admission_checks_packet_room_later_group_changes_wait_for_"
+          "prior_pieces_see_docs/packets.md";
     }
     if (!split.empty())
       packets["narrow_exclusive"] =
           "narrow_bursts_merge_modifiable_sources_never_send_a_narrow_INCR_with_AxLOCK_set_one_"
-          "beat_per_packet_packet_limits_still_cut_it_at_targets_without_exclusive";
+          "beat_per_packet_if_its_mapped_window_requires_a_cut_source_refuses_whole_burst_even_"
+          "without_a_monitor";
   }
   void error_responses() {
     auto &encoding = contract()["internal_failure_encoding"];
@@ -913,7 +943,7 @@ private:
                 {"wide_read_beat", "any_failed_word_zeroes_the_whole_beat"}};
     if (p.failure_classes) {
       encoding["decode_failure_includes"] = {"address_decode_miss", "connectivity_miss",
-                                             "unmapped_page_remainder", "target_DECERR"};
+                                             "ordinary_unmapped_page_remainder", "target_DECERR"};
       encoding["read_packet"] =
           "each_source_beat_merges_only_its_target_words_decode_before_target_before_success";
       encoding["axi4_lite_write"] = "first_failed_word_class";
@@ -929,6 +959,12 @@ private:
           {"refused_transfer", "SLVERR"},
           {"timeout_on_expiry_error", "SLVERR"},
           {"other_failure", "SLVERR"}};
+      if (any(p.targets, [](const auto &t) {
+            return t.timeout && t.timeout->on_expiry == TimeoutAction::Error &&
+                   t.exclusive.mode == ExclusiveAccess::Network;
+          }))
+        contract()["axi_initiator_failure_responses"][s.name]["timeout_on_expiry_error"] =
+            "mapped_work_SLVERR_except_unmatched_network_exclusive_write_OKAY_see_target_timeout";
     }
   }
   // Topology, admitted pairs, windows in address order, endpoint address widths.
@@ -952,18 +988,23 @@ private:
     }
     contract()["connectivity"] = {
         {"unconnected_pair_or_address_outside_routing_windows",
-         "DECERR_from_the_reached_target_with_the_smallest_window_by_error_request_without_"
-         "target_handshake"},
+         "DECERR_by_error_request_to_target_of_smallest_reached_aligned_block_then_lowest_"
+         "global_block_base_then_lowest_target_index_no_target_handshake"},
         {"routing_window", "target_window_or_whole_4KiB_page_of_a_sub_page_window"},
         {"sub_page_remainder", "enters_the_network_outlet_answers_DECERR_without_target_handshake"},
         {"protocol_violation_priority", "SLVERR_before_route_decode"},
-        {"capacity", "a_miss_takes_one_of_the_source_bursts_in_flight"},
+        {"capacity",
+         "a_target_routed_miss_uses_source_packet_capacity_a_source_local_miss_issues_no_packet"},
         {"switch_decode", "each_switch_input_compares_only_the_windows_or_sources_it_can_carry"}};
     for (const auto &s : p.sources)
       if (s.default_target) {
         definition["default_targets"][s.name] = *s.default_target;
         contract()["connectivity"]["named_default_target"] = "the_listed_sources_send_misses_to_it";
       }
+    if (definition.contains("default_targets"))
+      contract()["connectivity"]["unconnected_pair_or_address_outside_routing_windows"] =
+          "DECERR_by_error_request_to_named_default_if_set_else_target_of_smallest_reached_aligned_"
+          "block_then_lowest_global_block_base_then_lowest_target_index_no_target_handshake";
     bool has_v12_translation = false, has_v34_translation = false, has_v12_address_map = false;
     for (const auto &s : p.sources) {
       if (s.translation_target) {
@@ -978,6 +1019,8 @@ private:
       }
     }
     if (has_v12_translation || has_v34_translation) {
+      contract()["address_transform"] = "mapped_access_uses_target_local_offset_once_translation_"
+                                        "target_receives_full_source_address";
       contract()["connectivity"]["translation_target"] =
           has_v12_translation && has_v34_translation
               ? "untranslated_requests_v1_v2_always_and_v3_v4_with_AxMMUVALID_high_go_to_the_"
@@ -1013,6 +1056,29 @@ private:
       c["routing_window"] = "target_window_less_the_smaller_mappings_overlapping_it";
       c["cut_page"] = "packets_cut_at_every_mapping_edge_one_outside_the_mappings_an_error_"
                       "request_to_the_default_target_DECERR_without_access";
+    }
+    if (any(p.sources, &SourcePlan::atomics)) {
+      auto &rules = contract()["connectivity"];
+      rules["atomic_miss"] = "unmapped_atomic_completes_at_source_even_with_default_target";
+      if (any(p.sources, [](const auto &s) { return s.axi5 && s.axi5->atomic.value_or(false); }))
+        rules["atomic_axi_response"] = "legal_whole_page_miss_decode_failure_on_B_and_any_required_"
+                                       "R_partial_page_gap_target_failure_see_docs/axi5-atomic.md";
+      if (any(p.sources, &SourcePlan::tl_atomic))
+        rules["atomic_tilelink_response"] = "unmapped_ArithmeticData_or_LogicalData_denied_corrupt_"
+                                            "AccessAckData_zero_see_docs/tilelink-uh-initiators.md";
+      auto &unmapped = rules["unconnected_pair_or_address_outside_routing_windows"];
+      unmapped = "ordinary_requests_" + unmapped.get<std::string>();
+      if (rules.contains("sub_page_remainder"))
+        rules["sub_page_remainder"] =
+            "ordinary_requests_enter_outlet_for_decode_failure_atomic_gap_is_refused_locally";
+      if (rules.contains("cut_page"))
+        rules["cut_page"] =
+            "ordinary_packets_cut_at_mapping_edges_routed_gap_uses_default_target_no_bus_access_"
+            "atomic_gap_in_partially_mapped_page_local_target_failure";
+      rules["ordinary_miss_scope"] =
+          "fallback_and_named_default_rules_apply_to_requests_needing_a_target_response";
+      if (rules.contains("named_default_target"))
+        rules["named_default_target"] = "listed_sources_send_target_routed_misses_to_it";
     }
     // Every mapping in address order; local only when it differs from the offset.
     std::vector<std::pair<const TargetPlan *, const MappingPlan *>> mappings;
@@ -1055,9 +1121,9 @@ private:
         {"initiators", field_by_name(p.sources, &SourcePlan::engine_bits)},
         {"targets", field_by_name(p.targets, &TargetPlan::data_bits)},
         {"transport", "per_endpoint_attachment"}};
-    contract()["attributes"] =
-        "ID_preserved_CACHE_PROT_follow_target_attributes_default_amba_ADDR_LEN_SIZE_BURST_"
-        "follow_narrow_to_wide_clamp_and_packets";
+    contract()["attributes"] = "source_ID_restored_target_ID_follows_target_layout_CACHE_PROT_"
+                               "follow_target_attributes_default_amba_ADDR_LEN_SIZE_BURST_"
+                               "follow_narrow_to_wide_clamp_and_packets";
   }
   void wishbone_fields() {
     const auto endpoints = [](const auto &list, bool target) {
@@ -1168,11 +1234,12 @@ private:
            })}};
       contract()["ahb5_properties"] =
           "optional_HNONSEC_as_AxPROT1_HPROT_and_HMASTER_preserved_between_AHB5_endpoints_"
-          "other_sources_HMASTER_zero_AXI4_shareable_zero_see_docs_ahb";
+          "absent_source_HMASTER_supplies_zero_target_monitor_adds_owner_bits_see_docs_ahb5";
       if (any(p.sources, &SourcePlan::ahb5)) {
         contract()["ahb_ingress"]["writes"] =
             "bufferable_HPROT2_beats_complete_on_W_acceptance_and_ignore_the_B_unless_"
-            "seven_bit_HPROT6_is_shareable_other_writes_complete_their_last_beat_with_the_B_"
+            "shareable_exclusive_or_HBUSER_with_nonzero_transport_response_user_width_other_writes_"
+            "complete_their_last_beat_with_the_B_"
             "and_preserve_errors";
         contract()["ahb_ingress"]["attributes"] =
             "AHB5_optional_HNONSEC_as_AxPROT1_HPROT_memory_types_as_AxCACHE_"
@@ -1275,7 +1342,8 @@ private:
       contract()["apb_back_to_back"] = {
           {"access", "SETUP_then_ACCESS_without_idle_when_ready"},
           {"read_response_capacity", 2},
-          {"packet_capacity_per_direction", 1},
+          {"configured_max_outstanding", 1},
+          {"write_buffering", "one_active_packet_next_write_can_queue_completed_response_can_wait"},
           {"reservation", "reserve_response_space_before_read_SETUP"}};
     }
     if (!apb_widths.empty()) {
@@ -1291,7 +1359,7 @@ private:
           {"exclusive", "APB3_APB2_exclusive_beats_still_require_at_least_32bits"}};
       if (has_apb)
         contract()["apb_targets"]["profile"] =
-            "dedicated_APB4_8_16_32bit_physical_data_32bit_container";
+            "dedicated_APB_8_16_32bit_physical_data_32bit_container";
     }
     if (has_dialects)
       dedicated_dialects();
@@ -1316,17 +1384,18 @@ private:
         {"response", "ERROR_target_error_RETRY_SPLIT_abort_packet_target_error_1bit_ERROR_"
                      "2bit_AMBA2_widths_in_ahb_hresp_widths"},
         {"fixed", fixed_reject},
-        {"protection", "HPROT3_2_CACHE1_0_HPROT1_PROT0_HPROT0_not_PROT2"},
+        {"protection", "AHB_Lite_amba_HPROT3_2_CACHE1_0_HPROT1_PROT0_HPROT0_not_PROT2_other_maps_"
+                       "see_definition.target_attributes_AHB5_see_docs/ahb5.md"},
         {"capacity", "three_write_packet_contexts_two_write_words_independent_B_snapshot_"
                      "one_read_issue_descriptor_two_response_metadata_slots_"
                      "counting_read_transfers_in_flight_shared_pipelined_bus"}};
     if (extended(Protocol::AhbLite))
       ahb["address"] = address_contract();
-    // Wider AHB words (their widths are in target_data_widths); 32-bit
+    // A physical AHB port can be wide even when its word matches the transport. 32-bit
     // configurations keep the text above.
-    if (any(p.targets, [&](const auto &t) {
-          return t.data_bits != p.burst_data_bits && t.data_bits > 32 &&
-                 t.protocol == Protocol::AhbLite;
+    if (any(p.targets, [](const auto &t) {
+          return t.protocol == Protocol::AhbLite && t.external_protocol != Protocol::TlUl &&
+                 t.data_bits > 32;
         })) {
       ahb["profile"] = "dedicated_no_shared_bus_retry";
       ahb["data_width"] =
@@ -1334,7 +1403,7 @@ private:
           "packets_of_beats_of_32_bits_or_more_are_bursts_byte_and_halfword_packets_SINGLE_"
           "write_word_full_when_strobes_cover_its_AxSIZE_container_partial_strobes_follow_write_"
           "rule_WRAP16_of_128_byte_beats_SINGLE_"
-          "narrower_sources_merged_into_target_words";
+          "eligible_beats_merge_when_the_plan_selects_a_target_merger_see_docs/width-conversion.md";
     }
     // HRESP port width of every AHB target: 1 (AHB-Lite/AHB5) or 2 (AMBA 2).
     definition["ahb_hresp_widths"] = by_name(p.targets, [](const auto &t) {
@@ -1402,7 +1471,8 @@ private:
       entry["access_kinds"] = {
           {"ro", "Reads a value and ignores writes. A field with a value is fixed at generation"},
           {"rw", "Reads back. Written under its byte's strobe. reset_value after reset"},
-          {"rw1c", "Reads a hardware value. A written one under its byte's strobe clears it"}};
+          {"rw1c", "A one written with its byte strobe requests a clear. Capture or loss in the "
+                   "same cycle takes priority"}};
       entry["unmapped"] = "An address of a bank that no register names reads zero and ignores "
                           "writes without an error";
       entry["error_classes"] = {{"decode", ClassDecode}, {"target", ClassTarget}};
@@ -1497,14 +1567,15 @@ private:
            {"write", "PSTRB_preserved_zero_strobe_quiet_no_rollback"},
            {"response", "PSLVERR_at_completion_to_SLVERR_later_beats_continue"},
            {"fixed", fixed_reject},
-           {"protection", "PPROT_from_AxPROT_CACHE_not_represented"},
+           {"protection", "amba_PPROT_from_AxPROT_other_maps_see_definition.target_attributes_"
+                          "CACHE_not_represented"},
            {"reset", "common_reset_cancels_SETUP_ACCESS_and_pending_responses"},
            {"capacity", direction_capacity}};
     if (uses(Protocol::Apb5))
-      apb["profile"] = "dedicated_APB_32bit_engine_PAUSER_PBUSER";
+      apb["profile"] = "dedicated_APB_32bit_engine";
     if (extended(Protocol::Apb4) || extended(Protocol::Apb5)) {
-      apb["profile"] = uses(Protocol::Apb5) ? "dedicated_APB_32bit_engine_PAUSER_PBUSER"
-                                            : "dedicated_APB4_32bit_data";
+      apb["profile"] =
+          uses(Protocol::Apb5) ? "dedicated_APB_32bit_engine" : "dedicated_APB4_32bit_data";
       apb["address"] = address_contract();
     }
     contract()["attributes"] = has_ahb
@@ -1539,8 +1610,10 @@ private:
           {"read", lane_read},
           {"reset", reset},
           {"capacity", direction_capacity},
-          {"response", "nonzero_BRESP_or_RRESP_to_SLVERR"},
-          {"protection", "AxPROT_preserved"}};
+          {"response", p.failure_classes
+                           ? "OKAY_preserved_code_3_uses_decode_failure_other_nonzero_to_SLVERR"
+                           : "OKAY_preserved_all_nonzero_codes_use_the_single_failure_class"},
+          {"protection", "amba_AxPROT_preserved_other_maps_see_definition.target_attributes"}};
     if (any(p.targets,
             [](const auto &t) { return t.data_bits == 64 && t.protocol == Protocol::Axi4Lite; }) ||
         (p.burst_data_bits == 64 && uses(Protocol::Axi4Lite)))
@@ -1555,7 +1628,10 @@ private:
     contract()["attributes"] = previous.starts_with("per_target_protocol_mapping_see_")
                                    ? previous + "_and_dedicated_dialects"
                                    : "per_target_protocol_mapping_see_dedicated_dialects";
-    contract()["target_response"] = "AXI_response_preserved_dedicated_target_errors_to_SLVERR";
+    contract()["target_response"] =
+        p.failure_classes
+            ? "per_target_protocol_Lite_preserves_decode_errors_other_dedicated_errors_to_SLVERR"
+            : "dedicated_target_errors_use_the_single_failure_class";
   }
   // Listed targets serve FIXED bursts; the others keep the SLVERR rule.
   void fixed_bursts() {
@@ -1591,8 +1667,9 @@ private:
       return;
     fixed["single"] = "each_beat_at_repeated_address_APB_enabled_physical_words_in_32bit_"
                       "container_AXI4_Lite_one_word_access_AHB_NONSEQ_SINGLE";
-    fixed["strobes"] = "zero_strobe_APB_AHB_quiet_Lite_WSTRB_zero_APB3_APB2_partial_physical_word_"
-                       "no_access_prior_effects_kept_current_beat_stops_later_beats_served";
+    fixed["strobes"] =
+        "zero_strobe_APB_AHB_quiet_Lite_WSTRB_zero_APB3_APB2_partial_physical_word_"
+        "skipped_packet_fails_full_words_of_this_and_later_beats_still_execute_prior_effects_kept";
     fixed["wider_than_target"] = "wider_than_engine_word_SLVERR_APB_engine_word_is_32bits";
   }
   // Target timeouts, and AHB burst shaping listed only for targets that leave
@@ -1607,16 +1684,72 @@ private:
     });
     if (!timeouts.empty()) {
       definition["target_timeouts"] = timeouts;
-      contract()["target_timeout"] = {
-          {"measure", "target_clock_cycles_after_one_with_a_request_or_unanswered_burst_and_no_"
-                      "response_offered_one_count_per_target_restarted_by_any_response"},
-          {"expiry", "target_failed_until_common_reset"},
-          {"responses", "none_or_with_on_expiry_error_SLVERR_after_the_window_decode_no_rollback"},
-          {"target_interface",
-           "handshakes_held_until_completed_late_responses_discarded_a_held_read_burst_finishes_"
-           "its_transfers_data_discarded_writes_get_no_further_data_nothing_else_starts"},
-          {"status", "nl_t_<target>_timed_out_high_after_expiry"},
-          {"not_detected", "stopped_target_clock_and_network_response_backpressure"}};
+      contract()["write_error"] =
+          "completed_target_writes_stand_timeout_completion_and_bus_drain_follow_target_timeout";
+      contract()["read_error"] = "returned_failed_beats_have_zero_data_after_expiry_held_and_new_"
+                                 "responses_follow_target_timeout";
+      auto &timeout = contract()["target_timeout"];
+      timeout["status"] = "nl_t_<target>_timed_out_high_until_common_reset";
+      timeout["not_detected"] = "stopped_target_clock_and_network_response_backpressure";
+      for (const auto &t : p.targets) {
+        if (!t.timeout)
+          continue;
+        auto &entry = timeout["targets"][t.name];
+        if (t.tilelink_packet_outlet()) {
+          entry["measure"] =
+              "per_packet_context_wait_for_A_ready_or_due_D_while_context_can_accept_"
+              "D_A_or_D_transfer_restarts_its_count";
+          entry["expiry"] = "status_latches_contexts_continue";
+          entry["responses"] = "work_can_complete_after_expiry";
+          entry["target_interface"] = "continues_A_and_D_transfers";
+          continue;
+        }
+        const char *bus = "hold_offered_transfer_until_accepted_discard_late_response";
+        if (t.external_protocol == Protocol::TlUl) {
+          entry["measure"] = "A_valid_without_ready_or_waiting_for_D_after_A";
+        } else if (t.external_protocol == Protocol::Wishbone) {
+          entry["measure"] = t.wishbone_pipelined
+                                 ? "request_stalled_or_accepted_request_waiting_for_termination"
+                                 : "active_cycle_and_strobe_waiting_for_termination";
+          if (t.wishbone_pipelined && t.outstanding > 1)
+            entry["measure"] = "shared_wait_for_acceptance_or_termination_restarts_on_request_"
+                               "acceptance_termination_or_buffered_response";
+          if (t.wishbone_burst_tags)
+            bus = "end_open_burst_with_at_most_one_more_transfer";
+          else if (t.wishbone_pipelined)
+            bus = "hold_offered_request_until_acceptance_then_issue_no_more_strobes";
+          else
+            bus = "finish_offered_transfer_continue_remaining_words_of_started_reads_discard_late_"
+                  "results";
+        } else if (t.protocol == Protocol::Axi4 || t.protocol == Protocol::Axi4Lite) {
+          entry["measure"] = "independent_AW_W_AR_handshake_waits_and_B_R_response_waits_"
+                             "outlet_backpressure_on_eligible_response_restarts_all_counts";
+          bus = t.protocol == Protocol::Axi4Lite
+                    ? "hold_offered_transfers_continue_words_of_started_reads_discard_late_B_R_no_"
+                      "further_W"
+                    : "hold_offered_AW_W_AR_until_accepted_drain_late_B_R_no_further_W";
+        } else if (t.protocol == Protocol::AhbLite) {
+          entry["measure"] = "HREADY_low_with_address_data_or_transfer_ready_to_replace_BUSY";
+          bus = "issued_reads_finish_unfinished_write_blocks_stay_BUSY";
+        } else {
+          entry["measure"] = "APB_ACCESS_with_PSEL_PENABLE_and_no_PREADY";
+          bus = "finish_offered_access_continue_remaining_physical_words_of_started_reads_discard_"
+                "late_results";
+        }
+        entry["expiry"] = "target_failed_until_common_reset";
+        entry["responses"] =
+            t.timeout->on_expiry == TimeoutAction::Error
+                ? "held_responses_can_leave_unanswered_work_returns_errors_after_window_decode_no_"
+                  "rollback"
+                : "held_responses_can_leave_no_response_for_unanswered_or_later_work";
+        if (t.timeout->on_expiry == TimeoutAction::Error &&
+            t.exclusive.mode == ExclusiveAccess::Network)
+          entry["responses"] =
+              "held_responses_can_leave_window_decode_first_unmatched_network_exclusive_write_OKAY_"
+              "matched_write_SLVERR_no_target_access_other_unanswered_work_returns_errors_no_"
+              "rollback";
+        entry["target_interface"] = bus;
+      }
     }
     const auto shaping = by_name(p.targets, [](const TargetPlan &t) -> std::optional<Json> {
       if (t.fixed_length)
@@ -1661,8 +1794,10 @@ private:
                                       {"granule_bytes", x.granule},
                                       {"owner_flags", owner_flags(x)}}};
     });
-    contract()["exclusive"] = "per_target_see_exclusive_targets_other_targets_AxLOCK_"
-                              "ignored_normal_access_OKAY_never_EXOKAY";
+    contract()["exclusive"] =
+        "per_target_see_exclusive_targets_other_targets_no_monitor_admitted_access_"
+        "ordinary_OKAY_on_success_mapped_locked_INCR_requiring_cut_SLVERR_at_source_"
+        "locked_WRAP_checked_as_INCR";
     Json rules = {
         {"admission", "exclusive_to_listed_target_1_2_4_8_or_16_beats_aligned_to_total_bytes_not_"
                       "FIXED_else_SLVERR_no_target_access_AXI_A7_2_4"},
@@ -1743,9 +1878,8 @@ private:
     for (const auto &s : p.sources)
       if (s.external_protocol == Protocol::TlUh)
         definition["outstanding"]["initiators"][s.name] = s.tl_message_slots;
-    contract()["capacity"] =
-        "source_bursts_per_direction_as_many_transactions_shared_by_reads_and_writes_target_"
-        "bursts_shared_by_reads_and_writes_see_outstanding";
+    contract()["capacity"] = "source_capacity_shared_by_reads_and_writes_target_"
+                             "bursts_shared_by_reads_and_writes_see_outstanding";
     if (multi_source) {
       // Full AXI lists its table bound; Lite appears only when its table limits the two keys.
       definition["outstanding"]["initiator_id_tables"] = by_name(p.sources, [](const auto &s) {
@@ -1776,14 +1910,20 @@ private:
                  "while_every_entry_is_busy"},
           {"responses", "same_ID_in_issue_order_different_IDs_in_any_order_with_the_original_"
                         "AxID_steered_by_the_Weft_tag_no_reorder_storage"},
-          {"decode_miss", "DECERR_from_the_default_target_without_target_access"},
+          {"decode_miss",
+           "DECERR_without_bus_access_local_at_listed_sources_else_from_default_target"},
           {"local_errors", "admission_and_burst_shape_errors_complete_locally_as_their_own_"
                            "destination_after_every_earlier_burst_of_their_ID"},
-          {"write_data", "each_burst_AW_then_its_W_beats_contiguous_never_interleaved"},
+          {"write_data",
+           "AW_and_W_each_follow_write_burst_order_beats_contiguous_never_interleaved"},
           {"read_data", "in_network_arrival_order_bursts_of_different_IDs_may_interleave_"
                         "beat_by_beat_bursts_of_one_ID_never_interleave"},
           {"liveness", "head_of_line_blocking_a_burst_waiting_for_its_ID_or_an_ID_entry_holds_"
                        "every_later_burst_of_its_direction"}};
+      if (any(p.sources, &SourcePlan::atomics))
+        ordering["decode_miss"] =
+            "ordinary_misses_local_at_listed_sources_else_target_routed_atomic_misses_follow_"
+            "connectivity.atomic_miss";
       if (p.exchange.mixed) {
         ordering["new_destination"] =
             "a_burst_waits_for_the_last_response_of_its_ID_before_changing_destination";
@@ -1794,7 +1934,7 @@ private:
       // bursts per source.
       if (!h.plan.cuts.empty())
         ordering["crossings"] =
-            "every_crossing_FIFO_keeps_its_words_in_order_and_carries_the_response_tag";
+            "every_crossing_keeps_its_words_in_order_and_carries_the_response_tag";
       if (any(p.targets, has_exclusive))
         ordering["exclusive"] = "monitors_key_on_owner_exclusive_bursts_follow_the_per_ID_order";
     }
@@ -1816,39 +1956,92 @@ private:
     if (!widened && !lite_multi)
       return;
     auto &pool = contract()["target_outstanding"];
-    if (widened)
-      pool = {{"pool", "reads_and_writes_share_the_capacity_a_burst_holds_an_entry_from_its_head_"
-                       "until_the_cycle_after_its_last_response_word_leaves_a_head_enters_only_"
-                       "below_the_capacity"},
-              {"reads", "AR_in_arrival_order_an_R_belongs_to_the_oldest_read_of_its_RID_not_yet_"
-                        "received_a_burst_beats_arrive_together_behind_a_width_merge_reads_in_"
-                        "flight_share_one_source_and_AxID"},
-              {"writes", "AW_then_all_W_beats_per_burst_in_arrival_order_B_matched_to_the_oldest_"
-                         "burst_of_its_target_ID"},
-              {"unexpected_response_id", "BREADY_takes_only_a_B_naming_the_oldest_write_of_its_"
-                                         "target_ID_other_B_wait_an_R_with_another_RID_mid_burst_"
-                                         "or_naming_no_read_answers_SLVERR_for_its_beat"},
-              {"local_completion", "window_decode_misses_answer_DECERR_writes_before_any_later_"
-                                   "write_of_the_same_target_ID_reads_once_every_earlier_read_is_"
-                                   "received"},
-              {"packets", "each_packet_uses_one_pool_entry_same_source_tag_keeps_separate_ordered_"
-                          "contexts_source_burst_capacity_and_four_packet_splitter_limit_are_"
-                          "independent"}};
+    if (widened) {
+      pool = {
+          {"pool", "normal_single_entry_on_final_response_multi_entry_cycle_after_final_response_"
+                   "admit_below_the_shared_limit"},
+          {"reads", "AR_in_arrival_order_an_R_belongs_to_the_oldest_read_of_its_RID_not_yet_"
+                    "received"},
+          {"writes", "AW_and_W_bursts_in_arrival_order_B_matches_oldest_eligible_write_for_its_"
+                     "response_part_and_BID_complete_after_all_required_parts"},
+          {"local_completion", "window_decode_misses_answer_DECERR_writes_before_any_later_"
+                               "write_of_the_same_target_ID_reads_after_earlier_issued_reads_are_"
+                               "received_and_earlier_local_reads_complete"},
+          {"packets", "each_packet_uses_one_pool_entry_same_source_tag_keeps_separate_ordered_"
+                      "contexts_source_burst_capacity_and_four_packet_splitter_limit_are_"
+                      "independent"}};
+      pool["release_event"] =
+          "normal_completion_final_response_transfer_standalone_merged_read_uses_network_tail_"
+          "report_timeout_can_reclaim_silently_see_docs/timeout-and-progress.md";
+      target_response_ids(pool);
+    }
     if (lite_multi)
       pool["dedicated_lite"] =
           "packets_of_one_direction_in_flight_up_to_the_capacity_words_of_a_burst_issue_back_"
           "to_back_without_waiting_for_B_or_R_a_direction_change_waits_for_every_earlier_"
           "packet_response_one_B_after_the_last_words_B";
-    if (widened && merging())
+    if (any(p.targets, [](const auto &t) {
+          return t.protocol == Protocol::Axi4 && t.outstanding > 1 && t.upsize.has_value();
+        }))
       pool["merge_contexts"] =
-          "K_packet_contexts_per_direction_B_restores_oldest_matching_source_ID_tag_"
-          "R_FIFO_owns_shared_gather_until_final_upstream_beat_same_tag_packets_are_distinct";
+          "K_contexts_per_direction_B_matches_oldest_source_ID_tag_joined_R_selects_oldest_"
+          "source_ID_per_word_atomic_network_also_matches_tag_unmatched_atomic_R_bypasses_shared_"
+          "gather_selects_oldest_matching_key_at_start_then_holds_read";
+  }
+  void target_response_ids(Json &pool) {
+    for (unsigned i = 0; i < p.targets.size(); ++i) {
+      const auto &t = p.targets[i];
+      if (t.protocol != Protocol::Axi4 || t.outstanding <= 1 || !t.id_bits.value_or(0))
+        continue;
+      const bool pooled = t.id_policy == TargetIdPolicy::Pooled;
+      const bool by_beat = joined_target(p, t);
+      auto &ids = pool["unexpected_response_id"][t.name];
+      ids["layout"] = "slot_table";
+      if (t.timeout)
+        ids["scope"] = "before_timeout_expiry_late_responses_follow_target_timeout";
+      ids["id_policy"] = pooled ? "pooled" : folds_target_id(p, i) ? "folded" : "fields";
+      const bool parks_b = by_beat || !t.write_only;
+      if (!t.read_only) {
+        auto &b = ids["B"];
+        b["port"] = t.write_only ? "accepts_into_B_pipe_if_room"
+                    : pooled     ? "accepts_into_ID_return_stage_if_room"
+                                 : "accepts_if_parking_path_has_room";
+        b["unowned_pooled_id"] = pooled ? "held_in_ID_return_stage_until_owned" : "not_applicable";
+        b["completion"] = "match_oldest_eligible_write_of_BID_for_response_part_complete_after_all_"
+                          "required_parts_no_error_synthesized_for_mismatch";
+        b["unmatched_owned_or_unpooled"] = parks_b  ? "parked_until_eligible_match"
+                                           : pooled ? "held_in_ID_return_stage_until_eligible_match"
+                                                    : "held_in_B_pipe_until_eligible_match";
+      }
+      if (!t.write_only) {
+        auto &r = ids["R"];
+        r["interleaving_allowed"] = interleaved_target(p, t);
+        r["selection"] = by_beat ? "oldest_eligible_read_of_RID_on_each_beat"
+                                 : "oldest_eligible_read_of_RID_then_hold_through_burst";
+        r["port"] = pooled ? "accepts_into_ID_return_stage_if_room"
+                           : "accepts_if_target_read_is_owed_and_path_has_room";
+        r["unowned_pooled_id"] = pooled ? "held_in_ID_return_stage_until_owned" : "not_applicable";
+        r["unmatched"] =
+            "accepted_unmatched_R_uses_oldest_eligible_read_and_returns_SLVERR_for_its_beat";
+        if (!by_beat) {
+          r["unmatched"] =
+              "without_a_held_read_accepted_unmatched_R_uses_oldest_eligible_read_and_returns_"
+              "SLVERR_for_its_beat";
+          r["changed_id_in_burst"] =
+              "accepted_R_with_wrong_ID_for_held_read_returns_SLVERR_for_its_beat";
+        }
+      }
+    }
   }
   // The shared contract uses the encoding of the selected internal response format.
   void error_encoding() {
     if (p.failure_classes)
       return;
-    decerr_as_slverr(contract());
+    // These records describe failure responses. Endpoint and port names elsewhere are literal.
+    for (const auto *key : {"unmapped", "connectivity", "ahb_targets", "apb_targets",
+                            "dedicated_dialects", "fixed_bursts", "ordering", "target_outstanding"})
+      if (auto at = contract().find(key); at != contract().end())
+        decerr_as_slverr(*at);
     if (contract().contains("target_response"))
       contract()["target_response"] = "OKAY_preserved_every_target_error_to_SLVERR";
   }
@@ -1904,26 +2097,35 @@ private:
     for (const auto &[object, domain] : h.plan.object_domains)
       if (object.starts_with("source/") || object.starts_with("target/"))
         domains[object[0] == 's' ? "initiators" : "targets"][object.substr(7)] = domain;
+    if (h.plan.cuts.empty()) {
+      contract()["reset"] =
+          h.ir.synchronous_reset ? "per_domain_synchronous_reset" : "per_domain_async_assert";
+      return;
+    }
     const bool any_handshake = std::ranges::any_of(h.plan.cuts, [](const ClockCut &cut) {
       const auto *async = std::get_if<AsyncClockCut>(&cut.options);
       return async && async->reset_handshake;
     });
+    const std::string reset_mode =
+        h.ir.synchronous_reset ? "per_domain_synchronous_reset_" : "per_domain_async_assert_";
     contract()["reset"] =
-        any_handshake
-            ? "per_domain_async_assert_port_release_crossing_side_resets_alone_with_handshake_"
-              "other_side_drops_queued_words_in_flight_transactions_not_recovered"
-            : "per_domain_async_assert_port_release_crossing_sides_assert_together_release_any_"
-              "order";
+        reset_mode + (any_handshake
+                          ? "one_side_reset_only_on_handshaked_cuts_without_crossing_traffic_"
+                            "other_cuts_require_common_assertion_see_docs_clocks_and_resets"
+                          : "crossing_sides_assert_together_release_any_order");
     const bool any_related = std::ranges::any_of(h.plan.cuts, [](const ClockCut &cut) {
       return !std::holds_alternative<AsyncClockCut>(cut.options);
     });
     const bool any_async = std::ranges::any_of(h.plan.cuts, [](const ClockCut &cut) {
       return std::holds_alternative<AsyncClockCut>(cut.options);
     });
-    contract()["crossing"] = any_related ? "typed_clock_adapters_common_reset_full_fields"
-                             : p.reset_coverage == ResetCoverage::All
-                                 ? "async_fifo_gray_count_receive_register_reset_payload"
-                                 : "async_fifo_gray_count_receive_register_no_reset_payload";
+    contract()["crossing"] =
+        any_related && any_async
+            ? "async_FIFO_and_common_reset_related_adapters_see_network_cdc_cuts"
+        : any_related ? "typed_clock_adapters_common_reset_full_fields"
+        : p.reset_coverage == ResetCoverage::All
+            ? "async_fifo_gray_count_receive_register_reset_payload"
+            : "async_fifo_gray_count_receive_register_no_reset_payload";
     contract()["physical_obligations"] =
         any_related
             ? std::string("OPEN_related_static_edge_data_paths_and_reset_order") +
@@ -1931,9 +2133,10 @@ private:
                        ? "_gray_count_skew_slot_read_timing_synchronizer_placement_and_reliability"
                        : "")
             : std::string("OPEN_gray_count_skew_slot_read_timing_reset_order_synchronizer_"
-                          "placement_and_reliability") +
-                  (any_handshake ? "_one_side_reset_held_n_plus_2_cycles_of_the_other_side_clock"
-                                 : "");
+                          "placement_and_reliability");
+    if (any_handshake)
+      contract()["physical_obligations"].get_ref<std::string &>() +=
+          "_handshaked_cut_one_side_reset_held_n_plus_2_cycles_of_the_other_side_clock";
   }
   // Reset, test, enable, ungate and static bypass ports have no owning clock; a clock port owns
   // itself.
@@ -2329,7 +2532,7 @@ private:
         record["rtl"] = "nl_internal_v" + decimal(state.output.index);
       record.update({{"width", h.ir.values.at(state.output.index).width},
                      {"clock", clock_of(state.clock)},
-                     {"async_reset", state.reset.has_value()}});
+                     {"async_reset", state.reset.has_value() && !h.ir.synchronous_reset}});
       if (state.reset)
         record["reset"] = {{"signal", value_ref(state.reset->signal)},
                            {"value", state.reset->value}};

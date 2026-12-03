@@ -46,6 +46,11 @@ def gated_probe(args, work):
     subprocess.run([str(args.cli.resolve()), "generate", str(work / "input.yaml"),
                     "--out-dir", str(generated)], check=True, timeout=60)
     mapping = json.loads((generated / "nocloom_uh_target.map.json").read_text())
+    contract = mapping["definition"]["contract"]
+    assert contract["tilelink_uh_target"]["messages"].startswith("at_most_one_message_in_flight_per_packet")
+    rule = contract["target_timeout"]["targets"]["t"]
+    assert rule["measure"].startswith("per_packet_context_")
+    assert rule["responses"] == "work_can_complete_after_expiry"
     gate = next(g for g in mapping["network"]["clock_gates"]
                 if g.get("target") == "t" and g["zone"] == "protocol")
     wire = lambda value: "nl_internal_v" + value.split("/")[1]

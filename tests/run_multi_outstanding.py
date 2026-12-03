@@ -47,7 +47,7 @@ def contract(mode, mapping):
     assert definition['contract']['ordering']['responses'].startswith(
         'same_ID_in_issue_order_different_IDs_in_any_order')
     rules = definition['contract']['ordering']
-    assert rules['decode_miss'] == 'DECERR_from_the_default_target_without_target_access'
+    assert rules['decode_miss'] == 'DECERR_without_bus_access_local_at_listed_sources_else_from_default_target'
     # Clocked graphs state that every crossing carries the tag in order, and
     # every crossing's payload lists it.
     assert ('crossings' in rules) == crossing(mode), rules
@@ -57,7 +57,7 @@ def contract(mode, mapping):
         assert cuts and all(any(f['name'] == 'tag' and f['width'] == tag for f in c['fields'])
                             for c in cuts), cuts[0]['fields'] if cuts else None
     assert 'exclusive' not in rules
-    assert definition['contract']['capacity'] == 'source_bursts_per_direction_as_many_transactions_shared_by_reads_and_writes_target_bursts_shared_by_reads_and_writes_see_outstanding'
+    assert definition['contract']['capacity'] == 'source_capacity_shared_by_reads_and_writes_target_bursts_shared_by_reads_and_writes_see_outstanding'
     multi = {t for t, spec in chosen.items() if spec[3] > 1}
     assert set(definition['target_id_bits']) == multi
     ports = {p['name']: p['width'] for p in mapping['ports']}

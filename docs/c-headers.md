@@ -47,9 +47,9 @@ At offset `0x10`, software uses `0x100010` and the target receives `0x1010`.
 | `<TOP>_ERROR_LOG_CLASS_DECODE`, `<TOP>_ERROR_LOG_CLASS_TARGET` | `(0x1U)`, `(0x2U)` |
 | `<TOP>_ERROR_LOG_CLASS_PARITY` | `(0x4U)`. Only when a [parity log](link-parity.md#error-log) is present |
 | `<TOP>_ERROR_LOG_CLASS_TRANSLATION_FAULT` | `(0x8U)`. Only when a connected [AXI5 untranslated `v2` through `v4`](axi5-untranslated.md#response-codes) pair enables `mmu_flow` |
-| `<TOP>_<INITIATOR>_<REGISTERS>_WINDOW_<N>_<BANK>_OFFSET` | Byte offset of the bank from the global base of that address window |
-| `<TOP>_<INITIATOR>_<REGISTERS>_WINDOW_<N>_<BANK>_ID_VALUE` | Expected value of the whole word at `0x00` |
-| `<TOP>_<INITIATOR>_<REGISTERS>_WINDOW_<N>_<BANK>_REVISION_VALUE` | Expected value of the whole word at `0x1c`. Only with `error_logging.revision` |
+| `<TOP>_<INITIATOR>_<REGISTERS>_WINDOW_<N>_<BANK>_OFFSET` | Complete bank's byte offset from that address window's global base |
+| `<TOP>_<INITIATOR>_<REGISTERS>_WINDOW_<N>_<BANK>_ID_VALUE` | Complete bank only. Expected value of the whole word at `0x00` |
+| `<TOP>_<INITIATOR>_<REGISTERS>_WINDOW_<N>_<BANK>_REVISION_VALUE` | Expected value of the whole word at `0x1c`. Only for a complete bank with `error_logging.revision` |
 | `<TOP>_<INITIATOR>_<REGISTERS>_WINDOW_<N>_<BANK>_<FIELD>_OFFSET` | Byte offset of the field's word from the global base of that address window. Only for a bank that the address window cuts |
 
 `FIELD` is the uppercase name of a field of
@@ -70,9 +70,10 @@ in layout 2, also when the field of this design is narrower.
 bank names. Each bank macro pairs with the `_BASE` that has the same
 `<TOP>_<INITIATOR>_<REGISTERS>_WINDOW_<N>` prefix.
 
-Software reaches a field at `_BASE + _<BANK>_OFFSET + _<FIELD>_OFFSET`. A
-driver built with this header can compare the word at `0x00` of a bank with
-`_ID_VALUE`. See the [driver rules](error-log-registers.md#driver-rules).
+For a complete bank, use `_BASE + _<BANK>_OFFSET + _<FIELD>_OFFSET`. Compare
+the bank's word at offset zero with `_ID_VALUE`, available for complete banks.
+For a cut bank, use `_BASE + _<BANK>_<FIELD>_OFFSET` for each visible field.
+See the [driver rules](error-log-registers.md#driver-rules).
 
 For a register window with `base: "0x100000"`, `size: "0x10000"` and
 `local_address: "0x1000"`, a bank at local `0x1040` has

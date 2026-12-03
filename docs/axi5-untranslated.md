@@ -70,7 +70,7 @@ physical request.
 | Initiator | `translation_target` | Untranslated request | Physical request |
 | --- | --- | --- | --- |
 | `v1`, `v2` | Set | Goes to `translation_target` with full initiator address | Not possible |
-| `v1`, `v2` | Omitted | Decodes through the address map. Windows of MMU targets accept it. Windows of non-MMU targets answer DECERR with no target access | Not possible |
+| `v1`, `v2` | Omitted | Decodes through the address map. Windows of MMU targets accept it. Non-MMU windows give DECERR, or SLVERR with `slverr_only`, without target access | Not possible |
 | `v3`, `v4` | Required | Goes to `translation_target` with full initiator address | Decodes through the address map |
 
 A `v3` or `v4` initiator without `translation_target` gives
@@ -94,10 +94,10 @@ The generated map and bundle record configured translation targets in
 
 | Initiator to target | Result |
 | --- | --- |
-| Same version | MMU signals pass unchanged |
+| Same version | MMU fields implemented at both endpoints pass through. Wider target IDs are zero-extended |
 | `v1` to `v2`, `v3`, `v4` | AxMMUATST 0 drives AxMMUFLOW `00` (Stall) and 1 drives `01` (ATST). AxMMUVALID is 1 on `v3` and `v4` |
-| `v2` to `v3`, `v4` | Signals pass unchanged and AxMMUVALID is 1 at the target |
-| `v3` to `v4`, `v4` to `v3` | Signals pass unchanged |
+| `v2` to `v3`, `v4` | Shared MMU fields pass through and AxMMUVALID is 1 at the target |
+| `v3` to `v4`, `v4` to `v3` | Shared MMU fields pass through |
 | `v2` to `v1` | Rejected when the initiator has `mmu_flow: true`, because NoStall (`10`) and PRI (`11`) have no `v1` encoding. Accepted when `mmu_flow` is `false`, driving AxMMUATST 0 on a `v1` target with `mmu_flow: true` |
 | `v3`, `v4` to `v1`, `v2` | Rejected, because a `v1` or `v2` target has no AxMMUVALID port |
 | Non-MMU initiator to `v1`, `v2` | Rejected, because a `v1` or `v2` target treats every request as untranslated |
@@ -123,7 +123,7 @@ physical request, or when no PRI pair exists, the network converts it to SLVERR
 | --- | --- |
 | Beat merge or split write | Any DECERR returns DECERR. All OKAY returns OKAY, and all TRANSFAULT returns TRANSFAULT. Any SLVERR, or mixed TRANSFAULT and OKAY, returns SLVERR |
 | Multi-beat read at initiator | Issue L, A13.6.4, requires TRANSFAULT on all beats of a read or none. If beat 0 is TRANSFAULT, every later beat returns TRANSFAULT with zero data. If beat 0 is not TRANSFAULT, any later TRANSFAULT beat returns SLVERR with zero data |
-| `slverr_only: true` | TRANSFAULT converts to SLVERR at that initiator |
+| `slverr_only: true` | DECERR and TRANSFAULT convert to SLVERR at that initiator |
 | Error log | Class `translation_fault` (bit 7 of `STATE`, value 8 in `record_class`) captures target TRANSFAULT responses on untranslated PRI requests. See [error log registers](error-log-registers.md#error-classes) |
 
 ## Ordering, widths and limits

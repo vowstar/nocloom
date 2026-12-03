@@ -5,6 +5,7 @@ configurations the CLI rejects without output."""
 
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -58,7 +59,13 @@ def subpage_check(mode):
         remainder = "each_beat_SLVERR" if uniform else "each_beat_DECERR"
         assert contract["apb_targets"]["address"]["subpage_remainder"].startswith(remainder)
         assert ("DECERR" in json.dumps(contract)) == (not uniform)
-        assert "address" in contract["ahb_targets"]
+        for group in ("ahb_targets", "apb_targets", "dedicated_dialects"):
+            address = contract[group]["address"]
+            assert address["decode"] == "local_address_plus_global_byte_address_minus_mapping_base"
+            assert address["routing"] == "subpage_packet_boundaries_follow_reachable_mapping_edges"
+        assert contract["dedicated_dialects"]["axi4_lite"]["response"] == (
+            "OKAY_preserved_all_nonzero_codes_use_the_single_failure_class" if uniform else
+            "OKAY_preserved_code_3_uses_decode_failure_other_nonzero_to_SLVERR")
         assert contract["ahb_targets"]["fixed"] == contract["apb_targets"]["fixed"]
         encoding = contract["internal_failure_encoding"]
         assert encoding["format"] == ("compact" if uniform else "classified")
@@ -110,6 +117,8 @@ def lite_unaligned_check(width):
 
 def apb_widths_check(mapping, out, peers):
     widths = widths_of(mapping)
+    assert "full_words_of_this_and_later_beats_still_execute" in (
+        mapping["definition"]["contract"]["fixed_bursts"]["strobes"])
     for t in range(6):
         assert widths[f"nl_t_t{t}_pwdata"] == (8 if t % 2 == 0 else 16)
 
@@ -177,3 +186,56 @@ for clocked in (False, True):
 for width in (32, 64):
     CASES.append(dict(name=f"lite_unaligned_{width}", config=_unaligned.configuration(width),
                       expect="accept", files=6, check=lite_unaligned_check(width)))
+
+
+def profile_check(group, profile, ports):
+    def check(mapping, out, peers):
+        bundle = json.loads(next(out.glob("*.bundle.json")).read_text())
+        for artifact in (mapping, bundle):
+            assert artifact["definition"]["contract"][group]["profile"] == profile
+        rtl = (out / (bundle["top"] + ".v")).read_text()
+        widths = widths_of(mapping)
+        for name, direction, bits in ports:
+            assert widths[name] == bits
+            assert re.search(rf"^\s*{direction}\s+(?:wire\s+|reg\s+)?"
+                             rf"\[{bits - 1}:0\]\s+{name}\s*[,)]?\s*$", rtl, re.M), name
+    return check
+
+
+wide_ahb = _lite64.configuration(False)
+wide_ahb["transport"] = dict(data_width=64)
+wide_ahb["targets"] = [dict(name="ram", clock_domain="main", protocol="ahb_lite",
+                            data_width=64, attributes="amba",
+                            mappings=[dict(base="0x0", size="0x10000")])]
+CASES.append(dict(name="uniform_wide_ahb_profile", config=wide_ahb, expect="accept",
+                  check=profile_check("ahb_targets", "dedicated_no_shared_bus_retry",
+                                      [("nl_t_ram_hwdata", "output", 64),
+                                       ("nl_t_ram_hrdata", "input", 64)])))
+
+from ahb5_exclusive_user import definition as ahb5_user_definition
+
+CASES.append(dict(name="narrow_apb5_profile", config=ahb5_user_definition(True), expect="accept",
+                  check=profile_check("apb_targets",
+                                      "dedicated_APB_8_16_32bit_physical_data_32bit_container",
+                                      [("nl_t_ta_pwdata", "output", 16),
+                                       ("nl_t_ta_prdata", "input", 16),
+                                       ("nl_t_ta_pwuser", "output", 4)])))
+
+
+def check_bare_apb5(mapping, out, peers):
+    bundle = json.loads(next(out.glob("*.bundle.json")).read_text())
+    for result in (mapping, bundle):
+        rule = result["definition"]["contract"]["apb_targets"]
+        assert rule["profile"] == "dedicated_APB_32bit_engine"
+        assert "definition.target_attributes" in rule["protection"]
+        assert result["definition"]["target_attributes"]["ram"]["prot"] == ["0", "0", "0"]
+    ports = widths_of(mapping)
+    for name in ("pauser", "pbuser", "pwuser", "pruser"):
+        assert "nl_t_ram_" + name not in ports
+
+
+bare = _lite64.configuration(False)
+bare["targets"] = [dict(name="ram", clock_domain="main", protocol="apb5",
+                        data_width=32, attributes="zero",
+                        mappings=[dict(base="0x0", size="0x10000")])]
+CASES.append(dict(name="bare_apb5_without_user", config=bare, expect="accept", check=check_bare_apb5))

@@ -143,8 +143,6 @@ TEST_CASE("Exclusive support is per target, explicit in the map", "[exclusive]")
   REQUIRE(plain_artifacts);
   REQUIRE(plain_artifacts.value() == generate(none).value());
   const auto plain_map = map_of(plain_artifacts.value());
-  CHECK(plain_map["definition"]["contract"]["exclusive"] ==
-        "AxLOCK_ignored_normal_access_OKAY_never_EXOKAY_AXI_A7_2_5");
   CHECK_FALSE(plain_map["definition"].contains("exclusive_targets"));
 }
 

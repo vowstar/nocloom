@@ -302,8 +302,8 @@ TEST_CASE("Unconnected and unmapped accesses answer at the default target", "[co
   const auto map = map_of(artifacts.value());
   const auto &contract = map["definition"]["contract"]["connectivity"];
   CHECK(contract["unconnected_pair_or_address_outside_routing_windows"] ==
-        "DECERR_from_the_reached_target_with_the_smallest_window_by_error_request_without_target_"
-        "handshake");
+        "DECERR_by_error_request_to_target_of_smallest_reached_aligned_block_then_lowest_"
+        "global_block_base_then_lowest_target_index_no_target_handshake");
   {
     auto codes = d;
     for (auto &source : codes.initiators)
@@ -313,8 +313,8 @@ TEST_CASE("Unconnected and unmapped accesses answer at the default target", "[co
     REQUIRE(coded);
     CHECK(map_of(coded.value())["definition"]["contract"]["connectivity"]
                                ["unconnected_pair_or_address_outside_routing_windows"] ==
-          "SLVERR_from_the_reached_target_with_the_smallest_window_by_error_request_without_target_"
-          "handshake");
+          "SLVERR_by_error_request_to_target_of_smallest_reached_aligned_block_then_lowest_"
+          "global_block_base_then_lowest_target_index_no_target_handshake");
   }
   // Every source has its admission match, whatever the matrix.
   REQUIRE(map["network"]["admission"].size() == 2);

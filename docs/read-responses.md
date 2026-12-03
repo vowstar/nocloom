@@ -13,8 +13,8 @@ read response IDs.
 
 A read starting inside a block is split at the block boundary. The default is
 one target word when the interface can interleave. Otherwise each read runs to
-completion. The network restores each initiator's response order after target
-interleaving.
+completion. The network preserves read response order within each initiator ID.
+Different IDs can complete out of order.
 
 Explicit read interleaving options have these requirements.
 
@@ -58,3 +58,39 @@ start lies inside one.
 
 RID matching still applies. The network does not check whether the target honors
 this promise.
+
+## Unexpected target response IDs
+
+These rules apply to full AXI targets with multiple outstanding entries and
+an ID port. The map and bundle list the rules by target under
+`definition.contract.target_outstanding.unexpected_response_id`. The entry
+records the layout, ID policy and behavior of each available response channel.
+Port rules describe the outlet with its built-in response stages. Additional
+endpoint pipes can accept responses before they reach the outlet.
+
+These matching rules apply before a [target timeout](timeout-and-progress.md#target-timeouts).
+After expiry, late responses can drain without completing a request.
+
+B matches the oldest eligible write of its target ID. Different IDs can answer
+in either order. A [Match write](axi5-mte.md#combined-write-response) or
+[persistent CMO](ace5-lite-opcodes.md#persistent-cache-maintenance) can need
+two parts. It completes once both arrive. An unmatched BID produces no error
+response for a request.
+
+With field or folded IDs, a slot table can take B into a free parking stage.
+The stage holds it until a write matches. A write-only target can first
+take B into its built-in B pipe. The slot table behind that pipe waits for
+a matching write and room.
+
+A pooled slot table can accept B or R into its return stage when there is
+room. A response there cannot advance into the slot table while its physical
+ID has no owner. The table matches an owned response using its logical ID key.
+
+For these generated targets, each R beat selects the oldest eligible read
+with its RID. The target can alternate IDs at the configured block boundary
+when interleaving is enabled. With `read_interleaving_disabled: true`, the
+target promises complete bursts. A change to another eligible RID selects
+that read. The adapter does not check this promise.
+
+With room and an eligible read, a slot table can accept a mismatched beat.
+Its oldest eligible read receives SLVERR for that beat.

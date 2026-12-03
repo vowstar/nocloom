@@ -33,8 +33,10 @@ request pipe adds storage and registers that ready path. At any supported data
 width, the target can move one W and one R beat per cycle when neither side
 stalls.
 
-A multi-burst target can accept the next write while a previous AW still waits
-for AWREADY. Continuously supplied single-beat writes can reach the target once
+A multi-burst target with room can take the next write's first data word
+while a previous AW waits. Its network head transfers once the address and
+first data word have both entered their stages. Continuously supplied
+single-beat writes can reach the target once
 per cycle. Its completed write responses can also move once per cycle when
 response storage and the network are ready.
 
@@ -57,7 +59,8 @@ write one cycle earlier than the corresponding read/write target join.
 
 Per-target merging, initiator width conversion and packet splitting sustain one
 word per cycle on their narrower side. A wide initiator beat emits one target
-word per cycle. Narrow initiator beats fill one target word per cycle. The merge
+word per cycle. Narrow initiator beats can enter on consecutive cycles until
+they fill a target word. The merge
 accepts a completing W beat when the target W entry accepts that completed word.
 
 Its ready follows the target adapter for that beat. Other partial-word beats can

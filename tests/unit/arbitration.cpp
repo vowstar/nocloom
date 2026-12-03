@@ -788,7 +788,12 @@ TEST_CASE("AxQOS maps carry per-burst levels in request packets", "[fixed-qos]")
   REQUIRE(mapped);
   const auto c = contract(mapped.value());
   CHECK(c["qos"]["sources"]["s0"]["axqos_map"] == nlohmann::json::array({0, 0, 1, 1, 2, 2, 3, 3}));
-  CHECK(c["qos"]["physical_AxQOS"] == "AWQOS_ARQOS_of_mapped_sources_only");
+  const auto qos = c["qos"]["physical_AxQOS"].get<std::vector<std::string>>();
+  CHECK(qos.size() == 2);
+  CHECK(std::ranges::find(qos, "nl_i_s0_awqos") != qos.end());
+  CHECK(std::ranges::find(qos, "nl_i_s0_arqos") != qos.end());
+  CHECK(c["granularity"] == "release_on_request_last_or_response_last_or_cut_transfer");
+  CHECK(c["qos"]["holding"] == c["granularity"]);
   CHECK(c["qos"]["mapped_levels"] == "request_packet_level_field");
   CHECK(c["qos"]["inherited_level"]["switch_output"] ==
         "or_of_its_input_inherited_levels_while_valid");

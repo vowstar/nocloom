@@ -121,7 +121,7 @@ and proposes stage lists from delay estimates.
 | Initiator field | Position | Values | Default |
 | --- | --- | --- | --- |
 | `pipes.request` | AXI AW, W and AR ports | `backward`, `forward`, `full` | `backward` |
-| `pipes.packets` | After packet splitting and width conversion, per direction | Omitted, `forward`, `backward`, `full` | Omitted |
+| `pipes.packets` | After splitting and width conversion. One per direction, or one shared pipe when a scheduling marker selects the level | Omitted, `forward`, `backward`, `full` | Omitted |
 | `pipes.issue` | Forward stage after read/write merge and admission | `true` or `false` | `false` |
 | `pipes.response` | AXI R and B ports | `forward`, `full` | `forward` |
 

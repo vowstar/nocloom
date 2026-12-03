@@ -520,9 +520,10 @@ def report(network, traffic, module):
         limit = network.initiators[name].get('max_outstanding', transport.get('max_outstanding', 1))
         out['initiators'].append(dict(
             name=name, bursts=exact(rate), bytes=exact(size), limit=limit,
-            entries=unknown('A target occupancy or a clock period is not known') if entries is None
-            else bounded(entries, None, 'Only the declared target occupancy and the pipe cycles of '
-                                        'the routes are counted'),
+            entries=exact(0) if not rate else (
+                unknown('A target occupancy or a clock period is not known') if entries is None
+                else bounded(entries, None, 'Only the declared target occupancy and the pipe cycles '
+                                            'of the routes are counted')),
             byte_limit=byte_limit(entries, limit, size, False)))
     for name in sorted(network.targets):
         mine = [v for v in variants if v.target == name]

@@ -33,11 +33,14 @@ The dependency graph has only the declared waits.
 
 Unlimited backpressure provides no cross-initiator progress bound. A waiting
 ordering key or full ID table holds later requests, and a busy target can occupy
-shared request switches. An initiator at its
-[split-packet limit](packets.md#split-packet-limit) also holds later requests. A
-stalled multibeat R can block B behind it. In the single-domain automatic 32-bit
-profile, a stopped R consumer buffers two initiator beats from APB4 or three
-from AXI4.
+shared request switches. A packet waiting for a
+[split credit](packets.md#split-packet-limit)
+can also hold later requests on its path. A
+stalled multibeat R can block B behind it. When R is stalled, read data can
+occupy the initiator stage and the response
+buffers on its path. A target's return queue, [APB back-to-back
+accesses](dedicated-targets.md#apb-target-transfer-details) and optional
+pipes affect how many beats the path can accept.
 
 A wider initiator can additionally hold a partly gathered beat. AHB can hold two
 read responses, and explicit graphs can add storage. Timeouts count target
@@ -69,10 +72,13 @@ whose clock stops cannot report expiry.
 APB SETUP, AHB BUSY with no transfer to advance, waits for more write data
 and waits for network response space do not count.
 
-AXI counts AW, W, AR, B and R separately. Any channel that reaches the
-limit sets the target status. When the adapter holds off an offered B or R,
-all five counts restart. This lets a target share one path for both response
-directions. Each response channel still shares its count across IDs, so
+On [pipelined Wishbone](wishbone-pipelined.md#target-timeout) with several
+requests,
+acceptance, termination or a buffered response restarts the shared count.
+
+AXI counts AW, W, AR, B and R separately. Any channel that reaches the limit
+sets the target status. When the adapter holds off an eligible B or R, all five
+counts restart. Each response channel still shares its count across IDs, so
 continued responses on that channel can hide an unanswered request.
 
 TL-UH and multi-context TL-UL use one watchdog per packet context. Each A or D
@@ -88,11 +94,14 @@ use these response rules.
 | Setting | Responses after expiry |
 | --- | --- |
 | `on_expiry: report` | Unanswered and later work receives no response |
-| `on_expiry: error` | Unanswered and later work receives errors, with zero read data |
+| `on_expiry: error` | Mapped work returns errors with zero read data, except for a failed exclusive write as described below |
 
 Responses already held by the target adapter can still leave. Completed target
-accesses are not rolled back. Late responses are discarded. Unfinished reads
-continue at the target, except on pipelined and tagged Wishbone targets.
+accesses are not rolled back. Late responses are discarded.
+
+APB and Lite issue the remaining physical words of a started read.
+Full AXI drains issued reads. An untagged classic Wishbone target waits for
+termination and continues the remaining words of a started read.
 Unfinished writes receive no further data, except one End-of-Burst transfer
 on a tagged Wishbone target.
 
@@ -111,7 +120,11 @@ that ends the wait on that cycle prevents expiry from that wait.
 After expiry, system logic must observe the status output when `on_expiry` is
 `report`.
 
-With `on_expiry: error`, failed reads continue from their current beat with zero
+With `on_expiry: error`, a mapped [network exclusive write](exclusive-access.md)
+without a matching reservation returns OKAY. A match returns SLVERR. Neither
+write accesses the target.
+
+With this setting, failed reads continue from their current beat with zero
 data. Writes return one B after consuming remaining W. AXI initiators
 with `slverr_only: false` return DECERR for window decode misses.
 AXI writes retain each initiator's order,

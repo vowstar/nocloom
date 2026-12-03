@@ -251,6 +251,8 @@ TEST_CASE("Same-domain placement never allocates a crossing FIFO", "[exchange-cl
       n.clock_domain = "a";
   const auto x = public_artifacts(d);
   CHECK(x.map["network"]["cdc"]["cuts"].empty());
+  CHECK_FALSE(x.map["definition"]["contract"].contains("crossing"));
+  CHECK_FALSE(x.map["definition"]["contract"].contains("physical_obligations"));
   // Only the reset release chain of a.
   CHECK(x.map["network"]["cdc"]["synchronizer_stages"].size() == 2);
   REQUIRE_FALSE(x.map["network"]["adapters"].empty());

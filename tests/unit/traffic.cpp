@@ -962,7 +962,10 @@ TEST_CASE("a flow of rate zero contributes nothing", "[traffic]") {
   const auto idle = report_of(single(), replaced(flow_with(""), "rate: 1 M/s", "rate: 0 M/s"));
   CHECK(text(idle.peak_load) == "0");
   CHECK_FALSE(idle.links[0].positions[0].capacity.low);
-  CHECK(idle.initiators[0].entries.low == Rational{0, 1});
+  CHECK(text(idle.initiators[0].entries) == "0");
+  CHECK(idle.initiators[0].byte_limit.status == LoadStatus::Unknown);
+  const auto active = report_of(single(), flow_with(""));
+  CHECK(active.initiators[0].entries.status == LoadStatus::Unknown);
   CHECK(text(idle.targets[0].entries) == "0");
 }
 

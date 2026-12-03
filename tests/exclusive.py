@@ -10,7 +10,7 @@ Modes:
          t3  APB3, network (no PSTRB: narrow exclusive SLVERR)
          th  AHB, network
          tl  AXI4-Lite, network
-         tn  AXI4 without exclusive support (AxLOCK ignored, OKAY)
+         tn  AXI4 without exclusive support (ordinary access after admission, OKAY)
          Every network monitor reserves 8-byte granules (transport
          granule_bytes); the other modes keep the 1-byte default.
   funnel The default two-source two-target funnel: tm AXI4 and tp APB4 with
@@ -24,14 +24,14 @@ Modes:
          tp  APB4, network (a 64-bit exclusive beat gathers two words)
   split  wide's sources with narrow_bursts merge_modifiable on the 64-bit s0,
          bounded packets and 64-bit AXI4 targets: an exclusive narrow INCR is
-         not split into single beats, so each target sees one burst, while the same
+         not split into single beats, so each target sees one admitted burst, while the same
          non-exclusive burst goes out one packet per beat:
          tw  AXI4 64-bit, network
          tx  AXI4 64-bit, target mode
-         tn  AXI4 64-bit without exclusive support (AxLOCK ignored, OKAY)
+         tn  AXI4 64-bit without exclusive support (ordinary access after admission, OKAY)
          tp  APB4, network
   split_none  split without any exclusive support (no Weft lock field): the
-         source's AxLOCK still keeps the narrow burst whole.
+         source accepts a locked narrow INCR only when it fits one packet.
 
 The graph mode also runs as a clocked graph per CLOCKS ratio: the sources and
 the request switch in domain main, the targets (with their monitors) and the
@@ -139,6 +139,8 @@ def configuration(mode, clocks=None, outstanding=None):
             entry['narrow_bursts'] = 'merge_modifiable'
         initiators.append(entry)
     transport = {'transport_word_bytes': 4, 'user_flags': OWNER_FLAGS}
+    if mode in SPLIT_MODES:
+        transport['packet_limits'] = [dict(source='s0', target='tn', max_bytes=16)]
     config = {'schema_version': 10, 'name': 'exclusive', 'address_width': 32,
               'arbitration': {'policy': 'round_robin'},
               'reset_ports': [{'name': 'reset_n'}], 'test_ports': [{'name': 'test'}], 'clock_domains': [{'name': 'main', 'clock_port': 'clk_main', 'reset_port': 'reset_n', 'test_port': 'test'}],
@@ -205,6 +207,9 @@ class Model:
         beats = length + 1
         total = beats << size
         if self.kind(target) is None:
+            if self.mode in SPLIT_MODES and source == 's0' and target == 'tn' and burst in (1, 2):
+                first = offset & ~((1 << size) - 1)
+                return first % 8 + total <= 16
             return True
         if beats > 16 or beats & (beats - 1) or burst == 0 or offset % total:
             return False

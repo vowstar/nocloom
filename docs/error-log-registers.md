@@ -34,14 +34,14 @@ record field is a field with a name that starts with `record_`, except
 | `0x00` | 4 | `capability_given_revision` | `ro` | 1 when `REVISION` contains `error_logging.revision`. 0 when it contains the generator version |
 | `0x00` | 3 | `capability_next_logger` | `ro` | 1 when another logger follows this logger in the same chain |
 | `0x00` | 2 | `capability_target_user_flags` | `ro` | Equals `whole_record` of the log. If `capability_user_flags` is also 1, records of target errors carry user flags |
-| `0x00` | 1 | `capability_user_flags` | `ro` | 1 when the network has user flags. The `USER` words then have content |
-| `0x00` | 0 | `capability_audit_flags` | `ro` | 1 when the definition declares audit flags. The `AUDIT` word then has content |
+| `0x00` | 1 | `capability_user_flags` | `ro` | 1 when this bank has a user flags field |
+| `0x00` | 0 | `capability_audit_flags` | `ro` | 1 when this bank has an audit flags field |
 | `0x04` | 31:16 | `record_id` | `ro` | Source AxID, zero for APB4 |
 | `0x04` | 15 | `record_address_partial` | `ro` | Indicates truncation within the stored address field. A cut read also sets it |
 | `0x04` | 14 | `record_exclusive` | `ro` | Exclusive access. Set only on a decode miss |
 | `0x04` | 13 | `record_wrap` | `ro` | The access is a WRAP burst |
 | `0x04` | 12 | `record_write` | `ro` | The access is a write |
-| `0x04` | 9 | `wait_when_full` | `rw` | When set, a record that reaches this logger while it is full waits until software clears the logger |
+| `0x04` | 9 | `wait_when_full` | `rw` | When set, a record that reaches this logger while it is full waits for this hold to release. Clearing the bank or disabling the wait releases it |
 | `0x04` | 8 | `alarm_enable` | `rw` | When set, the alarm output follows `record_held` one cycle later |
 | `0x04` | 7:4 | `record_class` | `ro` | One bit per [error class](#error-classes) |
 | `0x04` | 1 | `record_overflow` | `rw1c` | Reports a loss at this logger, or at a probe of its log when this logger is the first in its chain |
@@ -63,7 +63,7 @@ In a target log, `PATH` 31:24 and 15:8 are reserved.
 | --- | --- | --- |
 | `ro` | A value | No effect |
 | `rw` | The value written | Each byte follows its write strobe |
-| `rw1c` | A hardware value | Writing one under the strobe of its byte clears the field. Writing zero does nothing |
+| `rw1c` | A hardware value | Writing one under the strobe of its byte requests a clear. A simultaneous capture sets `record_held`. A simultaneous loss sets `record_overflow`. Writing zero requests no clear |
 
 The fields of the word at `0x00` and `revision` are fixed at generation and
 have no flip-flop. The map gives their `value`. Every other `ro` field reads a

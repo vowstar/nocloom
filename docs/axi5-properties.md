@@ -23,10 +23,9 @@ packet splitting and clock domain crossings.
 | MPAM_Support | AWMPAM and ARMPAM go with each packet of the request |
 | MPAM_WIDTH | The width follows `mpam`. It is 11 bits for a 9-bit PARTID and 14 bits for a 12-bit PARTID |
 | SUBSYSID_WIDTH | AWSUBSYSID and ARSUBSYSID go with each packet. A target port must hold the widest value that reaches it |
-| NSAccess_Identifiers | AWNSAID and ARNSAID go with each packet of the request |
 | PBHA_Support | AWPBHA and ARPBHA go with each packet of the request |
 | USER_DATA_WIDTH | `data_user_width` gives WUSER and the data part of RUSER. Each data byte carries its own group of user bits. See [data side](axi5.md#data-side) |
-| Poison | `poison` gives WPOISON and RPOISON. Each data byte carries a poison bit. See [data side](axi5.md#data-side) |
+| Poison | `poison` gives WPOISON and RPOISON. The port has one bit per eight data bytes, with at least one bit. Each selected byte uses its granule's bit. See [data side](axi5.md#data-side) |
 | Trace_Signals | `trace` gives the five trace signals. AWTRACE and ARTRACE go with each packet. WTRACE and RTRACE follow the data bytes. BTRACE and RTRACE at an initiator include the trace bit of the request. See [trace](axi5.md#trace) |
 | SECSID_WIDTH | 1 bit when `untranslated` is set. AxMMUSECSID goes with each packet. Width 2 needs RME, which is rejected |
 | SID_WIDTH | `sid_width` sets AxMMUSID width, 0 to 32 bits. AxMMUSID goes with each packet |
@@ -49,6 +48,7 @@ packet splitting and clock domain crossings.
 | BRESP_WIDTH | 2 bits by default, 3 bits when `untranslated` is `v2` through `v4` or `write_deferrable` is enabled |
 | RRESP_WIDTH | 2 bits by default, 3 bits when `untranslated` is `v2` through `v4`, `prefetch` or `shareable_cache` is enabled |
 | Check_Type | [Interface checks](axi5-interface-checks.md) generate and check odd parity at each enabled port |
+| NSAccess_Identifiers | The target drives the request NSAID only for a Non-secure access after protection mapping. Other accesses drive zero. See [request attributes](axi5.md#request-attributes) |
 | PROT_Present | `prot` selects the AxPROT ports. The three protection bits go with each packet |
 | INSTPRIV_Present | `priv_inst` selects the AxPRIV and AxINST ports. They map to protection bits 0 and 2 |
 | PAS_WIDTH | `pas_width` is 0 or 1. AxPAS bit 0 maps to protection bit 1. Wider values need RME or GDI, which are rejected |
@@ -81,7 +81,7 @@ packet splitting and clock domain crossings.
 | CMO_On_Write | `cmo_on_write` enables dataless write cache maintenance operations on AW. See [extended opcodes](ace5-lite-opcodes.md#write-cache-maintenance) |
 | AWCMO_WIDTH | 2 bits when `cmo_on_write` is enabled, selecting the maintenance operation on AW |
 | Write_Plus_CMO | `write_plus_cmo` enables WritePtlCMO and WriteFullCMO with `AWCMO`. A split WriteFullCMO becomes WritePtlCMO |
-| Persist_CMO | `persist_cmo` enables persistent CMOs on AW (with `BCOMP` and `BPERSIST`) and AR CleanSharedPersist. See [persistent cache maintenance](ace5-lite-opcodes.md#persistent-cache-maintenance) |
+| Persist_CMO | `persist_cmo` enables persistent CMOs on AW with `cmo_on_write` (using `BCOMP` and `BPERSIST`) and AR CleanSharedPersist with `cmo_on_read`. See [persistent cache maintenance](ace5-lite-opcodes.md#persistent-cache-maintenance) |
 | Cache_Stash_Transactions | `cache_stash` selects `basic` or `full`, carrying WriteUniquePtlStash, WriteUniqueFullStash, StashOnceShared and StashOnceUnique with target conversions. See [cache stashing](ace5-lite-opcodes.md#cache-stashing) |
 | STASHNID_Present | `stash_nid` adds AWSTASHNID and AWSTASHNIDEN with `cache_stash: full` |
 | STASHLPID_Present | `stash_lpid` adds AWSTASHLPID and AWSTASHLPIDEN with `cache_stash: full` |

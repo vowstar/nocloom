@@ -600,8 +600,7 @@ struct NetworkPlan {
   // Some source or target data width differs from burst_data_bits: every endpoint attaches at its
   // own width.
   bool per_endpoint = false;
-  // Some target data width differs from burst_data_bits: every reached AXI4 target merges narrow
-  // bursts into target words (upsize_targets).
+  // A target data width differs from burst_data_bits. upsize_targets selects the mergers.
   bool per_target = false;
   // Weft response steering tag width (message.hpp point 12): enough bits to number the bursts in
   // flight of the largest source capacity; zero when every source keeps one.

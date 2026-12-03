@@ -42,7 +42,8 @@ high completes a transfer. See [word errors](wishbone.md#responses-and-target-op
 Each packet of a [split AXI burst](wishbone.md#responses-and-target-options)
 uses its own CYC.
 
-A [timeout](timeout-and-progress.md#target-timeouts) holds classic STB and
-CYC for the issued transfer until it terminates. The target drains late
-termination and stays failed until common reset. With `on_expiry: report`,
-an unresponsive device can stop progress.
+A [timeout](timeout-and-progress.md#target-timeouts) holds classic STB and CYC
+for the issued transfer until it terminates. For an untagged read already in
+progress, the adapter issues the remaining words and discards their results. It
+stays failed until common reset. With `on_expiry: report`, an unresponsive
+device can stop progress.

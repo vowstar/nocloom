@@ -34,7 +34,8 @@ constexpr std::array<DependencyRuleInfo, 18> rule_table{{
     {"M3", "grant.continuation", "micro"},
     // axi4_outlet.hpp interleave: one response register takes one word at a time.
     {"M4", "target.queue_order", "micro"},
-    // axi4_outlet.cpp pool.read_ok, pool.write_ok: an entry returns as its last word leaves.
+    // axi4_outlet.cpp pool.read_ok, pool.write_ok: normal completion or silent timeout reclamation
+    // can release capacity.
     {"M6", "target.pool", "micro"},
     {"M7", "source.write_data", "micro"},
     // exchange_composition.cpp rejoin_requests, pool_answers.

@@ -405,6 +405,10 @@ def build(cli, root, family, regs, dff, fault=None):
     if done.returncode:
         raise AssertionError(f"generate failed: {argv}: {done.stderr}")
     mapping = json.loads((out / "nocloom_related_reset.map.json").read_text())
+    registers = mapping["network"]["cdc"]["registers"]
+    assert registers and any("reset" in r for r in registers)
+    for reg in registers:
+        assert reg["async_reset"] == ("reset" in reg and dff == "asynchronous"), reg
     top = out / "nocloom_related_reset.v"
     cells = sorted(p for p in out.glob("nocloom_*.v") if p != top)
     text = top.read_text() + "".join(p.read_text() for p in cells)

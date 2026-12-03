@@ -89,24 +89,27 @@ def check_paths(cli, work, group=None):
     kinds = PATH_GROUPS[group] if group is not None else ("local", "mixed", *RTL_DIGESTS)
     key = "unconnected_pair_or_address_outside_routing_windows"
     local_rule = "DECERR_at_the_initiators_listed_in_local_decode_misses_without_a_network_request"
-    target_rule = ("DECERR_from_the_reached_target_with_the_smallest_window_by_error_request_"
-                   "without_target_handshake")
+    target_rule = ("DECERR_by_error_request_to_target_of_smallest_reached_aligned_block_then_lowest_"
+                   "global_block_base_then_lowest_target_index_no_target_handshake")
     for kind in kinds:
         gen, mapping = generate(cli, work / kind, kind)
         definition = mapping["definition"]
+        routed = ("DECERR_by_error_request_to_named_default_if_set_else_target_of_smallest_reached_aligned_"
+                  "block_then_lowest_global_block_base_then_lowest_target_index_no_target_handshake"
+                  if kind in ("named", "mixed") else target_rule)
         rules = definition["contract"]["connectivity"]
         if kind in ("local", "mixed"):
             assert definition["local_decode_misses"] == ["s"]
             assert rules[key] == local_rule
             if kind == "mixed":
-                assert rules["target_fallback"] == target_rule
+                assert rules["target_fallback"] == routed
                 assert definition["default_targets"] == {"named": "t"}
             else:
                 assert "target_fallback" not in rules
             continue
         local = definition.get("local_decode_misses", [])
         assert local == [], (kind, local)
-        assert rules[key] == target_rule and "target_fallback" not in rules, (kind, rules)
+        assert rules[key] == routed and "target_fallback" not in rules, (kind, rules)
         if kind == "named":
             assert definition["default_targets"] == {"s": "t"}
         digest = rtl_digest(gen)

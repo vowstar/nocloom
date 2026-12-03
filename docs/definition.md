@@ -82,7 +82,7 @@ Endpoint `data_width` sets physical bus width. Nodes and links can override the
 | `user_flags` | Named one-bit request fields | Empty, at most 256 |
 | `response_user_bits` | Response user field width | 0, at most 256 |
 | `data_user_bits_per_byte` | Data user bits per data byte | 0 to 4, default 0 |
-| `compact_failure_responses` | Use one internal failure class | `true` or `false`, default `false`. Set `true` only if every AXI initiator sets `slverr_only: true` and no log records failure classes |
+| `compact_failure_responses` | Use one internal failure class | `true` or `false`, default `false`. Set `true` only if every AXI initiator sets `slverr_only: true` and no target-response log records failure classes |
 | `link_parity` | Parity on every link, `header` and `payload` | Both `false`. See [link parity](link-parity.md) |
 
 Endpoints use their own [protocol widths](protocols.md) on either network

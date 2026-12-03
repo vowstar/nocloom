@@ -16,8 +16,9 @@ targets:
 ```
 
 An `axi5` endpoint can also have shareable transactions. Set `shareable: true`
-in its `axi5` object. The ports and the rules on this page are the same for both
-protocols. Only the defaults differ.
+in its `axi5` object. The table lists the defaults for each protocol and the
+additional
+ACE5-Lite constraints.
 
 ## Fields and constraints
 
@@ -42,7 +43,8 @@ protocols. Only the defaults differ.
 | `unstash_translation` | `false` | `false` | Requires `untranslated` and `write_snoop_width: 5`. See [translation stashing](ace5-lite-opcodes.md#stashtranslation-and-unstashtranslation) |
 | `shareable_cache` | `false` | `false` | Requires `shareable: true`, read and write channels and AxSNOOP. See [shareable cache](ace5-lite-opcodes.md#shareable-cache) |
 
-A value that breaks an `ace5_lite` rule gives `NCL_AXI5_PROPERTIES`. On both
+Invalid base interface properties give `NCL_AXI5_PROPERTIES`. Invalid extended
+opcode combinations give `NCL_ACE5_LITE_OPCODES`. On both
 protocols, `write_snoop_width` is 0, 4 or 5 and `read_snoop_width` is 0 or 4.
 `cache_line_bytes` other than 64 gives `NCL_AXI5_UNSUPPORTED`. The other fields
 of the `axi5` object have the same values and rules as on `axi5`. See
@@ -82,9 +84,11 @@ An initiator admits the transactions in the table below. NSH is Non-shareable
 
 The initiator also admits the optional read cache maintenance operations below
 and the optional [ACE5-Lite extended opcodes](ace5-lite-opcodes.md). It answers
-other requests itself with SLVERR and does not send them to a target. This
-includes unlisted AxSNOOP values, `0001` in NSH or SYS without
-`write_no_snoop_full`, and an SH request with AxLOCK 1 or a FIXED burst.
+other requests itself with SLVERR and does not send them to a target. An
+unlisted
+AxSNOOP value is refused. NSH or SYS `0001` requires `write_no_snoop_full`
+or `shareable_cache`. SH requests in this table require AxLOCK 0 and a
+non-FIXED burst.
 
 A refused data read gets its declared number of beats with data 0. This
 includes a read with an unlisted ARSNOOP value. The exception is ARSNOOP
@@ -113,9 +117,9 @@ network keeps the opcode only while the request has that shape.
 | Target | The packet still holds the whole line in full-width beats, or in one beat of 64 bytes on a wider port | AWSNOOP is `0000`, which is a WriteUniquePtl |
 
 A WRAP burst that starts inside the line travels as a WriteUniquePtl. A packet
-limit can split a line, and then each packet is a WriteUniquePtl. A
-WriteUniquePtl to a Shareable location is always legal. It only loses the
-hint that the whole line is written. The network does not check that all
+limit can split a line, and then each packet is a WriteUniquePtl. Downgrading an
+admitted WriteUniqueFull to WriteUniquePtl preserves the
+write and loses the whole-line hint. The network does not check that all
 write strobes are set. That is a rule for the initiator.
 
 ## Initiators and targets without the signals
@@ -187,10 +191,11 @@ receives a read for it.
 ARSNOOP `1010` (CleanSharedPersist) requires `persist_cmo: true` in addition to
 `cmo_on_read: true`. Without `persist_cmo`, an initiator with `cmo_on_read`
 handles it as a malformed operation and returns one SLVERR transfer, whatever
-the ARLEN. It refuses every other nonzero ARSNOOP value
-outside the table as a data read. Such a read gets its declared number of
-beats with SLVERR and data 0. An initiator without `cmo_on_read` refuses
-every nonzero ARSNOOP as a data read, including the values in the table.
+the ARLEN. Without `cmo_on_read`, the maintenance opcodes in the table and
+`1010`
+are refused as data reads. An unsupported data read returns its declared
+number of beats with SLVERR and zero data. The
+[extended opcodes](ace5-lite-opcodes.md) have their own enable conditions.
 
 ## Refused definitions
 

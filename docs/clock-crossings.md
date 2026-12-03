@@ -67,7 +67,8 @@ period `max(Ta, Tb)` and rounding up gives the default depth
 `2n + 2` slots, up to 22 for `n = 10`. A smaller depth `D` transfers `D` words
 per `2n + 2` cycles in that case.
 
-The default supports one word per slower-clock cycle. The receive register adds
+With both periods known, the calculated depth supports one word per slower-clock
+cycle. The receive register adds
 one receiver cycle.
 
 A `related` crossing uses static common-root timing with one local return
@@ -75,6 +76,12 @@ register per direction instead of an `n`-stage synchronizer. Setting `n = 1` in
 the same turnaround loop gives `ceil(2 * (Ta + Tb) / max(Ta, Tb))`, which is 4
 at equal clocks and 3 for ratios of 2 or more. Setting `fast: true` removes
 both local return registers and drops the turnaround to 2 slots.
+
+The clocked map lists each emitted register's reset signal and value when it
+has a reset. `async_reset` is true only for an asynchronous reset.
+`physical_status: OPEN` leaves physical timing to the integrator. The `cuts`
+list gives
+the crossings present in this design.
 
 ## Crossing validation and cells
 

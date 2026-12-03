@@ -147,12 +147,11 @@ TEST_CASE("Outstanding capacities are explicit in the definition and the map",
   CHECK(definition["transport"]["max_outstanding"] == 1);
   CHECK(definition["outstanding"]["initiators"] == nlohmann::json({{"cpu0", 4}, {"cpu1", 1}}));
   CHECK(definition["outstanding"]["targets"] == nlohmann::json({{"bank0", 1}, {"bank1", 2}}));
-  CHECK(definition["contract"]["capacity"] ==
-        "source_bursts_per_direction_as_many_transactions_shared_by_reads_and_writes_target_"
-        "bursts_shared_by_reads_and_writes_see_outstanding");
+  CHECK(definition["contract"]["capacity"] == "source_capacity_shared_by_reads_and_writes_target_"
+                                              "bursts_shared_by_reads_and_writes_see_outstanding");
   // A decode miss answers DECERR from the default target.
   CHECK(definition["contract"]["ordering"]["decode_miss"] ==
-        "DECERR_from_the_default_target_without_target_access");
+        "DECERR_without_bus_access_local_at_listed_sources_else_from_default_target");
   // bank1's default ID port has room for the two AxID bits and the source; bank0 keeps the default
   // 4-bit ID port.
   CHECK(definition["target_id_bits"] == nlohmann::json({{"bank1", 3}}));

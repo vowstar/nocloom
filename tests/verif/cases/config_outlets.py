@@ -50,7 +50,23 @@ def timeouts_check(mapping, out, peers):
     assert definition["ahb_hresp_widths"] == hresp
     assert {t: ports[f"nl_t_{t}_hresp"]["width"] for t in hresp} == hresp
     contract = definition["contract"]["target_timeout"]
-    assert contract["expiry"] == "target_failed_until_common_reset"
+    assert set(contract["targets"]) == set(timed)
+    for name in timed:
+        rule = contract["targets"][name]
+        kind = TIMEOUTS.TARGETS[name][0]
+        if name in ("mx", "mq", "xe"):
+            ids = definition["contract"]["target_outstanding"]["unexpected_response_id"][name]
+            assert ids["scope"].startswith("before_timeout_expiry")
+            assert "complete_after_all_required_parts" in ids["B"]["completion"]
+        if name in ("xp", "xl", "xx"):
+            assert "unmatched_network_exclusive_write_OKAY_matched_write_SLVERR" in rule["responses"]
+        if kind in ("axi4_lite", "apb4"):
+            assert "started_reads" in rule["target_interface"]
+        assert rule["expiry"] == "target_failed_until_common_reset"
+        if kind.startswith("axi"):
+            assert "independent_AW_W_AR" in rule["measure"]
+            assert "restarts_all_counts" in rule["measure"]
+        assert ("unanswered_work_returns_errors" in rule["responses"]) == TIMEOUTS.TARGETS[name][4]
 
 
 def plain_check(mapping, out, peers):

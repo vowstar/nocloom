@@ -18,8 +18,7 @@ limit the smaller of the configured value and the default applies.
 aligned address block. These are the two limits of an AXI burst, its length and
 its 4 KiB boundary, which AXI packets also obey.
 
-The table gives each target's baseline limits. Field names in the table refer
-to that target.
+The table gives each target's baseline limits.
 
 | Target | Baseline packet bytes | Boundary |
 | --- | --- | --- |
@@ -66,15 +65,15 @@ initiator word. Paths to [TL-UH targets](tilelink-uh-targets.md#tl-uh-targets)
 and multi-context [TL-UL targets](tilelink-ul.md#targets) keep separate tail
 and head runs.
 
-An exclusive burst stays in one packet. A shape beyond its packet or window
-boundary returns an error without target access. A tagged transaction to a
-tag-capable target also stays in one packet ([AXI5 memory tagging](axi5-mte.md)).
-An [AXI5 atomic transaction](axi5-atomic.md) also stays in one packet, and a
-container that exceeds its pair packet or window limit returns SLVERR locally.
+With AxLOCK set, a mapped INCR needing a packet cut returns SLVERR at the source
+without target access. This applies to every exclusive mode, including `none`.
+Exclusives, [tagged requests to tag-capable targets](axi5-mte.md) and
+[atomics](axi5-atomic.md) use one packet when admitted. An atomic container
+exceeding the pair packet or window limit returns SLVERR locally.
 
-Narrow INCR transfers normally pack into the narrower endpoint word.
-`narrow_bursts: merge_modifiable` sends each narrow non-modifiable INCR beat
-separately when AxLOCK is clear. With `read_side_effects`, the aligned blocks
+Narrow INCR normally packs to the narrower endpoint word. With
+`merge_modifiable`, ordinary narrow INCR sends each beat separately when
+AxCACHE[1] and AxLOCK are clear. With `read_side_effects`, the aligned blocks
 stay within that beat. Modifiable bursts can still pack into words. This option
 changes non-modifiable transaction shapes beyond AXI A4.3 permissions. Use it
 only with targets that accept those transformations.
@@ -107,8 +106,8 @@ initiator's longest burst)`.
 
 ## Miss packet limit
 
-A named default cuts each miss into packets no larger than its miss packet
-limit. Two word sizes set the limit.
+For a miss routed to a named default, each packet fits its miss packet limit.
+Two word sizes set the limit.
 
 | Word | Size |
 | --- | --- |
@@ -181,12 +180,13 @@ A packet ends at its alignment-word start plus the byte limit, or at the next
 target-window boundary, whichever comes first. The boundary cannot exceed the
 largest power of two dividing both window base and size. Packet overrides
 require a connected full AXI initiator, valid values and at least one specified
-limit. No option disables packet splitting.
+limit. No option disables packet splitting. The WRAP limits use the effective
+`len_width`, which defaults to 4 for full AXI initiators.
 
 | Limit | Value |
 | --- | --- |
-| Largest WRAP container | `min(16, 2^len_width)` initiator words, or 0 when `len_width` is 0 or absent |
-| Initiator WRAP limit | `max(2 initiator words, min(64 bytes, largest WRAP container))`, or 0 when `len_width` is 0 or absent (64 bytes is a common cache line) |
+| Largest WRAP container | `min(16, 2^len_width)` initiator words, or 0 when `len_width` is 0 |
+| Initiator WRAP limit | `max(2 initiator words, min(64 bytes, largest WRAP container))`, or 0 when `len_width` is 0 (64 bytes is a common cache line) |
 | Target WRAP limit | Largest power of two up to the target's default packet limit, the largest reaching initiator WRAP limit and 16 full-AXI target words. Zero unless above one target word |
 | Target ceiling | `min(4 KiB, 2^len_width * target word)` for full AXI targets. For other targets, the target's baseline packet bytes in the [bounded packets](#bounded-packets) table |
 | Pair WRAP limit | Smaller of the target WRAP limit and the pair packet limit. Zero unless above one target word |
@@ -209,9 +209,9 @@ target word's data and result for the initiator beats it contains. Other reads
 gather only the target words that contribute to each initiator beat. A failed
 target word affects only the initiator beats that use it.
 
-An AxLOCK WRAP always becomes INCR from its start. An exclusive burst
-requiring a cut returns SLVERR without target access. FIXED and unmapped
-sub-page tail portions remain single packets.
+With AxLOCK set, the source converts WRAP to INCR at the original address before
+checking the packet limits. FIXED and unmapped sub-page tails remain single
+packets.
 
 Narrow packing keeps the raw address, counts covered words and chooses full
 packing-word size, or the smallest size covering one word's requested bytes. The
@@ -231,8 +231,8 @@ Use it for devices where extra reads change state, such as a FIFO data register.
 
 The initiator then keeps eligible non-modifiable INCR accesses within their
 requested byte range. It decomposes each request into naturally aligned
-power-of-two blocks. This rule applies when AxCACHE's modifiable bit and AxLOCK
-are clear. The first address selects the rule for the whole burst.
+power-of-two blocks. Ordinary non-atomic requests qualify when AxCACHE[1] and
+AxLOCK are clear. The first address selects the rule for the whole burst.
 
 Eligible blocks are limited by the pair's byte limit and boundary. Only an
 unaligned first beat can need blocks smaller than its beat size. Writes repeat
@@ -244,6 +244,6 @@ with that HSIZE. AXI shapers reject any connected target with read side effects.
 
 For TL-UH and multi-context TL-UL targets, eligible WRAP tail and head runs
 also use exact blocks.
-FIXED, modifiable and exclusive bursts keep their packet rules, WRAP uses the
+FIXED, modifiable, atomic and exclusive bursts keep their rules. WRAP uses the
 target's packet policy, and APB/AXI4-Lite initiators remain single aligned
 transfers. Targets with whole-word read granularity still read the whole word.

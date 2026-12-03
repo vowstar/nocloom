@@ -42,7 +42,8 @@ conversion, packet splitting, pipes and clock domain crossings.
 (Issue L, A16.1). A 32-bit port has one bit. The network carries the bits when
 some initiator and some target have the ports.
 
-Each data byte carries a poison bit. An initiator gives each strobed byte the
+Inside the network, each data byte carries its granule's poison bit. An
+initiator gives each strobed byte the
 WPOISON bit of its 8-byte granule. A target gets the OR of the bits of the
 strobed bytes of each granule of its write transfer.
 

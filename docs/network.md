@@ -199,8 +199,9 @@ limit. Every aligned mapping block must be reachable by at least one connected
 initiator. Connectivity order does not affect generation, and the map lists
 admitted pairs with each route's `source_path` and `target_path`.
 
-Decode misses from one initiator share one request route, whatever their route
-class. Without a named [default target](address-map.md#decode-misses), the miss
+Misses sent to a target from one initiator share one request route, whatever
+their route class. Without a named
+[default target](address-map.md#decode-misses), the miss
 uses the selected aligned block's mapping. With one, it uses that target's
 smallest reached mapping. It takes that mapping's target flow and the lowest
 reaching route class. The answer returns on the request's route class and that

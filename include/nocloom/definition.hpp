@@ -92,37 +92,34 @@ enum class RegisterReset { Asynchronous, Synchronous };
 // Arbitration of each switch output. FixedPriority requires a complete per-output list.
 // LevelRoundRobin keeps one position per scheduling level.
 enum class ArbitrationPolicy { RoundRobin, Fifo, RotatingPriority, FixedPriority, LevelRoundRobin };
-// Endpoint direction. A read-only endpoint has no AW/W/B ports, a write-only one no AR/R ports.
+// Endpoint direction. AXI ports omit AW/W/B for read-only and AR/R for write-only.
+// Dedicated buses can share pins between both directions. See docs/protocols.md.
 enum class Access { ReadWrite, ReadOnly, WriteOnly };
-// Source narrow burst handling. Merge (the default, also written by leaving
-// the field out) merges narrow beats into words whatever their AxCACHE: with
-// per-target data widths, a full AXI target wider than a burst's beats merges
-// them into target words. MergeModifiable (full AXI initiators only) sends
-// each beat of an INCR narrower than the source whose AxCACHE[1] and AxLOCK
-// are clear as its own packet (an exclusive burst is not split into single
-// beats) and merges the other bursts like Merge.
+// Merge permits eligible narrow beats to merge regardless of AxCACHE.
+// With MergeModifiable, each beat of an ordinary non-atomic narrow INCR with AxCACHE[1] and
+// AxLOCK clear uses its own packet. Other requests follow the packet and width rules in
+// docs/packets.md and docs/width-conversion.md. Only full AXI initiators select this option.
 enum class NarrowBursts { Merge, MergeModifiable };
-// FIXED bursts at a dedicated APB, AXI4-Lite, AHB, Wishbone or TileLink target. Reject answers
-// SLVERR on every beat without target access. Single serves each beat as its own single transfer
-// at the repeated address with the beat's size and strobes: every read beat returns its own
-// result, and a write answers one B that fails if any beat failed.
+// Mapped FIXED bursts at dedicated targets. Reject fails the packet without a bus access.
+// Under Single, each admitted beat is served separately at the repeated
+// address. Physical transfer count depends on bus width and strobes: every read beat returns its
+// own result, and a write answers one B that fails if any beat failed.
 enum class FixedBursts { Reject, Single };
-// Exclusive access (AXI A7.2) at a target. None: the target does not
-// support exclusive access; an exclusive access to it is performed as a
-// normal access and answered OKAY, never EXOKAY (A7.2.3, A7.2.5), so an
-// exclusive write always updates the target and reports failure. Network: a
-// monitor in the target's outlet records exclusive reads by initiator and AxID
-// or by Target::exclusive_owner_flags and lets an exclusive write reach the
-// target only while its reservation holds (any target protocol). Target: a full
+// Exclusive access at a target (AXI A7.2). None serves a permitted access as ordinary:
+// a successful transfer returns OKAY, and writes obey their strobes. Network checks a
+// reservation by owner. A mismatch makes no change to target bytes. On a healthy full AXI
+// or AXI4-Lite port the write still issues with zero strobes. See docs/exclusive-access.md.
+// Target: a full
 // AXI (AXI5, ACE5-Lite, AXI4 or AXI3) or AHB5 target with its own monitor
 // receives AxLOCK or HEXCL, and an exclusive access carries those flags in its
 // target ID or HMASTER.
 enum class ExclusiveAccess { None, Network, Target };
-// Atomic transaction support on a target (AMBA AXI5 A6.4). None: the network
-// answers atomic transactions locally with SLVERR without accessing the target.
+// Atomic transaction support on a target (AMBA AXI5 A6.4). None rejects a mapped atomic
+// request locally. AXI returns SLVERR. TL-UH returns a denied AccessAckData.
 // Network: the target adapter executes a read-modify-write sequence using
-// ordinary AXI reads and writes (full AXI targets). Target: an AXI5 or
-// ACE5-Lite target receives AWATOP and executes the atomic transaction itself.
+// ordinary AXI reads and writes for Normal memory on full AXI targets. Target sends AWATOP
+// to AXI5 or ACE5-Lite, or ArithmeticData or LogicalData to TL-UH for supported operations.
+// See docs/axi5-atomic.md.
 enum class AtomicAccess { None, Network, Target };
 // The reservations kept by a network monitor.
 struct ExclusiveMonitorOptions {
@@ -197,8 +194,8 @@ struct AddressWindow {
 };
 // One address mapping of a target: the global interval [base, base + size) reaches the target at
 // local byte address local_address + (address - base). A mapping is whole 4 KiB pages (base and
-// local_address 4 KiB aligned), or at a dedicated target a power-of-two sub-page of at least four
-// bytes with base and local_address aligned to its size.
+// local_address 4 KiB aligned), or a power-of-two sub-page of at least four bytes,
+// aligned at both addresses. The target word and protocol can require a larger minimum.
 struct AddressMapping {
   std::uint64_t base = 0;
   std::uint64_t size = 0;
@@ -365,7 +362,7 @@ struct QosLevels {
 };
 // A source's bandwidth budget. Alone it holds new transfers back while the source has used more
 // than burst_bytes beyond its rate; a started transfer completes. The budget counts request bytes.
-// Set one rate field. The default rate is zero and never recovers.
+// YAML requires one rate field. With both C++ fields absent the rate is zero.
 struct QosShaper {
   std::optional<unsigned> bytes_per_1024_cycles{};  // 0..65535
   unsigned burst_bytes = 0;                         // 0..65535
@@ -380,8 +377,8 @@ struct QosMarker {
   unsigned threshold_percent = 0; // 0..100
   bool operator==(const QosMarker &) const = default;
 };
-// A source's scheduling and bandwidth. None of it consumes source AxQOS or drives target AxQOS,
-// except axqos_map.
+// Only axqos_map reads source AxQOS. Target::axqos_levels can drive target AxQOS from
+// fixed, mapped or marked request levels.
 struct InitiatorQos {
   QosLevels levels{};
   // Absent: requests enter the network without a bandwidth budget.
@@ -425,7 +422,8 @@ struct LinkPipeline {
 struct InitiatorPipes {
   // The default registers AWREADY, WREADY and ARREADY.
   LinkPipeline request{.slice = PipeSlice::Backward};
-  // One pipe per direction after packet splitting and width conversion. No slice by default.
+  // One shared pipe with a scheduling marker, otherwise one per direction after packet splitting
+  // and width conversion. No slice by default.
   LinkPipeline packets{};
   // An optional forward stage after read/write merge and burst admission.
   bool issue = false;
@@ -485,7 +483,7 @@ struct Axi5Properties {
   unsigned write_loop_width = 0, read_loop_width = 0; // 0..8
   // Protection and memory attribute ports.
   bool prot = true, priv_inst = false, cache = true;
-  unsigned pas_width = 0; // 0..3
+  unsigned pas_width = 0; // 0 or 1 on AXI5, 0 on ACE5-Lite.
   // Shareable transactions: AxDOMAIN ports, and AxSNOOP ports (AWSNOOP 0, 4 or 5 bits;
   // ARSNOOP 0 or 4 bits). Absent takes the protocol default: false and 0 on axi5, true and 4 on
   // ace5_lite.
@@ -573,9 +571,9 @@ struct Initiator {
   // directions * 2^ID width). An AXI4-Lite source has only direction keys and accepts
   // 1..min(max_outstanding, directions): one entry makes its reads and writes mutually exclusive;
   // two is its unconstrained bound. Absent inherits transport.id_table_entries, else the bound
-  // (the table never fills). A transaction with a new key waits at the request merger while every
-  // entry is busy, holding the other direction behind it. An entry frees as its last response
-  // reaches the source.
+  // (the table never fills). A new key waits while every entry is busy. On a shared full AXI
+  // request path, a selected request can hold the other direction. Separate paths wait at the
+  // entry of their own direction. An entry frees as its last response reaches the source.
   std::optional<unsigned> id_table_entries = std::nullopt;
   // Full AXI (AXI5, ACE5-Lite, AXI4 or AXI3) or AHB (AHB-Lite or AHB5) sources to full AXI
   // targets at least as wide as the network, or all 32-bit APB, on one clock or placed on
@@ -586,9 +584,9 @@ struct Initiator {
   // packets or issue pipes.
   InitiatorQos qos{};
   InitiatorPipes pipes{};
-  // The target that answers this source's decode misses, one it reaches. Absent: the target of
-  // the smallest reached aligned block that starts inside the source's address space. Equal
-  // sizes take the lowest block address, then the target name.
+  // A reachable target for misses routed to an outlet. Local responses bypass it. Absent: the
+  // target of the smallest reached aligned block that starts inside the source's address space.
+  // Equal sizes take the lowest block address, then the target name.
   std::optional<std::string> default_target = std::nullopt;
   // AXI5/ACE5-Lite untranslated transactions: requests that need translation go to this target
   // with their complete initiator address, regardless of the physical address map.
@@ -644,22 +642,23 @@ struct Initiator {
   // bytes (TileLink 1.8.1 sections 8.2.1 and 8.2.2) and sends them as atomic transactions.
   // Absent and false answer every atomic message locally with a denied AccessAckData.
   std::optional<bool> atomic = std::nullopt;
-  // AXI5, ACE5-Lite, AXI4, AXI3 and AXI4-Lite only. True returns SLVERR for every failure.
-  // Omission and false preserve DECERR.
+  // AXI5, ACE5-Lite, AXI4, AXI3 and AXI4-Lite only. True maps decode, target and translation
+  // failures to SLVERR. Eligible WriteDeferrable responses retain DEFER and UNSUPPORTED. Omission
+  // and false preserve DECERR.
   std::optional<bool> slverr_only = std::nullopt;
   bool operator==(const Initiator &) const = default;
 };
 // Action taken when a target watchdog expires.
 enum class TimeoutAction {
-  Report, // raise timed_out only (TL-UH and multi-context TL-UL targets keep accepting work)
-  Error,  // raise timed_out and answer unanswered and later bursts with SLVERR
+  Report, // Latch status. Packet-context TileLink targets continue processing.
+  Error,  // Complete failed work locally under the rules below.
 };
-// Targets: the outlet fails a target that leaves an issued handshake
-// waiting for `cycles` consecutive target clock cycles. With `on_expiry: report`,
-// the failure is only reported: unanswered and later bursts to the target never
-// receive a response (TL-UH and multi-context TL-UL targets keep accepting normal
-// responses). With
-// `on_expiry: error`, unanswered and later bursts answer SLVERR.
+// Each watchdog counts consecutive target clock cycles waiting for its protocol handshake.
+// See docs/timeout-and-progress.md for the wait and drain rules of each adapter.
+// Report allows held responses to leave. Except on packet-context TileLink targets, unanswered
+// and later requests receive no new response.
+// Error preserves window decode failures. A mapped network exclusive write without a reservation
+// match returns OKAY. A matching write returns SLVERR. Neither write accesses the failed target.
 struct TargetTimeout {
   unsigned cycles = 0; // Target clock cycles, 16..1048576.
   TimeoutAction on_expiry = TimeoutAction::Report;
@@ -677,26 +676,26 @@ struct Target {
   // AxLOCK), or a dedicated ahb_lite, ahb5, apb5, apb4, apb3, apb2, axi4_lite, wishbone, tl_ul
   // or tl_uh port.
   std::optional<Protocol> protocol = std::nullopt;
-  // A read-only target never sees a write: the outlet absorbs it and
-  // answers one SLVERR after W. A read-only full AXI target has no AW/W/B ports.
-  // A write-only target never sees a read: the outlet answers SLVERR with zero
-  // data on every beat. A write-only full AXI target has no AR/R ports.
+  // Full AXI omits AW/W/B on read-only targets and AR/R on write-only targets.
+  // A refused ordinary data write consumes W and returns one SLVERR. A refused ordinary
+  // read returns SLVERR and zero data on each beat. Dataless operations follow their opcode
+  // rules in docs/ace5-lite-opcodes.md.
   std::optional<Access> access = std::nullopt;
   // Required: APB 8, 16 or 32 bits; other targets 32, 64,
   // 128, 256, 512 or 1024 bits (AxSIZE 7,
   // 128 bytes, is the widest AXI beat). AXI4-Lite, Wishbone and TileLink use 32
   // or 64 bits. APB targets use a 32-bit internal container and
   // split each beat into enabled physical words, gathering its read response.
-  // Bursts narrower than a full AXI or AHB target are merged into target words
-  // (see NarrowBursts). A wider source is clamped to the target width.
+  // The route can merge eligible narrow bursts into full AXI or AHB target words. See
+  // docs/width-conversion.md for packing, native narrow accesses and width limits.
   std::optional<unsigned> data_width = std::nullopt;
   // Required on full AXI (AXI5, ACE5-Lite, AXI4 and AXI3), AXI4-Lite, APB5, APB4 and AHB
   // targets (TargetAttributes::amba() is the conventional mapping); APB3, APB2, Wishbone and
   // TileLink targets have none.
   std::optional<TargetAttributes> attributes = std::nullopt;
-  // Full AXI (AXI5, ACE5-Lite, AXI4 and AXI3) targets only: the AxID port width, 0..31 (absent
-  // 4), and the AxLEN
-  // port width, 4..8 (AXI3 4; absent 4). The length width bounds the target's packets
+  // Full AXI target AxID width is 0..31. The default is 4 for a single entry without target
+  // exclusives or target atomics. Other targets derive the width (docs/width-conversion.md).
+  // AxLEN width is 4..8 (AXI3 requires 4), default 4. It bounds the target's packets
   // to 2^len_width target words (at most 4 KiB) and its WRAP to 16 words.
   std::optional<unsigned> id_width = std::nullopt;
   std::optional<unsigned> len_width = std::nullopt;
@@ -708,8 +707,8 @@ struct Target {
   // An explicit block size enables interleaving unless read_interleaving_disabled is true.
   std::optional<unsigned> read_block_words = std::nullopt;
   // Dedicated APB, AXI4-Lite, AHB, Wishbone and TileLink targets; absent
-  // means Reject. Full AXI targets receive FIXED bursts unchanged and reject this
-  // field.
+  // means Reject. Full AXI targets reject this field and receive supported FIXED bursts
+  // within the route's width and packet limits (docs/width-conversion.md).
   std::optional<FixedBursts> fixed_bursts = std::nullopt;
   // AHB targets only; absent means true. False never drives HBURST
   // INCR: a packet of another length goes out as INCR16, INCR8, INCR4 and
@@ -723,27 +722,24 @@ struct Target {
   // answers SLVERR. RETRY and SPLIT cancel the next address and fail the current
   // packet. The adapter does not retry.
   std::optional<unsigned> hresp_width = std::nullopt;
-  // Full AXI (AXI5, ACE5-Lite, AXI4 and AXI3), AXI4-Lite, APB5, APB4, APB3, AHB, Wishbone
-  // (classic, tagged or pipelined) and TileLink targets. After expiry other targets are failed
-  // until the common reset: no further access, and their bursts get no response with
-  // on_expiry: report, or SLVERR with on_expiry: error. TileLink targets reject
-  // on_expiry: error; TL-UH and multi-context TL-UL targets keep pending work after expiry.
+  // Optional watchdog. APB2 rejects it. TileLink accepts Report only.
+  // See TargetTimeout and docs/timeout-and-progress.md for responses and bus activity after expiry.
   std::optional<TargetTimeout> timeout = std::nullopt;
   // Bursts a full AXI target keeps in flight, reads and writes combined in one
   // pool, 1..16; for a dedicated AXI4-Lite target, packets of one direction
   // in flight at once, 1..256 (a direction change waits for every earlier
-  // packet's response; the words of a burst always issue back to back).
-  // TileLink targets keep 1..16 packet contexts. Pipelined Wishbone targets keep
-  // 1..16 accepted requests. Absent means 1. Other dedicated targets keep 1. A full AXI burst
-  // holds a pool entry from its head until its last response word leaves the
-  // outlet; a head of either direction enters only while an entry is free.
-  // Reads overlap whatever their target IDs (docs/transactions.md#target-identifiers), behind a
-  // width merge only while they share one {source, AxID}; writes overlap whatever their target IDs.
-  // Every reaching source has the target width in uniform-width mode; per-target width merges
-  // retain K restoration contexts per direction. AXI4-Lite and APB sources reach it with AxID 0.
-  // Packets each occupy one pool entry, independently of the source's original burst capacity and
-  // its split-packet limit, which is four counted packets in flight for each direction
-  // (docs/packets.md#split-packet-limit).
+  // packet's response; words can issue back to back when the channels and response storage are
+  // ready). TileLink targets keep 1..16 packet contexts. Pipelined Wishbone targets keep 1..16
+  // accepted requests. Absent means 1. APB, AHB and classic Wishbone accept only 1.
+  // Tagged Wishbone can queue another write. Back-to-back APB can queue a write and hold a
+  // completed response for the network. Full AXI admits a head only
+  // with room. Normal completion uses the final response, including the network tail of a
+  // standalone read merger. A report timeout can reclaim the entry silently. Reads and writes can
+  // overlap across target IDs. A standalone width merger keeps separate read contexts across source
+  // and AxID keys. A selected standalone merger retains K contexts per direction. AXI4-Lite and APB
+  // sources reach it with AxID 0. Packets each occupy one pool entry, independently of the source's
+  // original burst capacity and its split-packet limit, which is four counted packets in flight for
+  // each direction (docs/packets.md#split-packet-limit).
   std::optional<unsigned> max_outstanding = std::nullopt;
   // Exclusive access support; absent means ExclusiveAccess::None.
   // Network needs a read-write target; Target needs a read-write full AXI (AXI5, ACE5-Lite,
@@ -775,9 +771,9 @@ struct Target {
   // entry 0. Empty has no port.
   std::vector<unsigned> axqos_levels = {};
   // Every target protocol; absent means false. True marks reads (and writes) with side effects:
-  // a full AXI or AHB source sends an INCR burst with AxCACHE[1] and AxLOCK clear whose start lies
-  // in this target as naturally aligned power-of-two blocks, one target access each, and
-  // gathers the read responses back into its own beats.
+  // a full AXI or AHB source shapes an admitted ordinary INCR with AxCACHE[1] and AxLOCK clear
+  // into naturally aligned power-of-two packet blocks when its start lies in this target.
+  // The source gathers read responses. The target still uses its physical transfer granularity.
   // TL-UH and multi-context TL-UL targets also use exact blocks for the WRAP tail and head runs.
   std::optional<bool> read_side_effects = std::nullopt;
   // AXI5, ACE5-Lite, AXI4, AXI3 and AXI4-Lite targets: the AWUSER and ARUSER port, bit i from
@@ -932,7 +928,8 @@ struct ExchangeTopology {
 };
 // Connectivity matrix: the source-target pairs the network carries.
 // A source reaches only its listed targets. An unconnected flow pair is a decode miss,
-// completed through the default target adapter without a target bus access. The result is
+// completed at the source or by the default target adapter without target bus access (see
+// docs/address-map.md#decode-misses). The result is
 // DECERR at AXI initiators (SLVERR with slverr_only). all = true admits every pair and takes no
 // pairs. Every initiator and every target must appear in at least one pair. An entry connects every
 // pair of the source's route classes (Initiator::route_classes) and the target's flows
@@ -995,14 +992,16 @@ struct TransportOptions {
   // Data user bits per data byte, 0..4. Zero omits the payload field.
   unsigned data_user_bits_per_byte = 0;
   // Use one internal failure class. All AXI initiators must set slverr_only and
-  // no log may record classes. The default keeps distinct internal failure classes.
+  // target-response logs must omit failure classes. Parity logs may store their class. The default
+  // keeps distinct internal failure classes.
   bool compact_failure_responses = false;
   LinkParity link_parity = {};
   bool operator==(const TransportOptions &) const = default;
 };
 // Which errors a logger of an error log keeps, and what it does with them (docs/error-logging.md).
 struct ErrorLoggerAccept {
-  // Classes the logger accepts: target, decode, or parity for a parity log. Absent accepts every
+  // Target logs accept target, decode and, on a supported PRI path, translation_fault.
+  // Parity logs accept parity. An omitted filter accepts every
   // class. Setting classes on a target log requires ErrorLogging::capture_class.
   std::optional<std::vector<std::string>> classes = std::nullopt;
   // The values a record's audit flags and user flags must have; a flag not named may have any.
@@ -1013,7 +1012,8 @@ struct ErrorLogger {
   ErrorLoggerAccept accept = {};
   // A record leaves for the next logger when this logger rejects it, or always (All).
   enum class PassOn : std::uint8_t { Rejected, All } pass_on = PassOn::Rejected;
-  // The bank's byte offset in the window; absent: the next free place after the banks before it.
+  // Bank offset in window bytes. When absent, mapping coverage can change automatic placement
+  // (docs/error-logging.md#configuration).
   std::optional<std::uint64_t> offset = std::nullopt;
   bool operator==(const ErrorLogger &) const = default;
 };
@@ -1025,7 +1025,7 @@ struct ErrorLog {
   std::vector<std::string> watch;
   // The clock of its logger and bank; absent: the window's.
   std::optional<std::string> clock_domain = std::nullopt;
-  // Records keep the whole address and every user flag.
+  // Target errors keep the full stored address field and every user flag when true.
   bool whole_record = false;
   // Its loggers in chain order; empty: one logger of the defaults.
   std::vector<ErrorLogger> loggers = {};
@@ -1046,7 +1046,8 @@ struct ErrorLogging {
   // Every bank's revision register; absent: the generator version (major, minor and patch, one
   // byte each), so the RTL then changes with that version.
   std::optional<std::uint32_t> revision = std::nullopt;
-  // Store the target or decode class in each record. False sets the class field to zero.
+  // Capture the error class in target logs. False clears their class field. Parity logs keep
+  // their parity class with either setting.
   bool capture_class = true;
   bool operator==(const ErrorLogging &) const = default;
 };

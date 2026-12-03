@@ -219,11 +219,14 @@ void occupancy_rows(LoadModel &model, LoadReport &report) {
     row.name = plan.sources[i].name;
     row.rate = exact_value(use.rate);
     row.bytes = exact_value(use.bytes);
-    row.entries = use.entries
-                      ? LoadValue{LoadStatus::Bounded, *use.entries, std::nullopt,
-                                  "Only the declared target occupancy and the pipe cycles of the "
-                                  "routes are counted"}
-                      : unknown_value("A target occupancy or a clock period is not known");
+    if (use.rate.numerator == 0)
+      row.entries = exact_value(zero);
+    else if (use.entries)
+      row.entries = LoadValue{LoadStatus::Bounded, *use.entries, std::nullopt,
+                              "Only the declared target occupancy and the pipe cycles of the "
+                              "routes are counted"};
+    else
+      row.entries = unknown_value("A target occupancy or a clock period is not known");
     row.limit = plan.sources[i].outstanding;
     row.byte_limit = limit_of(use, plan.sources[i].outstanding, false);
     report.initiators.push_back(std::move(row));

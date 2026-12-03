@@ -187,13 +187,19 @@ Set `watch_parity: true` for a [parity log](link-parity.md#error-log).
 | `accept.classes` | Accept only the listed classes. Target logs accept `target` and `decode`, and `translation_fault` when a connected [AXI5 untranslated `v2` through `v4`](axi5-untranslated.md#response-codes) pair enables `mmu_flow`. Parity logs accept `parity`. Omitting it accepts all classes. Filtering a target log requires `error_logging.capture_class: true` |
 | `accept.flags` | Require specified audit or user flag values. Unlisted flags can have either value. A user flag requires `whole_record: true` |
 | `pass_on: rejected` | Pass a record to the next logger only when the filters of this logger reject it. This is the default |
-| `pass_on: all` | Pass every record to the next logger |
+| `pass_on: all` | Pass every record to the next logger when the forwarding path is ready |
 
 A logger captures an accepted record when `record_held` is 0. Software clears
-`record_held` to release the record. With `pass_on: rejected`, a full logger
-stops accepted records. The bank controls are similar to Arm RAS
+`record_held` to release the record. With `pass_on: rejected`, an accepted
+record stops at this logger, even when the logger is full. With
+`pass_on: all`, the next logger receives the record whether this logger
+holds a copy, rejects it or has no space for it. A full logger on the
+forwarding path with `wait_when_full` delays the record for all loggers on
+that path. See [capture behavior](error-log-capture.md).
+
+The bank controls are similar to Arm RAS
 (`ERR<n>STATUS.V/OF`, `ERR<n>CTLR.FI`), RISC-V IOPMP (`ERR_INFO.v`,
-`ERR_CFG.ie`, `ERR_USER0..7`) and RISC-V RERI (64-byte error banks,
+`ERR_CFG.ie`, `ERR_USER0..7`) and RISC-V RERI (64-byte error records,
 `status_i.v/mo`, `control_i`).
 
 The two `pass_on` choices work like log rules in software. `all` is like the

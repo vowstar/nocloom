@@ -38,8 +38,9 @@ The map and bundle record these fields at
 | `read_response_slots` | 2 | A bus read reserves space before STB is asserted |
 | `active_packets` | 1 | One packet at a time owns the bus |
 
-A write packet starts after its last physical word enters a bank. That bank
-stays allocated until the result is stored. The other bank can collect a
+A write packet starts after its last physical word enters a bank. Storing
+the result or retiring the packet silently after a report timeout frees the
+bank. The other bank can collect a
 packet while the bus serves the active packet. Reads use no write bank.
 The bus serves accepted packets in arrival order.
 
@@ -89,8 +90,11 @@ End-of-Burst transfer. It starts no other transfer until common reset.
 | Classic transfer | 000 | CYC and STB fall |
 
 The End-of-Burst transfer keeps WE, SEL and BTE. A write sends the data of the
-next packet word. The target also discards its termination. Every word without
-a termination before expiry fails. A device that never terminates keeps CYC
+next packet word. The target also discards its termination. Under
+`on_expiry: error`, unfinished words follow the
+[timeout response rules](timeout-and-progress.md#target-timeouts).
+With `report`, the adapter stores no new response for them. A device that never
+terminates keeps CYC
 and STB high until common reset.
 
 [burst-example]: ../examples/wishbone_registered_feedback.yaml

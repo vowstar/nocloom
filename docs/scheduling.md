@@ -87,7 +87,8 @@ burst excludes the byte positions before the start address from its first
 beat. A FIXED burst repeats the start address, so it excludes those positions
 from every beat. WRAP bursts start on a beat boundary.
 
-Set exactly one rate field. A rate of R bytes per 1024 cycles equals 32 × R
+In YAML, set exactly one rate field. A rate of R bytes per 1024 cycles equals 32
+× R
 bytes per 32768 cycles. The finer field reaches 2097151, or 32 × 65535 + 31.
 Whole bytes per 1024 cycles use 10 fractional bits. Finer rates use 15.
 Both forms use 17 whole bits for the burst budget plus one AXI burst.
@@ -116,9 +117,13 @@ shaper with a marker. An AxQOS map cannot combine with a shaper.
 
 This split follows RFC 2475 section 2.3.3. A meter tracks rate and burst against
 a profile (2.3.3.1). A marker sets priority from meter state (2.3.3.2), and a
-shaper holds traffic to fit the profile (2.3.3.3). Single-rate token-bucket
-marking follows RFC 2697. Rate regulation with dynamic AxQOS adjustment on AXI
-follows Arm CoreLink QoS-400.
+shaper holds traffic to fit the profile (2.3.3.3). RFC 2697 gives an example
+of single-rate marking.
+
+The AXI meter charges each burst at its final response and reduces the byte
+debt at the configured rate. The marker selects `under_level` at or below the threshold
+and `over_level` above it. An AXI target with `axqos_levels` maps the packet's
+level to AxQOS when it offers an AW or AR.
 
 | Field | Contract |
 | --- | --- |
@@ -187,7 +192,8 @@ zero.
 | Pipe | Stored head level and upstream inherited level held back by its ready signal. A forward stage registers the latter |
 | Narrowing adapter | Input inherited level |
 | Widening adapter | Input inherited level and held output head level |
-| Crossing | Synchronized input inherited level, every confirmed queued head level and the held output level |
+| Asynchronous FIFO | Synchronized input inherited level, every confirmed queued head level and the held output level |
+| Related or edge-aligned crossing | Each fragment carries the higher of its incoming inherited level and its valid head level |
 | Target response | In-use context levels and, one cycle later, inherited level of blocked requests or requests behind a stalled response |
 
 A response captures its level when first offered and holds it until acceptance.
@@ -195,8 +201,9 @@ A request head leaving the arrival pipe occupies target capacity until its
 response tail enters the response pipe. Reuse normally takes one cycle, except
 immediately after another allocation.
 
-Every confirmed queued head contributes, including heads behind lower-level
-fragments. Newly confirmed work can affect the next receiving edge. Stalled
+In an asynchronous FIFO, every confirmed queued head contributes, including
+heads behind lower-level fragments. Newly confirmed work can affect the next
+receiving edge. Stalled
 outputs retain their level after FIFO retirement. Inherited level can decrease
 after high-level work leaves. An input that stays at a high inherited level has
 no finite decay bound.

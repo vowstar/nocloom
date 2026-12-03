@@ -13,9 +13,8 @@ Related manuals: [Read response interleaving](read-responses.md),
 | Pipelined Wishbone | 1 to 64, includes the request held before network admission |
 
 An initiator's `max_outstanding` overrides `transport.max_outstanding`.
-Pipelined Wishbone counts each accepted request until its response completes,
-including the request held before network admission. See
-[pipelined cycles](wishbone-pipelined.md#pipelined-cycles).
+[Pipelined Wishbone](wishbone-pipelined.md#pipelined-cycles) counts each
+accepted request until completion, including one held before admission.
 
 For the other initiators, a burst takes one capacity entry when its first
 packet leaves and releases it when its final response packet returns. A burst
@@ -23,8 +22,11 @@ completed locally takes no capacity entry. Each single-beat piece of a
 narrow-split burst uses its own entry. An [AXI5 atomic](axi5-atomic.md)
 transaction holds one entry until both B and R (when returned) complete. A
 data-returning atomic holds one write and one read tracker slot.
+
 With [separate read and write paths](read-write-paths.md#capacity) the
-two directions take entries by turns.
+directions alternate when both are eligible and request an entry. A lone
+eligible
+direction can take consecutive entries.
 
 An ordering key is direction plus AxID, or just direction for AXI4-Lite. It can
 have several bursts at one destination but drains them before changing
@@ -38,26 +40,20 @@ An entry frees when its last response reaches the initiator.
 
 ## Target capacity
 
-[Full AXI](protocols.md) targets accept `max_outstanding` from 1 to 16.
-Reads and writes share that packet capacity, and with
-[separate read and write paths](read-write-paths.md#capacity) they take a last
-free entry by turns. AXI4-Lite targets accept `max_outstanding` from 1 to
-256 packets per direction. The 16-burst AXI cap fits a four-bit context table
-index, and the 256-packet Lite cap fits an eight-bit FIFO index.
+| Target | Configured capacity |
+| --- | --- |
+| Full AXI | 1 to 16 (four-bit slot index). Contending directions take the last shared entry by turns on [separate paths](read-write-paths.md#capacity) |
+| AXI4-Lite | 1 to 256 (eight-bit FIFO index), one direction at a time |
+| APB, AHB-Lite, AHB5, classic Wishbone | 1 |
+| Pipelined Wishbone, TileLink | 1 to 16 requests or packet contexts |
 
-APB, AHB-Lite, AHB5 and classic Wishbone targets use `max_outstanding: 1`.
-Pipelined Wishbone accepts 1 to 16 requests in flight. TileLink accepts 1 to 16
-packet contexts. The default is 1. Targets do not inherit the transport setting.
-
-Full AXI requests hold their entry until their final response leaves the
-target adapter. Their writes can overlap across target IDs. Read overlap
-follows target interleaving and width conversion constraints. An
-`atomic: target` adapter holds one capacity entry until both B and R (when
-returned) leave, while occupying one write and one read slot. AXI4-Lite changes
-direction only after all earlier packets have answered.
-
-Saved WRAP words do not reduce admission capacity. See
-[WRAP conversion](width-conversion.md#width-transformation-details).
+| Transfer | Capacity and order |
+| --- | --- |
+| Target default | Configured capacity 1, independent of transport capacity. Tagged classic Wishbone can queue another write packet. Back-to-back APB can queue a write and hold a response for the network |
+| Full AXI | See [release timing](#capacity-and-ordering-boundaries), including silent timeout reclamation. Writes can overlap across IDs. Read overlap depends on interleaving and width conversion |
+| Native atomic | Normally occupies one capacity entry until B and any required R leave. A data-returning operation uses a write slot and a read slot |
+| AXI4-Lite | Serves one direction until its earlier packets finish |
+| Saved WRAP words | Storage does not reduce admission capacity. See [WRAP conversion](width-conversion.md#width-transformation-details) |
 
 ## Target identifiers
 
@@ -110,15 +106,14 @@ Set `id_policy` on a full AXI target to choose the allocation rule.
 | `pooled` | One ID per active key in each direction |
 
 On a pooled AXI4, AXI5 or ACE5-Lite target, each direction has the smaller of
-`max_outstanding` and `2^id_width` slots. A direction cannot hold more distinct
-live IDs than its target capacity or its ID port encoding allows. This dynamic
-remapping table follows open AXI ID remappers such as PULP `axi_id_remap`. Set
-a nonzero `id_width`, `max_outstanding` above 1 and one flow. Exclusives,
-timeouts and `atomic: target` are unsupported.
+`max_outstanding` and `2^id_width` slots. Set a nonzero `id_width`, one flow
+and capacity above 1. Exclusives, timeouts and `atomic: target` are unsupported.
 
 The first request of a key takes the lowest free ID. Further requests of that
 key share the ID and complete in order. A new key waits when every ID is live.
-The last B or RLAST for the key releases the ID as it leaves the response stage.
+
+Slot tables count owned RLAST and ordinary B transfers from the ID return stage.
+Two-part writes need both parts. The last request of a key frees its ID.
 The target must return IDs it owns. The map records `slots_per_direction`.
 
 ## Folded target identifiers
@@ -162,9 +157,9 @@ Error log records have their own initiator, target, ID and entry fields in
 At capacity one, reads and writes share one admitted burst. The next starts as
 the previous final response reaches the initiator staging. A staged R or B can
 wait at the external port while another burst is admitted. AW and AR port slots
-can each hold another burst beyond that admitted capacity. The full AXI engine
-can also collect two additional AW descriptors and one AR descriptor behind the
-active request.
+can each hold another burst beyond that admitted capacity. Full AXI can also
+hold descriptors behind the active request. The number
+held before admission depends on the port pipes and engine profile.
 
 AWREADY and ARREADY depend on local state, without a combinational path from
 network ready.
@@ -177,35 +172,39 @@ capacity. In a burst spanning
 several targets, its ID binds to its last beat's destination. A following burst
 of that ID starts immediately only when it starts there.
 
-Local completions count as a destination and obey same-ID ordering.
-
-An explicit ID table has 1 through the smaller of capacity and available
+Local completions obey same-ID destination ordering. An explicit ID table has 1
+through the smaller of capacity and available
 direction-ID keys. A full AXI initiator with capacity one rejects
 `id_table_entries`. A global ID table value that no multi-burst initiator uses
 is rejected with `NCL_AXI4_ID_CAPACITY`. A Lite read/write table of one key
 blocks switching direction until that key frees. Two keys remove that table
 restriction.
 
-More than 256 routing windows with any multi-burst initiator produces
-`NCL_AXI4_CAPACITY_COMBINATION`.
+Multi-burst sources reject over 256 routing windows
+(`NCL_AXI4_CAPACITY_COMBINATION`).
 
-A target capacity entry returns in the cycle after its final response leaves.
-Target reads issue AR in arrival order and match the oldest pending read of RID.
-Writes issue AW and W in arrival order. AW can precede completion of the
-preceding write's W.
+Full AXI normally frees one entry on the final response, larger pools one cycle
+later. Standalone read mergers use the network tail. A report timeout can
+reclaim capacity silently. See [target timeouts](timeout-and-progress.md).
 
-B completes the oldest write of BID. Different IDs can answer in either order.
-With field or folded IDs, unmatched R returns SLVERR for that beat. Unmatched
-B stays pending with BREADY low until it matches a pending write.
+AR issues in order and R matches the oldest pending read of RID.
+AW and W issue in order. AW can precede the previous write's last W.
+
+B matches the oldest eligible write of BID. Two-part writes need both parts.
+[Unexpected response IDs](read-responses.md#unexpected-target-response-ids)
+follow the configured layout, ID policy and read mode.
 
 Refused directions occupy entries until their local responses leave. A local
-write completes before later writes of its target ID. A local read waits for
-earlier reads. AHB can admit another packet before the previous final response.
-AXI4-Lite and pipelined Wishbone overlap packets in one direction at a time.
+write completes before later writes of its target ID. A local read waits
+for earlier target beats and completes in order with earlier local reads.
+AHB accepts the next packet after the previous packet's final response transfers
+to the network. The AXI initiator can deliver B or the final R beat later.
+AXI4-Lite and pipelined Wishbone overlap one direction at a time.
 
-Splitting, conversion and crossings preserve per-ID order. A split burst does
-not wait for unrelated earlier bursts, and later bursts follow once its requests
-and W beats leave. The initiator's
+Splitting, conversion and crossings preserve per-ID order. Splitting adds no
+drain of unrelated earlier bursts. Ordering, available
+capacity and the request path still govern when the burst and later work issue.
+The initiator's
 [split-packet limit](packets.md#split-packet-limit) can delay the split burst
 and the later bursts. A converted packet requiring several target bursts instead
 waits for earlier responses and excludes later packets until its final response

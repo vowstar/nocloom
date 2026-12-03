@@ -25,8 +25,9 @@ are unsupported.
 HMASTER is an initiator input and a target output, preserved through packet
 splitting, width conversion and clock crossings. A nonzero target width must
 hold all reaching initiator values, with zero extension where needed.
-Endpoints with width zero omit the port, and sources without HMASTER supply
-zero. HMASTER does not select routes or arbitration and does not use AXI IDs.
+Endpoints with width zero omit the port. Sources without HMASTER supply zero
+for the source bits. A [target monitor](#ahb5-exclusive-transfers) adds the
+owner flags above them. HMASTER does not select routes or arbitration.
 
 HNONSEC is an initiator input and a target output. It maps to AxPROT[1],
 with 0 for Secure and 1 for Non-secure. AHB sources without an HNONSEC input
@@ -118,7 +119,8 @@ reservation. For an AHB5 initiator, HMASTER replaces the AxID. Transfers with
 different HMASTER values from one initiator have separate reservations.
 
 AHB5 and AXI initiators share the monitor and its reservations at each
-target. A write from any initiator clears the reservations it overlaps. With
+target. An ordinary write or a matching exclusive write clears overlapping
+reservations. With
 `exclusive_owner_flags`, the flag values are the owner, as for AXI
 initiators.
 
@@ -179,7 +181,7 @@ HRDATA for the bytes of each read transfer.
 | --- | --- |
 | Same width | Each group keeps its byte position |
 | Initiator wider than the target | Each target transfer carries the groups of its bytes. Read groups gather back into the initiator beat |
-| Initiator narrower than the target | Write beats merge into target words with their groups. A read beat takes the groups of its own bytes |
+| Initiator narrower than the target | If the route merges write beats, each byte keeps its group in the target word. Otherwise each transfer carries its own groups. A read beat takes the groups of its own bytes |
 | APB5 endpoint on the other side | The [APB5 data user rules](user-signals.md#data-user-groups) apply |
 
 Write strobes that split a word into several AHB transfers keep each group

@@ -18,8 +18,9 @@ def stress_config(mode):
 def merge_contexts(mapping, out, peers):
     definition = mapping["definition"]
     assert definition["outstanding"]["targets"]["t0"] == 4, definition.get("outstanding")
-    assert "merge_contexts" in definition["contract"]["target_outstanding"], \
-        definition["contract"].get("target_outstanding")
+    pool = definition["contract"]["target_outstanding"]
+    assert "joined_R_selects_oldest_source_ID_per_word" in pool["merge_contexts"]
+    assert "single_entry_on_final_response_multi_entry_cycle_after_final_response" in pool["pool"]
 
 
 CASES = [

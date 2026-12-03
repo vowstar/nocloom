@@ -6,7 +6,7 @@ A target selects `exclusive: none`, `network` or `target`.
 
 | Mode | Behavior |
 | --- | --- |
-| `none` | Perform the access normally and return OKAY. An exclusive write therefore reports exclusive failure. An exclusive burst still stays in one packet or returns an error without target access, as [Packets](packets.md#bounded-packets) describes |
+| `none` | No reservation. An admitted access uses ordinary strobes and responses, including OKAY on success. The source still checks the packet limit for a mapped locked INCR, including a WRAP converted to INCR. A cut returns SLVERR without target access. See [Packets](packets.md#packet-shape-rules) |
 | `network` | A monitor in the target adapter records reads and checks writes |
 | `target` | An AXI target receives AxLOCK and an AHB5 target receives HEXCL. The target handles its own reservations |
 
@@ -30,17 +30,19 @@ Set `exclusive_monitor` on a network target to configure its reservation table.
 | `granule_bytes` | Round the reserved region out to a power of two from 1 to 128 bytes | 1 byte |
 
 A matching exclusive write reaches the target and reports EXOKAY when
-successful. An unmatched exclusive write reports OKAY. AXI targets receive zero
+successful. An unmatched exclusive write reports OKAY when answered. Before
+expiry, AXI targets receive zero
 WSTRB and WDATA. APB and AHB targets receive no transfer. An overlapping
 ordinary write clears affected reservations.
 
-The monitor checks the overlap on the write as it reaches the target. A burst
-of narrow beats arrives there packed, as [packet shape rules](packets.md#packet-shape-rules)
-describe, and each packed transfer covers its aligned bytes. So a write can
+The monitor checks the overlap on the write as it reaches the target. When the
+[packetizer](packets.md#packet-shape-rules) packs narrow beats,
+each packed transfer covers its aligned bytes. So a write can
 clear a reservation on bytes that its strobes leave out.
 
-For example, a write of bytes `0x41` to `0x43` in three beats clears a
-reservation of byte `0x40`. The next exclusive write of that reservation then
+For example, if three beats for bytes `0x41` to `0x43` reach the monitor as
+one aligned four-byte transfer, they clear a reservation for byte `0x40`. The
+next exclusive write of that reservation then
 fails. The cleared range always covers the written bytes. So an exclusive
 write never succeeds when a write to its bytes reached the target after its
 exclusive read.
@@ -98,9 +100,10 @@ With a target monitor, owner bits above the
 [flow](network.md) field must fit the target ID port. An AHB5 target carries
 the owner bits at the top of HMASTER instead. An exclusive EXOKAY returns
 EXOKAY. An AXI target's EXOKAY for a normal access returns SLVERR. Normal and
-exclusive accesses can share a target ID. With no exclusive
-support, every exclusive write still performs its write and reports OKAY, so a
-retry loop can write repeatedly without succeeding.
+exclusive accesses can share a target ID.
+
+Without exclusive support, an admitted write follows ordinary strobe and error
+rules. A successful write returns OKAY, so a retry loop can repeat the write.
 
 With a network monitor after timeout, unmatched exclusive writes return OKAY
 only with `on_expiry: error`. Otherwise they remain unanswered. With a target

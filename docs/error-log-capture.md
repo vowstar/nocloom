@@ -59,8 +59,8 @@ omitted. The register bank exposes them as `record_id`, `record_initiator`,
 | `record_entry` | Aligned decode block index of the target, or part of an unreachable target and entry pair on a single-target miss |
 
 This split between requester identity and matched decode-table entry follows
-public standards. RISC-V IOPMP uses `ERR_REQID.rrid` for requester ID and
-`ERR_REQID.eid` for entry index in table programming order. Arm RAS keeps the
+public standards. RISC-V IOPMP uses `ERR_REQID.rrid` for the request role ID
+and `ERR_REQID.eid` for the matching entry index. Arm RAS keeps the
 fault address in `ERR<n>ADDR` and leaves source details to the
 implementation-defined `ERR<n>MISC` registers.
 
@@ -150,6 +150,6 @@ Delivery ends on receipt of that word. Reset discards incomplete records.
 
 ## Progress assumption
 
-If software never clears a full logger with `wait_when_full` set, delivery has
+While a reached logger remains full with `wait_when_full` set, delivery has
 no finite latency bound. The dependency graph records this assumption as
 `env.logger_wait` with identifier `F6`.

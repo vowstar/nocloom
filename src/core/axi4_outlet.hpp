@@ -71,7 +71,7 @@ struct Axi4OutletProfile {
   // AW/W/B faces never assert.
   bool read_only = false;
   // Answer every read locally: SLVERR with zero data on every beat, and the AR/R faces never
-  // assert. A B taken while no earlier B waits reaches the network in the same cycle.
+  // assert.
   bool write_only = false;
   // Compact a known local miss into a tagged length word. Native target RRESP is mapped
   // independently on every beat. No target error changes the following beats.
@@ -86,17 +86,16 @@ struct Axi4OutletProfile {
   // further W beat is sent, BREADY and RREADY stay high, and nl_status_timed_out goes high.
   unsigned timeout_cycles = 0;
   bool timeout_error_on_expiry = false;
-  // Bursts in flight at the target, reads and writes combined in one pool, 1..16. A burst holds an
-  // entry from its head until its last response word leaves; after a timeout every one of them
-  // completes locally in its usual order. Reads of
-  // any target IDs overlap: an R belongs to the oldest read of its RID not yet received; an R
-  // naming no read answers SLVERR for its beat. Unless interleave is set the beats of one read
-  // arrive together, and an R with another RID meanwhile answers SLVERR as well. Writes of any
-  // target IDs overlap. BREADY accepts only a B whose ID names the oldest write of that target ID
-  // still in flight; any other B (a protocol error) is left waiting. Window misses and error
-  // requests complete locally, a write before any later write of its target ID is answered, a read
-  // once every earlier read is received. With several bursts an entry returns to the pool in the
-  // cycle after its last response word left.
+  // Generate a shared pool of 1..16 packet entries for reads and writes.
+  // Report expiry can reclaim entries silently. On normal completion the single entry returns
+  // with the final response. Multi-entry pools return the entry
+  // one cycle later. Before timeout, the slot table can park an unmatched B. A write-only port
+  // can take B into its input pipe. A pooled return stage holds an unowned ID until it has an
+  // owner. A B part matches the oldest eligible write of BID. A two-part response needs both
+  // parts for completion. R selects the oldest eligible read of RID on a per-beat path. A slot
+  // table can report SLVERR for a mismatched beat only with an eligible read. Local writes
+  // precede later writes of their ID. Local reads wait for earlier issued reads to be received
+  // and for earlier local reads. See docs/read-responses.md for the per-target port rules.
   unsigned max_outstanding = 1;
   // The global indices of the sources reaching the target, with their part of the key in id_key.
   // A target ID is the flow number in its lowest bits, the key's index above it, then AxID.
@@ -118,8 +117,9 @@ struct Axi4OutletProfile {
   // them and the data_user field; otherwise it sends zero groups.
   Axi5DataPorts data_ports{};
   bool carry_groups = false;
-  // The echo ports of an axi5 target: AxIDUNQ and AxLOOP are zero, BIDUNQ, RIDUNQ, BLOOP and
-  // RLOOP are inputs the outlet does not read.
+  // The outlet drives AxLOOP low. AxIDUNQ marks tagged accesses. AWIDUNQ also marks enabled
+  // Prefetch, WriteZero, InvalidateHint, WriteDeferrable and UnstashTranslation operations.
+  // The outlet ignores the target's response IDUNQ and LOOP inputs.
   Axi5EchoPorts echo{};
   unsigned response_user_bits = 0;
   // AxUSER bit i: a constant or AttributeSource::User naming a flag by index; empty has no port.
@@ -168,7 +168,7 @@ struct Axi4OutletProfile {
   // merge in this cycle (the merge takes a word while its word register is empty; a beat it passes
   // through unchanged leaves with the network's ready). With interleave the
   // stage keeps its main entry until the merge takes the word's last source beat, and the read's
-  // pool entry returns with the merge's last beat (the hint input read_tail). Unless merged, the
+  // pool uses the merger's last network beat (read_tail) for normal completion. Unless merged, the
   // request transport offers one packet at a time (the network's steer by direction), so write and
   // read heads never arrive together; merged, a read head enters only while a write head word
   // waiting here leaves an entry. A request word offered stays offered with its payload until taken
@@ -215,9 +215,7 @@ struct Axi4OutletProfile {
   // block leaves without waiting for the next, and a segment ends only at a block's last word (or a
   // pause after it). The target must alternate IDs only there.
   unsigned interleave_beats = 1;
-  // With interleave, for a target that never alternates IDs (read interleave size 0): no response
-  // stage and no segments. The merge's word is the response word, a read keeps the merge to its
-  // last beat, and a read's beats name it by RID as with interleave.
+  // Hold each read through its final beat on a shared path. Each beat still selects by RID.
   bool response_direct = false;
   // The address bits of the widest response word a run gathers to (message.hpp point 18): the
   // outlet marks where a run ends; zero without runs.
@@ -249,9 +247,8 @@ struct Axi4OutletProfile {
   bool memory_tags = false;
   bool tag_match = false;
   Axi5Tagging mte = Axi5Tagging::None;
-  // Two-part write response merge (IHI 0022 Issue L A12.2.6): exposes BCOMP (1 bit) and
-  // BTAGMATCH (2 bits) at the target port, merges Completion and Match parts in either order per
-  // write context, and emits one write response packet after both arrive.
+  // Combine Completion and Match for a tagged write. A persistent CMO can also require
+  // Completion and Persist on its B response (see docs/ace5-lite-opcodes.md).
   bool two_part_b = false;
   // Atomic transaction request fields (message.hpp point 22) and target atomic execution mode.
   bool atomic = false;

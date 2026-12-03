@@ -33,7 +33,7 @@ formats. Profile-specific JSON records appear only for that profile.
 | `network.link_stages` | Each link with stage lists. It has `link`, the switch names `from` and `to`, and the position word widths `sender_words` and `receiver_words` in bytes. Its `stages` are in data flow order. See [stage lists](pipes.md#stage-lists) |
 | `network.adapters` | Width conversion stages with `name`, `segment`, `direction`, `kind`, `wide_bytes`, `narrow_bytes` and optional `clock_domain`. A `serializer` splits a word and a `deserializer` joins words |
 | `network.formal` | Observation signal bindings for sources, targets and scheduling |
-| `network.interleaved_targets` | Targets that can return interleaved read responses |
+| `network.interleaved_targets` | Targets classified for read interleaving. Actual overlap requires multiple pending reads and distinct IDs or contexts |
 | `definition.endpoint_protocols` | Protocol names grouped by initiator and target. A common target protocol can appear as one name |
 | `definition.endpoint_transactions` | Port ID and length widths, access modes, route classes and target flow counts |
 | `definition.endpoint_address_widths` | Address width by initiator, target and transport |
@@ -85,7 +85,7 @@ formats. Profile-specific JSON records appear only for that profile.
 | `network.cdc.registers` | Register bindings or synchronizer instances and stage indices |
 | `cells` | Technology bindings and actual instance paths |
 | `definition.log_registers` | Bank names, local addresses (`base`) and `bank_bytes`. Banks record layout, log and logger indices, capabilities, and reachability when limited. Registers record names, offsets, lowest bits, widths, access, values or reset values, units and descriptions. The window also records error classes, access kinds and unmapped access behavior. With more than one bank, `banks` lists every bank |
-| `definition.error_logs` | Register window, watched targets, alarm ports, stored fields, serial lengths, per-log endpoint values, entries, reachable entries, miss values and audit flag names. The stored `class` field appears when `error_logging.capture_class` is true |
+| `definition.error_logs` | Register window, watched targets, alarm ports, stored fields, serial lengths, per-log endpoint values, entries, reachable entries, miss values and audit flag names. Target logs store `class` with `error_logging.capture_class: true`. A parity bank reports class 4 from its checker record |
 
 In `definition.error_logs.<log>`, `entries` and `reachable_entries` describe
 physical decode. An entry value does not establish that a request used that
@@ -140,13 +140,13 @@ These names are relative to `definition.contract`.
 | Field | Rules |
 | --- | --- |
 | `profile`, `routing`, `progress`, `capacity` | Exchange profile, route selection, progress and shared capacity |
-| `connectivity` | Admission, miss responses and untranslated routing. When `local_decode_misses` is present, the miss rule names the local path and `target_fallback` describes any target path. A named default takes precedence over implicit target selection. `translation_target` and `untranslated_address_map` record how untranslated requests route |
+| `connectivity` | Admission, miss responses and untranslated routing. When `local_decode_misses` is present, the miss rule names the local path and `target_fallback` describes any target path. For misses sent to a target, a named default takes precedence over implicit selection. `translation_target` and `untranslated_address_map` record how untranslated requests route |
 | `transport_address`, `address_transform`, `start_address` | Restored addresses, target local address and burst start address |
-| `burst_admission`, `attributes`, `omitted_attributes`, `target_attributes` | Burst limits and endpoint attribute handling |
+| `burst_admission`, `attributes`, `omitted_attributes`, `target_attributes` | Burst limits and endpoint attribute handling. `omitted_attributes.AxQOS_present_on` and `AxREGION_present_on` list the physical ports in each group |
 | `unmapped`, `target_response`, `read_error`, `write_error`, `write_last_mismatch` | Error handling in the exchange |
 | `write_data_unstrobed_bytes`, `user_flags`, `data_user`, `response_user` | Inactive byte values and user sidebands |
 | `internal_failure_encoding` | Failure classes carried in responses inside the network. The `classified` format distinguishes `decode` and `target`. The `compact` format carries one failure class |
-| `axi_initiator_failure_responses` | The response code sent at each AXI initiator port for each kind of failure (`decode_miss`, `target_decerr`, `target_slverr`, `refused_transfer`, `timeout_on_expiry_error`, `other_failure`). `decode_miss` covers address and connectivity misses, including unmapped parts of a decoded page |
+| `axi_initiator_failure_responses` | The response code sent at each AXI initiator port for each kind of failure (`decode_miss`, `target_decerr`, `target_slverr`, `refused_transfer`, `timeout_on_expiry_error`, `other_failure`). `decode_miss` covers address and connectivity misses, including ordinary misses inside a decoded page. The timeout failure code applies to failed work. A mapped unmatched network exclusive write returns OKAY under `on_expiry: error` |
 | `endpoint_widths`, `endpoint_widths.narrow_bursts_default` | Conversion and narrow-burst handling |
 | `packets`, `packets.narrow`, `packets.narrow_exclusive` | Packet limits and issue rules. Narrow packet rules include how target `exclusive` affects cuts |
 | `ordering`, `target_id`, `target_outstanding` | Ordering, ID guarantees and target capacity |
@@ -156,17 +156,18 @@ These names are relative to `definition.contract`.
 | `ahb_targets`, `ahb_targets.data_width`, `ahb_bursts`, `ahb5_properties`, `fixed_bursts`, `dedicated_dialects` | Dedicated target transformations and AHB5 sidebands |
 | `wishbone` | Wishbone cycle modes, widths, retry and read SEL handling. `outputs.initiators` gates the registered ACK and ERR with CYC, and with STB in classic mode. `outputs.targets` are registered. `registered_feedback` records burst tag termination, packet order and error rules |
 | `tilelink`, `tilelink_uh`, `tilelink_uh_target` | TileLink operations, source reuse, response order, error mapping and progress |
-| `target_timeout`, `exclusive`, `exclusive_access`, `atomic` | Failed target, exclusive monitor and atomic rules |
+| `target_timeout`, `exclusive`, `exclusive_access`, `atomic` | Watchdog, exclusive monitor and atomic rules. `target_timeout.targets` gives the count, expiry, response and interface rules for each timed target |
 | `reset`, `crossing`, `physical_obligations` | Reset assertion, release, crossing coordination and timing obligations |
 | `arbitration` | Effective policies, candidates, override origin, priority and waiting bounds |
-| `arbitration.service`, `arbitration.qos` | Service conditions, initiator levels, mapped levels, shapers and markers |
+| `arbitration.service`, `arbitration.qos` | Service conditions, levels, shapers and markers. `physical_AxQOS` lists physical QoS ports. A held response grant releases at a packet or segment tail |
 | `arbitration.qos.inherited_level` | Inherited level propagation |
 
 Use `axi_initiator_failure_responses` for the code at an AXI port. Shared rules
 can describe a decode failure as DECERR inside the network even when every
 AXI port returns SLVERR. A log that records the class uses the internal encoding.
 
-Initiators with a bandwidth shaper or marker use a target response path.
+Ordinary decode misses from initiators with a shaper or marker use a target
+response path.
 See [decode misses](address-map.md#decode-misses) for the conditions and target
 selection rules.
 

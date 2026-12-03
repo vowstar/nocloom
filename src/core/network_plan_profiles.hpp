@@ -80,15 +80,16 @@ Axi4PacketizerProfile packet_profile(const NetworkPlan &plan, unsigned source);
 bool exact_packets(const NetworkPlan &plan, unsigned source);
 Axi4UpsizeProfile upsize_profile(const NetworkPlan &plan, unsigned target);
 std::set<std::string> upsize_targets(const NetworkPlan &plan);
-// An AXI4 or AXI3 target whose read data may interleave IDs (Axi4OutletProfile::interleave): one
-// without a target merge that serves multi-beat reads, with several flows, a nonzero ID width or
-// writes. A single-flow, zero-ID, read-only target keeps the non-interleaved outlet.
+// Explicit read interleaving uses the configured block size. Otherwise full AXI targets
+// can interleave multi-beat reads when they have multiple flows, an ID port or a write path.
+// Packet-based TileLink targets can interleave reads across multiple contexts.
 bool interleaved_target(const NetworkPlan &plan, const TargetPlan &target);
 // The target words a read of the target keeps together: one, or the explicit multi-word granule.
 unsigned interleave_words(const TargetPlan &target);
 // The source reaches a target with a read interleave size above one word.
 bool reads_granule_target(const NetworkPlan &plan, unsigned index);
-// A target of read interleave size 0: its response joins without a stage or segments.
+// Select a direct response join for a readable target with interleave size zero, or a
+// single-flow read-only multi-beat AXI target with no ID port and no explicit interleave size.
 bool joins_directly(const TargetPlan &target);
 // A decode packet is marked with the error flag (decode_packet.hpp): some target's result waits on
 // readiness, or an error logger reads each word's result.

@@ -168,8 +168,10 @@ Use two-cycle responses. An `ahb_lite` target has no HMASTER port. HSPLIT and
 full RETRY/SPLIT arbitration are unsupported.
 
 ERROR becomes SLVERR. Remaining burst transfers continue and side effects are
-not rolled back. The outgoing HPROT low bit is inverted instruction, bit 1
-privileged, and bits 3:2 modifiable and bufferable. The shaping and HRESP fields
+not rolled back. With the AMBA preset, an AHB-Lite target gets inverted
+instruction in HPROT[0], privileged in bit 1, and modifiable and bufferable
+in bits 3:2. See [target attributes](user-signals.md#target-attributes). The
+shaping and HRESP fields
 are rejected on non-AHB targets, including explicit defaults. Wide AHB targets
 use the same merging and clamping rules as AXI, with at most 16 words and 1 KiB
 per packet.
