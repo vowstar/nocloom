@@ -31,6 +31,7 @@ Verilog](#fair-and-generated-verilog) for run assumptions.
 | A checked transaction edge preserves the transport invariant and its transferred payload | The [AXI4 transaction observations](../../docs/read-refinement.md) and their model | `NetlistCheck.TransactionRefinement.edge_sound`, test `transaction_refinement` | One single-beat read or write at a time on a direct path. Lean evaluates the check on one idle edge. SymbiYosys proves the check on every edge of two designs under endpoint assumptions |
 | Equations of netlist cut components that agree on their inputs compose to the netlist equations. A formula with an unsatisfiable fragment obligation holds on every edge of each netlist that the fragment fits | The [netlist component cut](../../docs/netlist.md#component-cuts) and fragments | `NetlistCheck.Split.compose_edge`, `NetlistCheck.Symbolic.fragment_sound`, test `netlist_split` | One shared sampled edge. The test cuts every example by lowering step and checks one formula on one fragment |
 | Every wait of a mesh helper route goes to a link of higher rank. So the routes of one graph with one order close no wait cycle | `MeshRank.path`, a copy of the two loops of `mesh_path` in `src/core/mesh_topology.cpp`, on every grid size | `MeshRank.wait_rises` and `MeshRank.no_wait_cycle`, test `formal_lean`. Test `mesh_rank_lean` matches `MeshRank.path` to every helper route of all four order pairs on 3 by 3, 8 by 16 and 16 by 8 grids. Test `mesh_topology_ranks` checks ranks and end cells for every helper route of all four order pairs on 645 grids of 1 to 128 cells | Route waits only. Waits through endpoints and the hardware are outside |
+| The transfers that the link load report counts for a packet are the transfers of the word packing rule. They carry the bytes of the packet on every word. A flush never lowers the count. A word that is a multiple of another word never needs more transfers. The demand of a cut is at most its routed transfers. The demand of the links is the demand of the flows on their routes | The count rule of link loads, for every word, offset and size | `LoadReport.fill_eq_transfers`, `LoadReport.adapter_conserves`, `LoadReport.transfers_split`, `LoadReport.transfers_le_words`, `LoadReport.cut_le_routed` and `LoadReport.attribution`, test `formal_lean`. In test `link_load_adapter_counts`, SymbiYosys shows that each width adapter of the examples sends the runs of the packing rule. Tests `link_load_counts_*` count the transfers of generated networks in simulation | The adapter proofs take one packet of up to four words, with the runs before the adapter as the rule gives them. The simulation cases tie the whole count to their networks only |
 
 ## What has no proof
 
@@ -65,10 +66,9 @@ rejection, and fails without Lean or with another version.
 ## Model and assumptions
 
 `Wormhole.lean` defines a transition system. Each slot presents one head word.
-An output belongs to one input until a word with `tail` set passes. A word
-without `tail` retains the grant. The holder needs its next word to keep the
-same destination. Downstream storage is a bounded slot, a bounded target-context
-pool or a sink.
+An output belongs to one input until a `tail` word passes. A word without `tail`
+retains the grant. The holder's next word must keep the same destination.
+Downstream storage is a bounded slot, a bounded target-context pool or a sink.
 
 | Declaration | Meaning | Evidence and limitation |
 | --- | --- | --- |

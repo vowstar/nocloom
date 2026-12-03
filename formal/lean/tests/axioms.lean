@@ -63,3 +63,9 @@ import GenericNoC
 #print axioms ComponentBuffer.small_capacity_blocks_write
 #print axioms MeshRank.wait_rises
 #print axioms MeshRank.no_wait_cycle
+#print axioms LoadReport.fill_eq_transfers
+#print axioms LoadReport.transfers_split
+#print axioms LoadReport.transfers_le_words
+#print axioms LoadReport.attribution
+#print axioms LoadReport.adapter_conserves
+#print axioms LoadReport.cut_le_routed

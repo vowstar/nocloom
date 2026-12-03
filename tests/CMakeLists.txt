@@ -2081,6 +2081,20 @@ add_test(NAME traffic_model
     ${CMAKE_CURRENT_SOURCE_DIR}/link_loads/packets.yaml
     ${CMAKE_CURRENT_SOURCE_DIR}/link_loads/depth.yaml)
 set_tests_properties(traffic_model PROPERTIES TIMEOUT 900 LABELS "config;ci")
+# The width adapters of the link load definitions send the runs of the count rule (SymbiYosys).
+add_executable(nocloom_load_adapters_fixture generate_load_adapters.cpp)
+target_link_libraries(nocloom_load_adapters_fixture PRIVATE nocloom_config nocloom_core
+  nlohmann_json::nlohmann_json)
+target_include_directories(nocloom_load_adapters_fixture PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME link_load_adapter_counts
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_load_adapter_counts.py
+    --fixture $<TARGET_FILE:nocloom_load_adapters_fixture>
+    --work ${CMAKE_CURRENT_BINARY_DIR}/link_load_adapter_counts --jobs 3
+    ${PROJECT_SOURCE_DIR}/examples/link_loads/wide.yaml
+    ${CMAKE_CURRENT_SOURCE_DIR}/link_loads/down.yaml
+    ${CMAKE_CURRENT_SOURCE_DIR}/link_loads/up.yaml)
+set_tests_properties(link_load_adapter_counts PROPERTIES TIMEOUT 1800 PROCESSORS 3
+  LABELS "formal;focused" ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
 # Unified verification environment; see tests/verif/CMakeLists.txt.
 add_subdirectory(verif)
 # The resource specification for the memory reservations above.
