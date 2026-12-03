@@ -17,17 +17,19 @@ Cases:
               the handshake's enable ignoring the other side
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import random
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 from async_fifo_bench import PASS, inline_synchronizers, instrument, parse, write_bench
 import clock_gate_bench
-from sim_engine import Simulation, copy_file
+from sim_engine import Simulation, copy_file, selection, verilator_command
 
 
 def formula(n, ta, tb):
@@ -35,44 +37,65 @@ def formula(n, ta, tb):
 
 
 class Designs:
-    def __init__(self, fixture, root):
+    def __init__(self, fixture, root, jobs=1):
         self.fixture = fixture
         self.root = root
+        self.jobs = jobs
         self.cache = {}
+        self.lock = threading.Lock()
+        self.key_locks = {}
 
     def get(self, depth, n, fault="none", handshake=False):
         key = (depth, n, fault, handshake)
-        if key in self.cache:
-            return self.cache[key]
-        work = self.root / "designs" / f"d{depth}_n{n}_{fault}{'_hs' if handshake else ''}"
-        work.mkdir(parents=True)
-        argv = [self.fixture, str(work), str(depth), str(n), fault] + (["handshake"] if handshake else [])
-        generated = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False)
-        (work / "generate.log").write_text(generated.stdout + generated.stderr)
-        if generated.returncode:
-            raise AssertionError(f"fixture failed: {argv}: {generated.stderr}")
-        meta = json.loads((work / "bindings.json").read_text())
-        rtl = inline_synchronizers((work / "generated.v").read_text(), (work / "cells.v").read_text())
-        (work / "network.v").write_text(instrument(rtl, meta))
-        write_bench(work, meta)
-        engine = Simulation(work, "network.v", compile_timeout=900, run_timeout=900)
-        design = dict(work=work, engine=engine, meta=meta, argv=argv, runs=0,
-                      generated_sha256=hashlib.sha256((work / "generated.v").read_bytes()).hexdigest(),
-                      rtl_sha256=hashlib.sha256((work / "network.v").read_bytes()).hexdigest(),
-                      tb_sha256=hashlib.sha256((work / "tb.sv").read_bytes()).hexdigest())
-        self.cache[key] = design
-        return design
+        with self.lock:
+            if key in self.cache:
+                return self.cache[key]
+            key_lock = self.key_locks.setdefault(key, threading.Lock())
+        with key_lock:
+            with self.lock:
+                if key in self.cache:
+                    return self.cache[key]
+            work = self.root / "designs" / f"d{depth}_n{n}_{fault}{'_hs' if handshake else ''}"
+            work.mkdir(parents=True)
+            argv = [self.fixture, str(work), str(depth), str(n), fault] + (["handshake"] if handshake else [])
+            generated = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False)
+            (work / "generate.log").write_text(generated.stdout + generated.stderr)
+            if generated.returncode:
+                raise AssertionError(f"fixture failed: {argv}: {generated.stderr}")
+            meta = json.loads((work / "bindings.json").read_text())
+            rtl = inline_synchronizers((work / "generated.v").read_text(), (work / "cells.v").read_text())
+            (work / "network.v").write_text(instrument(rtl, meta))
+            write_bench(work, meta)
+            compile_argv = (verilator_command("network.v", build_jobs=1)
+                            if self.jobs > 1 and selection() == "verilator" else None)
+            engine = Simulation(work, "network.v", compile_argv=compile_argv,
+                                compile_timeout=900, run_timeout=900)
+            design = dict(work=work, engine=engine, meta=meta, argv=argv, runs=0,
+                          lock=threading.Lock(),
+                          generated_sha256=hashlib.sha256((work / "generated.v").read_bytes()).hexdigest(),
+                          rtl_sha256=hashlib.sha256((work / "network.v").read_bytes()).hexdigest(),
+                          tb_sha256=hashlib.sha256((work / "tb.sv").read_bytes()).hexdigest())
+            with self.lock:
+                self.cache[key] = design
+            return design
 
     @staticmethod
     def run(design, name, args):
         flags = ("meta", "no_cdc_monitor")
         options = [f"+{k}={v}" for k, v in args.items() if k not in flags]
         options += [f"+{k}" for k in flags if args.get(k)]
-        result = design["engine"].run(options)
-        text = (design["work"] / "simulation.log").read_text(errors="replace")
-        design["runs"] += 1
-        log = design["work"] / f"run-{design['runs']:03d}-{name}.log"
-        copy_file(design["work"] / "simulation.log", log)
+        lock = design.get("lock")
+        if lock is not None:
+            lock.acquire()
+        try:
+            result = design["engine"].run(options)
+            text = (design["work"] / "simulation.log").read_text(errors="replace")
+            design["runs"] += 1
+            log = design["work"] / f"run-{design['runs']:03d}-{name}.log"
+            copy_file(design["work"] / "simulation.log", log)
+        finally:
+            if lock is not None:
+                lock.release()
         row = dict(name=name, design=design["work"].name, args=args, options=options,
                    exit=result.returncode, passed=result.returncode == 0 and PASS in text
                    and "ASSERT_FAIL" not in text, log=str(log),
@@ -208,7 +231,7 @@ END_TO_END_FAILURES = {
 }
 
 
-def case_ratio_controls(designs, selected):
+def case_ratio_controls(designs, selected, jobs=1):
     # Exercise both ends of the clock ratio range and reset each side with
     # queued words. Match each fault to a passing run with the same stimulus.
     offset = dict(ta=10000, tb=10000, jitter=0, phase=3000, pvalid=60, pready=60)
@@ -222,27 +245,35 @@ def case_ratio_controls(designs, selected):
         ("fast_receiver", (10, 4), False, fast_receiver, {"last_slot_wrong": "ORDER"}),
         ("oneside", (6, 2), True, ONE_SIDE, {"peer_unmasked": "PHANTOM", "no_handshake": "PHANTOM"}),
     ]
-    rows = []
+    tasks = []
     for name, shape, handshake, options, faults in cases:
         if selected and name not in selected:
             continue
         args = {"words": 200, "resets": 1, "meta": 1, "seed": 20261001, **options}
         for fault, expected in {"none": "PASS", **faults}.items():
-            design = (designs.get(*shape) if fault == "no_handshake"
-                      else designs.get(*shape, fault, handshake))
-            row = designs.run(design, f"{name}_{fault}", args)
-            row["expected"] = expected
-            if fault == "none":
-                row["accepted"] = row["passed"] and row.get("meta_events", 0) > 0
-                row["accepted"] &= row.get("clock_jitter") == [int(bool(args["jitter"]))] * 2
-                if handshake:
-                    row["accepted"] &= row.get("inflight_reset_sides") == [0, 1]
-                else:
-                    row["accepted"] &= row.get("delivered", 0) >= args["words"]
+            tasks.append((name, shape, handshake, args, fault, expected))
+
+    def execute(item):
+        name, shape, handshake, args, fault, expected = item
+        design = (designs.get(*shape) if fault == "no_handshake"
+                  else designs.get(*shape, fault, handshake))
+        row = designs.run(design, f"{name}_{fault}", args)
+        row["expected"] = expected
+        if fault == "none":
+            row["accepted"] = row["passed"] and row.get("meta_events", 0) > 0
+            row["accepted"] &= row.get("clock_jitter") == [int(bool(args["jitter"]))] * 2
+            if handshake:
+                row["accepted"] &= row.get("inflight_reset_sides") == [0, 1]
             else:
-                row["accepted"] = not row["passed"] and row.get("failure") == expected
-            rows.append(row)
-    return rows
+                row["accepted"] &= row.get("delivered", 0) >= args["words"]
+        else:
+            row["accepted"] = not row["passed"] and row.get("failure") == expected
+        return row
+
+    if jobs > 1 and len(tasks) > 1:
+        with ThreadPoolExecutor(max_workers=min(jobs, len(tasks))) as pool:
+            return list(pool.map(execute, tasks))
+    return [execute(item) for item in tasks]
 
 
 def case_fifo_faults(designs, seeds, selected=()):
@@ -333,14 +364,17 @@ def main():
                    default="all")
     p.add_argument("--seeds", type=int, default=3, help="random ratios per design shape")
     p.add_argument("--rng", type=int, default=20261001)
+    p.add_argument("--jobs", type=int, default=1, help="independent designs built and run at once")
     args = p.parse_args()
+    if args.jobs < 1:
+        p.error("--jobs must be positive")
     root = Path(args.work).resolve()
     root.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="run-", dir=root))
     rng = random.Random(f"{args.case}:{args.rng}")
-    designs = Designs(args.fixture, root)
+    designs = Designs(args.fixture, root, jobs=args.jobs)
     rows = {"ratios": lambda: case_ratios(designs, rng, args.seeds),
-            "ratio_controls": lambda: case_ratio_controls(designs, args.ratio_shape),
+            "ratio_controls": lambda: case_ratio_controls(designs, args.ratio_shape, args.jobs),
             "throughput": lambda: case_throughput(designs, rng),
             "faults": lambda: case_faults(designs, rng, args.fault_group)}[args.case]()
     if args.case == "faults" and args.fault_group in ("all", "gating"):
