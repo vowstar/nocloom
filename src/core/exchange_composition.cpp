@@ -4401,13 +4401,19 @@ private:
       if (states.contains(at + "is_atomic"))
         controls.push_back(at + "is_atomic");
       controls.push_back(at + "valid");
-    }
-    for (unsigned j = 0; j < sp.outstanding_ids; ++j) {
-      const auto at = dir + ".i" + std::to_string(j) + ".";
-      controls.push_back(at + "count");
-      if (plan.burst_id_bits)
+      if (states.contains(at + "id"))
         controls.push_back(at + "id");
-      controls.push_back(at + "dest");
+      if (states.contains(at + "dest"))
+        controls.push_back(at + "dest");
+    }
+    if (states.contains(dir + ".i0.count")) {
+      for (unsigned j = 0; j < sp.outstanding_ids; ++j) {
+        const auto at = dir + ".i" + std::to_string(j) + ".";
+        controls.push_back(at + "count");
+        if (plan.burst_id_bits)
+          controls.push_back(at + "id");
+        controls.push_back(at + "dest");
+      }
     }
     if (!read)
       controls.insert(controls.end(), {"wr.tag", "wr.b_full"});
@@ -4470,11 +4476,15 @@ private:
       Names words;
       auto &[fields, controls] = words;
       const bool mapped = !sp.qos.axqos_map.empty();
-      if (!sp.apb)
-        add_descriptor(fields, dir + ".desc.", id, plan.burst_user_bits, mapped,
+      if (!sp.apb) {
+        std::vector<std::string> desc;
+        add_descriptor(desc, dir + ".desc.", id, plan.burst_user_bits, mapped,
                        plan.burst_audit_bits != 0,
                        coherence_checked(axi5_request_ports(sp.axi5)) ||
                            (sp.axi5 && sp.axi5->mte != Axi5Tagging::None));
+        std::ranges::copy_if(desc, std::back_inserter(fields),
+                             [&](const auto &name) { return states.contains(name); });
+      }
       if (states.contains(dir + ".desc.tag_op"))
         fields.push_back(dir + ".desc.tag_op");
       if (states.contains(dir + ".desc.echo"))

@@ -8,6 +8,7 @@
 #include "core/axi4_initiator.hpp"
 #include "core/axi4_outlet.hpp"
 #include "core/axi4_upsize.hpp"
+#include "core/exchange_composition.hpp"
 #include "core/ir_cone.hpp"
 #include "core/message.hpp"
 #include "core/qos_budget.hpp"
@@ -425,9 +426,17 @@ TEST_CASE("The queued initiator validates its destination decode", "[multi-outst
   p.miss_destination = 0;
   auto lowered = lower_axi4_initiator(p);
   REQUIRE(lowered);
-  for (const auto *name : {"wr.i3.count", "wr.s3.poison", "rr.i0.dest", "rr.s3.valid", "rr.beat",
+  for (const auto *name : {"wr.s3.id", "wr.s3.poison", "rr.s0.dest", "rr.s3.valid", "rr.beat",
                            "wr.b_full", "wr.rsp_id", "rr.rsp_id", "wr.tag", "rr.tag"})
     CHECK(lowered.value().bindings.contains(name));
+  CHECK_FALSE(lowered.value().bindings.contains("wr.i0.count"));
+  auto bounded = p;
+  bounded.bound_ids = 2;
+  const auto bounded_lowered = lower_axi4_initiator(bounded);
+  REQUIRE(bounded_lowered);
+  CHECK(bounded_lowered.value().bindings.contains("wr.i1.count"));
+  CHECK(bounded_lowered.value().bindings.contains("rr.i0.dest"));
+  CHECK_FALSE(bounded_lowered.value().bindings.contains("wr.i2.count"));
   // A Lite face has no AXI ID: its table holds one entry.
   auto lite = p;
   lite.lite = true;
@@ -900,6 +909,7 @@ Tracked tracked(unsigned id_bits = 2) {
   p.transport_address_bits = 32;
   p.address_bits = 32;
   p.max_outstanding = 4;
+  p.bound_ids = 2;
   p.tag_bits = 3;
   p.destinations = {{0x10000, 0x10000}, {0x20000, 0x10000}};
   p.miss_destination = 0;
@@ -1216,20 +1226,439 @@ TEST_CASE("ID width extends values without extending outstanding tables", "[mult
     p.name = "id_table";
     p.id_bits = bits;
     p.max_outstanding = 4;
-    p.destinations = {{0, 4096}};
+    p.destinations = {{0, 4096}, {4096, 4096}};
     p.miss_destination = 0;
     const auto h = lower_axi4_initiator(p);
     REQUIRE(h);
     REQUIRE(verify(h.value().ir));
     for (const auto *direction : {"wr", "rr"}) {
-      CHECK(h.value().bindings.contains(std::string(direction) + ".i3.id"));
-      CHECK_FALSE(h.value().bindings.contains(std::string(direction) + ".i4.id"));
+      CHECK(h.value().bindings.contains(std::string(direction) + ".s3.id"));
+      CHECK(h.value().bindings.contains(std::string(direction) + ".s3.dest"));
+      CHECK_FALSE(h.value().bindings.contains(std::string(direction) + ".i0.id"));
       CHECK(h.value().bindings.contains(std::string(direction) + ".s3.valid"));
       CHECK_FALSE(h.value().bindings.contains(std::string(direction) + ".s4.valid"));
       CHECK(h.value()
-                .ir.values.at(h.value().bindings.at(std::string(direction) + ".i1.id").index)
+                .ir.values.at(h.value().bindings.at(std::string(direction) + ".s1.id").index)
                 .width == bits);
     }
+    p.bound_ids = 2;
+    const auto bounded = lower_axi4_initiator(p);
+    REQUIRE(bounded);
+    REQUIRE(verify(bounded.value().ir));
+    for (const auto *direction : {"wr", "rr"}) {
+      CHECK(bounded.value().bindings.contains(std::string(direction) + ".i1.id"));
+      CHECK_FALSE(bounded.value().bindings.contains(std::string(direction) + ".i2.id"));
+      CHECK(bounded.value()
+                .ir.values.at(bounded.value().bindings.at(std::string(direction) + ".i1.id").index)
+                .width == bits);
+    }
+    p.bound_ids = 0;
+    p.destinations = {{0, 4096}};
+    const auto single = lower_axi4_initiator(p);
+    REQUIRE(single);
+    REQUIRE(verify(single.value().ir));
+    for (const auto *direction : {"wr", "rr"}) {
+      CHECK(single.value().bindings.contains(std::string(direction) + ".s3.id"));
+      CHECK_FALSE(single.value().bindings.contains(std::string(direction) + ".s0.dest"));
+      CHECK_FALSE(single.value().bindings.contains(std::string(direction) + ".i0.id"));
+      CHECK(single.value().bindings.contains(std::string(direction) + ".s3.valid"));
+    }
+  }
+}
+
+TEST_CASE("Slot-direct ID tracker preserves per-ID local and multi-destination isolation",
+          "[multi-outstanding][slot-direct]") {
+  // Single-destination: a slow legal burst on ID 0 blocks same-ID local failures but admits
+  // different-ID local failures without waiting.
+  {
+    Axi4InitiatorProfile p;
+    p.name = "slot_single";
+    p.id_bits = 4;
+    p.max_outstanding = 4;
+    p.destinations = {{0, 4096}};
+    p.miss_destination = 0;
+    const auto h = lower_axi4_initiator(p);
+    REQUIRE(h);
+    REQUIRE(verify(h.value().ir));
+    const auto state = [&](const std::string &name) {
+      const auto &v = h.value().ir.values.at(h.value().bindings.at(name).index);
+      REQUIRE(v.op == Op::State);
+      return v.state.index;
+    };
+    for (const auto *prefix : {"wr", "rr"}) {
+      const std::string d(prefix);
+      const auto hit = h.value().bindings.at(d + ".id_hit").index;
+      const auto same = h.value().bindings.at(d + ".id_same").index;
+      // Slot 0 holds an active issued network burst with ID 0; current arriving burst holds tag 1.
+      std::map<std::size_t, std::uint64_t> base{
+          {state(d + ".state"), 1},    {state(d + ".tag"), 1},       {state(d + ".s0.valid"), 1},
+          {state(d + ".s0.id"), 0},    {state(d + ".s1.valid"), 1},  {state(d + ".s2.valid"), 0},
+          {state(d + ".s3.valid"), 0}, {state(d + ".desc.addr"), 0}, {state(d + ".desc.size"), 2}};
+      // Different-ID local failure (4 KiB crossing INCR on ID 1): no conflict.
+      auto diff_local = base;
+      diff_local[state(d + ".desc.id")] = 1;
+      diff_local[state(d + ".desc.addr")] = 4092;
+      diff_local[state(d + ".desc.burst")] = 1;
+      diff_local[state(d + ".desc.len")] = 1;
+      CHECK(evaluate_cone(h.value().ir, hit, diff_local) == 0U);
+      // Same-ID local failure (4 KiB crossing INCR on ID 0): hits and conflicts.
+      auto same_local = diff_local;
+      same_local[state(d + ".desc.id")] = 0;
+      CHECK(evaluate_cone(h.value().ir, hit, same_local) == 1U);
+      CHECK(evaluate_cone(h.value().ir, same, same_local) == 0U);
+      // Same-ID legal network burst on ID 0: hits and matches same destination.
+      auto same_net = base;
+      same_net[state(d + ".desc.id")] = 0;
+      same_net[state(d + ".desc.burst")] = 1;
+      same_net[state(d + ".desc.len")] = 0;
+      CHECK(evaluate_cone(h.value().ir, hit, same_net) == 1U);
+      CHECK(evaluate_cone(h.value().ir, same, same_net) == 1U);
+    }
+  }
+  // Multi-destination: slot-direct checks per-slot (id, dest) against target and local failures.
+  {
+    Axi4InitiatorProfile p;
+    p.name = "slot_multi";
+    p.id_bits = 4;
+    p.max_outstanding = 4;
+    p.destinations = {{0, 4096}, {4096, 4096}};
+    p.miss_destination = 0;
+    const auto h = lower_axi4_initiator(p);
+    REQUIRE(h);
+    REQUIRE(verify(h.value().ir));
+    const auto state = [&](const std::string &name) {
+      const auto &v = h.value().ir.values.at(h.value().bindings.at(name).index);
+      REQUIRE(v.op == Op::State);
+      return v.state.index;
+    };
+    for (const auto *prefix : {"wr", "rr"}) {
+      const std::string d(prefix);
+      const auto hit = h.value().bindings.at(d + ".id_hit").index;
+      const auto same = h.value().bindings.at(d + ".id_same").index;
+      std::map<std::size_t, std::uint64_t> base{
+          {state(d + ".state"), 1},      {state(d + ".tag"), 1},      {state(d + ".s0.valid"), 1},
+          {state(d + ".s0.id"), 2},      {state(d + ".s0.dest"), 0},  {state(d + ".s1.valid"), 1},
+          {state(d + ".s2.valid"), 0},   {state(d + ".s3.valid"), 0}, {state(d + ".desc.size"), 2},
+          {state(d + ".desc.burst"), 1}, {state(d + ".desc.len"), 0}};
+      // Same ID to same destination 0: admitted.
+      auto s0 = base;
+      s0[state(d + ".desc.id")] = 2;
+      s0[state(d + ".desc.addr")] = 0;
+      CHECK(evaluate_cone(h.value().ir, hit, s0) == 1U);
+      CHECK(evaluate_cone(h.value().ir, same, s0) == 1U);
+      // Same ID to other destination 1: blocked.
+      auto s1 = base;
+      s1[state(d + ".desc.id")] = 2;
+      s1[state(d + ".desc.addr")] = 4096;
+      CHECK(evaluate_cone(h.value().ir, hit, s1) == 1U);
+      CHECK(evaluate_cone(h.value().ir, same, s1) == 0U);
+      // Same ID to local failure: blocked.
+      auto sloc = base;
+      sloc[state(d + ".desc.id")] = 2;
+      sloc[state(d + ".desc.addr")] = 4092;
+      sloc[state(d + ".desc.len")] = 1;
+      CHECK(evaluate_cone(h.value().ir, hit, sloc) == 1U);
+      CHECK(evaluate_cone(h.value().ir, same, sloc) == 0U);
+      // Different ID to local failure: admitted.
+      auto dloc = sloc;
+      dloc[state(d + ".desc.id")] = 3;
+      CHECK(evaluate_cone(h.value().ir, hit, dloc) == 0U);
+    }
+  }
+}
+
+TEST_CASE("Lean held initiator registers match page beat width and pass stall-stability checks",
+          "[multi-outstanding][slot-direct]") {
+  Axi4InitiatorProfile p;
+  p.name = "lean_held_check";
+  p.id_bits = 4;
+  p.max_outstanding = 4;
+  p.port_pipes = true;
+  p.destinations = {{0, 4096}, {4096, 4096}};
+  p.miss_destination = 0;
+  const auto h = lower_axi4_initiator(p);
+  REQUIRE(h);
+  REQUIRE(verify(h.value().ir));
+  // Full AXI4 write beat address holds only the 12-bit 4 KiB page offset.
+  CHECK(h.value().ir.values.at(h.value().bindings.at("wr.beat_addr").index).width == 12U);
+  // Held multi-outstanding leaves AW/AR descriptor fields combinational except ID and read LEN.
+  CHECK(h.value().ir.values.at(h.value().bindings.at("wr.desc.addr").index).op != Op::State);
+  CHECK(h.value().ir.values.at(h.value().bindings.at("rr.desc.addr").index).op != Op::State);
+  CHECK(h.value().ir.values.at(h.value().bindings.at("wr.desc.id").index).op == Op::State);
+  CHECK(h.value().ir.values.at(h.value().bindings.at("rr.desc.id").index).op == Op::State);
+  CHECK(h.value().ir.values.at(h.value().bindings.at("rr.desc.len").index).op == Op::State);
+  // Every request pipe slice mode (including unpiped) passes composition stall-stability checks.
+  for (const auto slice : {PipeSlice::None, PipeSlice::Forward, PipeSlice::Backward,
+                           PipeSlice::Full, PipeSlice::Half}) {
+    auto d = queued(false);
+    d.initiators[0].pipes.request.slice = slice;
+    const auto plan = build_network_plan(d);
+    REQUIRE(plan);
+    const auto hw = lower_axi4_exchange_composition(plan.value());
+    REQUIRE(hw);
+    CHECK(verify_axi4_exchange_composition(hw.value()));
+    const auto wr_addr = hw.value().bindings.at("source/s0/wr.desc.addr");
+    if (slice == PipeSlice::None || slice == PipeSlice::Backward) {
+      CHECK(hw.value().ir.values.at(wr_addr.index).op != Op::State);
+    } else {
+      const auto pipe_it = std::ranges::find(hw.value().storage, std::string("source/s0/pipe/aw"),
+                                             &CrossStorageBinding::resource);
+      REQUIRE(pipe_it != hw.value().storage.end());
+      CHECK(std::ranges::any_of(pipe_it->payload,
+                                [&](ValueId q) { return q.index == wr_addr.index; }));
+    }
+    const auto wr_beat = hw.value().bindings.at("source/s0/wr.beat_addr");
+    CHECK(hw.value().ir.values.at(wr_beat.index).width == 12U);
+  }
+  // Anchors wider than 64 bits (72 user flags) undergo full-width stall stability checks, and
+  // verify_network_decode rejects leaked high bits, stall-unstable anchors, and decode mismatches.
+  {
+    auto wide = queued(false);
+    wide.initiators[0].pipes.request.slice = PipeSlice::Full;
+    for (auto &init : wide.initiators)
+      init.user_width = 72;
+    for (unsigned k = 0; k < 72; ++k) {
+      const std::string flag = "u" + std::to_string(k);
+      wide.transport->user_flags.push_back(flag);
+      for (auto &init : wide.initiators)
+        init.user_flags[flag] = {nocloom::AttributeSource::User, false, k};
+    }
+    const auto plan = build_network_plan(wide);
+    REQUIRE(plan);
+    const auto hw = lower_axi4_exchange_composition(plan.value());
+    REQUIRE(hw);
+    const auto user_anchor = hw.value().bindings.at("source/s0/wr.desc.user");
+    REQUIRE(hw.value().ir.values.at(user_anchor.index).width == 72U);
+    CHECK(verify_network_decode(hw.value()));
+    // Negative 1: keep low 64 bits piped, leak only bits [71:64] from raw AWUSER.
+    auto bad_wide = hw.value();
+    const auto awuser_port = std::ranges::find_if(bad_wide.ir.ports, [](const Port &port) {
+      return port.endpoint == "initiator:s0" && port.signal == "awuser";
+    });
+    REQUIRE(awuser_port != bad_wide.ir.ports.end());
+    const auto raw_awuser = std::ranges::find_if(bad_wide.ir.values, [&](const Value &v) {
+      return v.op == Op::Input &&
+             v.input_port.index ==
+                 static_cast<std::size_t>(awuser_port - bad_wide.ir.ports.begin());
+    });
+    REQUIRE(raw_awuser != bad_wide.ir.values.end());
+    const ValueId raw_u{static_cast<std::size_t>(raw_awuser - bad_wide.ir.values.begin())};
+    const ValueId c0{bad_wide.ir.values.size()};
+    bad_wide.ir.values.push_back(Value{32, Op::Constant, {}, 0});
+    const ValueId c64{bad_wide.ir.values.size()};
+    bad_wide.ir.values.push_back(Value{32, Op::Constant, {}, 64});
+    const ValueId lo64{bad_wide.ir.values.size()};
+    bad_wide.ir.values.push_back(Value{64, Op::Slice, {user_anchor, c0, {}}});
+    const ValueId hi8{bad_wide.ir.values.size()};
+    bad_wide.ir.values.push_back(Value{8, Op::Slice, {raw_u, c64, {}}});
+    const ValueId leaked{bad_wide.ir.values.size()};
+    bad_wide.ir.values.push_back(Value{72, Op::Concat, {hi8, lo64, {}}});
+    bad_wide.bindings.at("source/s0/wr.desc.user") = leaked;
+    CHECK_FALSE(verify_network_decode(bad_wide));
+    // Invert bit 71 of a held AWUSER or ARUSER anchor without introducing a live input.
+    for (const auto *dir : {"wr", "rr"}) {
+      auto stable_wrong = hw.value();
+      auto &anchor = stable_wrong.bindings.at(std::string("source/s0/") + dir + ".desc.user");
+      auto &values = stable_wrong.ir.values;
+      const auto add = [&](Value val) {
+        const ValueId id{values.size()};
+        values.push_back(val);
+        return id;
+      };
+      const auto top_bit = add(Value{8, Op::Constant, {}, 128});
+      const auto zeros = add(Value{64, Op::Constant, {}, 0});
+      const auto mask = add(Value{72, Op::Concat, {top_bit, zeros, {}}});
+      anchor = add(Value{72, Op::BitXor, {anchor, mask, {}}});
+      const auto status = verify_network_decode(stable_wrong);
+      REQUIRE_FALSE(status);
+      CHECK(status.diagnostics().front().message.find("user flags do not match the captured") !=
+            std::string::npos);
+    }
+    // Negative 2: point wr.desc.addr directly at the raw AWADDR input port behind a pipe.
+    auto bad_addr = hw.value();
+    const auto awaddr_port = std::ranges::find_if(bad_addr.ir.ports, [](const Port &port) {
+      return port.endpoint == "initiator:s0" && port.signal == "awaddr";
+    });
+    REQUIRE(awaddr_port != bad_addr.ir.ports.end());
+    const auto raw_awaddr = std::ranges::find_if(bad_addr.ir.values, [&](const Value &v) {
+      return v.op == Op::Input &&
+             v.input_port.index ==
+                 static_cast<std::size_t>(awaddr_port - bad_addr.ir.ports.begin());
+    });
+    REQUIRE(raw_awaddr != bad_addr.ir.values.end());
+    bad_addr.bindings.at("source/s0/wr.desc.addr") =
+        ValueId{static_cast<std::size_t>(raw_awaddr - bad_addr.ir.values.begin())};
+    CHECK_FALSE(verify_network_decode(bad_addr));
+    // Negative 3: XOR wr.desc.addr with 1 (remains stall-stable behind the pipe, passes pinned
+    // decode, caught only by unpinned real-handshake descriptor consistency).
+    auto bad_mismatch = hw.value();
+    const auto old_addr = bad_mismatch.bindings.at("source/s0/wr.desc.addr");
+    const auto addr_w = bad_mismatch.ir.values.at(old_addr.index).width;
+    const ValueId c1{bad_mismatch.ir.values.size()};
+    bad_mismatch.ir.values.push_back(Value{addr_w, Op::Constant, {}, 1});
+    const ValueId skewed{bad_mismatch.ir.values.size()};
+    bad_mismatch.ir.values.push_back(Value{addr_w, Op::BitXor, {old_addr, c1, {}}});
+    bad_mismatch.bindings.at("source/s0/wr.desc.addr") = skewed;
+    CHECK_FALSE(verify_network_decode(bad_mismatch));
+    // Negative 4: leak raw AWADDR[0] into wr.dest (invisible when external inputs default to 0,
+    // caught by unpinned decode with scrambled external inputs while stalled).
+    auto bad_dest = hw.value();
+    const auto old_dest = bad_dest.bindings.at("source/s0/wr.dest");
+    const auto dest_w = bad_dest.ir.values.at(old_dest.index).width;
+    const ValueId d0{bad_dest.ir.values.size()};
+    bad_dest.ir.values.push_back(Value{32, Op::Constant, {}, 0});
+    const ValueId raw_addr_id{static_cast<std::size_t>(
+        std::ranges::find_if(bad_dest.ir.values,
+                             [&](const Value &v) {
+                               return v.op == Op::Input &&
+                                      v.input_port.index ==
+                                          static_cast<std::size_t>(awaddr_port -
+                                                                   bad_addr.ir.ports.begin());
+                             }) -
+        bad_dest.ir.values.begin())};
+    const ValueId raw_bit0{bad_dest.ir.values.size()};
+    bad_dest.ir.values.push_back(Value{1, Op::Slice, {raw_addr_id, d0, {}}});
+    const ValueId raw_ext{bad_dest.ir.values.size()};
+    bad_dest.ir.values.push_back(Value{dest_w, Op::ZeroExtend, {raw_bit0, {}, {}}});
+    const ValueId leaky_dest{bad_dest.ir.values.size()};
+    bad_dest.ir.values.push_back(Value{dest_w, Op::BitXor, {old_dest, raw_ext, {}}});
+    bad_dest.bindings.at("source/s0/wr.dest") = leaky_dest;
+    CHECK_FALSE(verify_network_decode(bad_dest));
+  }
+}
+
+TEST_CASE(
+    "Slot-direct handles dual R/W allocation, dual release, full recycle, and attribute parity",
+    "[multi-outstanding][slot-direct]") {
+  auto make_profile = [](unsigned bound_ids) {
+    Axi4InitiatorProfile p;
+    p.name = "slot_equiv";
+    p.id_bits = 4;
+    p.max_outstanding = 4;
+    p.bound_ids = bound_ids;
+    p.port_pipes = true;
+    p.tag_bits = 2;
+    p.destinations = {{0x10000, 0x10000}, {0x20000, 0x10000}};
+    p.miss_destination = 0;
+    return p;
+  };
+  const auto sd_res = lower_axi4_initiator(make_profile(0));
+  const auto cam_res = lower_axi4_initiator(make_profile(2));
+  REQUIRE(sd_res);
+  REQUIRE(cam_res);
+  const Tracked sd{sd_res.value()};
+  const Tracked cam{cam_res.value()};
+  // Simultaneous read + write allocation in one cycle binds independent slots with ID and dest.
+  {
+    const std::map<std::size_t, std::uint64_t> ins{
+        {sd.port("nl_reset_n"), 1},          {sd.port("nl_axi_awvalid"), 1},
+        {sd.port("nl_axi_awaddr"), 0x20040}, {sd.port("nl_axi_awid"), 5},
+        {sd.port("nl_axi_awlen"), 0},        {sd.port("nl_axi_awsize"), 2},
+        {sd.port("nl_axi_awburst"), 1},      {sd.port("nl_axi_wvalid"), 1},
+        {sd.port("nl_axi_wlast"), 1},        {sd.port("nl_wreq_ready"), 1},
+        {sd.port("nl_axi_arvalid"), 1},      {sd.port("nl_axi_araddr"), 0x10080},
+        {sd.port("nl_axi_arid"), 7},         {sd.port("nl_axi_arlen"), 2},
+        {sd.port("nl_axi_arsize"), 2},       {sd.port("nl_axi_arburst"), 1},
+        {sd.port("nl_rreq_ready"), 1}};
+    CHECK(evaluate_cone(sd.n.ir, sd.n.ir.states.at(sd.state("wr.s0.valid")).next.index, {}, ins) ==
+          1U);
+    CHECK(evaluate_cone(sd.n.ir, sd.n.ir.states.at(sd.state("rr.s0.valid")).next.index, {}, ins) ==
+          1U);
+    CHECK(evaluate_cone(sd.n.ir, sd.n.ir.states.at(sd.state("wr.s0.id")).next.index, {}, ins) ==
+          5U);
+    CHECK(evaluate_cone(sd.n.ir, sd.n.ir.states.at(sd.state("rr.s0.id")).next.index, {}, ins) ==
+          7U);
+    CHECK(evaluate_cone(sd.n.ir, sd.n.ir.states.at(sd.state("wr.s0.dest")).next.index, {}, ins) ==
+          1U);
+    CHECK(evaluate_cone(sd.n.ir, sd.n.ir.states.at(sd.state("rr.s0.dest")).next.index, {}, ins) ==
+          0U);
+  }
+  // Simultaneous network R last release on slot 0 and local R completion release on slot 1.
+  {
+    const std::map<std::size_t, std::uint64_t> st{
+        {sd.state("rr.state"), 3},    {sd.state("rr.tag"), 1},   {sd.state("rr.desc.id"), 4},
+        {sd.state("rr.desc.len"), 0}, {sd.state("rr.beat"), 0},  {sd.state("rr.rsp_full"), 0},
+        {sd.state("rr.s0.valid"), 1}, {sd.state("rr.s0.id"), 1}, {sd.state("rr.s0.dest"), 0},
+        {sd.state("rr.s1.valid"), 1}, {sd.state("rr.s1.id"), 4}, {sd.state("rr.s1.dest"), 0}};
+    const std::map<std::size_t, std::uint64_t> ins{
+        {sd.port("nl_reset_n"), 1},   {sd.port("nl_axi_rready"), 1}, {sd.port("nl_rrsp_valid"), 1},
+        {sd.port("nl_rrsp_last"), 1}, {sd.port("nl_rrsp_tag"), 0},   {sd.port("nl_rrsp_id"), 1}};
+    CHECK(evaluate_cone(sd.n.ir, sd.n.ir.states.at(sd.state("rr.s0.valid")).next.index, st, ins) ==
+          0U);
+    CHECK(evaluate_cone(sd.n.ir, sd.n.ir.states.at(sd.state("rr.s1.valid")).next.index, st, ins) ==
+          0U);
+  }
+  // Write network release and local release each clear their target slot without disturbing peers.
+  {
+    const std::map<std::size_t, std::uint64_t> st{
+        {sd.state("wr.state"), 2},    {sd.state("wr.tag"), 1},      {sd.state("wr.desc.id"), 6},
+        {sd.state("wr.b_full"), 0},   {sd.state("wr.s0.valid"), 1}, {sd.state("wr.s0.id"), 2},
+        {sd.state("wr.s1.valid"), 1}, {sd.state("wr.s1.id"), 6}};
+    const std::map<std::size_t, std::uint64_t> net_b{{sd.port("nl_reset_n"), 1},
+                                                     {sd.port("nl_wrsp_valid"), 1},
+                                                     {sd.port("nl_wrsp_tag"), 0},
+                                                     {sd.port("nl_wrsp_id"), 2}};
+    CHECK(evaluate_cone(sd.n.ir, sd.n.ir.states.at(sd.state("wr.s0.valid")).next.index, st,
+                        net_b) == 0U);
+    CHECK(evaluate_cone(sd.n.ir, sd.n.ir.states.at(sd.state("wr.s1.valid")).next.index, st,
+                        net_b) == 1U);
+    const std::map<std::size_t, std::uint64_t> loc_b{{sd.port("nl_reset_n"), 1}};
+    CHECK(evaluate_cone(sd.n.ir, sd.n.ir.states.at(sd.state("wr.s0.valid")).next.index, st,
+                        loc_b) == 1U);
+    CHECK(evaluate_cone(sd.n.ir, sd.n.ir.states.at(sd.state("wr.s1.valid")).next.index, st,
+                        loc_b) == 0U);
+  }
+  // Full table blocks new allocation; freeing slot 2 recycles slot 2 with new ID and destination.
+  for (const auto *prefix : {"wr", "rr"}) {
+    const std::string p(prefix);
+    const bool is_w = p == "wr";
+    std::map<std::size_t, std::uint64_t> full;
+    for (unsigned k = 0; k < 4; ++k) {
+      full[sd.state(p + ".s" + std::to_string(k) + ".valid")] = 1;
+      full[sd.state(p + ".s" + std::to_string(k) + ".id")] = k;
+      full[sd.state(p + ".s" + std::to_string(k) + ".dest")] = 0;
+    }
+    const std::map<std::size_t, std::uint64_t> ins{
+        {sd.port("nl_reset_n"), 1},
+        {sd.port(is_w ? "nl_axi_awvalid" : "nl_axi_arvalid"), 1},
+        {sd.port(is_w ? "nl_axi_awaddr" : "nl_axi_araddr"), 0x20000},
+        {sd.port(is_w ? "nl_axi_awid" : "nl_axi_arid"), 9},
+        {sd.port(is_w ? "nl_axi_awsize" : "nl_axi_arsize"), 2},
+        {sd.port(is_w ? "nl_axi_awburst" : "nl_axi_arburst"), 1},
+        {sd.port("nl_axi_wvalid"), 1},
+        {sd.port("nl_axi_wlast"), 1},
+        {sd.port(is_w ? "nl_wreq_ready" : "nl_rreq_ready"), 1}};
+    CHECK(evaluate_cone(sd.n.ir, sd.driven(is_w ? "nl_wreq_valid" : "nl_rreq_valid"), full, ins) ==
+          0U);
+    auto freed = full;
+    freed[sd.state(p + ".s2.valid")] = 0;
+    CHECK(evaluate_cone(sd.n.ir, sd.n.ir.states.at(sd.state(p + ".s2.valid")).next.index, freed,
+                        ins) == 1U);
+    CHECK(evaluate_cone(sd.n.ir, sd.n.ir.states.at(sd.state(p + ".s2.id")).next.index, freed,
+                        ins) == 9U);
+    CHECK(evaluate_cone(sd.n.ir, sd.n.ir.states.at(sd.state(p + ".s2.dest")).next.index, freed,
+                        ins) == 1U);
+  }
+  // Held AW/AR request descriptors and attributes match the bounded CAM initiator bit-for-bit.
+  {
+    auto eval_pair = [&](const Tracked &t, const std::string &out) {
+      const std::map<std::size_t, std::uint64_t> ins{
+          {t.port("nl_reset_n"), 1},          {t.port("nl_axi_awvalid"), 1},
+          {t.port("nl_axi_awaddr"), 0x20124}, {t.port("nl_axi_awid"), 11},
+          {t.port("nl_axi_awlen"), 3},        {t.port("nl_axi_awsize"), 2},
+          {t.port("nl_axi_awburst"), 1},      {t.port("nl_axi_awcache"), 7},
+          {t.port("nl_axi_awprot"), 5},       {t.port("nl_axi_wvalid"), 1},
+          {t.port("nl_axi_arvalid"), 1},      {t.port("nl_axi_araddr"), 0x10348},
+          {t.port("nl_axi_arid"), 6},         {t.port("nl_axi_arlen"), 3},
+          {t.port("nl_axi_arsize"), 1},       {t.port("nl_axi_arburst"), 2},
+          {t.port("nl_axi_arcache"), 3},      {t.port("nl_axi_arprot"), 2}};
+      return evaluate_cone(t.n.ir, t.driven(out), {}, ins);
+    };
+    for (const auto *out : {"nl_wreq_valid", "nl_wreq_address", "nl_wreq_length", "nl_wreq_size",
+                            "nl_wreq_burst", "nl_wreq_cache", "nl_wreq_protection", "nl_wreq_id",
+                            "nl_rreq_valid", "nl_rreq_address", "nl_rreq_length", "nl_rreq_size",
+                            "nl_rreq_burst", "nl_rreq_cache", "nl_rreq_protection", "nl_rreq_id"})
+      CHECK(eval_pair(sd, out) == eval_pair(cam, out));
   }
 }
 

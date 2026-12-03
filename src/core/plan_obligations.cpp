@@ -81,22 +81,25 @@ struct Axi4BurstStateBits {
   unsigned source_engine[2];
   unsigned source_return[2];
 };
-Axi4BurstStateBits axi4_burst_state_bits(unsigned id_bits, unsigned axi_len_bits,
-                                         unsigned address_bits, unsigned source_data_bits,
-                                         unsigned outstanding = 1, bool exclusive = false,
-                                         bool lite = false, unsigned user_bits = 0,
-                                         unsigned response_user_bits = 0, unsigned level_bits = 0,
-                                         unsigned beat_size = 0, unsigned result_bits = 2,
-                                         unsigned resp_bits = 2) {
+Axi4BurstStateBits
+axi4_burst_state_bits(unsigned id_bits, unsigned axi_len_bits, unsigned address_bits,
+                      unsigned source_data_bits, unsigned outstanding = 1, bool exclusive = false,
+                      bool lite = false, unsigned user_bits = 0, unsigned response_user_bits = 0,
+                      unsigned level_bits = 0, unsigned beat_size = 0, unsigned result_bits = 2,
+                      unsigned resp_bits = 2, bool lean_held = false, bool page_beat = false) {
   const unsigned source_be = source_data_bits / 8;
   // Captured descriptor: addr, len, size, burst, lock, cache, prot[, id][, user][, level].
+  // With port pipes and multiple bursts (without mode windows or stateful AXI5 descriptors),
+  // AW/AR stay held during issue so only local-completion ID (and read LEN) need engine registers.
   const unsigned descriptor = address_bits + 13 + axi_len_bits + id_bits + user_bits + level_bits;
+  const unsigned w_desc = lean_held ? id_bits : descriptor;
+  const unsigned r_desc = lean_held ? id_bits + axi_len_bits : descriptor;
   Axi4BurstStateBits bits{};
-  // + beat address (without the bits below a Lite engine's one beat size); a Lite engine also
-  // buffers the beat (data and strobes).
-  bits.source_engine[0] =
-      descriptor + address_bits - beat_size + (lite ? source_data_bits + source_be : 0);
-  bits.source_engine[1] = descriptor;
+  // + beat address (12-bit page offset for full AXI4/AXI3; without the bits below a Lite engine's
+  // one beat size); a Lite engine also buffers the beat (data and strobes).
+  bits.source_engine[0] = w_desc + (page_beat ? 12U : address_bits - beat_size) +
+                          (lite ? source_data_bits + source_be : 0);
+  bits.source_engine[1] = r_desc;
   // Aggregated B response register; R skid: data, result, error, last, and exclusive_okay with
   // the exclusive fields; each with the response user field.
   bits.source_return[0] = resp_bits + response_user_bits;
@@ -393,14 +396,22 @@ struct Obligations {
       const bool has_mte = source_mte != Axi5Tagging::None;
       const bool has_match = source_mte == Axi5Tagging::Standard;
       const bool has_persist = sp.axi5 && sp.axi5->cmo_on_write && sp.axi5->persist_cmo;
+      const auto ports = axi5_request_ports(sp.axi5);
+      const bool lean_held =
+          sp.engine_slots > 1 && !sp.ahb && !sp.apb && sp.protocol != Protocol::Axi4Lite &&
+          sp.external_protocol != Protocol::Wishbone && sp.external_protocol != Protocol::TlUl &&
+          sp.external_protocol != Protocol::TlUh &&
+          !plan.decodes_modes(static_cast<unsigned>(&sp - plan.sources.data())) && !sp.atomics() &&
+          !has_mte && !has_persist && !ports.has_dataless_write() && !ports.mmu_valid;
+      const bool page_beat = sp.protocol != Protocol::Axi4Lite && !sp.apb && !sp.ahb &&
+                             !sp.atomics() && plan.burst_address_bits > 12;
       auto source_state = axi4_burst_state_bits(
           plan.burst_id_bits, std::min(8U, plan.packet_len_bits), plan.burst_address_bits,
           sp.engine_bits, sp.engine_slots, plan.exclusive, sp.protocol == Protocol::Axi4Lite,
           plan.burst_user_bits + plan.burst_audit_bits +
-              (coherence_checked(axi5_request_ports(sp.axi5)) || has_mte ? 1U : 0U) +
-              (has_mte ? 2U : 0U),
+              (coherence_checked(ports) || has_mte ? 1U : 0U) + (has_mte ? 2U : 0U),
           plan.burst_response_user_bits, sp.qos.axqos_map.empty() ? 0U : plan.burst_level_bits,
-          lite_beat_size(sp), plan.result_bits(), source_bresp_bits);
+          lite_beat_size(sp), plan.result_bits(), source_bresp_bits, lean_held, page_beat);
       if (sp.engine_slots > 1 && sp.protocol != Protocol::Axi4Lite && !sp.apb && !sp.ahb)
         source_state.source_engine[1] += sp.engine_slots * std::countr_zero(sp.engine_bits / 8);
       if (has_match && sp.engine_slots > 1)

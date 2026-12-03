@@ -4,11 +4,211 @@
 #include "ir_cone.hpp"
 #include "network_plan_profiles.hpp"
 #include <algorithm>
+#include <array>
 #include <set>
 #include <vector>
 
 namespace nocloom::detail {
 namespace {
+// Arbitrary-width bit vector and cone evaluator for anchors and pipe payloads wider than 64 bits.
+struct WideBits {
+  unsigned width = 0;
+  std::vector<std::uint64_t> words;
+  static std::uint64_t top_mask(unsigned bits) {
+    const unsigned rem = bits % 64;
+    return rem == 0 ? ~std::uint64_t{0} : (std::uint64_t{1} << rem) - 1;
+  }
+  static WideBits from_u64(unsigned bits, std::uint64_t value) {
+    WideBits out{bits, std::vector<std::uint64_t>((bits + 63) / 64, 0)};
+    if (!out.words.empty()) {
+      out.words[0] = value;
+      out.trim();
+    }
+    return out;
+  }
+  static WideBits filled(unsigned bits, std::uint64_t pattern) {
+    WideBits out{bits, std::vector<std::uint64_t>((bits + 63) / 64, pattern)};
+    out.trim();
+    return out;
+  }
+  void trim() {
+    if (!words.empty())
+      words.back() &= top_mask(width);
+  }
+  bool bit(unsigned idx) const {
+    return idx < width && ((words[idx / 64] >> (idx % 64)) & 1ULL) != 0;
+  }
+  void set_bit(unsigned idx) {
+    if (idx < width)
+      words[idx / 64] |= std::uint64_t{1} << (idx % 64);
+  }
+  bool nonzero() const {
+    return std::ranges::any_of(words, [](std::uint64_t w) { return w != 0; });
+  }
+  std::uint64_t low64() const { return words.empty() ? 0ULL : words[0]; }
+  bool operator==(const WideBits &) const = default;
+};
+
+class WideConeEvaluator {
+public:
+  using Words = std::map<std::size_t, WideBits>;
+  explicit WideConeEvaluator(const HardwareIR &hardware)
+      : ir(hardware), stamp(hardware.values.size()), cache(stamp.size()) {}
+  std::optional<WideBits> operator()(std::size_t root, const Words &state_words,
+                                     const Words &input_words = {}, const Words &pinned = {}) {
+    ++call;
+    states = &state_words;
+    inputs = &input_words;
+    for (const auto &[index, value] : pinned)
+      if (index < stamp.size())
+        remember(index, value);
+    if (const auto it = pinned.find(root); it != pinned.end())
+      return it->second;
+    return at(root);
+  }
+
+private:
+  const HardwareIR &ir;
+  std::vector<std::uint64_t> stamp;
+  std::vector<std::optional<WideBits>> cache;
+  std::uint64_t call = 0;
+  const Words *states = nullptr, *inputs = nullptr;
+
+  std::optional<WideBits> remember(std::size_t index, std::optional<WideBits> value) {
+    stamp[index] = call;
+    return cache[index] = std::move(value);
+  }
+  static WideBits leaf(const Words &words, std::size_t index, unsigned width) {
+    if (const auto it = words.find(index); it != words.end()) {
+      auto out = it->second;
+      out.width = width;
+      out.words.resize((width + 63) / 64, 0);
+      out.trim();
+      return out;
+    }
+    return WideBits::from_u64(width, 0);
+  }
+  std::optional<WideBits> at(std::size_t index) {
+    if (stamp.at(index) == call)
+      return cache[index];
+    const auto &v = ir.values[index];
+    auto operand = [&](unsigned k) { return at(v.operands[k].index); };
+    std::optional<WideBits> result;
+    switch (v.op) {
+    case Op::Input:
+      result = leaf(*inputs, v.input_port.index, v.width);
+      break;
+    case Op::Constant:
+      result = WideBits::from_u64(v.width, v.literal);
+      break;
+    case Op::State:
+      result = leaf(*states, v.state.index, v.width);
+      break;
+    case Op::ZeroExtend:
+    case Op::Keep:
+      if (auto a = operand(0)) {
+        a->width = v.width;
+        a->words.resize((v.width + 63) / 64, 0);
+        a->trim();
+        result = std::move(a);
+      }
+      break;
+    case Op::BitNot:
+      if (auto a = operand(0)) {
+        std::ranges::transform(a->words, a->words.begin(),
+                               [](std::uint64_t word) { return ~word; });
+        a->width = v.width;
+        a->trim();
+        result = std::move(a);
+      }
+      break;
+    case Op::Select:
+      if (const auto c = operand(0))
+        result = c->nonzero() ? operand(1) : operand(2);
+      break;
+    case Op::BitAnd:
+    case Op::BitOr:
+    case Op::BitXor:
+      if (auto a = operand(0), b = operand(1); a && b) {
+        WideBits out = WideBits::from_u64(v.width, 0);
+        for (std::size_t i = 0; i < out.words.size(); ++i) {
+          const auto wa = i < a->words.size() ? a->words[i] : 0ULL;
+          const auto wb = i < b->words.size() ? b->words[i] : 0ULL;
+          out.words[i] = v.op == Op::BitAnd ? (wa & wb) : v.op == Op::BitOr ? (wa | wb) : (wa ^ wb);
+        }
+        out.trim();
+        result = std::move(out);
+      }
+      break;
+    case Op::Equal:
+      if (const auto a = operand(0), b = operand(1); a && b)
+        result = WideBits::from_u64(v.width, *a == *b ? 1ULL : 0ULL);
+      break;
+    case Op::UnsignedLess:
+      if (const auto a = operand(0), b = operand(1); a && b) {
+        const auto n = std::max(a->words.size(), b->words.size());
+        bool less = false;
+        for (std::size_t i = n; i-- > 0;) {
+          const auto wa = i < a->words.size() ? a->words[i] : 0ULL;
+          const auto wb = i < b->words.size() ? b->words[i] : 0ULL;
+          if (wa != wb) {
+            less = wa < wb;
+            break;
+          }
+        }
+        result = WideBits::from_u64(v.width, less ? 1ULL : 0ULL);
+      }
+      break;
+    case Op::Subtract:
+      if (const auto a = operand(0), b = operand(1); a && b) {
+        WideBits out = WideBits::from_u64(v.width, 0);
+        std::uint64_t borrow = 0;
+        for (std::size_t i = 0; i < out.words.size(); ++i) {
+          const auto wa = i < a->words.size() ? a->words[i] : 0ULL;
+          const auto wb = i < b->words.size() ? b->words[i] : 0ULL;
+          const auto d1 = wa - wb;
+          const auto b1 = wa < wb ? 1ULL : 0ULL;
+          const auto d2 = d1 - borrow;
+          const auto b2 = d1 < borrow ? 1ULL : 0ULL;
+          out.words[i] = d2;
+          borrow = b1 | b2;
+        }
+        out.trim();
+        result = std::move(out);
+      }
+      break;
+    case Op::Slice:
+      if (const auto a = operand(0), off = operand(1); a && off) {
+        WideBits out = WideBits::from_u64(v.width, 0);
+        const auto base = off->low64();
+        if (base < a->width)
+          for (unsigned bit = 0; bit < v.width && base + bit < a->width; ++bit)
+            if (a->bit(static_cast<unsigned>(base + bit)))
+              out.set_bit(bit);
+        result = std::move(out);
+      }
+      break;
+    case Op::Concat:
+      if (const auto hi = operand(0), lo = operand(1); hi && lo) {
+        WideBits out = WideBits::from_u64(v.width, 0);
+        for (unsigned bit = 0; bit < lo->width; ++bit)
+          if (lo->bit(bit))
+            out.set_bit(bit);
+        for (unsigned bit = 0; bit < hi->width; ++bit)
+          if (hi->bit(bit))
+            out.set_bit(lo->width + bit);
+        result = std::move(out);
+      }
+      break;
+    case Op::ClockGate:
+      break;
+    }
+    if (result)
+      result->trim();
+    return remember(index, std::move(result));
+  }
+};
+
 // Binding suffix of a switch arbiter's state word: the grant owner and held
 // flag, a round robin or rotating cursor (".pointer" in imported switches),
 // or a FIFO order bit ".order<i>_<j>".
@@ -186,6 +386,11 @@ Status verify_network_decode(const ExchangeHardware &h) {
   };
   const auto owner = route_owners(plan);
   ConeEvaluator evaluate(h.ir), select(h.ir);
+  WideConeEvaluator wide_eval(h.ir);
+  WideConeEvaluator::Words domain_reset_pins;
+  for (const auto &[key, vid] : h.bindings)
+    if (key.starts_with("domain/") && (key.ends_with(".reset") || key.ends_with(".reset_port")))
+      domain_reset_pins[vid.index] = WideBits::from_u64(h.ir.values.at(vid.index).width, 1);
   const std::uint64_t local_destination = owner.size() - 1;
   const std::uint64_t limit = std::uint64_t{1} << plan.burst_address_bits;
   std::set<std::uint64_t> probes{0, limit - 1};
@@ -226,16 +431,291 @@ Status verify_network_decode(const ExchangeHardware &h) {
       const std::string p = write ? "wr" : "rr";
       const auto base = "source/" + source + "/";
       const auto dest = bound(base + p + ".dest");
-      const auto addr = state_of(base + p + ".desc.addr"),
-                 burst = state_of(base + p + ".desc.burst");
-      const auto len = state_of(base + p + ".desc.len"), lock = state_of(base + p + ".desc.lock");
-      const auto size = state_of(base + p + ".desc.size"), engine = state_of(base + p + ".state");
-      const auto id = state_of(base + p + ".desc.id");
+      const auto addr = bound(base + p + ".desc.addr"), burst = bound(base + p + ".desc.burst");
+      const auto len = bound(base + p + ".desc.len"), lock = bound(base + p + ".desc.lock");
+      const auto size = bound(base + p + ".desc.size"), engine = state_of(base + p + ".state");
+      const auto id = bound(base + p + ".desc.id");
       // A source with AxDOMAIN or AxSNOOP ports holds whether the pair was admitted.
-      const auto coherent = state_of(base + p + ".desc.coherent");
-      const auto user_state = state_of(base + p + ".desc.user");
+      const auto coherent = bound(base + p + ".desc.coherent");
+      const auto user_state = bound(base + p + ".desc.user");
       if (!dest || !addr || !burst || !len || !lock || !size || !engine || (by_flow && !id))
         return fail("Source " + source + ": missing the " + p + " destination decode anchors");
+      // When a held source leaves descriptor fields in its port pipe (or directly on its held AXI
+      // port), prove through real handshake transitions that every non-state anchor (of any width)
+      // is stall-stable across cycles and feeds the destination decoder consistently without
+      // pinning.
+      const std::string want_ep = "initiator:" + source;
+      const std::string want_ch = write ? "aw" : "ar";
+      const std::string pipe_name = base + "pipe/" + want_ch;
+      const auto pipe_it = std::ranges::find(h.storage, pipe_name, &CrossStorageBinding::resource);
+      std::map<std::string, std::size_t> axi_ports;
+      for (std::size_t pidx = 0; pidx < h.ir.ports.size(); ++pidx) {
+        const auto &port = h.ir.ports[pidx];
+        if (port.endpoint == want_ep && port.signal.starts_with(want_ch))
+          axi_ports[port.signal] = pidx;
+      }
+      bool check_real_decode = false;
+      std::set<std::size_t> pipe_states;
+      WideConeEvaluator::Words pipe_reset_pins = domain_reset_pins;
+      ValueId pipe_ready_out{};
+      auto state_width = [&](std::size_t sidx) {
+        return h.ir.values.at(h.ir.states.at(sidx).output.index).width;
+      };
+      auto is_held_anchor = [&](std::size_t idx) {
+        const auto &v = h.ir.values.at(idx);
+        return v.op != Op::State || pipe_states.contains(v.state.index);
+      };
+      auto build_pattern_inputs = [&](std::uint64_t pattern, std::uint64_t valid_bit,
+                                      std::uint64_t bypass_bit) {
+        WideConeEvaluator::Words ins;
+        for (std::size_t pidx = 0; pidx < h.ir.ports.size(); ++pidx) {
+          const auto &port = h.ir.ports[pidx];
+          if (port.signal == "reset_n" || port.endpoint.starts_with("reset:"))
+            ins[pidx] = WideBits::from_u64(port.width, 1);
+          else if (port.endpoint.starts_with("bypass:"))
+            ins[pidx] = WideBits::from_u64(port.width, bypass_bit);
+          else if (port.endpoint == want_ep && port.signal == want_ch + "valid")
+            ins[pidx] = WideBits::from_u64(port.width, valid_bit);
+          else
+            ins[pidx] = WideBits::filled(port.width, pattern);
+        }
+        return ins;
+      };
+      const auto user_matches = [&](const WideBits &anchor,
+                                    const WideConeEvaluator::Words &sample) {
+        // User flags occupy the low bits. Protocol extensions may carry other metadata above them.
+        if (anchor.width < sp.user_flags.size())
+          return false;
+        const auto bit = [&](const char *suffix, unsigned index) {
+          const auto port = axi_ports.find(want_ch + suffix);
+          return port != axi_ports.end() && sample.at(port->second).bit(index);
+        };
+        const bool has_prot = axi_ports.contains(want_ch + "prot");
+        const std::array flags{false,
+                               true,
+                               bit("cache", 0),
+                               bit("cache", 1),
+                               bit("cache", write ? 3 : 2),
+                               bit("cache", 2) || bit("cache", 3),
+                               has_prot ? bit("prot", 0) : bit("priv", 0),
+                               has_prot ? bit("prot", 1) : bit("pas", 0),
+                               has_prot ? bit("prot", 2) : bit("inst", 0)};
+        for (unsigned i = 0; i < sp.user_flags.size(); ++i) {
+          const auto &mapping = sp.user_flags[i];
+          const bool value = mapping.source == AttributeSource::User
+                                 ? bit("user", mapping.index)
+                                 : flags.at(static_cast<unsigned>(mapping.source));
+          if (anchor.bit(i) != (value != mapping.invert))
+            return false;
+        }
+        return true;
+      };
+      auto step_pipe =
+          [&](const WideConeEvaluator::Words &cur, const WideConeEvaluator::Words &ins,
+              std::uint64_t downstream_ready) -> std::optional<WideConeEvaluator::Words> {
+        auto pins = pipe_reset_pins;
+        pins[pipe_ready_out.index] = WideBits::from_u64(1, downstream_ready);
+        WideConeEvaluator::Words next;
+        for (const auto sidx : pipe_states) {
+          const auto v = wide_eval(h.ir.states.at(sidx).next.index, cur, ins, pins);
+          if (!v)
+            return std::nullopt;
+          next[sidx] = *v;
+        }
+        return next;
+      };
+      if (!(write ? sp.read_only : sp.write_only)) {
+        std::vector<std::size_t> anchors{*addr, *burst, *len, *lock, *size};
+        if (coherent)
+          anchors.push_back(*coherent);
+        if (by_flow)
+          anchors.push_back(*id);
+        if (user_state)
+          anchors.push_back(*user_state);
+        WideConeEvaluator::Words empty_pipe;
+        if (pipe_it != h.storage.end()) {
+          for (const auto q : pipe_it->control) {
+            const auto &v = h.ir.values.at(q.index);
+            pipe_states.insert(v.state.index);
+            empty_pipe[v.state.index] = WideBits::from_u64(v.width, 0);
+            if (const auto &r = h.ir.states.at(v.state.index).reset)
+              pipe_reset_pins[r->signal.index] =
+                  WideBits::from_u64(h.ir.values.at(r->signal.index).width, 1);
+          }
+          for (const auto q : pipe_it->payload) {
+            const auto &v = h.ir.values.at(q.index);
+            pipe_states.insert(v.state.index);
+            empty_pipe[v.state.index] = WideBits::from_u64(v.width, 0);
+            if (const auto &r = h.ir.states.at(v.state.index).reset)
+              pipe_reset_pins[r->signal.index] =
+                  WideBits::from_u64(h.ir.values.at(r->signal.index).width, 1);
+          }
+        }
+        const bool any_held = std::ranges::any_of(anchors, is_held_anchor);
+        if (any_held) {
+          check_real_decode = true;
+          if (pipe_it != h.storage.end()) {
+            ValueId pipe_valid_out{};
+            const auto ov = bound(pipe_name + ".output.valid");
+            const auto ordy = bound(pipe_name + ".output.ready");
+            if (ov && ordy) {
+              pipe_valid_out = ValueId{*ov};
+              pipe_ready_out = ValueId{*ordy};
+            } else {
+              const auto &rel_val = h.ir.values.at(pipe_it->release.index);
+              if (rel_val.op != Op::BitAnd)
+                return fail("Source " + source + ": " + pipe_name +
+                            " release binding is not a valid/ready handshake");
+              pipe_valid_out = rel_val.operands[0];
+              pipe_ready_out = rel_val.operands[1];
+            }
+            bool has_bypass = false;
+            for (const auto idx : anchors) {
+              if (!is_held_anchor(idx))
+                continue;
+              bool foreign_state = false;
+              bool foreign_input_on_bypass = false;
+              walk_cone(
+                  h.ir, ValueId{idx},
+                  [&](ValueId v) {
+                    if (!pipe_states.contains(h.ir.values.at(v.index).state.index))
+                      foreign_state = true;
+                  },
+                  [&](ValueId v) {
+                    const auto &port = h.ir.ports.at(h.ir.values.at(v.index).input_port.index);
+                    if (port.endpoint.starts_with("bypass:"))
+                      has_bypass = true;
+                    else if (port.endpoint != want_ep || !port.signal.starts_with(want_ch))
+                      foreign_input_on_bypass = true;
+                  });
+              if (foreign_state)
+                return fail("Source " + source + ": " + p +
+                            " descriptor anchor reads state outside " + pipe_name);
+              if (foreign_input_on_bypass)
+                return fail("Source " + source + ": " + p +
+                            " descriptor anchor reads foreign input outside " + want_ch);
+            }
+            auto stalled_pins = pipe_reset_pins;
+            stalled_pins[pipe_ready_out.index] = WideBits::from_u64(1, 0);
+            const std::array<std::uint64_t, 2> capture_pats{0x5555555555555555ULL,
+                                                            0xAAAAAAAAAAAAAAAAULL};
+            const std::array<std::pair<std::uint64_t, std::uint64_t>, 4> scramble_cases{
+                {{0ULL, 0ULL},
+                 {~std::uint64_t{0}, 1ULL},
+                 {0x3333333333333333ULL, 1ULL},
+                 {0xCCCCCCCCCCCCCCCCULL, 0ULL}}};
+            std::vector<WideBits> captured_addrs;
+            for (const auto pat : capture_pats) {
+              const auto cap_ins = build_pattern_inputs(pat, 1, 0);
+              const auto pushed =
+                  wide_eval(pipe_it->acquire.index, empty_pipe, cap_ins, stalled_pins);
+              if (!pushed || !pushed->nonzero())
+                return fail("Source " + source + ": " + pipe_name +
+                            " did not accept a stalled capture handshake");
+              const auto s1 = step_pipe(empty_pipe, cap_ins, 0);
+              if (!s1)
+                return fail("Source " + source + ": " + pipe_name +
+                            " failed to advance stalled capture state");
+              const auto vout1 =
+                  wide_eval(pipe_valid_out.index, *s1, build_pattern_inputs(0, 0, 0), stalled_pins);
+              if (!vout1 || !vout1->nonzero())
+                return fail("Source " + source + ": " + pipe_name +
+                            " dropped valid after stalled capture");
+              std::map<std::size_t, WideBits> expected;
+              for (const auto idx : anchors) {
+                if (!is_held_anchor(idx))
+                  continue;
+                const auto val = wide_eval(idx, *s1, cap_ins, stalled_pins);
+                if (!val)
+                  return fail("Source " + source + ": " + p +
+                              " descriptor anchor could not be evaluated after capture");
+                if (user_state == idx && !user_matches(*val, cap_ins))
+                  return fail("Source " + source + ": " + p +
+                              " user flags do not match the captured " + want_ch + " handshake");
+                expected[idx] = *val;
+                for (const auto &[spat, svalid] : scramble_cases) {
+                  const auto got =
+                      wide_eval(idx, *s1, build_pattern_inputs(spat, svalid, 0), stalled_pins);
+                  if (!got || *got != *val)
+                    return fail("Source " + source + ": " + p +
+                                " descriptor anchor is not stall-stable behind " + pipe_name);
+                }
+              }
+              if (expected.contains(*addr))
+                captured_addrs.push_back(expected.at(*addr));
+              // Hold for a second stalled cycle with a conflicting valid input (fills Full spare).
+              const auto s2 = step_pipe(*s1, build_pattern_inputs(~pat, 1, 0), 0);
+              if (!s2)
+                return fail("Source " + source + ": " + pipe_name +
+                            " failed to hold state across a second stalled cycle");
+              const auto vout2 =
+                  wide_eval(pipe_valid_out.index, *s2, build_pattern_inputs(0, 0, 0), stalled_pins);
+              if (!vout2 || !vout2->nonzero())
+                return fail("Source " + source + ": " + pipe_name +
+                            " dropped valid during multi-cycle stall");
+              for (const auto &[idx, want_val] : expected) {
+                for (const auto &[spat, svalid] :
+                     std::array<std::pair<std::uint64_t, std::uint64_t>, 2>{
+                         {{0ULL, 0ULL}, {~std::uint64_t{0}, 1ULL}}}) {
+                  const auto got =
+                      wide_eval(idx, *s2, build_pattern_inputs(spat, svalid, 0), stalled_pins);
+                  if (!got || *got != want_val)
+                    return fail("Source " + source + ": " + p +
+                                " descriptor anchor drifted during multi-cycle stall behind " +
+                                pipe_name);
+                }
+              }
+            }
+            if (captured_addrs.size() == 2 && captured_addrs[0] == captured_addrs[1])
+              return fail("Source " + source + ": " + p + " address anchor is not driven by " +
+                          pipe_name + " payload");
+            if (has_bypass) {
+              const auto b0 =
+                  wide_eval(*addr, empty_pipe, build_pattern_inputs(0x5555555555555555ULL, 1, 1),
+                            pipe_reset_pins);
+              const auto b1 =
+                  wide_eval(*addr, empty_pipe, build_pattern_inputs(0xAAAAAAAAAAAAAAAAULL, 1, 1),
+                            pipe_reset_pins);
+              if (!b0 || !b1 || *b0 == *b1)
+                return fail("Source " + source + ": bypassed " + p +
+                            " address anchor does not follow " + want_ch + "addr");
+            }
+          } else {
+            for (const auto idx : anchors) {
+              if (h.ir.values.at(idx).op == Op::State)
+                continue;
+              bool has_state = false, foreign_input = false;
+              walk_cone(
+                  h.ir, ValueId{idx}, [&](ValueId) { has_state = true; },
+                  [&](ValueId v) {
+                    const auto pidx = h.ir.values.at(v.index).input_port.index;
+                    const auto &port = h.ir.ports.at(pidx);
+                    if (port.endpoint != want_ep || !port.signal.starts_with(want_ch))
+                      foreign_input = true;
+                  });
+              if (has_state || foreign_input)
+                return fail("Source " + source + ": unpiped " + p +
+                            " descriptor anchor is not driven solely by its " + want_ch + " port");
+            }
+            const auto a0 = wide_eval(*addr, {}, build_pattern_inputs(0x5555555555555555ULL, 1, 0),
+                                      pipe_reset_pins);
+            const auto a1 = wide_eval(*addr, {}, build_pattern_inputs(0xAAAAAAAAAAAAAAAAULL, 1, 0),
+                                      pipe_reset_pins);
+            if (user_state && is_held_anchor(*user_state) && !sp.user_flags.empty()) {
+              for (const auto pat : {0x5555555555555555ULL, 0xAAAAAAAAAAAAAAAAULL}) {
+                const auto sample = build_pattern_inputs(pat, 1, 0);
+                const auto user = wide_eval(*user_state, {}, sample, pipe_reset_pins);
+                if (!user || !user_matches(*user, sample))
+                  return fail("Source " + source + ": " + p + " user flags do not match the held " +
+                              want_ch + " inputs");
+              }
+            }
+            if (!axi_ports.contains(want_ch + "addr") || !a0 || !a1 || *a0 == *a1)
+              return fail("Source " + source + ": unpiped " + p +
+                          " address anchor does not follow " + want_ch + "addr");
+          }
+        }
+      }
       // A decode with conditional mappings takes the plane of the transport address (mode_planes).
       const auto plane = bound(base + p + ".plane_now");
       const bool trans_always =
@@ -251,20 +731,106 @@ Status verify_network_decode(const ExchangeHardware &h) {
       std::uint64_t ident = 0;
       auto decode = [&](std::uint64_t address, std::uint64_t length, std::uint64_t kind,
                         std::uint64_t locked, std::uint64_t pair = 1, bool untranslated = false) {
-        ConeEvaluator::Words words{{*addr, address}, {*burst, kind}, {*len, length},
-                                   {*lock, locked},  {*size, 2},     {*engine, 1}},
-            pinned;
+        ConeEvaluator::Words words{{*engine, 1}}, pinned;
+        auto set_anchor = [&](std::size_t idx, std::uint64_t val) {
+          if (h.ir.values.at(idx).op == Op::State)
+            words[h.ir.values.at(idx).state.index] = val;
+          else
+            pinned[idx] = val;
+        };
+        set_anchor(*addr, address);
+        set_anchor(*burst, kind);
+        set_anchor(*len, length);
+        set_anchor(*lock, locked);
+        set_anchor(*size, 2);
         if (coherent)
-          words[*coherent] = pair;
+          set_anchor(*coherent, pair);
         if (user_state && trans_by_valid)
-          words[*user_state] = untranslated ? (std::uint64_t{1} << mmu_valid_bit) : 0ULL;
+          set_anchor(*user_state, untranslated ? (std::uint64_t{1} << mmu_valid_bit) : 0ULL);
         if (by_flow)
-          words[*id] = ident;
+          set_anchor(*id, ident);
         if (plane) {
           pinned[*plane] = address >> plan.plane_shift;
-          words[*addr] = address & ((std::uint64_t{1} << plan.plane_shift) - 1);
+          set_anchor(*addr, address & ((std::uint64_t{1} << plan.plane_shift) - 1));
         }
         return evaluate(*dest, words, {}, pinned);
+      };
+      // Unpinned real-handshake descriptor-to-decode consistency check for non-state anchors.
+      auto verify_real_decode = [&](std::uint64_t address, std::uint64_t length, std::uint64_t kind,
+                                    std::uint64_t locked,
+                                    std::optional<std::uint64_t> expected) -> Status {
+        if (!check_real_decode || plane || trans_by_valid || !expected)
+          return Status::success({});
+        const auto fits_port = [&](const std::string &sig, std::uint64_t val) {
+          const auto it = axi_ports.find(want_ch + sig);
+          if (it == axi_ports.end())
+            return val == 0;
+          const unsigned w = h.ir.ports.at(it->second).width;
+          return w >= 64 || val < (std::uint64_t{1} << w);
+        };
+        if (!fits_port("addr", address) || !fits_port("len", length) || !fits_port("size", 2) ||
+            !fits_port("burst", kind) || !fits_port("lock", locked) ||
+            (by_flow && !fits_port("id", ident)))
+          return Status::success({});
+        WideConeEvaluator::Words axi_ins = build_pattern_inputs(0, 1, 0);
+        auto set_port = [&](const std::string &sig, std::uint64_t val) {
+          if (const auto it = axi_ports.find(want_ch + sig); it != axi_ports.end())
+            axi_ins[it->second] = WideBits::from_u64(h.ir.ports.at(it->second).width, val);
+        };
+        set_port("addr", address);
+        set_port("len", length);
+        set_port("size", 2);
+        set_port("burst", kind);
+        set_port("lock", locked);
+        if (by_flow)
+          set_port("id", ident);
+        WideConeEvaluator::Words state_words;
+        WideConeEvaluator::Words eval_ins = axi_ins;
+        if (pipe_it != h.storage.end()) {
+          WideConeEvaluator::Words empty_pipe;
+          for (const auto sidx : pipe_states)
+            empty_pipe[sidx] = WideBits::from_u64(state_width(sidx), 0);
+          const auto s1 = step_pipe(empty_pipe, axi_ins, 0);
+          if (!s1)
+            return fail("Source " + source + ": " + pipe_name +
+                        " failed to capture probe descriptor");
+          state_words = *s1;
+          // Scramble external AXI inputs while evaluating the held pipe state.
+          eval_ins = build_pattern_inputs(~std::uint64_t{0}, 1, 0);
+        }
+        state_words[*engine] = WideBits::from_u64(state_width(*engine), 1);
+        auto set_state_anchor = [&](std::size_t idx, std::uint64_t val) {
+          if (!is_held_anchor(idx))
+            state_words[h.ir.values.at(idx).state.index] =
+                WideBits::from_u64(h.ir.values.at(idx).width, val);
+        };
+        set_state_anchor(*addr, address);
+        set_state_anchor(*burst, kind);
+        set_state_anchor(*len, length);
+        set_state_anchor(*lock, locked);
+        set_state_anchor(*size, 2);
+        if (coherent)
+          set_state_anchor(*coherent, 1);
+        if (by_flow)
+          set_state_anchor(*id, ident);
+        auto check_anchor = [&](std::size_t idx, std::uint64_t want_val) {
+          if (!is_held_anchor(idx))
+            return true;
+          const auto got = wide_eval(idx, state_words, eval_ins, pipe_reset_pins);
+          return got && *got == WideBits::from_u64(h.ir.values.at(idx).width, want_val);
+        };
+        if (!check_anchor(*addr, address) || !check_anchor(*burst, kind) ||
+            !check_anchor(*len, length) || !check_anchor(*lock, locked) ||
+            !check_anchor(*size, 2) || (by_flow && !check_anchor(*id, ident)) ||
+            (coherent && !check_anchor(*coherent, 1)))
+          return fail("Source " + source + ": " + p +
+                      " held descriptor anchors do not match the captured " + want_ch +
+                      " handshake");
+        const auto real_dest = wide_eval(*dest, state_words, eval_ins, pipe_reset_pins);
+        if (!real_dest || real_dest->low64() != *expected)
+          return fail("Source " + source + ": unpinned " + p +
+                      " destination decode disagrees with held " + want_ch + " descriptor");
+        return Status::success({});
       };
       for (unsigned flow = 0; flow < (by_flow ? sp.flows.size() : 1); ++flow) {
         // An AxID of the flow.
@@ -295,6 +861,8 @@ Status verify_network_decode(const ExchangeHardware &h) {
           if (!got || !want || *got != *want)
             return fail("Source " + source + ": the " + p + " destination decode of address " +
                         decimal(address) + " differs from the switches' selection");
+          if (auto real_status = verify_real_decode(address, 0, 1, 0, value); !real_status)
+            return real_status;
           if (trans_by_valid) {
             const auto tgot = owning(owner, decode(address, 0, 1, 0, 1, true));
             const auto twant =
@@ -307,8 +875,9 @@ Status verify_network_decode(const ExchangeHardware &h) {
           // Admission failures complete locally whatever the address: an INCR
           // crossing 4 KiB, an illegal WRAP length, an illegal AxDOMAIN and AxSNOOP pair.
           const auto page_end = (address | 4095) - 3;
-          std::vector locals{decode(page_end, 1, 1, 0),
-                             decode(address & ~std::uint64_t{3}, 2, 2, 0)};
+          const auto cross_local = decode(page_end, 1, 1, 0);
+          const auto wrap_local = decode(address & ~std::uint64_t{3}, 2, 2, 0);
+          std::vector locals{cross_local, wrap_local};
           if (coherent)
             locals.push_back(decode(address, 0, 1, 0, 0));
           if (std::ranges::any_of(locals, [&](const std::optional<std::uint64_t> &local) {
@@ -316,6 +885,10 @@ Status verify_network_decode(const ExchangeHardware &h) {
               }))
             return fail("Source " + source + ": an admission failure at address " +
                         decimal(address) + " does not decode to local completion");
+          if (auto s = verify_real_decode(page_end, 1, 1, 0, cross_local); !s)
+            return s;
+          if (auto s = verify_real_decode(address & ~std::uint64_t{3}, 2, 2, 0, wrap_local); !s)
+            return s;
           // A FIXED exclusive access fails admission inside an exclusive
           // window; elsewhere AxLOCK is ignored and it decodes as a normal one.
           const bool exclusive =
@@ -328,6 +901,10 @@ Status verify_network_decode(const ExchangeHardware &h) {
           if (!locked || !plain || *locked != (exclusive ? local_destination : *plain))
             return fail("Source " + source + ": an exclusive access at address " +
                         decimal(address) + " does not decode as its window requires");
+          if (auto s = verify_real_decode(address, 0, 0, 1, locked); !s)
+            return s;
+          if (auto s = verify_real_decode(address, 0, 0, 0, plain); !s)
+            return s;
         }
       }
     }

@@ -738,19 +738,25 @@ ValueId map_result(logic::Logic &l, ValueId result, ValueId error_fold, bool slv
 // yet answered: every burst of one ID in flight goes to one destination.
 struct Tracker {
   unsigned slots = 0, tag_bits = 0;
+  bool slot_direct = false;
+  bool single_dest = false;
   std::vector<ValueId> valid;
   std::vector<std::map<std::string, ValueId>> fields;
   std::vector<ValueId> count, ids, dests;
+  std::vector<ValueId> slot_ids, slot_dests;
   ValueId room, alloc;
   ValueId alloc_hi{}, two_free{};
 };
 Tracker open_tracker(logic::Logic &l, const std::string &prefix, unsigned slots, unsigned entries,
                      unsigned id_bits, unsigned dest_bits,
                      const std::vector<std::pair<std::string, unsigned>> &fields,
-                     bool dual_alloc = false) {
+                     bool dual_alloc = false, bool slot_direct = false, bool single_dest = false,
+                     unsigned net_dest_bits = 0) {
   Tracker t;
   t.slots = slots;
   t.tag_bits = static_cast<unsigned>(std::bit_width(slots - 1));
+  t.slot_direct = slot_direct;
+  t.single_dest = single_dest;
   std::vector<ValueId> vacant;
   for (unsigned k = 0; k < slots; ++k) {
     const auto at = prefix + ".s" + std::to_string(k) + ".";
@@ -759,15 +765,23 @@ Tracker open_tracker(logic::Logic &l, const std::string &prefix, unsigned slots,
     for (const auto &[name, width] : fields)
       slot[name] = l.state(at + name, width);
     t.fields.push_back(std::move(slot));
+    if (slot_direct) {
+      if (id_bits)
+        t.slot_ids.push_back(l.state(at + "id", id_bits));
+      if (!single_dest)
+        t.slot_dests.push_back(l.state(at + "dest", net_dest_bits));
+    }
     vacant.push_back(l.inv(t.valid.back()));
   }
   const unsigned count_bits = static_cast<unsigned>(std::bit_width(slots));
-  for (unsigned j = 0; j < entries; ++j) {
-    const auto at = prefix + ".i" + std::to_string(j) + ".";
-    t.count.push_back(l.state(at + "count", count_bits));
-    if (id_bits)
-      t.ids.push_back(l.state(at + "id", id_bits));
-    t.dests.push_back(l.state(at + "dest", dest_bits));
+  if (!slot_direct) {
+    for (unsigned j = 0; j < entries; ++j) {
+      const auto at = prefix + ".i" + std::to_string(j) + ".";
+      t.count.push_back(l.state(at + "count", count_bits));
+      if (id_bits)
+        t.ids.push_back(l.state(at + "id", id_bits));
+      t.dests.push_back(l.state(at + "dest", dest_bits));
+    }
   }
   // The lowest free slot takes the next captured burst.
   auto room = l.bit(0);
@@ -808,9 +822,32 @@ std::vector<ValueId> id_matches(logic::Logic &l, const Tracker &t, ValueId id) {
   return out;
 }
 // The issue rule: a burst leaves the issue stage when its ID is bound to the burst's own
-// destination, or is idle while the ID table has a free entry.
+// destination, or is idle while the ID table has a free entry. In slot-direct mode (when every
+// slot can hold a distinct ID and no burst crosses destinations), every issued slot belongs to a
+// network burst (local completions hold the issue stage until freed), so slot k is issued iff
+// valid[k] && (idle || k != cap_tag).
 ValueId tracker_admits(logic::Logic &l, const Tracker &t, const std::string &prefix, ValueId id,
-                       ValueId dest) {
+                       ValueId dest, ValueId idle, ValueId cap_tag) {
+  if (t.slot_direct) {
+    const unsigned dest_w = l.width(dest);
+    auto hit = l.bit(0), conflict = l.bit(0);
+    for (unsigned k = 0; k < t.slots; ++k) {
+      const auto issued = l.both(t.valid[k], l.either(idle, l.inv(l.eq(cap_tag, k))));
+      const auto id_eq =
+          t.slot_ids.empty() ? issued : l.both(issued, l.b.binary(Op::Equal, t.slot_ids[k], id));
+      hit = l.either(hit, id_eq);
+      if (t.single_dest) {
+        conflict = l.either(conflict, l.both(id_eq, l.inv(l.eq(dest, 0))));
+      } else {
+        const auto sdest = l.fit(t.slot_dests[k], dest_w);
+        conflict = l.either(conflict, l.both(id_eq, l.inv(l.b.binary(Op::Equal, sdest, dest))));
+      }
+    }
+    hit = l.bind(prefix + ".id_hit", hit);
+    const auto same = l.bind(prefix + ".id_same", l.both(hit, l.inv(conflict)));
+    const auto vacant = l.bind(prefix + ".id_vacant", l.either(t.room, l.inv(idle)));
+    return l.either(same, l.both(l.inv(hit), vacant));
+  }
   const auto match = id_matches(l, t, id);
   auto hit = l.bit(0), same = l.bit(0), vacant = l.bit(0);
   for (std::size_t j = 0; j < match.size(); ++j) {
@@ -862,7 +899,16 @@ void close_tracker(logic::Logic &l, const Tracker &t, ValueId capture,
         next = l.b.select(mark, it->second, next);
       l.b.update(reg, next);
     }
+    if (t.slot_direct) {
+      if (!t.slot_ids.empty())
+        l.b.update(t.slot_ids[k], l.b.select(mark, id, t.slot_ids[k]));
+      if (!t.slot_dests.empty())
+        l.b.update(t.slot_dests[k],
+                   l.b.select(mark, l.fit(dest, l.width(t.slot_dests[k])), t.slot_dests[k]));
+    }
   }
+  if (t.slot_direct)
+    return;
   const auto match = id_matches(l, t, id);
   std::vector<std::vector<ValueId>> finished;
   for (const auto &[fire, tag, freed_id] : frees)
@@ -988,7 +1034,7 @@ struct CapturedDescriptor {
 CapturedDescriptor capture_descriptor(logic::Logic &l, const Axi4InitiatorProfile &p,
                                       const Tracker &track, const std::string &dir, ValueId fire,
                                       std::optional<ValueId> pass, bool multi,
-                                      const AddressFace &face) {
+                                      const AddressFace &face, bool lean_held = false) {
   CapturedDescriptor cap;
   if (multi) {
     cap.tag = l.state(dir + ".tag", track.tag_bits);
@@ -1012,9 +1058,18 @@ CapturedDescriptor capture_descriptor(logic::Logic &l, const Axi4InitiatorProfil
                                                  (p.apb ? p.apb_data_bits / 8 : p.data_bits / 8)));
   // An APB manager holds its transfer on the face until PREADY (AMBA APB IHI0024 3.1), and the
   // engine answers it only after the burst has left: the face is the descriptor.
+  // With port pipes and multiple bursts (without mode windows or AXI5 stateful descriptors),
+  // AW/AR stay held in the port pipe while issuing, so only local-completion fields need
+  // engine registers.
   auto capture = [&](const std::string &field, unsigned width, ValueId value) {
     if (p.apb && !multi)
       return value;
+    if (lean_held && field != "id" && field != "echo" && !(dir == "rr" && field == "len")) {
+      if (field == "addr" || field == "burst" || field == "len" || field == "lock" ||
+          field == "size" || field == "coherent" || field == "user")
+        return l.bind(dir + ".desc." + field, value);
+      return value;
+    }
     const auto reg = l.state(dir + ".desc." + field, width);
     if (field == "id")
       cap.id_reg = reg;
@@ -1539,7 +1594,8 @@ struct InitiatorLowering {
   Tracker w_track{};
   CapturedDescriptor w_cap{};
   Admission w_admission{};
-  ValueId w_load_len{}, w_issue_tag{}, w_aligned_input{}, w_beat_address{}, w_addr_next{};
+  ValueId w_load_len{}, w_issue_tag{}, w_aligned_input{}, w_beat_cur{}, w_beat_address{},
+      w_addr_next{};
   ValueId w_left{}, w_frag_last{}, w_frag_first{}, w_sent{}, w_carry{}, w_wrq_valid{}, w_transfer{};
   ValueId w_accept{}, w_wlast_mismatch{}, w_last_transfer{};
   ValueId w_absorbed{}, w_last_absorb{}, w_wready{};
@@ -1645,15 +1701,17 @@ struct InitiatorLowering {
     }
   }
 
-  // ~(2^size - 1) over the transport address: aligns down, and as a subtrahend adds 2^size.
-  ValueId size_nmask(ValueId size) {
+  // ~(2^size - 1) over `bits`: aligns down, and as a subtrahend adds 2^size.
+  ValueId size_nmask(ValueId size, unsigned bits = 0) {
+    const unsigned w = bits ? bits : transport_address_bits;
     auto masks = size_steps(p.data_bits);
     std::ranges::transform(masks, masks.begin(), [&](std::uint64_t step) {
-      return (std::uint64_t{1} << transport_address_bits) - step;
+      return ((std::uint64_t{1} << w) - step) & ((std::uint64_t{1} << w) - 1);
     });
-    return select_size(l, size, masks, transport_address_bits);
+    return select_size(l, size, masks, w);
   }
-  ValueId next_write_address(ValueId address, ValueId size) {
+  ValueId next_write_address(ValueId address, ValueId size, unsigned bits = 0) {
+    const unsigned w = bits ? bits : transport_address_bits;
     const auto last = static_cast<unsigned>(std::countr_zero(std::max(8U, p.data_bits / 8)));
     std::vector<ValueId> selected(last + 1);
     for (unsigned step = 0; step <= last; ++step)
@@ -1661,7 +1719,7 @@ struct InitiatorLowering {
     ValueId next{};
     // Adding a single power of two flips a bit exactly when every bit between
     // the selected step and that bit is set. Keep the carry terms parallel.
-    for (unsigned index = 0; index < transport_address_bits; ++index) {
+    for (unsigned index = 0; index < w; ++index) {
       std::vector<ValueId> toggles;
       for (unsigned step = 0; step <= std::min(index, last); ++step)
         toggles.push_back(step == index
@@ -2576,10 +2634,14 @@ void InitiatorLowering::write_issue_setup() {
                 : p.lite ? l.b.replicated(l.state("wr.remaining", 1), p.axi_len_bits)
                          : l.state("wr.remaining", p.axi_len_bits);
   // Beat containers are aligned to the size: a Lite (or APB) face of one size keeps the bits below
-  // it zero, so they are not stored (plan_obligations.cpp counts the same).
+  // it zero, and a full AXI4/AXI3 legal burst stays inside one 4 KiB page so only its 12-bit page
+  // offset advances (plan_obligations.cpp counts the same).
+  const bool page_beat = !p.lite && !p.ahb && !p.apb.has_value() && !p.axi5_ports.atomic &&
+                         transport_address_bits > 12;
   if (!p.apb)
     w_beat_addr =
-        p.lite && lite_size
+        page_beat ? l.state("wr.beat_addr", 12)
+        : p.lite && lite_size
             ? l.b.zero_low(l.state("wr.beat_addr", transport_address_bits - lite_size), lite_size)
             : l.state("wr.beat_addr", transport_address_bits);
   w_poisoned = p.apb ? zero : l.state("wr.poisoned", 1);
@@ -2616,8 +2678,15 @@ void InitiatorLowering::write_issue_setup() {
     slot_fields.emplace_back("match", 1);
   if (p.axi5_ports.write_cmo && p.axi5_ports.persist_cmo)
     slot_fields.emplace_back("persist", 1);
+  const bool slot_direct = !p.crossing && !p.lite && !p.axi5_ports.atomic && p.id_bits > 0 &&
+                           id_entries >= p.max_outstanding;
+  const bool single_dest =
+      (p.destinations.size() == 1 && p.hidden_destinations.empty()) || p.late_id_binding;
+  const unsigned net_dest_bits =
+      single_dest ? 0U
+                  : std::max(1U, static_cast<unsigned>(std::bit_width(p.destinations.size() - 1)));
   w_track = multi ? open_tracker(l, "wr", p.max_outstanding, id_entries, p.id_bits, dest_bits,
-                                 slot_fields)
+                                 slot_fields, false, slot_direct, single_dest, net_dest_bits)
                   : Tracker{};
   // Full bursts capture AW before W; Lite uses the existing beat slot independently.
   w_awready = held    ? ValueId{}
@@ -2646,10 +2715,15 @@ void InitiatorLowering::write_issue_setup() {
   // stored mode plane samples the address every cycle, so with mode windows the descriptor follows
   // the engine going idle. With several bursts the face holds the burst in issue only while the
   // engine is fresh.
+  const bool lean_held = held && multi && p.mode_windows.empty() && !p.axi5_ports.atomic &&
+                         p.mte == Axi5Tagging::None &&
+                         !(p.axi5_ports.write_cmo && p.axi5_ports.persist_cmo) &&
+                         !p.axi5_ports.has_dataless_write() && !p.axi5_ports.mmu_valid;
   const auto w_pass = held && !multi && p.mode_windows.empty() && !p.axi5_ports.atomic
                           ? std::optional<ValueId>{}
                           : std::optional<ValueId>{fresh};
-  w_cap = capture_descriptor(l, p, w_track, "wr", w_start, w_pass, multi, w_aw);
+  w_cap = capture_descriptor(l, p, w_track, "wr", w_start, w_pass, multi, w_aw, lean_held);
+  const auto raw_w_addr = w_cap.d.addr;
   w_plane = open_plane("wr", w_cap.d.addr, true);
   w_cap.d.addr = planed(w_plane, w_cap.d.addr, w_cap.d);
   const auto &d = w_cap.d;
@@ -2716,40 +2790,48 @@ void InitiatorLowering::write_issue_setup() {
 
   // Beat container bases: aligned start, then +2^size per beat. WRAP folds the advance
   // back to the region base when the next address would leave the region.
-  auto align_nmask = size_nmask(load_size);
-  w_aligned_input = l.b.binary(Op::BitAnd, load_addr, align_nmask);
-  w_beat_address = p.apb ? w_aligned_input : l.b.select(fresh, w_aligned_input, w_beat_addr);
+  const unsigned step_bits = page_beat ? 12U : transport_address_bits;
+  auto align_nmask = size_nmask(load_size, step_bits);
+  const auto load_step_addr = page_beat ? l.b.slice(load_addr, 0, 12) : load_addr;
+  w_aligned_input = l.b.binary(Op::BitAnd, load_step_addr, align_nmask);
+  w_beat_cur = p.apb ? w_aligned_input : l.b.select(fresh, w_aligned_input, w_beat_addr);
+  w_beat_address =
+      page_beat ? l.b.concat(l.b.slice(raw_w_addr, 12, transport_address_bits - 12), w_beat_cur)
+                : w_beat_cur;
   if (p.axi5_ports.atomic) {
     // An atomic container image always starts at the container base and advances as aligned INCR.
     const auto atomic_first = l.both(w_admission.atomic_is, l.same(w_remaining, w_eff_len));
     const auto atomic_base_unplaned =
         l.both(w_cap.addr_reg,
                l.b.unary(Op::BitNot, w_admission.atomic_total_mask, transport_address_bits));
-    w_beat_address = l.b.select(atomic_first, atomic_base_unplaned, w_beat_address);
+    w_beat_cur = l.b.select(atomic_first, atomic_base_unplaned, w_beat_cur);
+    w_beat_address = w_beat_cur;
   }
-  auto incr_next = l.bind("wr.addr_incr", next_write_address(w_beat_address, w_eff_size));
+  auto incr_next = l.bind("wr.addr_incr", next_write_address(w_beat_cur, w_eff_size, step_bits));
   // WRAP region = (len+1) * 2^size for len in {1,3,7,15}: 16 constants by length class and size.
   std::array<ValueId, 4> region_masks;
   for (unsigned cls = 0; cls < 4; ++cls) {
     const unsigned log2_beats = cls + 1;
     std::array<std::uint64_t, 8> masks{};
     for (unsigned s = 0; s < 8; ++s)
-      masks[s] = (std::uint64_t{1} << (log2_beats + std::min(s, largest_size))) - 1;
-    region_masks[cls] = select_size(l, w_eff_size, masks, transport_address_bits);
+      masks[s] = ((std::uint64_t{1} << (log2_beats + std::min(s, largest_size))) - 1) &
+                 ((std::uint64_t{1} << step_bits) - 1);
+    region_masks[cls] = select_size(l, w_eff_size, masks, step_bits);
   }
   auto wrap_mask = region_masks[3];
   const std::array<std::uint64_t, 4> wrap_lens{1, 3, 7, 15};
   for (unsigned cls = 3; cls-- > 0;)
     wrap_mask = l.b.select(l.eq(w_eff_len, wrap_lens[cls]), region_masks[cls], wrap_mask);
   wrap_mask = l.bind("wr.wrap_mask", wrap_mask);
-  auto wrap_nmask = l.b.unary(Op::BitNot, wrap_mask, transport_address_bits);
-  auto wrap_base = l.bind("wr.wrap_base", l.b.binary(Op::BitAnd, eff_wrap_addr, wrap_nmask));
+  auto wrap_nmask = l.b.unary(Op::BitNot, wrap_mask, step_bits);
+  const auto wrap_src_addr = page_beat ? l.b.slice(eff_wrap_addr, 0, 12) : eff_wrap_addr;
+  auto wrap_base = l.bind("wr.wrap_base", l.b.binary(Op::BitAnd, wrap_src_addr, wrap_nmask));
   auto wrap_turn = l.bind("wr.wrap_turn", l.eq(l.b.binary(Op::BitAnd, incr_next, wrap_mask), 0));
   auto wrap_next = l.b.select(wrap_turn, wrap_base, incr_next);
   auto addr_next_mode =
       l.bind("wr.addr_next_mode", l.b.select(l.eq(w_eff_burst, 2), wrap_next, incr_next));
   w_addr_next =
-      l.bind("wr.addr_next", l.b.select(l.eq(w_eff_burst, 0), w_beat_address, addr_next_mode));
+      l.bind("wr.addr_next", l.b.select(l.eq(w_eff_burst, 0), w_beat_cur, addr_next_mode));
 
   // The packet fields derive from the descriptor counters, never WLAST; fresh means first beat.
   w_left = l.bind("wr.left", l.b.select(fresh, w_load_len, w_remaining));
@@ -2764,7 +2846,7 @@ void InitiatorLowering::write_issue_setup() {
   if (multi) {
     w_dest = destination(l, p, d, w_admission, transport_address_bits, "wr");
     w_dest = bound_destination(l, p, w_dest);
-    w_admits = tracker_admits(l, w_track, "wr", d.id, w_dest.first);
+    w_admits = tracker_admits(l, w_track, "wr", d.id, w_dest.first, w_idle, w_cap.tag);
     write_waiting(w_issuing_pre, w_admits, fresh, w_offered);
     w_issuing_pre = l.bind("wr.issue", l.both(w_issuing_pre, w_admits));
   } else if (held) {
@@ -2938,7 +3020,7 @@ void InitiatorLowering::update_write_issue(ValueId wrsp_fire, ValueId local_fill
         l.b.select(fresh_load, w_load_len,
                    l.b.select(decrement, l.b.binary(Op::Subtract, w_left, beat_step), w_left)));
     l.b.update(w_beat_addr, l.b.select(fresh_load, w_aligned_input,
-                                       l.b.select(w_transfer, w_addr_next, w_beat_address)));
+                                       l.b.select(w_transfer, w_addr_next, w_beat_cur)));
   }
   auto poison_gate =
       (p.local_decode_miss || (p.axi5_ports.atomic && p.admitted_windows.has_value()))
@@ -3132,9 +3214,8 @@ void InitiatorLowering::write_complete() {
     close_tracker(
         l, w_track, w_start, captured, l.bind("wr.push", l.either(w_last_transfer, w_last_absorb)),
         w_issue_tag, {{"poison", push_poison}}, d.id, w_dest.second, p.crossing,
-        {{l.either(wrsp_fire, local_fill),
-          l.b.select(wrsp_fire, slot_of(w_wrsp_in, w_track), w_cap.tag),
-          p.id_bits ? l.b.select(wrsp_fire, response_id(w_wrsp_in), w_cap.id_reg) : ValueId{}}});
+        {{wrsp_fire, slot_of(w_wrsp_in, w_track), p.id_bits ? response_id(w_wrsp_in) : ValueId{}},
+         {local_fill, w_cap.tag, p.id_bits ? w_cap.id_reg : ValueId{}}});
   }
 
   // Fragment fields in contract order (message.hpp): the descriptor is replicated on every
@@ -3331,9 +3412,17 @@ void InitiatorLowering::read_issue_setup() {
     slot_fields.emplace_back("echo", bits);
   if (sends_atomic() && multi)
     slot_fields.emplace_back("is_atomic", 1);
-  r_track = multi ? open_tracker(l, "rr", p.max_outstanding, id_entries, p.id_bits, dest_bits,
-                                 slot_fields, sends_atomic())
-                  : Tracker{};
+  const bool slot_direct = !p.crossing && !p.lite && !p.axi5_ports.atomic && p.id_bits > 0 &&
+                           id_entries >= p.max_outstanding;
+  const bool single_dest =
+      (p.destinations.size() == 1 && p.hidden_destinations.empty()) || p.late_id_binding;
+  const unsigned net_dest_bits =
+      single_dest ? 0U
+                  : std::max(1U, static_cast<unsigned>(std::bit_width(p.destinations.size() - 1)));
+  r_track = multi
+                ? open_tracker(l, "rr", p.max_outstanding, id_entries, p.id_bits, dest_bits,
+                               slot_fields, sends_atomic(), slot_direct, single_dest, net_dest_bits)
+                : Tracker{};
 }
 void InitiatorLowering::read_issue_finish() {
   const auto rrq_ready = r_rrq_ready;
@@ -3355,8 +3444,12 @@ void InitiatorLowering::read_issue_finish() {
   // A held engine with one burst reads its descriptor from the face alone: the AR stays there until
   // the network takes the request or the burst turns local, and nothing issues after that until
   // the next AR is wanted, so the descriptor never waits on the engine state or the beat count.
+  const bool lean_held = held && multi && p.mode_windows.empty() && !p.axi5_ports.atomic &&
+                         p.mte == Axi5Tagging::None &&
+                         !(p.axi5_ports.write_cmo && p.axi5_ports.persist_cmo) &&
+                         !p.axi5_ports.has_dataless_write() && !p.axi5_ports.mmu_valid;
   const auto r_pass = held && !multi ? std::optional<ValueId>{} : std::optional<ValueId>{r_fresh};
-  r_cap = capture_descriptor(l, p, r_track, "rr", r_start, r_pass, multi, r_ar);
+  r_cap = capture_descriptor(l, p, r_track, "rr", r_start, r_pass, multi, r_ar, lean_held);
   // A read request is one fragment: its plane follows the flags until the network takes it.
   r_plane = open_plane("rr", r_cap.d.addr, false);
   r_cap.d.addr = planed(r_plane, r_cap.d.addr, r_cap.d);
@@ -3397,7 +3490,7 @@ void InitiatorLowering::read_issue_finish() {
   if (multi) {
     r_dest = destination(l, p, d, admission, transport_address_bits, "rr");
     r_dest = bound_destination(l, p, r_dest);
-    const auto admits = tracker_admits(l, r_track, "rr", d.id, r_dest.first);
+    const auto admits = tracker_admits(l, r_track, "rr", d.id, r_dest.first, r_idle, r_cap.tag);
     l.b.output(
         "nl_hint_read_waiting",
         l.both(l.reset, l.either(l.both(l.both(l.either(r_emitting, straight), l.inv(admits)),
