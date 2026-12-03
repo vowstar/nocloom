@@ -184,15 +184,18 @@ module nlv_apb_master #(
           paddr <= q_addr[j];
           pprot <= DIALECT == 4 ? q_prot[j] : 3'd0;
           state = 1;
-          // The address handshake of the transfer: its SETUP cycle.
-          if (q_write[j])
-            $fwrite(tb.nlv_fd,
-                    "{\"t\":%0.0f,\"c\":%0d,\"p\":\"%0s\",\"k\":\"hs\",\"ch\":\"aw\",\"tag\":%0d,\"id\":0,\"a\":\"%0h\",\"len\":0,\"sz\":%0d,\"bu\":1,\"lk\":0,\"ca\":0,\"pr\":%0d,\"qo\":0}\n",
-                    ($realtime * 1000.0), cyc, NAME, q_tag[j], q_addr[j], q_size[j], eff_prot(q_prot[j]));
-          else
-            $fwrite(tb.nlv_fd,
-                    "{\"t\":%0.0f,\"c\":%0d,\"p\":\"%0s\",\"k\":\"hs\",\"ch\":\"ar\",\"tag\":%0d,\"id\":0,\"a\":\"%0h\",\"len\":0,\"sz\":%0d,\"bu\":1,\"lk\":0,\"ca\":0,\"pr\":%0d,\"qo\":0}\n",
-                    ($realtime * 1000.0), cyc, NAME, q_tag[j], q_addr[j], q_size[j], eff_prot(q_prot[j]));
+          // The address handshake of the transfer: its SETUP cycle (for pipelined Wishbone,
+          // acceptance happens on CYC && STB && !STALL below).
+          if (!PIPELINED) begin
+            if (q_write[j])
+              $fwrite(tb.nlv_fd,
+                      "{\"t\":%0.0f,\"c\":%0d,\"p\":\"%0s\",\"k\":\"hs\",\"ch\":\"aw\",\"tag\":%0d,\"id\":0,\"a\":\"%0h\",\"len\":0,\"sz\":%0d,\"bu\":1,\"lk\":0,\"ca\":0,\"pr\":%0d,\"qo\":0}\n",
+                      ($realtime * 1000.0), cyc, NAME, q_tag[j], q_addr[j], q_size[j], eff_prot(q_prot[j]));
+            else
+              $fwrite(tb.nlv_fd,
+                      "{\"t\":%0.0f,\"c\":%0d,\"p\":\"%0s\",\"k\":\"hs\",\"ch\":\"ar\",\"tag\":%0d,\"id\":0,\"a\":\"%0h\",\"len\":0,\"sz\":%0d,\"bu\":1,\"lk\":0,\"ca\":0,\"pr\":%0d,\"qo\":0}\n",
+                      ($realtime * 1000.0), cyc, NAME, q_tag[j], q_addr[j], q_size[j], eff_prot(q_prot[j]));
+          end
 
           for (integer lane = 0; lane < NB; lane = lane + 1) begin
             pwdata[lane*8+:8] <= nlv_source_byte((q_addr[j] & ~(NB - 1)) + lane, q_salt[j]);
@@ -253,10 +256,17 @@ module nlv_apb_master #(
       if (PIPELINED) begin
         if (psel && penable && !stall) begin
           j = issued % DEPTH;
-          if (q_write[j])
+          if (q_write[j]) begin
+            $fwrite(tb.nlv_fd,
+              "{\"t\":%0.0f,\"c\":%0d,\"p\":\"%0s\",\"k\":\"hs\",\"ch\":\"aw\",\"tag\":%0d,\"id\":0,\"a\":\"%0h\",\"len\":0,\"sz\":%0d,\"bu\":1,\"lk\":0,\"ca\":0,\"pr\":%0d,\"qo\":0}\n",
+              ($realtime * 1000.0), cyc, NAME, q_tag[j], q_addr[j], q_size[j], eff_prot(q_prot[j]));
             $fwrite(tb.nlv_fd,
               "{\"t\":%0.0f,\"c\":%0d,\"p\":\"%0s\",\"k\":\"hs\",\"ch\":\"w\",\"tag\":%0d,\"d\":\"%0h\",\"s\":\"%0h\",\"l\":1}\n",
               ($realtime * 1000.0), cyc, NAME, q_tag[j], pwdata, pstrb);
+          end else
+            $fwrite(tb.nlv_fd,
+              "{\"t\":%0.0f,\"c\":%0d,\"p\":\"%0s\",\"k\":\"hs\",\"ch\":\"ar\",\"tag\":%0d,\"id\":0,\"a\":\"%0h\",\"len\":0,\"sz\":%0d,\"bu\":1,\"lk\":0,\"ca\":0,\"pr\":%0d,\"qo\":0}\n",
+              ($realtime * 1000.0), cyc, NAME, q_tag[j], q_addr[j], q_size[j], eff_prot(q_prot[j]));
           issued = issued + 1;
           penable <= 0;
           state = 0;
