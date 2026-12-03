@@ -180,6 +180,7 @@ struct TargetPlan {
   // data_bits is the endpoint engine width (a narrow APB target keeps the network width) and
   // apb_bits a narrow APB target's physical width.
   unsigned local_bits = 32, data_bits = 32, apb_bits = 32, hresp_bits = 1, outstanding = 1;
+  std::optional<TargetCapacitySplit> capacity_split = std::nullopt;
   // Target::flows: APB target interfaces, or the flow numbers in an AXI4 target's AxID.
   unsigned flows = 1;
   // AxID and AxLEN port widths of an AXI4 target; planning sets the default ID width when absent.
@@ -201,8 +202,10 @@ struct TargetPlan {
   std::optional<TargetTimeout> timeout;
   ExclusiveTarget exclusive{}; // mode None without support
   AtomicAccess atomic = AtomicAccess::None;
-  // The state bits of the narrow-burst merge of an upsized target, counted in its outlet engine.
+  // Payload state of a standalone target width merger. A row table that needs width
+  // merging sets fused_merge in the plan. Generation rejects that combination.
   std::optional<StateBits> upsize;
+  bool fused_merge = false;
   // Its pipes in data flow order: arrival, dispatch, aw, w, ar, response.
   std::vector<EndpointPipe> pipes;
   // A log bank target (InternalNetwork): the banks it serves in place of APB ports.

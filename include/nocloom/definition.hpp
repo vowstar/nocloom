@@ -664,6 +664,12 @@ struct TargetTimeout {
   TimeoutAction on_expiry = TimeoutAction::Report;
   bool operator==(const TargetTimeout &) const = default;
 };
+// Read and write quotas in the target capacity plan.
+struct TargetCapacitySplit {
+  unsigned reads = 0;
+  unsigned writes = 0;
+  bool operator==(const TargetCapacitySplit &) const = default;
+};
 struct Target {
   std::string name;
   std::string clock_domain;
@@ -725,22 +731,24 @@ struct Target {
   // Optional watchdog. APB2 rejects it. TileLink accepts Report only.
   // See TargetTimeout and docs/timeout-and-progress.md for responses and bus activity after expiry.
   std::optional<TargetTimeout> timeout = std::nullopt;
-  // Bursts a full AXI target keeps in flight, reads and writes combined in one
-  // pool, 1..16; for a dedicated AXI4-Lite target, packets of one direction
-  // in flight at once, 1..256 (a direction change waits for every earlier
-  // packet's response; words can issue back to back when the channels and response storage are
-  // ready). TileLink targets keep 1..16 packet contexts. Pipelined Wishbone targets keep 1..16
-  // accepted requests. Absent means 1. APB, AHB and classic Wishbone accept only 1.
+  // Bursts a full AXI target keeps in flight, 1..16 over reads and writes.
+  // For a dedicated AXI4-Lite target, packets of one
+  // direction in flight at once, 1..256 (a direction change waits for every earlier packet's
+  // response; words can issue back to back when the channels and response storage are ready).
+  // TileLink targets keep 1..16 packet contexts. Pipelined Wishbone targets keep 1..16 accepted
+  // requests. Absent means 1. APB, AHB and classic Wishbone accept only 1.
   // Tagged Wishbone can queue another write. Back-to-back APB can queue a write and hold a
-  // completed response for the network. Full AXI admits a head only
-  // with room. Normal completion uses the final response, including the network tail of a
-  // standalone read merger. A report timeout can reclaim the entry silently. Reads and writes can
-  // overlap across target IDs. A standalone width merger keeps separate read contexts across source
-  // and AxID keys. A selected standalone merger retains K contexts per direction. AXI4-Lite and APB
-  // sources reach it with AxID 0. Packets each occupy one pool entry, independently of the source's
+  // completed response for the network. Full AXI admits a head only with
+  // room. Normal completion uses the final response, including the network tail of a standalone
+  // read merger. A report timeout can reclaim the entry silently. Reads and writes can overlap
+  // across target IDs. A standalone width merger keeps separate read contexts across source and
+  // AxID keys. See docs/width-conversion.md for narrow burst packing. AXI4-Lite and APB sources
+  // reach it with AxID 0. Packets each occupy one pool entry, independently of the source's
   // original burst capacity and its split-packet limit, which is four counted packets in flight for
   // each direction (docs/packets.md#split-packet-limit).
   std::optional<unsigned> max_outstanding = std::nullopt;
+  // Optional quota split for capacity planning. RTL generation requires a shared pool.
+  std::optional<TargetCapacitySplit> capacity_split = std::nullopt;
   // Exclusive access support; absent means ExclusiveAccess::None.
   // Network needs a read-write target; Target needs a read-write full AXI (AXI5, ACE5-Lite,
   // AXI4 or AXI3) or AHB5 target. A target with exclusive access needs at least one reaching
@@ -974,8 +982,9 @@ struct LinkParity {
 // derives the bound, see Initiator::id_table_entries). data_width: the network width, 32 or 64
 // bits. If absent, take the smallest endpoint data_width, capped at 64, counting APB engines as 32.
 // Both network widths accept each endpoint's protocol widths. transport_word_bytes: 4, 8, 16
-// or 32; defaults to the
-// network data width / 8. packet_limits narrows the packet limits of
+// or 32. The default is the network data width in bytes. Without an explicit data_width,
+// an AXI4 or AXI3 target above 16 entries or with capacity_split selects the smallest
+// endpoint word, capped at 32 bytes. APB counts as 4 bytes. packet_limits narrows the limits of
 // connected source-target pairs (see PacketLimit).
 struct TransportOptions {
   std::optional<unsigned> data_width = std::nullopt;

@@ -121,8 +121,16 @@ unsigned outlet_engine_bits(const NetworkPlan &plan, const std::string &target,
   outlet.transport_address_bits = plan.burst_address_bits;
   outlet.arrival = arrival_block(plan, plan.target(target));
   outlet.max_outstanding = plan.target(target).outstanding;
+  outlet.capacity_split = plan.target(target).capacity_split;
+  outlet.compact_rows = compact_axi_target(plan.target(target));
+  outlet.fused_merge = plan.target(target).fused_merge;
   outlet.exclusive_target = plan.target(target).exclusive;
   outlet.merged = plan.target(target).upsize.has_value();
+  if (outlet.compact_rows) {
+    const auto [read_bits, write_bits] = compact_address_bits(plan, plan.target_index(target));
+    outlet.read_cursor_bits = read_bits;
+    outlet.write_address_bits = write_bits;
+  }
   outlet.user_bits = plan.burst_user_bits;
   outlet.user = plan.target(target).user;
   outlet.response_user_bits = plan.burst_response_user_bits;
@@ -771,7 +779,9 @@ Status verify_axi4_exchange_obligations(const NetworkPlan &plan, bool clocked) {
     const auto expected = upsize_targets(plan);
     for (unsigned ti = 0; ti < plan.targets.size(); ++ti) {
       const auto &t = plan.targets[ti];
-      if (t.upsize.has_value() != expected.contains(t.name))
+      const bool compact = compact_axi_target(t);
+      if (t.upsize.has_value() != (!compact && expected.contains(t.name)) ||
+          t.fused_merge != (compact && expected.contains(t.name)))
         return fail("Upsized targets differ from the reached AXI4 targets");
       if (t.upsize && axi4_upsize_state_bits(upsize_profile(plan, ti)) != *t.upsize)
         return fail("Upsize merge budget differs from its lowered state for " + t.name);

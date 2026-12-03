@@ -24,12 +24,14 @@ constexpr ProtocolCaps caps[] = {
     {P::Axi4Lite, true, true, wide, wide, true, true, true, false, false, false, 256},
     {P::Apb3, true, true, narrow, narrow, true, false, true, true, false, false, 1},
     {P::Apb2, false, true, wide, narrow, false, false, true, true, false, false, 1},
-    {P::Axi4, true, true, wide, wide, true, true, false, false, false, true, 16},
+    {P::Axi4, true, true, wide, wide, true, true, false, false, false, true,
+     max_axi_target_packet_contexts},
     {P::Axi5, true, true, wide, wide, true, true, false, false, false, true, 16},
     {P::Ace5Lite, true, true, wide, wide, true, true, false, false, false, true, 16},
     {P::AhbLite, true, true, wide, wide, true, true, true, false, true, false, 1},
     {P::Ahb5, true, true, wide, wide, true, true, true, false, true, false, 1},
-    {P::Axi3, true, true, wide, wide, true, true, false, false, false, true, 16}};
+    {P::Axi3, true, true, wide, wide, true, true, false, false, false, true,
+     max_axi_target_packet_contexts}};
 
 std::optional<Finding> when(bool violated, std::string field, std::string message) {
   return violated ? std::optional<Finding>{{std::move(field), std::move(message)}} : std::nullopt;

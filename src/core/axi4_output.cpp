@@ -5,6 +5,7 @@
 #include "backends/optional_outputs.hpp"
 #include "backends/output_license.hpp"
 #include "backends/verify_manifest.hpp"
+#include "capability.hpp"
 #include "cone_walk.hpp"
 #include "diagnostic.hpp"
 #include "network_plan_profiles.hpp"
@@ -393,8 +394,13 @@ private:
 
   // Whether targets merge narrow bursts into their words (upsize_targets).
   bool merging() const {
-    return p.per_target ||
-           std::ranges::any_of(p.targets, [](const TargetPlan &t) { return t.upsize.has_value(); });
+    const bool any_compact = std::ranges::any_of(p.targets, compact_axi_target);
+    if (!any_compact)
+      return p.per_target || std::ranges::any_of(p.targets, [](const TargetPlan &t) {
+               return t.upsize.has_value();
+             });
+    return std::ranges::any_of(
+        p.targets, [](const TargetPlan &t) { return t.upsize.has_value() || t.fused_merge; });
   }
 
   // Each module has its own file <module>.v. A bound module cannot start with nocloom_, so only
@@ -1875,11 +1881,24 @@ private:
       return;
     definition["outstanding"] = {{"initiators", field_by_name(p.sources, &SourcePlan::outstanding)},
                                  {"targets", field_by_name(p.targets, &TargetPlan::outstanding)}};
+    const bool has_split =
+        any(p.targets, [](const auto &t) { return t.capacity_split.has_value(); });
+    if (has_split) {
+      Json splits = Json::object();
+      for (const auto &t : p.targets)
+        if (t.capacity_split)
+          splits[t.name] = {{"reads", t.capacity_split->reads},
+                            {"writes", t.capacity_split->writes}};
+      definition["outstanding"]["target_capacity_splits"] = std::move(splits);
+    }
     for (const auto &s : p.sources)
       if (s.external_protocol == Protocol::TlUh)
         definition["outstanding"]["initiators"][s.name] = s.tl_message_slots;
-    contract()["capacity"] = "source_capacity_shared_by_reads_and_writes_target_"
-                             "bursts_shared_by_reads_and_writes_see_outstanding";
+    contract()["capacity"] = has_split
+                                 ? "source_capacity_shared_by_reads_and_writes_"
+                                   "target_bursts_shared_or_split_by_direction_see_outstanding"
+                                 : "source_capacity_shared_by_reads_and_writes_"
+                                   "target_bursts_shared_by_reads_and_writes_see_outstanding";
     if (multi_source) {
       // Full AXI lists its table bound; Lite appears only when its table limits the two keys.
       definition["outstanding"]["initiator_id_tables"] = by_name(p.sources, [](const auto &s) {
@@ -1955,21 +1974,27 @@ private:
     });
     if (!widened && !lite_multi)
       return;
+    const auto has_split =
+        any(p.targets, [](const auto &t) { return t.capacity_split.has_value(); });
     auto &pool = contract()["target_outstanding"];
     if (widened) {
-      pool = {
-          {"pool", "normal_single_entry_on_final_response_multi_entry_cycle_after_final_response_"
-                   "admit_below_the_shared_limit"},
-          {"reads", "AR_in_arrival_order_an_R_belongs_to_the_oldest_read_of_its_RID_not_yet_"
-                    "received"},
-          {"writes", "AW_and_W_bursts_in_arrival_order_B_matches_oldest_eligible_write_for_its_"
-                     "response_part_and_BID_complete_after_all_required_parts"},
-          {"local_completion", "window_decode_misses_answer_DECERR_writes_before_any_later_"
-                               "write_of_the_same_target_ID_reads_after_earlier_issued_reads_are_"
-                               "received_and_earlier_local_reads_complete"},
-          {"packets", "each_packet_uses_one_pool_entry_same_source_tag_keeps_separate_ordered_"
-                      "contexts_source_burst_capacity_and_four_packet_splitter_limit_are_"
-                      "independent"}};
+      pool = {{"pool",
+               has_split
+                   ? "normal_single_entry_on_final_response_multi_entry_cycle_after_final_response_"
+                     "admit_below_separate_direction_limits_at_split_targets_else_shared_limit"
+                   : "normal_single_entry_on_final_response_multi_entry_cycle_after_final_response_"
+                     "admit_below_the_shared_limit"},
+              {"reads", "AR_in_arrival_order_an_R_belongs_to_the_oldest_read_of_its_RID_not_yet_"
+                        "received"},
+              {"writes", "AW_and_W_bursts_in_arrival_order_B_matches_oldest_eligible_write_for_its_"
+                         "response_part_and_BID_complete_after_all_required_parts"},
+              {"local_completion",
+               "window_decode_misses_answer_DECERR_writes_before_any_later_"
+               "write_of_the_same_target_ID_reads_after_earlier_issued_reads_are_"
+               "received_and_earlier_local_reads_complete"},
+              {"packets", "each_packet_uses_one_pool_entry_same_source_tag_keeps_separate_ordered_"
+                          "contexts_source_burst_capacity_and_four_packet_splitter_limit_are_"
+                          "independent"}};
       pool["release_event"] =
           "normal_completion_final_response_transfer_standalone_merged_read_uses_network_tail_"
           "report_timeout_can_reclaim_silently_see_docs/timeout-and-progress.md";
@@ -1987,6 +2012,10 @@ private:
           "K_contexts_per_direction_B_matches_oldest_source_ID_tag_joined_R_selects_oldest_"
           "source_ID_per_word_atomic_network_also_matches_tag_unmatched_atomic_R_bypasses_shared_"
           "gather_selects_oldest_matching_key_at_start_then_holds_read";
+    if (widened && has_split)
+      pool["split"] =
+          "targets_with_capacity_split_reserve_reads_and_writes_in_separate_counters_and_slot_"
+          "tables_without_turn_rule";
   }
   void target_response_ids(Json &pool) {
     for (unsigned i = 0; i < p.targets.size(); ++i) {

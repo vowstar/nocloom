@@ -1526,6 +1526,15 @@ Result<ParsedDefinition> parse(std::string_view text, std::string_view source_la
       if (node["max_outstanding"])
         d.targets.back().max_outstanding = r.integer(
             r.field(node, "max_outstanding", path + ".max_outstanding"), path + ".max_outstanding");
+      if (node["capacity_split"]) {
+        const auto at = path + ".capacity_split";
+        const auto split = r.field(node, "capacity_split", at);
+        r.object(split, at, {"reads", "writes"});
+        TargetCapacitySplit out;
+        out.reads = r.integer(r.field(split, "reads", at + ".reads"), at + ".reads");
+        out.writes = r.integer(r.field(split, "writes", at + ".writes"), at + ".writes");
+        d.targets.back().capacity_split = out;
+      }
       if (node["exclusive"]) {
         const auto value = r.field(node, "exclusive", path + ".exclusive");
         const auto name = r.string(value, path + ".exclusive");

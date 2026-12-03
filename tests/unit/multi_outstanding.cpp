@@ -11,6 +11,7 @@
 #include "core/exchange_composition.hpp"
 #include "core/ir_cone.hpp"
 #include "core/message.hpp"
+#include "core/network_plan_profiles.hpp"
 #include "core/qos_budget.hpp"
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
@@ -1782,4 +1783,227 @@ TEST_CASE("A committed upgrade drains before the next selection", "[multi-outsta
   CHECK(evaluate_cone(b.ir, u.sent.index, words) == 1U);
   const auto next = b.ir.states[b.ir.values[u.valid.index].state.index].next;
   CHECK(evaluate_cone(b.ir, next.index, words) == 0U);
+}
+
+TEST_CASE("Large AXI4 and AXI3 target capacities plan width conversion and splits",
+          "[multi-outstanding]") {
+  // Accept 32, 64 and 128 for AXI4 and AXI3 in planning.
+  for (Protocol proto : {Protocol::Axi4, Protocol::Axi3}) {
+    for (unsigned cap : {32U, 64U, 128U}) {
+      auto d = funnel();
+      set_protocol(d.targets[0], proto);
+      d.targets[0].max_outstanding = cap;
+      if (proto == Protocol::Axi3)
+        d.targets[0].len_width = 4;
+      auto plan = build_network_plan(d);
+      REQUIRE(plan);
+      const auto ti = plan.value().target_index("bank0");
+      const auto &tp = plan.value().targets[ti];
+      CHECK(tp.outstanding == cap);
+      CHECK(compact_axi_target(tp));
+      CHECK_FALSE(aligns_wrap_reads(plan.value(), ti));
+      CHECK_FALSE(tp.upsize.has_value());
+      CHECK_FALSE(tp.fused_merge);
+      if (proto == Protocol::Axi3)
+        CHECK(tp.axi_len_bits == 4U);
+    }
+  }
+  // Reject non-power-of-two and out-of-range values for AXI4 and AXI3.
+  for (Protocol proto : {Protocol::Axi4, Protocol::Axi3}) {
+    for (unsigned bad : {17U, 31U, 48U, 96U, 256U}) {
+      auto d = funnel();
+      set_protocol(d.targets[0], proto);
+      d.targets[0].max_outstanding = bad;
+      if (proto == Protocol::Axi3)
+        d.targets[0].len_width = 4;
+      rejected(make_plan(d), "NCL_AXI4_CAPACITY", "targets[0].max_outstanding");
+    }
+  }
+  // Reject AXI5, ACE5-Lite, TileLink and pipelined Wishbone above 16.
+  for (Protocol proto : {Protocol::Axi5, Protocol::Ace5Lite}) {
+    auto d = funnel();
+    set_protocol(d.targets[0], proto);
+    d.targets[0].max_outstanding = 32;
+    rejected(make_plan(d), "NCL_AXI4_CAPACITY", "targets[0].max_outstanding");
+  }
+  {
+    auto d = funnel();
+    set_protocol(d.targets[0], Protocol::TlUh);
+    d.targets[0].attributes.reset();
+    d.targets[0].max_outstanding = 32;
+    rejected(make_plan(d), "NCL_TILELINK_PROFILE", "targets[0].max_outstanding");
+  }
+  {
+    auto d = funnel();
+    set_protocol(d.targets[0], Protocol::Wishbone);
+    d.targets[0].cycles = WishboneCycles::Pipelined;
+    d.targets[0].max_outstanding = 32;
+    rejected(make_plan(d), "NCL_AXI4_CAPACITY", "targets[0].max_outstanding");
+  }
+  // capacity_split validation errors.
+  {
+    auto d = funnel();
+    d.targets[0].max_outstanding = 32;
+    d.targets[0].capacity_split = TargetCapacitySplit{0, 32};
+    rejected(make_plan(d), "NCL_AXI4_CAPACITY", "targets[0].capacity_split");
+    d.targets[0].capacity_split = TargetCapacitySplit{32, 0};
+    rejected(make_plan(d), "NCL_AXI4_CAPACITY", "targets[0].capacity_split");
+    d.targets[0].capacity_split = TargetCapacitySplit{16, 15};
+    rejected(make_plan(d), "NCL_AXI4_CAPACITY", "targets[0].capacity_split");
+    d.targets[0].max_outstanding = 1;
+    d.targets[0].capacity_split = TargetCapacitySplit{1, 0};
+    rejected(make_plan(d), "NCL_AXI4_CAPACITY", "targets[0].capacity_split");
+    d.targets[0].max_outstanding = 16;
+    set_protocol(d.targets[0], Protocol::Axi5);
+    d.targets[0].capacity_split = TargetCapacitySplit{8, 8};
+    rejected(make_plan(d), "NCL_AXI4_CAPACITY", "targets[0].capacity_split");
+    for (Access access : {Access::ReadOnly, Access::WriteOnly}) {
+      auto ro = funnel();
+      ro.targets[0].max_outstanding = 32;
+      ro.targets[0].access = access;
+      ro.targets[0].capacity_split = TargetCapacitySplit{16, 16};
+      rejected(make_plan(ro), "NCL_AXI4_CAPACITY", "targets[0].capacity_split");
+    }
+  }
+  // Same-width wide compact targets skip upsize even with transport_word_bytes: 32.
+  for (const auto &[width, expected_cursor] :
+       std::array<std::pair<unsigned, unsigned>, 3>{{{256, 0}, {512, 6}, {1024, 7}}}) {
+    auto d = funnel();
+    d.initiators.resize(1);
+    d.targets.resize(1);
+    d.initiators[0].data_width = width;
+    d.targets[0].data_width = width;
+    d.targets[0].max_outstanding = 64;
+    d.transport->data_width.reset();
+    d.transport->transport_word_bytes = 32;
+    const auto plan = build_network_plan(d);
+    REQUIRE(plan);
+    const auto ti = plan.value().target_index("bank0");
+    const auto &tp = plan.value().targets[ti];
+    CHECK(plan.value().per_target);
+    CHECK_FALSE(upsize_targets(plan.value()).contains("bank0"));
+    CHECK_FALSE(tp.upsize.has_value());
+    CHECK_FALSE(tp.fused_merge);
+    const auto prof = axi4_outlet_profile(plan.value(), ti);
+    CHECK(prof.compact_rows);
+    CHECK_FALSE(prof.merged);
+    CHECK_FALSE(prof.fused_merge);
+    CHECK(prof.read_cursor_bits == expected_cursor);
+    CHECK(prof.write_address_bits == 0U);
+  }
+  // A clamped wide initiator also requires low read cursor bits at same-width targets it reaches.
+  {
+    auto d = funnel();
+    d.initiators.resize(1);
+    d.initiators[0].data_width = 256;
+    d.targets[0].data_width = 256;
+    d.targets[0].max_outstanding = 64;
+    d.targets[1].data_width = 32;
+    d.transport->data_width.reset();
+    d.transport->transport_word_bytes = 32;
+    const auto plan = build_network_plan(d);
+    REQUIRE(plan);
+    const auto ti = plan.value().target_index("bank0");
+    const auto prof = axi4_outlet_profile(plan.value(), ti);
+    CHECK_FALSE(prof.fused_merge);
+    CHECK(prof.read_cursor_bits == 5U);
+  }
+  // Mixed-source and true cross-width narrow->wide compact targets plan fused merge; wide->narrow
+  // keeps clamp_lw cursor bits without merge.
+  {
+    auto d = funnel();
+    d.initiators[0].data_width = 128;
+    d.initiators[1].data_width = 256;
+    d.targets[0].data_width = 256;
+    d.targets[0].max_outstanding = 64;
+    d.transport->data_width.reset();
+    d.transport->transport_word_bytes = 32;
+    const auto plan = build_network_plan(d);
+    REQUIRE(plan);
+    const auto ti = plan.value().target_index("bank0");
+    CHECK(upsize_targets(plan.value()).contains("bank0"));
+    CHECK_FALSE(plan.value().targets[ti].upsize.has_value());
+    CHECK(plan.value().targets[ti].fused_merge);
+    const auto prof = axi4_outlet_profile(plan.value(), ti);
+    CHECK(prof.compact_rows);
+    CHECK(prof.fused_merge);
+    CHECK_FALSE(prof.merged);
+    CHECK(prof.read_cursor_bits == 5U);
+  }
+  {
+    auto d = funnel();
+    d.initiators.resize(1);
+    d.initiators[0].data_width = 1024;
+    d.targets[0].data_width = 256;
+    d.targets[0].max_outstanding = 32;
+    d.transport->data_width.reset();
+    d.transport->transport_word_bytes = 32;
+    const auto plan = build_network_plan(d);
+    REQUIRE(plan);
+    const auto ti = plan.value().target_index("bank0");
+    CHECK_FALSE(plan.value().targets[ti].fused_merge);
+    const auto prof = axi4_outlet_profile(plan.value(), ti);
+    CHECK(prof.read_cursor_bits == 7U);
+  }
+  // YAML parsing of capacity_split and explicit rejection of unready compact lowering.
+  const std::string yaml = R"(
+schema_version: 10
+name: large_cap_unit
+address_width: 32
+arbitration: {policy: round_robin}
+reset_ports: [{name: reset_n}]
+test_ports: [{name: test}]
+clock_domains: [{name: main, clock_port: clk, reset_port: reset_n, test_port: test}]
+read_write: separate
+transport: {data_width: 64}
+initiators:
+  - {name: s0, clock_domain: main, protocol: axi4, data_width: 64, id_width: 4, len_width: 8, max_outstanding: 32}
+  - {name: s1, clock_domain: main, protocol: axi4, data_width: 64, id_width: 4, len_width: 8, max_outstanding: 32}
+targets:
+  - name: t0
+    clock_domain: main
+    protocol: axi4
+    data_width: 64
+    attributes: amba
+    id_width: 3
+    id_policy: pooled
+    len_width: 8
+    max_outstanding: 64
+    capacity_split: {reads: 40, writes: 24}
+    mappings: [{base: '0x0', size: '0x10000'}]
+connectivity: all
+output: {backend: verilog, language: verilog_2001}
+)";
+  const auto loaded = config::parse(yaml);
+  REQUIRE(loaded);
+  REQUIRE(loaded.value().definition.targets[0].capacity_split.has_value());
+  CHECK(loaded.value().definition.targets[0].capacity_split->reads == 40U);
+  CHECK(loaded.value().definition.targets[0].capacity_split->writes == 24U);
+  const auto planned = build_network_plan(loaded.value().definition);
+  REQUIRE(planned);
+  CHECK(planned.value().target("t0").capacity_split == TargetCapacitySplit{40, 24});
+  const auto rejected_gen = generate(loaded.value().definition);
+  REQUIRE_FALSE(rejected_gen);
+  CHECK(rejected_gen.diagnostics().front().code == "NCL_EXCHANGE_COMPOSE");
+  // K <= 16 non-split keeps legacy per_target merge planning and map contracts unchanged.
+  {
+    auto d16 = funnel();
+    d16.initiators.resize(1);
+    d16.targets.resize(1);
+    d16.initiators[0].data_width = 256;
+    d16.targets[0].data_width = 256;
+    d16.targets[0].max_outstanding = 16;
+    d16.transport->data_width.reset();
+    d16.transport->transport_word_bytes = 32;
+    const auto g16 = generate(d16);
+    REQUIRE(g16);
+    const auto map16 = map_of(g16.value());
+    CHECK(map16["definition"]["contract"]["endpoint_widths"].contains("narrow_to_wide"));
+    CHECK(map16["definition"]["contract"]["target_outstanding"].contains("merge_contexts"));
+    CHECK(map16["definition"]["contract"]["target_outstanding"]["local_completion"] ==
+          "window_decode_misses_answer_DECERR_writes_before_any_later_write_of_the_same_"
+          "target_ID_reads_after_earlier_issued_reads_are_received_and_earlier_"
+          "local_reads_complete");
+    CHECK_FALSE(map16["definition"]["contract"]["target_outstanding"].contains("split"));
+  }
 }

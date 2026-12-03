@@ -8,6 +8,10 @@
 
 namespace nocloom::detail {
 inline constexpr unsigned max_target_packet_contexts = 16;
+inline constexpr unsigned max_axi_target_packet_contexts = 128;
+inline bool valid_axi_target_capacity(unsigned n) {
+  return (n >= 1 && n <= max_target_packet_contexts) || n == 32 || n == 64 || n == 128;
+}
 // What each protocol supports as an initiator (ingress) and as a target (egress). Width sets hold
 // bit k for an 8 << k bit data word. The definition checks and the capability rules read this
 // table instead of naming protocols.

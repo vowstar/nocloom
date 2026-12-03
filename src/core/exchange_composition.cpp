@@ -2903,6 +2903,10 @@ Status plan_composition(NetworkPlan &plan) {
   // Targets wider than a source they serve merge its narrow beats.
   for (const auto &target : upsize_targets(plan)) {
     const auto index = plan.target_index(target);
+    if (compact_axi_target(plan.targets[index])) {
+      plan.targets[index].fused_merge = true;
+      continue;
+    }
     const auto bits = axi4_upsize_state_bits(upsize_profile(plan, index));
     require(bits.first && bits.second, "Every upsize merge has state");
     plan.targets[index].upsize = bits;

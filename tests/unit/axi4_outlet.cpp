@@ -1,6 +1,8 @@
 #include "core/axi4_outlet.hpp"
 #include "core/atomic.hpp"
+#include "core/axi4_width_plan.hpp"
 #include "core/ir_cone.hpp"
+#include "core/logic.hpp"
 #include "core/message.hpp"
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
@@ -1313,5 +1315,115 @@ TEST_CASE("Native atomic outlet routes concurrent reads, timeout and network mon
       dut.step();
     REQUIRE(dut.wrsps.size() == 1);
     CHECK(dut.wrsps[0].exclusive == 0);
+  }
+}
+
+TEST_CASE("Outlet profile validates compact capacities, splits and align_wrap", "[axi4-outlet]") {
+  for (unsigned bad : {0U, 17U, 48U, 256U}) {
+    Axi4OutletProfile p{"unit", 64, 4, 8, 3, true};
+    p.id_sources = {0, 1};
+    p.max_outstanding = bad;
+    CHECK_FALSE(lower_axi4_outlet(p));
+  }
+  for (const bool ro : {true, false}) {
+    Axi4OutletProfile p{"unit", 64, 4, 8, 3, true};
+    p.id_sources = {0, 1};
+    p.max_outstanding = 32;
+    p.read_only = ro;
+    p.write_only = !ro;
+    p.capacity_split = nocloom::TargetCapacitySplit{16, 16};
+    auto rejected = lower_axi4_outlet(p);
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.diagnostics().front().code == "NCL_AXI4_CAPACITY");
+  }
+  {
+    Axi4OutletProfile p{"unit", 64, 4, 8, 3, true};
+    p.id_sources = {0, 1};
+    p.max_outstanding = 32;
+    p.capacity_split = nocloom::TargetCapacitySplit{16, 17};
+    auto rejected = lower_axi4_outlet(p);
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.diagnostics().front().code == "NCL_AXI4_CAPACITY");
+  }
+  {
+    Axi4OutletProfile p{"unit", 64, 4, 8, 3, true};
+    p.id_sources = {0, 1};
+    p.max_outstanding = 32;
+    p.align_wrap = true;
+    auto rejected = lower_axi4_outlet(p);
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.diagnostics().front().code == "NCL_AXI4_CAPACITY_COMBINATION");
+  }
+  {
+    Axi4OutletProfile p{"unit", 64, 4, 8, 3, true};
+    p.id_sources = {0, 1};
+    p.max_outstanding = 32;
+    p.compact_rows = true;
+    auto rejected = lower_axi4_outlet(p);
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.diagnostics().front().code == "NCL_AXI4_CAPACITY_COMBINATION");
+  }
+}
+
+TEST_CASE("Shared width plan matches across all burst shapes and fused read passthrough",
+          "[axi4-outlet]") {
+  for (unsigned bytes : {8U, 16U, 32U}) {
+    const unsigned t = std::bit_width(bytes) - 1;
+    const unsigned lb = 8U;
+    const unsigned ab = 32U;
+    for (bool write : {false, true}) {
+      logic::Logic l;
+      logic::Fields f{{"start_address", l.in("req", "addr", ab)},
+                      {"length", l.in("req", "len", lb)},
+                      {"size", l.in("req", "size", 3)},
+                      {"burst", l.in("req", "burst", 2)}};
+      const auto word = l.num(ab, bytes);
+      const auto std_p = axi4_width_plan(l, f, write, bytes, t, lb, ab, word, false);
+      const auto fused_p = axi4_width_plan(l, f, write, bytes, t, lb, ab, word, !write);
+      l.out("std", "mode", std_p.mode);
+      l.out("std", "len", std_p.length);
+      l.out("std", "size", std_p.size);
+      l.out("std", "start", std_p.start);
+      l.out("std", "kind", std_p.kind);
+      l.out("fused", "mode", fused_p.mode);
+      l.out("fused", "len", fused_p.length);
+      l.out("fused", "size", fused_p.size);
+      l.out("fused", "start", fused_p.start);
+      l.out("fused", "kind", fused_p.kind);
+      const auto hw = l.finish("nocloom_unit_width_plan");
+      REQUIRE(hw);
+      OutletIrSim sim(hw.value().ir);
+      for (unsigned burst : {0U, 1U, 2U}) {
+        const std::vector<unsigned> lens =
+            burst == 2 ? std::vector<unsigned>{1U, 3U, 7U, 15U}
+                       : std::vector<unsigned>{0U, 1U, 2U, 3U, 7U, 15U, 31U, 63U, 255U};
+        for (unsigned sz = 0; sz <= t; ++sz) {
+          const unsigned stride = 1U << sz;
+          for (unsigned len : lens) {
+            for (unsigned off = 0; off < bytes; off += stride) {
+              const std::uint64_t addr = 0x1000ULL + off;
+              sim.set("nl_req_addr", addr);
+              sim.set("nl_req_len", len);
+              sim.set("nl_req_size", sz);
+              sim.set("nl_req_burst", burst);
+              const bool big_wrap = burst == 2 && ((len + 1U) << sz) > bytes;
+              const bool expect_passthrough = !write && big_wrap && (off != 0) && (sz < t);
+              if (expect_passthrough) {
+                CHECK(sim.get("nl_std_mode") == 2);
+                CHECK(sim.get("nl_fused_mode") == 0);
+              } else {
+                CHECK(sim.get("nl_fused_mode") == sim.get("nl_std_mode"));
+                if (sim.get("nl_std_mode") != 0) {
+                  CHECK(sim.get("nl_fused_len") == sim.get("nl_std_len"));
+                  CHECK(sim.get("nl_fused_size") == sim.get("nl_std_size"));
+                  CHECK(sim.get("nl_fused_start") == sim.get("nl_std_start"));
+                  CHECK(sim.get("nl_fused_kind") == sim.get("nl_std_kind"));
+                }
+              }
+            }
+          }
+        }
+      }
+    }
   }
 }

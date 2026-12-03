@@ -215,6 +215,27 @@ unsigned network_data_width(const Definition &d) {
                                          }),
                          narrowest);
 }
+// Default transport word in bytes when neither transport_word_bytes nor transport.data_width is
+// specified: the narrowest endpoint container (APB containers count as 32 bits, Wishbone defaults
+// to 32), capped at the 32-byte transport ceiling.
+unsigned default_transport_word_bytes(const Definition &d, unsigned network_bits) {
+  if (d.transport && d.transport->data_width)
+    return std::min(network_bits / 8, 32U);
+  unsigned narrowest = 1024U;
+  for (const auto &i : d.initiators) {
+    const auto proto = i.protocol.value_or(Protocol::Axi4);
+    const unsigned fallback = proto == Protocol::Wishbone ? 32U : 64U;
+    narrowest = std::min(narrowest, source_engine_width(i, fallback));
+  }
+  for (const auto &t : d.targets) {
+    const auto proto = t.protocol.value_or(Protocol::Axi4);
+    const bool apb = protocol_caps(proto).apb;
+    const unsigned fallback = proto == Protocol::Wishbone ? 32U : 64U;
+    const unsigned width = t.data_width.value_or(fallback);
+    narrowest = std::min(narrowest, apb && width < 32 ? 32U : width);
+  }
+  return std::min(narrowest / 8, 32U);
+}
 // The common source engine width, or else the network data width. Endpoint widths stay as
 // written.
 unsigned source_data_width(const Definition &d, unsigned network_bits) {
@@ -769,6 +790,7 @@ void plan_target(NetworkPlan &plan, const Definition &d, const TransportOptions 
     plan.placement->objects["target/" + t.name] = t.clock_domain;
   x.local_bits = t.address_width.value_or(d.address_width);
   x.outstanding = std::max(t.max_outstanding.value_or(1), 1U);
+  x.capacity_split = t.capacity_split;
   target_engine(x, t);
   x.attributes = t.attributes;
   x.response_user_bits = t.response_user_width.value_or(0);
@@ -1303,7 +1325,8 @@ static Status plan_audit_flags(NetworkPlan &plan, const InternalNetwork &interna
       source.audit_flags.push_back(bit->second);
     }
   }
-  if (std::ranges::any_of(plan.targets, [](const TargetPlan &t) { return t.upsize.has_value(); }))
+  if (std::ranges::any_of(
+          plan.targets, [](const TargetPlan &t) { return t.upsize.has_value() || t.fused_merge; }))
     return bad("targets", "A network with audit flags has no target that merges narrow bursts: "
                           "none wider than its transport, none with bursts shorter than the "
                           "packets of a narrower source");
@@ -1322,7 +1345,7 @@ static Status check_observed_target(const NetworkPlan &plan, const ErrorLogPlan 
   const bool axi4 = axi4_port(t.external_protocol) && t.data_bits == 32;
   if ((!apb4 && !axi4) || (apb4 && t.outstanding != 1) || t.flows != 1 || t.read_only ||
       t.write_only || t.timeout || !t.pipes.empty() || t.exclusive.mode != ExclusiveAccess::None ||
-      t.atomic != AtomicAccess::None || t.upsize)
+      t.atomic != AtomicAccess::None || t.upsize || t.fused_merge)
     return bad("Only a plain 32-bit APB4 target of one burst, or a plain 32-bit AXI4, AXI5 or "
                "ACE5-Lite target, is observed");
   // A kept record rests on what a request carries; flags without it only on an AXI4/AXI5/ACE5-Lite
@@ -1742,8 +1765,15 @@ Result<NetworkPlan> build_network_plan(const Definition &d, const InternalNetwor
   plan.id_table_entries = options.id_table_entries;
   plan.burst_data_bits = network_data_width(d);
   plan.burst_source_data_bits = source_data_width(d, plan.burst_data_bits);
-  plan.transport_word_bytes =
-      options.transport_word_bytes.value_or(std::min(plan.burst_data_bits / 8, 32U));
+  const bool any_compact = std::ranges::any_of(d.targets, [](const Target &t) {
+    const auto proto = t.protocol.value_or(Protocol::Axi4);
+    return (proto == Protocol::Axi4 || proto == Protocol::Axi3) &&
+           (t.max_outstanding.value_or(1) > max_target_packet_contexts ||
+            t.capacity_split.has_value());
+  });
+  plan.transport_word_bytes = options.transport_word_bytes.value_or(
+      any_compact ? default_transport_word_bytes(d, plan.burst_data_bits)
+                  : std::min(plan.burst_data_bits / 8, 32U));
   plan.arbitration.policy = selector(d.arbitration);
   if (clocked_graph(d)) {
     plan.placement.emplace();
@@ -1878,6 +1908,8 @@ Result<NetworkPlan> build_network_plan(const Definition &d, const InternalNetwor
       return Result<NetworkPlan>::failure(status.diagnostics());
     if (status = check_log_bank_domains(plan); !status)
       return Result<NetworkPlan>::failure(status.diagnostics());
+    if (!plan.error_logs.empty() && std::ranges::any_of(plan.targets, compact_axi_target))
+      plan.graph = build_axi4_exchange_obligations(plan);
     if (plan.placement)
       plan_clocking(plan);
     if (auto violations = check_capabilities(d, &plan); !violations.empty())

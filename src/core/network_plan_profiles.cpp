@@ -1178,14 +1178,61 @@ void miss_drop_flags(const SourcePlan &source, Axi4PacketizerProfile &profile) {
 }
 } // namespace
 
+bool compact_axi_target(const TargetPlan &target) {
+  return target.protocol == Protocol::Axi4 && !target.axi5 &&
+         (target.outstanding > max_target_packet_contexts || target.capacity_split.has_value());
+}
+
+std::pair<unsigned, unsigned> compact_address_bits(const NetworkPlan &plan, unsigned target) {
+  const auto &tp = plan.targets[target];
+  const unsigned word_bits = static_cast<unsigned>(std::countr_zero(endpoint_word(plan, tp.name)));
+  unsigned read_bits = (tp.fused_merge || tp.atomic == AtomicAccess::Network) ? word_bits : 0U;
+  // Walk response links reachable from this target to find any response width serializer.
+  std::set<std::string> reached{"target/" + tp.name};
+  std::vector<std::string> queue{"target/" + tp.name};
+  while (!queue.empty()) {
+    const auto cur = std::move(queue.back());
+    queue.pop_back();
+    for (const auto &link : plan.links) {
+      if (!link.response || link.from != cur)
+        continue;
+      for (const auto &stage : link.stages)
+        if (stage.kind == StageKind::Adapter && stage.serializer)
+          read_bits =
+              std::max(read_bits, static_cast<unsigned>(std::countr_zero(stage.wide_bytes)));
+      if (reached.insert(link.to).second)
+        queue.push_back(link.to);
+    }
+  }
+  read_bits = std::max(read_bits, plan.response_run_bits());
+  for (const auto si : reaching_sources(plan, tp.name))
+    if (plan.sources[si].clamp.has_value())
+      read_bits = std::max(
+          read_bits, static_cast<unsigned>(std::countr_zero(plan.sources[si].engine_bits / 8)));
+  read_bits = std::min(read_bits, 12U);
+  unsigned write_bits = 0U;
+  if (tp.exclusive.mode == ExclusiveAccess::Network)
+    write_bits = std::max(write_bits, arrival_bits(plan, tp));
+  for (const auto &log : plan.error_logs)
+    if (std::ranges::any_of(log.observed,
+                            [&](const ObservedTarget &obs) { return obs.target == target; })) {
+      const unsigned err_bits =
+          log.whole_record ? arrival_bits(plan, tp) : log.target_address_bits.value_or(8);
+      read_bits = std::max(read_bits, err_bits);
+      write_bits = std::max(write_bits, err_bits);
+    }
+  return {read_bits, write_bits};
+}
+
 bool wrap_aligned(const NetworkPlan &plan, unsigned source, unsigned target) {
   const auto &s = plan.sources[source];
   const auto &t = plan.targets[target];
   const auto dispatch = std::ranges::any_of(
       t.pipes, [](const EndpointPipe &e) { return e.name.ends_with("/pipe/dispatch"); });
   return s.protocol == Protocol::Axi4 && !s.ahb && !s.axi3 && !s.clamp &&
-         t.protocol == Protocol::Axi4 && !t.axi3 && !t.upsize && !dispatch &&
-         !t.read_side_effects && !t.write_only && s.engine_bits / 8 == endpoint_word(plan, t.name);
+         t.protocol == Protocol::Axi4 && !t.axi3 && !t.upsize && !t.fused_merge &&
+         !compact_axi_target(t) && !dispatch && !t.read_side_effects && !t.write_only &&
+         s.engine_bits / 8 == endpoint_word(plan, t.name);
 }
 
 bool aligns_wrap_reads(const NetworkPlan &plan, unsigned target) {
@@ -1485,10 +1532,10 @@ std::set<std::string> upsize_targets(const NetworkPlan &plan) {
   std::set<std::string> out;
   if (plan.per_target) {
     for (const auto &route : plan.exchange.request.routes) {
-      const auto protocol = plan.target(route.exit).protocol;
-      if (protocol == Protocol::Axi4 ||
-          (protocol == Protocol::AhbLite &&
-           endpoint_word(plan, route.entry) < endpoint_word(plan, route.exit)))
+      const auto &tp = plan.target(route.exit);
+      const bool narrower = endpoint_word(plan, route.entry) < endpoint_word(plan, route.exit);
+      if ((tp.protocol == Protocol::Axi4 && (!compact_axi_target(tp) || narrower)) ||
+          (tp.protocol == Protocol::AhbLite && narrower))
         out.insert(route.exit);
     }
     return out;
@@ -2119,7 +2166,16 @@ Axi4OutletProfile axi4_outlet_profile(const NetworkPlan &plan, unsigned index) {
   }
   profile.axi_len_bits = tp.axi_len_bits.value();
   profile.max_outstanding = tp.outstanding;
-  profile.merged = upsize_targets(plan).contains(tp.name);
+  profile.capacity_split = tp.capacity_split;
+  profile.compact_rows = compact_axi_target(tp);
+  const bool merges = upsize_targets(plan).contains(tp.name);
+  profile.fused_merge = profile.compact_rows && merges;
+  profile.merged = !profile.compact_rows && merges;
+  if (profile.compact_rows) {
+    const auto [read_bits, write_bits] = compact_address_bits(plan, index);
+    profile.read_cursor_bits = read_bits;
+    profile.write_address_bits = write_bits;
+  }
   profile.admitted = !profile.merged && std::ranges::any_of(tp.pipes, [](const EndpointPipe &e) {
     return e.name.ends_with("/pipe/dispatch");
   });

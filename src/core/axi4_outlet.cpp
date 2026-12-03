@@ -6,6 +6,7 @@
 #include "beat_stage.hpp"
 #include "burst_faces.hpp"
 #include "byte_groups.hpp"
+#include "capability.hpp"
 #include "decode_packet.hpp"
 #include "diagnostic.hpp"
 #include "exclusive_monitor.hpp"
@@ -4261,12 +4262,31 @@ Result<NodeHardware> lower_axi4_outlet(const Axi4OutletProfile &p) {
     return Result<NodeHardware>::failure(
         error("NCL_AXI4_OUTLET_PROFILE", "atomic_target",
               "Network atomic engine requires read-write access and shared paths"));
-  if (p.max_outstanding == 0 ||
-      (p.max_outstanding != 1 && (p.max_outstanding > 16 || !sources_known)))
+  if (!valid_axi_target_capacity(p.max_outstanding) || (p.max_outstanding != 1 && !sources_known))
     return Result<NodeHardware>::failure(
         error("NCL_AXI4_OUTLET_PROFILE", "max_outstanding",
-              "Multiple outstanding bursts need 2..16 in flight over both directions and the "
-              "indices of the reaching sources within the source field"));
+              "Planning multiple outstanding bursts requires capacity 2..16, 32, 64 or 128 and "
+              "the indices of the reaching sources within the source field"));
+  if (p.capacity_split) {
+    const auto &split = *p.capacity_split;
+    if (p.read_only || p.write_only || p.max_outstanding <= 1 || split.reads == 0 ||
+        split.writes == 0 ||
+        std::uint64_t{split.reads} + std::uint64_t{split.writes} != p.max_outstanding)
+      return Result<NodeHardware>::failure(
+          error("NCL_AXI4_CAPACITY", "capacity_split",
+                "capacity_split requires a read-write outlet with max_outstanding above 1 and "
+                "positive read and write counts summing to max_outstanding"));
+  }
+  const bool compact =
+      p.compact_rows || p.max_outstanding > max_target_packet_contexts || p.capacity_split;
+  if (p.align_wrap && compact)
+    return Result<NodeHardware>::failure(
+        error("NCL_AXI4_CAPACITY_COMBINATION", "align_wrap",
+              "WRAP read alignment replay storage is not supported on compact target capacities"));
+  if (compact)
+    return Result<NodeHardware>::failure(
+        error("NCL_AXI4_CAPACITY_COMBINATION", "max_outstanding",
+              "RTL generation requires an unsplit target capacity of 1 to 16"));
   // AxSIZE values the outlet steps by: 0..3 for 32/64-bit outlets, then up to
   // the bus width (AxSIZE 7, 128 bytes, at 1024 bits).
   const unsigned sizes = p.data_bits <= 64 ? 4 : std::bit_width(p.data_bits / 8);

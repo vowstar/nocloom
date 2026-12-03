@@ -87,6 +87,7 @@ struct Axi4OutletProfile {
   unsigned timeout_cycles = 0;
   bool timeout_error_on_expiry = false;
   // Generate a shared pool of 1..16 packet entries for reads and writes.
+  // Larger or split AXI4 and AXI3 pools can be planned at this stage only.
   // Report expiry can reclaim entries silently. On normal completion the single entry returns
   // with the final response. Multi-entry pools return the entry
   // one cycle later. Before timeout, the slot table can park an unmatched B. A write-only port
@@ -97,6 +98,16 @@ struct Axi4OutletProfile {
   // precede later writes of their ID. Local reads wait for earlier issued reads to be received
   // and for earlier local reads. See docs/read-responses.md for the per-target port rules.
   unsigned max_outstanding = 1;
+  // Planned AXI4 or AXI3 read and write quotas. Each is positive and their sum is
+  // max_outstanding. Generation supports only a shared pool here.
+  std::optional<TargetCapacitySplit> capacity_split = std::nullopt;
+  // Select the planned row-table layout. This outlet cannot generate it yet.
+  bool compact_rows = false;
+  // Request target width merging in the row-table plan. Generation rejects this combination.
+  bool fused_merge = false;
+  // Planned address widths for read and write rows.
+  unsigned read_cursor_bits = 0;
+  unsigned write_address_bits = 0;
   // The global indices of the sources reaching the target, with their part of the key in id_key.
   // A target ID is the flow number in its lowest bits, the key's index above it, then AxID.
   // The network gives a port narrower than these fields the folded form below.

@@ -2123,19 +2123,54 @@ void check_target_options(Checks &c, const Target &t, const std::string &field) 
   else if (t.timeout && !caps.timeout)
     c("NCL_TARGET_TIMEOUT", field + ".timeout",
       "APB2 targets complete every access in a fixed number of cycles and cannot stall");
-  // A dedicated AXI4-Lite target pipelines up to 256 packets of one direction; an AXI4 target
-  // keeps 1..16 bursts in flight shared by both.
-  const bool lite = t.protocol == Protocol::Axi4Lite;
-  const bool wb_pipeline =
-      t.protocol == Protocol::Wishbone && t.cycles == WishboneCycles::Pipelined;
-  const auto maximum = lite ? 256U : detail::max_target_packet_contexts;
-  if (t.max_outstanding && (*t.max_outstanding == 0 || *t.max_outstanding > maximum))
-    c("NCL_AXI4_CAPACITY", field + ".max_outstanding",
-      lite ? "An AXI4-Lite target keeps 1 to 256 packets of one direction in flight"
-           : "The in-flight capacity of a target (reads and writes combined) must be 1 to 16");
-  else if (t.max_outstanding > caps.max_outstanding && !wb_pipeline)
-    c("NCL_AXI4_CAPACITY_COMBINATION", field + ".max_outstanding",
-      "Dedicated APB, AHB and Wishbone targets keep one burst in flight");
+  // A dedicated AXI4-Lite target pipelines up to 256 packets of one direction; AXI4 and AXI3
+  // targets keep 1..16, 32, 64 or 128 bursts in flight; AXI5, ACE5-Lite, TileLink and pipelined
+  // Wishbone targets keep 1..16.
+  const auto proto = t.protocol.value_or(Protocol::Axi4);
+  const bool lite = proto == Protocol::Axi4Lite;
+  const bool wb_pipeline = proto == Protocol::Wishbone && t.cycles == WishboneCycles::Pipelined;
+  const bool axi_large = proto == Protocol::Axi4 || proto == Protocol::Axi3;
+  if (t.max_outstanding) {
+    const unsigned n = *t.max_outstanding;
+    if (lite) {
+      if (n == 0 || n > 256U)
+        c("NCL_AXI4_CAPACITY", field + ".max_outstanding",
+          "An AXI4-Lite target keeps 1 to 256 packets of one direction in flight");
+    } else if (axi_large) {
+      if (!detail::valid_axi_target_capacity(n))
+        c("NCL_AXI4_CAPACITY", field + ".max_outstanding",
+          "AXI4 and AXI3 capacity plans accept 1 to 16, 32, 64 or 128 packets");
+    } else if (n == 0 || n > detail::max_target_packet_contexts) {
+      c("NCL_AXI4_CAPACITY", field + ".max_outstanding",
+        proto == Protocol::Axi5 || proto == Protocol::Ace5Lite
+            ? "AXI5 and ACE5-Lite targets keep 1 to 16 packets in flight"
+        : detail::tilelink_protocol(proto)
+            ? "TileLink targets keep 1 to 16 packet contexts in flight"
+        : proto == Protocol::Wishbone
+            ? "Wishbone targets keep at most 16 requests in flight"
+            : "The in-flight capacity of a target (reads and writes combined) must be 1 to 16");
+    } else if (n > caps.max_outstanding && !wb_pipeline) {
+      c("NCL_AXI4_CAPACITY_COMBINATION", field + ".max_outstanding",
+        "Dedicated APB, AHB and Wishbone targets keep one burst in flight");
+    }
+  }
+  if (t.capacity_split) {
+    const unsigned total = t.max_outstanding.value_or(1);
+    const auto &split = *t.capacity_split;
+    if (!axi_large)
+      c("NCL_AXI4_CAPACITY", field + ".capacity_split",
+        "capacity_split applies only to AXI4 and AXI3 targets");
+    else if (t.access.value_or(Access::ReadWrite) != Access::ReadWrite)
+      c("NCL_AXI4_CAPACITY", field + ".capacity_split",
+        "capacity_split requires a read-write target");
+    else if (total <= 1)
+      c("NCL_AXI4_CAPACITY", field + ".capacity_split",
+        "capacity_split requires max_outstanding above 1");
+    else if (split.reads == 0 || split.writes == 0 ||
+             std::uint64_t{split.reads} + std::uint64_t{split.writes} != total)
+      c("NCL_AXI4_CAPACITY", field + ".capacity_split",
+        "capacity_split reads and writes must each be at least 1 and sum to max_outstanding");
+  }
   if (wb_pipeline && t.max_outstanding > 1 &&
       t.exclusive.value_or(ExclusiveAccess::None) != ExclusiveAccess::None)
     c("NCL_AXI4_CAPACITY_COMBINATION", field + ".max_outstanding",
