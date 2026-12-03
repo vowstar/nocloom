@@ -9,7 +9,9 @@
 #include <nocloom/topology.hpp>
 #include <numeric>
 #include <set>
+#include <string_view>
 #include <tuple>
+#include <unordered_map>
 
 using namespace nocloom;
 namespace {
@@ -398,13 +400,34 @@ using Rank = unsigned (*)(MeshOrder, unsigned, unsigned, Cell, Cell);
 // The waits of the routes of one graph whose second link does not rank above the first.
 std::size_t falling_waits(const ExchangeTopology &topology, bool response, MeshOrder order,
                           unsigned rows, unsigned columns, Rank rank = link_rank) {
+  std::vector<std::string> cell_names;
+  cell_names.reserve(static_cast<std::size_t>(rows) * columns);
+  std::unordered_map<std::string_view, Cell> grid;
+  grid.reserve(static_cast<std::size_t>(rows) * columns);
+  for (unsigned row = 0; row < rows; ++row)
+    for (unsigned column = 0; column < columns; ++column) {
+      cell_names.push_back(node(row, column));
+      grid.emplace(cell_names.back(), Cell{row, column});
+    }
+  const auto lookup = [&](const std::string &name) -> Cell {
+    if (const auto it = grid.find(name); it != grid.end())
+      return it->second;
+    return cell(name, rows, columns);
+  };
   std::size_t falling = 0;
   for (const auto &route : topology.routes) {
     const auto &path = response ? route.response : route.request;
+    if (path.size() < 3)
+      continue;
+    const auto a = lookup(path[0]);
+    auto b = lookup(path[1]);
+    unsigned prev = rank(order, rows, columns, a, b);
     for (std::size_t i = 2; i < path.size(); ++i) {
-      const auto a = cell(path[i - 2], rows, columns), b = cell(path[i - 1], rows, columns),
-                 c = cell(path[i], rows, columns);
-      falling += rank(order, rows, columns, a, b) >= rank(order, rows, columns, b, c);
+      const auto c = lookup(path[i]);
+      const unsigned next = rank(order, rows, columns, b, c);
+      falling += prev >= next;
+      b = c;
+      prev = next;
     }
   }
   return falling;
@@ -415,23 +438,29 @@ std::size_t falling_waits(const ExchangeTopology &topology, bool response, MeshO
 void check_shape(unsigned rows, unsigned columns, std::size_t &waits, std::size_t &falling,
                  std::size_t &misplaced) {
   const auto sources = endpoints(rows, columns, "i"), targets = endpoints(rows, columns, "t");
+  std::unordered_map<std::string_view, std::string> source_nodes, target_nodes;
+  source_nodes.reserve(sources.size());
+  target_nodes.reserve(targets.size());
+  for (const auto &source : sources)
+    source_nodes.emplace(source.name, node(source.row, source.column));
+  for (const auto &target : targets)
+    target_nodes.emplace(target.name, node(target.row, target.column));
   for (const auto orders : all_orders) {
     const auto result = mesh_topology(rows, columns, sources, targets, {.all = true}, {}, orders);
     REQUIRE(result);
     const auto &routes = result.value().routes;
     REQUIRE(routes.size() == rows * columns * rows * columns);
     for (const auto &route : routes) {
-      const auto source = std::ranges::find(sources, route.initiator, &MeshEndpoint::name);
-      const auto target = std::ranges::find(targets, route.target, &MeshEndpoint::name);
-      if (source == sources.end() || target == targets.end()) {
+      const auto source = source_nodes.find(route.initiator);
+      const auto target = target_nodes.find(route.target);
+      if (source == source_nodes.end() || target == target_nodes.end()) {
         ++misplaced;
         continue;
       }
-      const auto at = [](const std::string &name, const MeshEndpoint &endpoint) {
-        return name == node(endpoint.row, endpoint.column);
-      };
-      misplaced += !at(route.request.front(), *source) || !at(route.request.back(), *target) ||
-                   !at(route.response.front(), *target) || !at(route.response.back(), *source);
+      misplaced +=
+          route.request.empty() || route.response.empty() ||
+          route.request.front() != source->second || route.request.back() != target->second ||
+          route.response.front() != target->second || route.response.back() != source->second;
       waits += (route.request.size() > 2 ? route.request.size() - 2 : 0) +
                (route.response.size() > 2 ? route.response.size() - 2 : 0);
     }
