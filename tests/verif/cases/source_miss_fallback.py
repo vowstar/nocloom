@@ -15,7 +15,7 @@ CASE = dict(contracts=["QOS.SHAPER.DECODE_MISS"])
 
 # Digests cover file names and exact Verilog bytes on the target response path.
 RTL_DIGESTS = {
-    "multiple": "79f398efa4f9fd52221858dff759ef1f548c0845ce745e87930f666593b54c09",
+    "multiple": "334ad6865a7b27ad72cb30b04297ed075be80d0d17bda20088cf8e0d18237089",
     "named": "df7d52fea5fb7474373f79e0c49f435a81618887af0551102c75e62fd50f85de",
     "log": "be2fa818191eced3eb25c5cb4fc55e3bb0257bf3f81bde65b7e368f255e35892",
     "selector": "fa4cc78ad289f1d09cf68dd0ab440b5cd78c8e6693acd635dc7e2dfb0682abd3",

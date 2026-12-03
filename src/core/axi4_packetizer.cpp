@@ -84,6 +84,17 @@ struct PacketizerLowering {
       write_dropping = l.b.input("nl_hint_write_dropping", 1, "hint", "write_dropping");
     if (p.write && p.miss_drop && p.miss_lag && p.max_outstanding == 1)
       miss_entered = l.b.input("nl_hint_write_miss_entered", 1, "hint", "write_miss_entered");
+    if (p.reuse_r_data) {
+      r_data_fb = l.b.input("nl_hint_r_data_fb", p.data_bits, "hint", "r_data_fb");
+      r_result_fb = l.b.input("nl_hint_r_result_fb", p.result_bits, "hint", "r_result_fb");
+      r_error_fb = l.b.input("nl_hint_r_error_fb", 1, "hint", "r_error_fb");
+      if (p.id_bits)
+        r_id_fb = l.b.input("nl_hint_r_id_fb", p.id_bits, "hint", "r_id_fb");
+      if (p.exclusive)
+        r_exclusive_fb = l.b.input("nl_hint_r_exclusive_fb", 1, "hint", "r_exclusive_fb");
+      if (p.response_user_bits)
+        r_user_fb = l.b.input("nl_hint_r_user_fb", p.response_user_bits, "hint", "r_user_fb");
+    }
     if (p.write && p.reuse_w_pipe) {
       w_data_fb = l.b.input("nl_hint_w_data_fb", p.data_bits, "hint", "w_data_fb");
       w_be_fb = l.b.input("nl_hint_w_be_fb", bytes, "hint", "w_be_fb");
@@ -113,7 +124,9 @@ struct PacketizerLowering {
   const unsigned groups, gb;
   const ValueId unlimited;
   const unsigned contexts;
-  // Feedback wires from the source's backward W port pipe (when p.reuse_w_pipe).
+  // Feedback wires from initiator's registered R staging (when p.reuse_r_data) and backward W
+  // port pipe (when p.reuse_w_pipe).
+  std::optional<ValueId> r_data_fb, r_result_fb, r_error_fb, r_id_fb, r_exclusive_fb, r_user_fb;
   std::optional<ValueId> w_data_fb, w_be_fb;
   // The source's AxLOCK of the burst on the up face, from the initiator
   // descriptor, whether or not the Weft lock field exists: an exclusive burst
@@ -1541,8 +1554,25 @@ void PacketizerLowering::read_response() {
   ValueId full = zero, up_valid = rr_valid;
   if (multi) {
     full = l.state("r.word_full", 1);
-    for (const auto &[name, v] : l.latch_fields("r.word", rr, l.inv(full)))
-      up[name] = l.pick(full, v, rr.at(name));
+    if (p.reuse_r_data) {
+      for (const auto *name : {"tag", "data_user"})
+        if (rr.contains(name)) {
+          const auto v = l.latch(std::string("r.word.") + name, rr.at(name), l.inv(full));
+          up[name] = l.pick(full, v, rr.at(name));
+        }
+      up["data"] = l.pick(full, *r_data_fb, rr.at("data"));
+      up["result"] = l.pick(full, *r_result_fb, rr.at("result"));
+      up["error"] = l.pick(full, *r_error_fb, rr.at("error"));
+      if (r_id_fb && rr.contains("id"))
+        up["id"] = l.pick(full, *r_id_fb, rr.at("id"));
+      if (r_exclusive_fb && rr.contains("exclusive_okay"))
+        up["exclusive_okay"] = l.pick(full, *r_exclusive_fb, rr.at("exclusive_okay"));
+      if (r_user_fb && rr.contains("user"))
+        up["user"] = l.pick(full, *r_user_fb, rr.at("user"));
+    } else {
+      for (const auto &[name, v] : l.latch_fields("r.word", rr, l.inv(full)))
+        up[name] = l.pick(full, v, rr.at(name));
+    }
     up_valid = l.either(rr_valid, io.active(full));
     shape["tag"] = ri.at("tag");
     shape["split"] = rsplit_now;

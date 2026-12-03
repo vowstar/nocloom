@@ -1429,6 +1429,14 @@ Axi4PacketizerProfile packet_profile(const NetworkPlan &plan, unsigned index) {
   };
   if (profile.serialize && std::ranges::any_of(source.pipes, packets_pipe))
     std::tie(profile.serialize, profile.merger_holds) = std::pair{false, true};
+  profile.reuse_r_data =
+      profile.max_outstanding > 1 && !source.clamp.has_value() && !profile.carry_groups &&
+      !profile.memory_tags && !profile.atomic && !profile.extended_read_ok &&
+      profile.result_bits == 2 && !source.translation_target && !source.atomics() &&
+      !exact_packets(plan, index) && !reads_granule_target(plan, index) && !source.apb &&
+      !source.ahb && source.protocol != Protocol::Axi4Lite &&
+      source.external_protocol != Protocol::Wishbone &&
+      source.external_protocol != Protocol::TlUl && source.external_protocol != Protocol::TlUh;
   const auto w_backward_pipe = [](const EndpointPipe &pipe) {
     return pipe.name.ends_with("/pipe/w") && pipe.mode.slice == PipeSlice::Backward &&
            pipe.mode.bypass_port.empty() && !pipe.mode.ungated;

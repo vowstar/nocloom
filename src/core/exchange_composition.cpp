@@ -3525,6 +3525,17 @@ private:
         hints["write_dropping"] = *(side.miss_dropping = c.wire(1));
       if (packets.miss_lag)
         hints["write_miss_entered"] = *(side.miss_entered = c.wire(1));
+      if (packets.reuse_r_data) {
+        hints["r_data_fb"] = side.ep.states.at("rr.rsp_data");
+        hints["r_result_fb"] = side.ep.states.at("rr.rsp_result");
+        hints["r_error_fb"] = side.ep.states.at("rr.rsp_error");
+        if (packets.id_bits)
+          hints["r_id_fb"] = side.ep.states.at("rr.rsp_id");
+        if (packets.exclusive)
+          hints["r_exclusive_fb"] = side.ep.states.at("rr.rsp_exclusive_okay");
+        if (packets.response_user_bits)
+          hints["r_user_fb"] = side.ep.states.at("rr.rsp_user");
+      }
       if (packets.reuse_w_pipe) {
         hints["w_data_fb"] = side.ep.bound.at("pipe_w_wdata");
         hints["w_be_fb"] = side.ep.bound.at("pipe_w_wstrb");
