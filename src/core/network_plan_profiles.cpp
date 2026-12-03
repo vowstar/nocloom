@@ -1429,6 +1429,20 @@ Axi4PacketizerProfile packet_profile(const NetworkPlan &plan, unsigned index) {
   };
   if (profile.serialize && std::ranges::any_of(source.pipes, packets_pipe))
     std::tie(profile.serialize, profile.merger_holds) = std::pair{false, true};
+  const auto w_backward_pipe = [](const EndpointPipe &pipe) {
+    return pipe.name.ends_with("/pipe/w") && pipe.mode.slice == PipeSlice::Backward &&
+           pipe.mode.bypass_port.empty() && !pipe.mode.ungated;
+  };
+  const auto ports = axi5_request_ports(source.axi5);
+  profile.reuse_w_pipe =
+      profile.write && !profile.carry_groups && !profile.memory_tags && !profile.atomic &&
+      !exact_packets(plan, index) && !source.axi3 && !source.apb && !source.ahb &&
+      source.protocol == Protocol::Axi4 && source.external_protocol != Protocol::Wishbone &&
+      source.external_protocol != Protocol::TlUl && source.external_protocol != Protocol::TlUh &&
+      !plan.decodes_modes(index) && source.engine_slots > 1 && !source.atomics() &&
+      !(source.axi5 && source.axi5->mte != Axi5Tagging::None) && !ports.write_deferrable &&
+      !ports.has_dataless_write() && !axi5_data_ports(source.axi5, source.data_user_bits).any() &&
+      std::ranges::any_of(source.pipes, w_backward_pipe);
   return profile;
 }
 

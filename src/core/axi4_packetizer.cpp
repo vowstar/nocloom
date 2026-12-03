@@ -84,6 +84,10 @@ struct PacketizerLowering {
       write_dropping = l.b.input("nl_hint_write_dropping", 1, "hint", "write_dropping");
     if (p.write && p.miss_drop && p.miss_lag && p.max_outstanding == 1)
       miss_entered = l.b.input("nl_hint_write_miss_entered", 1, "hint", "write_miss_entered");
+    if (p.write && p.reuse_w_pipe) {
+      w_data_fb = l.b.input("nl_hint_w_data_fb", p.data_bits, "hint", "w_data_fb");
+      w_be_fb = l.b.input("nl_hint_w_be_fb", bytes, "hint", "w_be_fb");
+    }
   }
 
   logic::Logic &l;
@@ -109,6 +113,8 @@ struct PacketizerLowering {
   const unsigned groups, gb;
   const ValueId unlimited;
   const unsigned contexts;
+  // Feedback wires from the source's backward W port pipe (when p.reuse_w_pipe).
+  std::optional<ValueId> w_data_fb, w_be_fb;
   // The source's AxLOCK of the burst on the up face, from the initiator
   // descriptor, whether or not the Weft lock field exists: an exclusive burst
   // is not split into single narrow beats, whichever target serves it.
@@ -956,7 +962,8 @@ struct PacketizerLowering {
 
 PacketizerLowering::WriteWord PacketizerLowering::collect_write_word(ValueId begins) {
   auto open = l.state("w.open", 1), opened_first = l.state("w.open_first", 1);
-  auto acc_data = l.state("w.word_data", p.data_bits), acc_be = l.state("w.word_be", bytes);
+  auto acc_data = p.reuse_w_pipe ? *w_data_fb : l.state("w.word_data", p.data_bits);
+  auto acc_be = p.reuse_w_pipe ? *w_be_fb : l.state("w.word_be", bytes);
   auto acc_err = l.state("w.word_error", 1);
   const auto lanes = strobe_lanes(l.b, wi.at("be"), bytes);
   const auto kept_data = l.pick(open, acc_data, l.num(p.data_bits, 0));
@@ -969,8 +976,15 @@ PacketizerLowering::WriteWord PacketizerLowering::collect_write_word(ValueId beg
   l.b.update(open, l.pick(load, keep, open));
   l.b.update(opened_first, l.pick(keep, word_first, opened_first));
   l.b.update(acc_err, l.pick(keep, word_err, acc_err));
-  l.b.update(acc_data, l.pick(keep, word_data, acc_data));
-  l.b.update(acc_be, l.pick(keep, word_be, acc_be));
+  if (p.reuse_w_pipe) {
+    io.out("hint", "w_pack_open", open);
+    io.out("hint", "w_pack_keep", keep);
+    io.out("hint", "w_pack_data", word_data);
+    io.out("hint", "w_pack_be", word_be);
+  } else {
+    l.b.update(acc_data, l.pick(keep, word_data, acc_data));
+    l.b.update(acc_be, l.pick(keep, word_be, acc_be));
+  }
   // The packing word's byte groups collect by strobe like its data.
   std::optional<ValueId> word_groups;
   if (p.carry_groups) {

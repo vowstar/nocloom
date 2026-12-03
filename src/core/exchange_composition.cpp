@@ -887,7 +887,8 @@ public:
   }
   // A pipe on a transport channel of word bytes names its fields.
   Channel pipeline(const std::string &id, const Channel &input, LinkPipeline mode,
-                   bool response = false, std::optional<unsigned> word = std::nullopt) {
+                   bool response = false, std::optional<unsigned> word = std::nullopt,
+                   const std::optional<BackwardStoreOverride> &backward_store = std::nullopt) {
     const Builder::Step step(b, "pipe/" + id);
     const auto ready = wire(1);
     std::optional<ValueId> bypass;
@@ -905,9 +906,9 @@ public:
           return head_inherited_level(bit(1), {data.begin(), data.begin() + count}, response);
         }
                          : PipeDemand{};
-    const auto p =
-        lower_link_pipeline(b, clock, reset, input.valid, fields, ready, mode,
-                            out.plan.reset_coverage == ResetCoverage::All, bypass, demand);
+    const auto p = lower_link_pipeline(b, clock, reset, input.valid, fields, ready, mode,
+                                       out.plan.reset_coverage == ResetCoverage::All, bypass,
+                                       demand, backward_store);
     drive(input.ready, p.ready);
     if (mode.forward_stage())
       bind(id + ".full", p.control.front());
@@ -2206,12 +2207,17 @@ public:
   // ready by the consuming side). Component bindings surface under
   // <prefix><key> and imported state words are collected for the caller's
   // storage records.
-  ImportedEndpoint import_endpoint(const NodeHardware &component, const std::string &prefix,
-                                   const std::string &port_prefix, const std::string &port_endpoint,
-                                   std::map<std::string, Channel *> faces,
-                                   const std::map<std::string, unsigned> &port_widths = {},
-                                   const std::map<std::string, ValueId> &hints = {},
-                                   const std::vector<EndpointPipe> &pipes = {}) {
+  struct BackwardPipeHook {
+    std::string place;
+    ValueId extra_load{}, select_override{};
+    std::map<std::string, ValueId> values;
+  };
+  ImportedEndpoint import_endpoint(
+      const NodeHardware &component, const std::string &prefix, const std::string &port_prefix,
+      const std::string &port_endpoint, std::map<std::string, Channel *> faces,
+      const std::map<std::string, unsigned> &port_widths = {},
+      const std::map<std::string, ValueId> &hints = {}, const std::vector<EndpointPipe> &pipes = {},
+      const std::optional<BackwardPipeHook> &pipe_hook = std::nullopt) {
     // External protocol ports may be narrower than the component's: inputs
     // zero-extend, outputs truncate, and width zero removes the port (inputs
     // then read zero).
@@ -2245,7 +2251,23 @@ public:
         const auto fields = channel_fields(component, place);
         std::vector<unsigned> widths;
         std::ranges::transform(fields, std::back_inserter(widths), &Port::width);
-        const auto up = channel(widths), down = pipeline(pipe.name, up, pipe.mode);
+        const auto up = channel(widths);
+        std::optional<BackwardStoreOverride> override_spec;
+        if (pipe_hook && pipe_hook->place == place) {
+          BackwardStoreOverride spec{pipe_hook->extra_load, std::vector<ValueId>(fields.size())};
+          for (std::size_t k = 0; k < fields.size(); ++k)
+            if (const auto it = pipe_hook->values.find(fields[k].signal);
+                it != pipe_hook->values.end())
+              spec.values[k] = b.select(pipe_hook->select_override, it->second, up.data[k]);
+          override_spec = std::move(spec);
+        }
+        const auto down = pipeline(pipe.name, up, pipe.mode, false, std::nullopt, override_spec);
+        if (override_spec) {
+          const auto &saved = out.storage.back().payload;
+          for (std::size_t k = 0; k < fields.size() && k < saved.size(); ++k)
+            if (pipe_hook->values.contains(fields[k].signal))
+              result.bound["pipe_" + std::string(place) + "_" + fields[k].signal] = saved[k];
+        }
         for (std::size_t k = 0; k < fields.size(); ++k)
           through[fields[k].signal] = {up.data[k], down.data[k]};
         through[std::string(place) + "valid"] = {up.valid, down.valid};
@@ -3445,12 +3467,25 @@ private:
       engine_wreq = gate(init_wreq, (*side.merge_held)[0]);
       engine_rreq = gate(init_rreq, (*side.merge_held)[1]);
     }
+    std::optional<Axi4PacketizerProfile> packets_plan;
+    if (packetize) {
+      packets_plan = packet_profile(plan, si);
+      packets_plan->account_bytes = axi_charge(sp);
+    }
+    std::optional<Compose::BackwardPipeHook> w_pipe_hook;
+    if (packets_plan && packets_plan->reuse_w_pipe) {
+      w_pipe_hook = Compose::BackwardPipeHook{
+          "w",
+          c.wire(1),
+          c.wire(1),
+          {{"wdata", c.wire(source_data)}, {"wstrb", c.wire(source_data / 8)}}};
+    }
     side.ep = c.import_endpoint(initiator, key + "/", "nl_i_" + source + "_", "initiator:" + source,
                                 {{"wreq", &engine_wreq},
                                  {"wrsp", &init_wrsp},
                                  {"rreq", &engine_rreq},
                                  {"rrsp", &init_rrsp}},
-                                source_ports, modes, sp.pipes);
+                                source_ports, modes, sp.pipes, w_pipe_hook);
     ahb_address_reset(sp, side.ep);
     // The protocol zone wakes on a valid of the source face (an APB PSEL) or a response.
     if (auto *zone = c.region(key + "/protocol")) {
@@ -3476,8 +3511,7 @@ private:
       // AxLOCK follows the producer's current request, independently of
       // the Weft lock (which admission clears for ordinary targets); the producer's own addresses
       // feed the splitter's window decode.
-      auto packets = packet_profile(plan, si);
-      packets.account_bytes = axi_charge(sp);
+      const auto &packets = *packets_plan;
       side.merger_holds = packets.merger_holds;
       std::map<std::string, ValueId> hints;
       if (sp.split_narrow || exact_packets(plan, si))
@@ -3491,8 +3525,20 @@ private:
         hints["write_dropping"] = *(side.miss_dropping = c.wire(1));
       if (packets.miss_lag)
         hints["write_miss_entered"] = *(side.miss_entered = c.wire(1));
+      if (packets.reuse_w_pipe) {
+        hints["w_data_fb"] = side.ep.bound.at("pipe_w_wdata");
+        hints["w_be_fb"] = side.ep.bound.at("pipe_w_wstrb");
+      }
       splitter = c.import_endpoint(admitted(lower_axi4_packetizer(packets)), key + "/packets/", "",
                                    "", faces, {}, hints);
+      if (w_pipe_hook) {
+        const auto keep = splitter.bound.at("w_pack_keep");
+        const auto open = splitter.bound.at("w_pack_open");
+        c.drive(w_pipe_hook->extra_load, keep);
+        c.drive(w_pipe_hook->select_override, c.or_(open, keep));
+        c.drive(w_pipe_hook->values.at("wdata"), splitter.bound.at("w_pack_data"));
+        c.drive(w_pipe_hook->values.at("wstrb"), splitter.bound.at("w_pack_be"));
+      }
       if (packetize_write)
         check_passed_fields(sp, "packet splitter", init_wreq, front_wreq);
       check_passed_fields(sp, "packet splitter", init_rreq, front_rreq);

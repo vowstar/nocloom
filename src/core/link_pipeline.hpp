@@ -12,11 +12,16 @@ struct PipeStage {
   std::vector<ValueId> control, data, payload;
   std::vector<InheritedLevelPosition> positions{};
 };
-inline PipeStage lower_link_pipeline(Builder &b, ValueId clock, ValueId reset, ValueId valid,
-                                     const std::vector<ValueId> &data, ValueId ready,
-                                     const LinkPipeline &mode, bool reset_payload,
-                                     std::optional<ValueId> bypass = std::nullopt,
-                                     const PipeDemand &demand = {}) {
+struct BackwardStoreOverride {
+  ValueId extra_load{};
+  std::vector<ValueId> values; // optional per-field stored value override (index != 0)
+};
+inline PipeStage
+lower_link_pipeline(Builder &b, ValueId clock, ValueId reset, ValueId valid,
+                    const std::vector<ValueId> &data, ValueId ready, const LinkPipeline &mode,
+                    bool reset_payload, std::optional<ValueId> bypass = std::nullopt,
+                    const PipeDemand &demand = {},
+                    const std::optional<BackwardStoreOverride> &backward_store = std::nullopt) {
   const auto both = [&](ValueId a, ValueId c) { return b.binary(Op::BitAnd, a, c); };
   const auto inv = [&](ValueId a) { return b.unary(Op::BitNot, a, 1); };
   const auto position = [&](PipeStage &p, ValueId downstream, bool registered) {
@@ -64,8 +69,27 @@ inline PipeStage lower_link_pipeline(Builder &b, ValueId clock, ValueId reset, V
     const auto spare = b.state(1, clock, reset);
     p.ready = both(reset, inv(spare));
     p.valid = both(reset, b.binary(Op::BitOr, spare, valid));
-    for (auto &value : p.data)
-      value = slot(both(valid, p.ready), value, spare, p);
+    if (!backward_store) {
+      for (auto &value : p.data)
+        value = slot(both(valid, p.ready), value, spare, p);
+    } else {
+      const auto base_load = both(valid, p.ready);
+      const auto extra_load = b.binary(Op::BitOr, base_load, backward_store->extra_load);
+      for (std::size_t i = 0; i < p.data.size(); ++i) {
+        auto &value = p.data[i];
+        const bool has_override =
+            i < backward_store->values.size() && backward_store->values[i].index != 0;
+        if (has_override) {
+          const auto width = b.ir.values.at(value.index).width;
+          const auto q = reset_payload ? b.state(width, clock, reset) : b.held_state(width, clock);
+          b.update(q, b.select(extra_load, backward_store->values[i], q));
+          p.payload.push_back(q);
+          value = b.select(spare, q, value);
+        } else {
+          value = slot(base_load, value, spare, p);
+        }
+      }
+    }
     b.update(spare, both(p.valid, inv(inner)));
     p.control.push_back(spare);
     position(p, inner, false);

@@ -184,6 +184,9 @@ struct Axi4PacketizerProfile : ComponentProfileBase {
   // Atomic transaction request fields (message.hpp point 22).
   bool atomic = false;
   unsigned pair_tag_bits = 0;
+  // Reuse the source's backward W port pipe data/strb registers (hint w_data_fb, w_be_fb) as the
+  // narrow write-packing accumulator instead of duplicating w.word_data and w.word_be.
+  bool reuse_w_pipe = false;
 };
 
 Result<NodeHardware> lower_axi4_packetizer(const Axi4PacketizerProfile &profile);
