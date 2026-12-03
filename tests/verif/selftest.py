@@ -1255,6 +1255,71 @@ def test_build_jobs():
     expect(threads(jobs=4, processors=2) == 1, "each build keeps at least one thread")
 
 
+def test_config_error_reporting(work):
+    """Both serial and parallel config runs report earlier check failures
+    before an infrastructure error on a later entry and keep table order,
+    including malformed entries missing required fields."""
+    import os
+    if os.name != "posix" or not Path("/bin/true").is_file():
+        return
+    cfg_driver = Path(__file__).with_name("config.py")
+    scenarios = [
+        (
+            "timeout",
+            'CASES = [dict(name="first_reject", text="{}", expect="reject"),\n'
+            '         dict(name="later_timeout", text="{}", expect="accept", timeout=0)]\n',
+            "later_timeout",
+            None,
+            "TimeoutExpired",
+            [("first_reject", "FAIL", "reject"), ("later_timeout", "ERROR", "accept")],
+        ),
+        (
+            "missing_config_and_expect",
+            'CASES = [dict(name="first_reject", text="{}", expect="reject"),\n'
+            '         dict(name="bad_entry")]\n',
+            "bad_entry",
+            "'config'",
+            "KeyError: 'config'",
+            [("first_reject", "FAIL", "reject"), ("bad_entry", "ERROR", None)],
+        ),
+        (
+            "missing_expect",
+            'CASES = [dict(name="first_reject", text="{}", expect="reject"),\n'
+            '         dict(name="no_expect", text="{}")]\n',
+            "no_expect",
+            "'expect'",
+            "KeyError: 'expect'",
+            [("first_reject", "FAIL", "reject"), ("no_expect", "ERROR", None)],
+        ),
+    ]
+    for label, text, err_name, err_detail, err_tb, want_rows in scenarios:
+        for jobs in (1, 2):
+            directory = Path(work) / f"config-err-{label}-j{jobs}"
+            directory.mkdir(parents=True, exist_ok=True)
+            case = directory / "probe.py"
+            case.write_text(text)
+            result = subprocess.run(
+                [sys.executable, cfg_driver, "--case", case, "--work", directory / "out",
+                 "--cli", "/bin/true", "--entry-jobs", str(jobs)],
+                capture_output=True, text=True, timeout=60)
+            out = result.stdout + result.stderr
+            expect(result.returncode == 2,
+                   f"config err {label} j={jobs} exit={result.returncode}: {out}")
+            expect("CONFIG FAIL probe/first_reject: validate accepted" in out,
+                   f"config err {label} j={jobs} kept check failure: {out}")
+            expect(f"CONFIG ERROR probe/{err_name}:" in out,
+                   f"config err {label} j={jobs} reported infra error: {out}")
+            report = json.loads((directory / "out" / "results.json").read_text())
+            expect(err_tb in report.get("error", ""),
+                   f"config err {label} j={jobs} kept first exception: {report.get('error')!r}")
+            rows = report["files"][0]["entries"]
+            expect([(r["name"], r["status"], r.get("expect")) for r in rows] == want_rows,
+                   f"config err {label} j={jobs} rows={rows!r}")
+            if err_detail is not None:
+                expect(rows[-1].get("detail") == err_detail,
+                       f"config err {label} j={jobs} detail={rows[-1].get('detail')!r}")
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--fixture", required=True)
@@ -1279,6 +1344,7 @@ def main():
     test_throughput_selection(a.fixture, work)
     test_parallel_negative_report(work)
     test_build_jobs()
+    test_config_error_reporting(work)
     print("SELFTEST", "FAIL" if FAILS else "PASS", len(FAILS))
     return 1 if FAILS else 0
 

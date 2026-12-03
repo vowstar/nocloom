@@ -237,16 +237,22 @@ endif()
 foreach(case IN ITEMS axi4 widths arbitration connectivity mixed_widths endpoint_widths dedicated
     outlets shorthand modes routes route_cycles target_ids read_write)
   set(config_tools)
+  set(config_procs 1)
   if(case STREQUAL "endpoint_widths")
     list(APPEND config_tools
       --tool endpoint_data=$<TARGET_FILE:nocloom_verif_api_axi4_endpoint_data>
-      --tool public=$<TARGET_FILE:nocloom_verif_api_axi4_public>)
+      --tool public=$<TARGET_FILE:nocloom_verif_api_axi4_public>
+      --entry-jobs 4)
+    set(config_procs 4)
   elseif(case STREQUAL "outlets")
     list(APPEND config_tools --tool timeout_public=$<TARGET_FILE:nocloom_verif_api_timeout_public>)
   endif()
   nocloom_verif_case(NAME verif_config_${case} LAYER config TIER quick TIMEOUT 600
-    FEATURES config MEMORY_MB 512
+    PROCESSORS ${config_procs} FEATURES config MEMORY_MB 512
     COMMAND ${NLV_CONFIG} --case ${NLV_CASES}/config_${case}.py ${config_tools})
+  if(case STREQUAL "endpoint_widths")
+    nocloom_test_memory(512 verif_config_endpoint_widths)
+  endif()
 endforeach()
 # Every shipped example: artifact set, determinism and the AHB HRESP width;
 # the eight feature examples then run their directed protocol traffic.

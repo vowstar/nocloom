@@ -52,6 +52,7 @@ or tool error. results.json lists every entry.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import importlib.util
 import json
@@ -150,10 +151,12 @@ def run_entry(cli, root, entry, outputs, second_cli=None, tools=None):
         if bundle[0].name != top + ".bundle.json" or not set(
                 manifest["simulation_sources"] + manifest["synthesis_sources"]) <= present:
             return row, f"bundle top {top} or sources do not match the artifacts"
-        for f in present:
+        out_digests = {}
+        for f in sorted(present):
             text = (out / f).read_bytes()
             if str(work).encode() in text or str(out).encode() in text:
                 return row, f"{f} contains a local path"
+            out_digests[f] = hashlib.sha256(text).hexdigest()
         if "files" in entry and len(present) != entry["files"]:
             return row, f"{len(present)} artifacts, want {entry['files']}"
         # Same names and bytes from another working directory and output.
@@ -162,23 +165,25 @@ def run_entry(cli, root, entry, outputs, second_cli=None, tools=None):
         again = subprocess.run([cli, command, str(source.resolve()), "--out-dir", "elsewhere"]
                                + list(entry.get("args", ())), capture_output=True, text=True,
                                timeout=entry.get("timeout", 120), cwd=other)
-        if again.returncode != 0 or digests(out) != digests(other / "elsewhere"):
+        if again.returncode != 0 or out_digests != digests(other / "elsewhere"):
             return row, "second generation differs"
         if second_cli:
             built = subprocess.run([second_cli, command, str(source), "--out-dir",
                                     str(work / "other-compiler")] + list(entry.get("args", ())),
                                    capture_output=True,
                                    text=True, timeout=entry.get("timeout", 120), cwd=work)
-            if built.returncode != 0 or digests(out) != digests(work / "other-compiler"):
+            if built.returncode != 0 or out_digests != digests(work / "other-compiler"):
                 return row, "the CLI of the other compiler generates other bytes"
             row["other_compiler"] = "same bytes"
-        outputs[name] = digests(out)
-        outputs.setdefault("_dirs", {})[name] = out
+        outputs[name] = out_digests
+        peers = outputs.get("_dirs", {})
+        if isinstance(peers, dict):
+            outputs.setdefault("_dirs", {})[name] = out
+            peers = outputs["_dirs"]
         mapping = [p for p in out.iterdir() if p.name.endswith(".map.json")]
         if "check" in entry:
             try:
-                entry["check"](json.loads(mapping[0].read_text()) if mapping else None, out,
-                               outputs.get("_dirs", {}))
+                entry["check"](json.loads(mapping[0].read_text()) if mapping else None, out, peers)
             except AssertionError as error:
                 return row, f"check: {error}"
         for label, change, message in entry.get("mutations", ()):
@@ -187,8 +192,7 @@ def run_entry(cli, root, entry, outputs, second_cli=None, tools=None):
             change(copy)
             changed = [p for p in copy.iterdir() if p.name.endswith(".map.json")]
             try:
-                entry["check"](json.loads(changed[0].read_text()) if changed else None, copy,
-                               outputs.get("_dirs", {}))
+                entry["check"](json.loads(changed[0].read_text()) if changed else None, copy, peers)
             except AssertionError as error:
                 if str(error) != message:
                     return row, f"mutation {label} failed the check with {error!r}, want {message!r}"
@@ -208,7 +212,7 @@ def run_entry(cli, root, entry, outputs, second_cli=None, tools=None):
             r = subprocess.run(argv, capture_output=True, text=True,
                                timeout=entry.get("timeout", 120), cwd=work)
             (work / "api.log").write_text(r.stdout + r.stderr)
-            if r.returncode != 0 or digests(api) != outputs[name]:
+            if r.returncode != 0 or digests(api) != out_digests:
                 return row, f"Core API artifacts differ from the CLI's (exit {r.returncode})"
             row["api"] = "same bytes"
         if "same_as" in entry and outputs.get(entry["same_as"]) != outputs[name]:
@@ -246,6 +250,16 @@ def run_diff(cli, root, work, spec):
     return None
 
 
+class _NoPeers:
+    """Rejects peer lookups when entries run concurrently."""
+
+    def __getitem__(self, key):
+        raise RuntimeError(f"parallel config entry accessed peer {key!r}")
+
+    def get(self, key, default=None):
+        raise RuntimeError(f"parallel config entry accessed peer {key!r}")
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--cli", required=True)
@@ -260,7 +274,11 @@ def main():
     p.add_argument("--generator", default="Ninja")
     p.add_argument("--define", action="append", default=[])
     p.add_argument("--jobs", default="8")
+    p.add_argument("--entry-jobs", type=int, default=1,
+                   help="independent entries run at once (default: 1)")
     a = p.parse_args()
+    if a.entry_jobs < 1:
+        p.error("--entry-jobs must be positive")
     if a.other_cxx is not None and not a.other_cxx:
         print("NOT RUN: no second C++ compiler found")
         return 77
@@ -273,6 +291,23 @@ def main():
     try:
         second = other_cli(a, root) if a.other_cxx else None
         results["other_cxx"] = a.other_cxx
+        cli_path = str(Path(a.cli).resolve())
+        tool_map = dict(kv.split("=", 1) for kv in a.tool)
+        def record_entry(stem, entry, row, error, entries):
+            row["status"] = "FAIL" if error else "PASS"
+            if error:
+                row["detail"] = error
+                print(f"CONFIG FAIL {stem}/{entry['name']}: {error}", flush=True)
+            entries.append(row)
+            return bool(error)
+
+        def error_row(entry, exc):
+            is_dict = isinstance(entry, dict)
+            return dict(name=entry.get("name") if is_dict else None,
+                        expect=entry.get("expect") if is_dict else None,
+                        status="ERROR", detail=str(exc))
+
+        infra_error = None
         for path in a.case:
             module = load(path)
             outputs = {}
@@ -283,23 +318,59 @@ def main():
             names = [e["name"] for e in cases]
             if len(names) != len(set(names)):
                 raise ValueError(f"{path}: duplicate entry names")
-            for entry in cases:
-                row, error = run_entry(str(Path(a.cli).resolve()), root / Path(path).stem, entry,
-                                       outputs, second,
-                                       dict(kv.split("=", 1) for kv in a.tool))
-                row["status"] = "FAIL" if error else "PASS"
-                if error:
-                    row["detail"] = error
-                    print(f"CONFIG FAIL {Path(path).stem}/{entry['name']}: {error}")
-                failed = failed or bool(error)
-                entries.append(row)
-            results["files"].append(dict(case=Path(path).name, entries=entries))
+            stem = Path(path).stem
+            case_root = root / stem
+            if a.entry_jobs > 1:
+                if any(k in e for e in cases for k in ("same_as", "same_rtl_as", "diffs")):
+                    raise ValueError(f"{path}: --entry-jobs requires independent entries")
+
+                def run_parallel(entry):
+                    name = entry.get("name") if isinstance(entry, dict) else None
+                    try:
+                        row, error = run_entry(cli_path, case_root, entry, {"_dirs": _NoPeers()},
+                                               second, tool_map)
+                        return name, row, error, None
+                    except Exception as error:
+                        return name, None, None, (error, traceback.format_exc())
+
+                with ThreadPoolExecutor(max_workers=min(a.entry_jobs, len(cases))) as pool:
+                    outcomes = list(pool.map(run_parallel, cases))
+                for entry, (entry_name, row, error, infra) in zip(cases, outcomes):
+                    if infra is not None:
+                        exc, tb = infra
+                        entries.append(error_row(entry, exc))
+                        if infra_error is None:
+                            infra_error = (f"{stem}/{entry_name}", exc, tb)
+                        continue
+                    failed = record_entry(stem, entry, row, error, entries) or failed
+                results["files"].append(dict(case=Path(path).name, entries=entries))
+                if infra_error is not None:
+                    break
+            else:
+                try:
+                    for entry in cases:
+                        row, error = run_entry(cli_path, case_root, entry, outputs, second,
+                                               tool_map)
+                        failed = record_entry(stem, entry, row, error, entries) or failed
+                except Exception as exc:
+                    entry_name = entry.get("name") if isinstance(entry, dict) else None
+                    entries.append(error_row(entry, exc))
+                    results["files"].append(dict(case=Path(path).name, entries=entries))
+                    infra_error = (f"{stem}/{entry_name}", exc, traceback.format_exc())
+                    break
+                results["files"].append(dict(case=Path(path).name, entries=entries))
     except Exception as error:
         results["error"] = traceback.format_exc()
         print(f"CONFIG ERROR {error}")
         code = 2
     else:
-        code = 1 if failed else 0
+        if infra_error is not None:
+            where, exc, tb = infra_error
+            results["error"] = tb
+            print(f"CONFIG ERROR {where}: {exc}", flush=True)
+            code = 2
+        else:
+            code = 1 if failed else 0
     results["exit"] = code
     text = json.dumps(results, indent=1) + "\n"
     (root / "results.json").write_text(text)
