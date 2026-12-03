@@ -922,6 +922,7 @@ foreach(case IN ITEMS cli install install_subdirectory)
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()
 set_tests_properties(install PROPERTIES LABELS install PROCESSORS 2)
+nocloom_test_memory(1024 install)
 # The add_subdirectory consumer builds the core from source.
 set_tests_properties(install_subdirectory PROPERTIES LABELS "install;release" PROCESSORS 4)
 target_sources(nocloom_unit PRIVATE unit/ipxact.cpp)

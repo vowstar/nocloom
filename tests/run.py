@@ -1,6 +1,7 @@
 """CTest integration driver. All generated inputs and logs stay in isolated run directories."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -10,6 +11,7 @@ import sim_process
 from sim_engine import copy_file
 from subprocess import TimeoutExpired
 import tempfile
+import threading
 
 
 parser = argparse.ArgumentParser()
@@ -30,15 +32,27 @@ Path(args.work).mkdir(parents=True, exist_ok=True)
 ROOT = Path(tempfile.mkdtemp(prefix="run-", dir=args.work))
 print(f"Work directory: {ROOT}", flush=True)
 command_count = 0
+command_lock = threading.Lock()
 
 
-def run(command, cwd=ROOT, expected=0, timeout=90, **kwargs):
+def reserve_slots(count):
     global command_count
-    command_count += 1
+    with command_lock:
+        start = command_count + 1
+        command_count += count
+        return range(start, start + count)
+
+
+def run(command, cwd=ROOT, expected=0, timeout=90, *, index=None, **kwargs):
+    global command_count
+    if index is None:
+        with command_lock:
+            command_count += 1
+            index = command_count
     command = list(map(str, command))
     result = sim_process.run(command, cwd=cwd, text=True, capture_output=True,
                             timeout=timeout, **kwargs)
-    (ROOT / f"command-{command_count:03}.log").write_text(
+    (ROOT / f"command-{index:03}.log").write_text(
         json.dumps(command) + f"\ncwd: {cwd}\nexit: {result.returncode}\n"
         + result.stdout + "\nstderr:\n" + result.stderr)
     if expected is not None and result.returncode != expected:
@@ -294,7 +308,30 @@ def install():
         "packaged": ("core", "io"),
         "subdirectory": ("subdirectory",),
     }[args.install_scope]
-    for mode in modes:
+    examples = ("apb_simple", "apb_shared", "axi_lite_apb", "apb_domains")
+    cli_tasks = [([moved / "bin/nocloom", "generate", SOURCE / "examples" / (example + ".yaml"),
+                   "--out-dir", ROOT / ("cli-" + example)], "cli-" + example)
+                 for example in examples]
+    if "core" in modes:
+        cli_tasks += [
+            ([moved / "bin/nocloom", "generate", SOURCE / "examples/apb_domains.yaml",
+              "--out-dir", ROOT / "cli-ipxact", "--ipxact"], "cli-ipxact"),
+            ([moved / "bin/nocloom", "generate", SOURCE / "examples/apb_simple.yaml",
+              "--c-header", "--out-dir", ROOT / "cli-headers"], "cli-headers"),
+        ]
+    cli_slots = list(zip(cli_tasks, reserve_slots(len(cli_tasks))))
+    cli_workers = min(len(cli_tasks), 2 if len(modes) > 1 else 1)
+    if cli_workers > 1:
+        with ThreadPoolExecutor(max_workers=cli_workers) as pool:
+            list(pool.map(lambda item: run(item[0][0], index=item[1]), cli_slots))
+    else:
+        for (command, _), slot in cli_slots:
+            run(command, index=slot)
+    expected_outputs = {name: {p.name: p.read_bytes() for p in (ROOT / name).iterdir()}
+                        for _, name in cli_tasks}
+
+    def check_mode(item):
+        mode, slots = item
         folder = ROOT / mode
         folder.mkdir()
         lines = ["cmake_minimum_required(VERSION 3.24)", "project(consumer LANGUAGES CXX)"]
@@ -325,33 +362,33 @@ def install():
         if mode == "core":
             command += [f"-DCMAKE_DISABLE_FIND_PACKAGE_{dep}=ON" for dep in
                         ("yaml-cpp", "nlohmann_json", "CLI11", "Catch2")]
-        run(command)
-        run(["cmake", "--build", folder / "build", "-j4"], timeout=300)
-        for example in ("apb_simple", "apb_shared", "axi_lite_apb", "apb_domains"):
+        run(command, index=next(slots))
+        build_jobs = "4" if mode == "subdirectory" else ("1" if len(modes) > 1 else "2")
+        run(["cmake", "--build", folder / "build", "-j" + build_jobs], timeout=300, index=next(slots))
+        for example in examples:
             config = SOURCE / "examples" / (example + ".yaml")
             destination = folder / example
-            run([folder / "build/consumer", example, destination, config])
-            cli_output = ROOT / ("cli-" + example)
-            if mode == modes[0]:
-                run([moved / "bin/nocloom", "generate", config, "--out-dir", cli_output])
-            expected = {p.name: p.read_bytes() for p in cli_output.iterdir()}
+            run([folder / "build/consumer", example, destination, config], index=next(slots))
             actual = {p.name: p.read_bytes() for p in destination.iterdir()}
-            assert actual == expected, (mode, example, "installed artifact mismatch")
+            assert actual == expected_outputs["cli-" + example], (mode, example, "installed artifact mismatch")
         if mode == "core":
             config = SOURCE / "examples/apb_domains.yaml"
-            run([folder / "build/consumer", "apb_domains", folder / "ipxact", config, "ipxact"])
-            run([moved / "bin/nocloom", "generate", config, "--out-dir", ROOT / "cli-ipxact",
-                 "--ipxact"])
-            expected = {p.name: p.read_bytes() for p in (ROOT / "cli-ipxact").iterdir()}
+            run([folder / "build/consumer", "apb_domains", folder / "ipxact", config, "ipxact"], index=next(slots))
             actual = {p.name: p.read_bytes() for p in (folder / "ipxact").iterdir()}
-            assert actual == expected and len(actual) == 7, "installed IP-XACT mismatch"
+            assert actual == expected_outputs["cli-ipxact"] and len(actual) == 7, "installed IP-XACT mismatch"
             run([folder / "build/consumer", "apb_simple", folder / "headers",
-                 SOURCE / "examples/apb_simple.yaml", "c-header"])
-            run([moved / "bin/nocloom", "generate", SOURCE / "examples/apb_simple.yaml",
-                 "--c-header", "--out-dir", ROOT / "cli-headers"])
-            expected = {p.name: p.read_bytes() for p in (ROOT / "cli-headers").iterdir()}
+                 SOURCE / "examples/apb_simple.yaml", "c-header"], index=next(slots))
             actual = {p.name: p.read_bytes() for p in (folder / "headers").iterdir()}
-            assert actual == expected and len(actual) == 7, "installed C header mismatch"
+            assert actual == expected_outputs["cli-headers"] and len(actual) == 7, "installed C header mismatch"
+        assert next(slots, None) is None
+
+    mode_slots = [(mode, iter(reserve_slots(2 + len(examples) + (2 if mode == "core" else 0))))
+                  for mode in modes]
+    if len(modes) > 1:
+        with ThreadPoolExecutor(max_workers=len(modes)) as pool:
+            list(pool.map(check_mode, mode_slots))
+    else:
+        check_mode(mode_slots[0])
 
 
 # Error logs of the C header checks: four banks in a window of 1 MiB, then a window with a local
