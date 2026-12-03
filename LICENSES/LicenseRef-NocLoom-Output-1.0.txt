@@ -2,7 +2,9 @@ NocLoom Output Permission 1.0
 
 Covered Material means only the NocLoom logic and fixed content that this
 release supplies for incorporation into normally generated RTL, models,
-wrappers, metadata and constraints through its CLI or C++ generation API.
+wrappers, metadata, constraints and verification files through its CLI, C++
+generation API or the verification generator supplied with this release
+(formal/sva).
 It includes modifications and implementations of that material in netlists,
 layouts, mask works, bitstreams and chips. Only the NocLoom supplied portion
 of a mixed result is covered. User material and third party material,

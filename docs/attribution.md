@@ -3,8 +3,10 @@
 The generator is under the [Apache License 2.0](../LICENSE). The unchanged
 project license is also in
 [LICENSES/Apache-2.0.txt](../LICENSES/Apache-2.0.txt).
-The content that NocLoom supplies in the output files is under the
+The NocLoom-supplied content in generated files is under the
 [NocLoom Output Permission 1.0](../LICENSES/LicenseRef-NocLoom-Output-1.0.txt).
+This covers files from the CLI, the C++ generation API and the
+`formal/sva` verification generator.
 The permission does not cover user material, third party material or the
 generator itself.
 

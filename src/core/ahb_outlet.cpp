@@ -1578,7 +1578,8 @@ void LiteOutlet::write_responses() {
   }
   l.b.update(retired,
              l.b.select(frame, l.b.constant(kw, 0), l.b.select(bt, l.inc(retired), retired)));
-  packet_context::step_exact(l, wpkt, wpkt_push, wentry, frame);
+  packet_context::step_exact(l, wpkt, l.bind("sva/w.packet.t0.admit", wpkt_push), wentry,
+                             l.bind("sva/w.packet.t0.release", frame));
   // A B is taken for the head packet, and discarded after expiry.
   out("axil", "bready", active(l.either(failed, b_open)));
   l.b.update(w_bus_done, l.plus(l.minus(w_bus_done, l.fit(bt, cw + p.packet_len_bits)),
@@ -1834,7 +1835,8 @@ void LiteOutlet::read_responses() {
     rentry["exclusive"] = r.at("lock");
   if (p.response_run_bits)
     rentry["run_end"] = burst_run_end(l, r, r.at("address"), o.word_bits, p.response_run_bits);
-  packet_context::step_exact(l, rpkt, rt, rentry, rpkt_pop);
+  packet_context::step_exact(l, rpkt, l.bind("sva/r.packet.t0.admit", rt), rentry,
+                             l.bind("sva/r.packet.t0.release", rpkt_pop));
 }
 
 // Exclusive monitor events: an exclusive read records its reservation at its

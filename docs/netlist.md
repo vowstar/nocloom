@@ -80,7 +80,9 @@ their number. Like the other JSON files, it starts with the field `_license`.
 | `parts` | Per lowering step: `step`, `kind`, `registers`, the `clocks` and `resets` of those registers, `inputs` (values of other parts that it reads) and `outputs` (its values that other parts or output ports read) |
 | `origins` | For each value, the number of its part |
 | `channels` | Each channel at a pipe, switch output, link, crossing or width adapter boundary: `name`, `valid`, `ready`, `clock`, `reset` and `fields`. Each field has a `name`, a `width` and a `value`. A field that the hardware does not use has the value `null`. Transport fields carry their names, such as `last`. Fields after the transport fields keep their position as name, such as `field21`. The fields of a pipe on an AXI channel at an endpoint port are `field0` and up |
-| `signals` | Named internal values that no channel names, for example arbiter owners and pipe slot flags |
+| `signals` | Named internal values, such as arbiter owners, pipe slot flags and pool boundaries. Pool boundary names can also appear as channel values |
+
+Source packet and marker pipes can also use positional field names.
 
 The `clock` and `reset` of a channel are those of the domain that samples its
 handshake. The clock is the clock port of the domain. For a divided or enabled
@@ -183,3 +185,8 @@ order. Register k is the k-th value with operation `state`.
 | `concat` | a b | a in the high bits, b in the low bits |
 | `state` | register | The register output |
 | `clock_gate` | clock enable test | The clock, gated by enable or test |
+
+## Bound SystemVerilog properties
+
+Use the [bound property generator](formal-sva.md) to check ready/valid
+boundaries and endpoint capacities with the verify manifest.

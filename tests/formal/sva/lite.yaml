@@ -1,0 +1,27 @@
+schema_version: 10
+name: sva_lite
+address_width: 32
+clock_gating: false
+reset_ports: [{name: reset_n}]
+test_ports: [{name: test}]
+clock_domains:
+  - {name: main, clock_port: clk_main, reset_port: reset_n, test_port: test, reset_synchronizer: false}
+initiators:
+  - {name: host, clock_domain: main, protocol: axi4_lite, data_width: 32, max_outstanding: 2}
+targets:
+  - {name: a, clock_domain: main, protocol: axi4_lite, data_width: 32, attributes: amba, max_outstanding: 2, mappings: [{base: '0x0', size: '0x1000'}]}
+  - {name: b, clock_domain: main, protocol: axi4_lite, data_width: 32, attributes: amba, max_outstanding: 2, mappings: [{base: '0x1000', size: '0x1000'}]}
+arbitration: {policy: round_robin}
+connectivity: all
+topology:
+  request:
+    nodes: [{name: head}, {name: tail}]
+    links: [{from: head, to: tail, pipeline: {slice: full}}]
+    entries: [{endpoint: host, node: head}]
+    exits: [{endpoint: a, node: tail}, {endpoint: b, node: tail}]
+  response:
+    nodes: [{name: head}, {name: tail}]
+    links: [{from: head, to: tail, pipeline: {slice: full}}]
+    entries: [{endpoint: a, node: head}, {endpoint: b, node: head}]
+    exits: [{endpoint: host, node: tail}]
+output: {backend: verilog, language: verilog_2001}

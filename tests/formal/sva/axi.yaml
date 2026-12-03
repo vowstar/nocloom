@@ -1,0 +1,16 @@
+schema_version: 10
+name: sva_axi
+address_width: 32
+clock_gating: false
+reset_ports: [{name: reset_n}]
+test_ports: [{name: test}]
+clock_domains:
+  - {name: main, clock_port: clk_main, reset_port: reset_n, test_port: test, reset_synchronizer: false}
+initiators:
+  - {name: host, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, len_width: 4, max_outstanding: 2}
+  - {name: dma, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, len_width: 4, max_outstanding: 2}
+targets:
+  - {name: ram, clock_domain: main, protocol: axi4, data_width: 32, id_width: 3, len_width: 4, attributes: amba, max_outstanding: 2, mappings: [{base: '0x0', size: '0x1000'}]}
+arbitration: {policy: fifo}
+connectivity: all
+output: {backend: verilog, language: verilog_2001}

@@ -804,6 +804,24 @@ public:
       origin(driven, origin);
   }
   void bind(const std::string &id, ValueId v) { out.bindings.emplace(id, v); }
+  void bind_pool_face(const std::string &id, const Channel &face) {
+    bind(id + ".valid", face.valid);
+    bind(id + ".ready", face.ready);
+    for (std::size_t i = 0; i < face.data.size(); ++i)
+      bind(id + ".data." + decimal(i), face.data[i]);
+  }
+  void bind_source_pool_face(const std::string &id, const Channel &face, ValueId final,
+                             unsigned last, unsigned word, bool split_narrow) {
+    bind_pool_face(id, face);
+    bind(id + ".last", face.data[last]);
+    bind(id + ".final", final);
+    if (!split_narrow)
+      return;
+    for (const auto *field : {"burst", "size", "cache", "error", "length"})
+      bind(id + "." + field, face.data[burst_field_index(false, word, field)]);
+    if (out.plan.exclusive)
+      bind(id + ".lock", face.data[burst_field_index(false, word, "lock")]);
+  }
   // Records a channel at a step boundary. A channel that starts with the fragment fields of a
   // transport word names them; other fields are field<i>, then parity<i>.
   // The clock and reset of the channel are its domain's, or the current ones without a domain.
@@ -923,6 +941,9 @@ public:
     for (std::size_t i = 0; i < p.data.size(); ++i) {
       bind(id + ".input.field" + decimal(i), fields[i]);
       bind(id + ".output.field" + decimal(i), p.data[i]);
+      if (backward_store && i < backward_store->values.size() &&
+          backward_store->values[i].index != 0)
+        bind("pipe/" + id + "/shared_payload/" + decimal(i), backward_store->extra_load);
     }
     out.storage.push_back({id, clock, p.payload, p.control, p.push, p.pop});
     Channel piped{p.valid, ready, {p.data.begin(), p.data.begin() + count}};
@@ -1507,6 +1528,15 @@ public:
     }
     if (pool) {
       auto &p = merged.pool.emplace(Pool{});
+      for (unsigned d = 0; d < faces.size(); ++d) {
+        const auto face = id + ".pool_in" + decimal(d);
+        bind_source_pool_face(face, faces[d], final[d], last, word, split_narrow);
+        if (lite)
+          bind(face + ".write", faces[d].data[burst_field_index(false, word, "write")]);
+        if (waiting)
+          bind(face + ".waiting", (*waiting)[d]);
+      }
+      bind(id + ".pool_ready0", merged.sink.ready);
       const auto width = static_cast<unsigned>(std::bit_width(*pool));
       p.count = b.state(width, clock, reset);
       const auto room = b.binary(Op::UnsignedLess, p.count, b.constant(width, *pool));
@@ -1526,6 +1556,15 @@ public:
       const auto sent = and_(transfer(merged.sink), merged.sink.data[last]);
       const auto final_w =
           qos_stops ? bit(1) : b.select(eq(a.winner, 0), final[first], final[1 - first]);
+      if (qos_stops)
+        bind(id + ".pool_packet_units", final_w);
+      if (qos_packets)
+        bind_source_pool_face(id + ".pool_buffered", head, final_w, last, word, split_narrow);
+      if (lite) {
+        bind(id + ".pool_owner", a.winner);
+        bind(id + ".pool_offer.valid", merged.sink.valid);
+        bind(id + ".pool_offer.write", merged.sink.data[burst_field_index(false, word, "write")]);
+      }
       // The merger's hold covers a head still stopped: the head's own covers what has passed.
       const auto held = stops ? b.state(1, clock, reset) : a.held;
       if (stops) {
@@ -1748,6 +1787,12 @@ public:
       return result;
     }
     auto &p = result.pool.emplace(Pool{});
+    for (unsigned d = 0; d < faces.size(); ++d) {
+      const auto face = id + ".pool_in" + decimal(d);
+      bind_source_pool_face(face, faces[d], final[d], last, word, split_narrow);
+      bind(id + ".pool_ready" + decimal(d), result.sinks[d].ready);
+      bind(id + ".pool_out" + decimal(d) + ".valid", result.sinks[d].valid);
+    }
     const auto width = static_cast<unsigned>(std::bit_width(*pool));
     p.count = b.state(width, clock, reset);
     p.head_waits = p.lacks_unit = bit(0);
@@ -1831,6 +1876,7 @@ public:
     b.update(owner, b.select(granted, grant[1], owner));
     b.update(last_read, b.select(taken[1], bit(1), b.select(taken[0], bit(0), last_read)));
     p.incr = incr;
+    bind(id + ".pool_admit", p.incr);
     if (id_entries)
       p.start_key = b.select(taken[1], key[1], key[0]);
     // The units by write bit (units[1] the write face's), then tag.
@@ -1905,6 +1951,8 @@ public:
     b.update(p.count, stepped(stepped(p.count, p.incr, decr[0]), bit(0), decr[1]));
     bind("dep/" + id + "/return.release_write", decr[0]);
     bind("dep/" + id + "/return.release_read", decr[1]);
+    for (unsigned d = 0; d < decr.size(); ++d)
+      bind(id + "/request.pool_release" + decimal(d), decr[d]);
     if (p.id_count.empty())
       return;
     auto known = bit(0);
@@ -2005,6 +2053,8 @@ public:
     for (const auto &driver : component.ir.drivers)
       output(component.ir.ports[driver.port.index], imported.get(driver.value));
     for (const auto &[key, id] : component.bindings) {
+      if (key.starts_with("sva/"))
+        continue;
       const auto value = imported.get(id);
       bind(prefix + key, value);
       result.bound[key] = value;
@@ -2012,6 +2062,10 @@ public:
         result.states[key] = value;
     }
     imported.finish();
+    // Verification aliases of existing logic do not define new storage or affect import order.
+    for (auto it = component.bindings.lower_bound("sva/");
+         it != component.bindings.end() && it->first.starts_with("sva/"); ++it)
+      bind(prefix + it->first.substr(4), imported.get(it->second));
   }
   ValueId component_clock(const Port &port) const {
     return port.endpoint == "domain:root" ? root_clock(b.ir, clock) : clock;
@@ -5629,6 +5683,14 @@ private:
     auto arrived = endpoint_pipe(tp.pipes, "arrival", object, arriving, false, t.word);
     const auto arrival = arrived;
     arrived = gate_dispatch(t, tp, arrived);
+    if (t.admits) {
+      const auto id = t.key + "/pool_dispatch";
+      c.bind_pool_face(id, arrival);
+      for (const auto *field : {"first", "last", "length", "write"})
+        c.bind(id + "." + field, arrival.data[c.burst_field_index(false, t.word, field)]);
+      if (plan.has_marker())
+        c.bind(id + ".upgrade", arrival.data[c.burst_field_index(false, t.word, "upgrade")]);
+    }
     const auto taken = discard_upgrades(
         endpoint_pipe(tp.pipes, "dispatch", object, arrived, false, t.word), t.word);
     auto open = bus_open(t, tp, taken);
@@ -5850,6 +5912,21 @@ private:
     const auto &target = plan.targets[o].name;
     auto [out_wreq, out_rreq, out_wrsp, out_rrsp] =
         t.upsize ? ep_faces(t.bits_ep) : std::tuple{t.wreq, t.rreq, t.wrsp, t.rrsp};
+    if (plan.targets[o].protocol == Protocol::Axi4 || lite_target(plan, target)) {
+      for (unsigned d = 0; d < 2; ++d) {
+        const auto id = t.key + "/pool_in" + decimal(d);
+        const auto &face = d ? out_rreq : out_wreq;
+        c.bind_pool_face(id, face);
+        for (const auto *field : {"first", "last", "length"})
+          c.bind(id + "." + field, face.data[c.endpoint_field_index(false, field)]);
+        c.bind(t.key + "/pool_ready" + decimal(d), d ? out_rrsp.ready : out_wrsp.ready);
+      }
+    }
+    if (plan.targets[o].protocol == Protocol::Axi4) {
+      c.bind(t.key + "/pool_response0.valid", out_wrsp.valid);
+      c.bind(t.key + "/pool_response1.valid", out_rrsp.valid);
+      c.bind(t.key + "/pool_response1.last", out_rrsp.data[c.endpoint_field_index(true, "last")]);
+    }
     auto first = b.ir.states.size();
     const auto stores = c.out.storage.size();
     // An AXI4 outlet with several reads behind the merge frees a read's entry after the merge's
@@ -7412,6 +7489,9 @@ private:
     std::map<std::string, unsigned> target_ports;
     remove_one_way_ports(outlet, target_ports, profile.read_only, profile.write_only);
     const auto ep = import_outlet(o, t, outlet, target_ports);
+    // Mark outlets whose steering offers requests in only one direction per cycle.
+    if (profile.one_head)
+      c.bind(t.key + "/pool_one_head", ep.bound.at("pool.read_ok"));
     if (refinement) {
       c.bind("refinement/context", ep.states.at("r.count"));
       if (const auto write = ep.states.find("w.busy"); write != ep.states.end())

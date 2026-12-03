@@ -451,6 +451,10 @@ set_tests_properties(rtl_second_parser PROPERTIES TIMEOUT 1800 LABELS "formal;re
   PROCESSORS 1)
 # The elaborated tree of the largest design takes about 2.5 GB to read.
 nocloom_test_memory(3072 rtl_second_parser)
+add_test(NAME sva_generation
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_sva_generation.py
+    --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/sva_generation)
+set_tests_properties(sva_generation PROPERTIES TIMEOUT 120 LABELS "formal;focused;release")
 # The pinned open formal tools: CaDiCaL 2.1 (Lean 4.24 rejects the LRAT of 3.0) and rIC3 1.5.2.
 # CaDiCaL not found or another version fails the tests that use it. rIC3 is checked when found or
 # set (formal_tools.py).

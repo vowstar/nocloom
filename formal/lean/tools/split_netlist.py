@@ -132,9 +132,14 @@ def check_manifest(text, manifest):
         if kind in ("pipe", "crossing", "adapter") and not stepped:
             raise ValueError(f"No lowering step for channel {name}")
         names = [field["name"] for field in channel["fields"]]
-        # Only a pipe at an AXI port of an endpoint carries no transport fragment.
-        axi_port = kind == "pipe" and stem.rpartition("/pipe/")[2] in AXI_CHANNELS
-        if not axi_port and "last" not in names:
+        # Port pipes and the source's packet and marker pipes can use private layouts.
+        endpoint_layout = (stem.startswith(("pipe/source/", "pipe/target/"))
+                           and stem.rpartition("/pipe/")[2] in AXI_CHANNELS)
+        if stem.startswith("pipe/source/"):
+            source, _, place = stem.removeprefix("pipe/").rpartition("/pipe/")
+            marker = any(s.startswith(source + "/marker.") for s in manifest["signals"])
+            endpoint_layout |= place.startswith("packets") or place == "issue" and marker
+        if not endpoint_layout and "last" not in names:
             raise ValueError(f"Channel {name} names no transport fields")
         # The registers behind both handshake signals, each in the logic of the step that drives
         # it, run on the channel clock or a region gate of it, with the channel reset. A crossing

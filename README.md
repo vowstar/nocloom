@@ -235,3 +235,6 @@ your choice, without attribution or notices.
 
 Dependency licenses and trademark notices are in
 [Attribution](docs/attribution.md).
+
+The permission also covers NocLoom-supplied content in files from the
+[`formal/sva` verification generator](docs/formal-sva.md).

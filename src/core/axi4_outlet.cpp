@@ -3416,7 +3416,8 @@ void EngineLowering::read_update() {
     l.b.update(reg, l.b.select(l.both(up, l.inv(down)), l.inc(reg),
                                l.b.select(l.both(down, l.inv(up)), l.dec(reg), reg)));
   };
-  bump(count, atomic_native ? l.either(take_r, head_atomic_r) : take_r, pop);
+  bump(count, l.bind("sva/r.admit", atomic_native ? l.either(take_r, head_atomic_r) : take_r),
+       l.bind("sva/r.release", pop));
   bump(pending, take_r, issued);
   if (several) {
     // An entry frees as its last staged beat leaves, or as a silent burst completes.
@@ -4028,7 +4029,8 @@ void EngineLowering::read_update_joined() {
     l.b.update(reg, l.b.select(l.both(up, l.inv(down)), l.inc(reg),
                                l.b.select(l.both(down, l.inv(up)), l.dec(reg), reg)));
   };
-  bump(count, atomic_native ? l.either(take_r, head_atomic_r) : take_r, pop);
+  bump(count, l.bind("sva/r.admit", atomic_native ? l.either(take_r, head_atomic_r) : take_r),
+       l.bind("sva/r.release", pop));
   bump(pending, take_r, issued);
   if (several) {
     // An entry frees as its last word leaves the joined stage, or as a silent burst completes.
@@ -4104,10 +4106,14 @@ void EngineLowering::build() {
 
 void EngineLowering::count_pool() {
   const auto pool_in =
-      p.admitted
-          ? l.plus(l.fit(l.b.input("nl_hint_write_admit", 1, "hint", "write_admit"), pool_bits),
-                   l.fit(l.b.input("nl_hint_read_admit", 1, "hint", "read_admit"), pool_bits))
-          : l.plus(l.fit(admit, pool_bits), l.fit(take_r, pool_bits));
+      p.admitted ? l.plus(l.fit(l.bind("sva/pool.admit0",
+                                       l.b.input("nl_hint_write_admit", 1, "hint", "write_admit")),
+                                pool_bits),
+                          l.fit(l.bind("sva/pool.admit1",
+                                       l.b.input("nl_hint_read_admit", 1, "hint", "read_admit")),
+                                pool_bits))
+                 : l.plus(l.fit(l.bind("sva/pool.admit0", admit), pool_bits),
+                          l.fit(l.bind("sva/pool.admit1", take_r), pool_bits));
   auto popped = pop, answered = bdone;
   if (atomic_native) {
     const auto r_pop_evt = l.both(rpop, ilv ? jlast : stored_last);
@@ -4138,9 +4144,9 @@ void EngineLowering::count_pool() {
   if (several) {
     // Behind a target merge a read's entry returns after the merge's last word of it left (the
     // hint input read_tail), as a wider target's last response word leaves in narrower words.
-    l.b.update(read_release,
-               p.merged ? l.b.input("nl_hint_read_tail", 1, "hint", "read_tail") : pop);
-    l.b.update(write_release, bdone);
+    const auto read_done = p.merged ? l.b.input("nl_hint_read_tail", 1, "hint", "read_tail") : pop;
+    l.b.update(read_release, l.bind("sva/pool.complete1", read_done));
+    l.b.update(write_release, l.bind("sva/pool.complete0", bdone));
     popped = read_release;
     answered = write_release;
   } else if (p.merged && segment) {
@@ -4150,9 +4156,10 @@ void EngineLowering::count_pool() {
     if (report_only)
       popped = l.either(popped, l.both(complete, silent));
   }
-  auto pool_out = l.plus(l.fit(answered, pool_bits), l.fit(popped, pool_bits));
+  auto pool_out = l.plus(l.fit(l.bind("sva/pool.release0", answered), pool_bits),
+                         l.fit(l.bind("sva/pool.release1", popped), pool_bits));
   if (several && report_only)
-    pool_out = l.plus(pool_out, l.fit(wsilent, pool_bits));
+    pool_out = l.plus(pool_out, l.fit(l.bind("sva/pool.release2", wsilent), pool_bits));
   l.b.update(pool, l.minus(l.plus(pool, pool_in), pool_out));
 }
 

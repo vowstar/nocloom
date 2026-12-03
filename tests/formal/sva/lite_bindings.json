@@ -1,0 +1,37 @@
+[
+  {
+    "name": "response_fragment_stall",
+    "module": "fragment_stall",
+    "clocks": ["clk_main"],
+    "resets_n": ["reset_n"],
+    "parameters": {"WIDTH": 2},
+    "ports": {
+      "clk": {"width": 1, "signals": ["clk_main"]},
+      "rst_n": {"width": 1, "signals": ["reset_n"]},
+      "valid": {
+        "width": 1,
+        "signals": [{"channel": "pipe/pipeline/rsp/rsp_node0>rsp_node1/out", "member": "valid"}]
+      },
+      "ready": {
+        "width": 1,
+        "signals": [{"channel": "pipe/pipeline/rsp/rsp_node0>rsp_node1/out", "member": "ready"}]
+      },
+      "markers": {
+        "width": 2,
+        "signals": [
+          {"channel": "pipe/pipeline/rsp/rsp_node0>rsp_node1/out", "member": "first"},
+          {"channel": "pipe/pipeline/rsp/rsp_node0>rsp_node1/out", "member": "last"}
+        ]
+      }
+    },
+    "inputs": [
+      {"channel": "pipe/pipeline/rsp/rsp_node0>rsp_node1/in", "member": "valid"},
+      {"channel": "pipe/pipeline/rsp/rsp_node0>rsp_node1/in", "member": "first"},
+      {"channel": "pipe/pipeline/rsp/rsp_node0>rsp_node1/in", "member": "last"},
+      {"channel": "pipe/pipeline/rsp/rsp_node0>rsp_node1/out", "member": "ready"}
+    ],
+    "assertions": ["markers_held"],
+    "covers": ["stalled_tail_sent"],
+    "depth": {"slots": 2}
+  }
+]

@@ -125,9 +125,17 @@ std::string emit_verify_manifest(const ExchangeHardware &h) {
       pending.push_back(v.operands[0].index);
   }
   Json signals = Json::object();
-  for (const auto &[name, id] : h.bindings)
-    if (emitted(id) && !internal_binding(name) && !in_channels.contains(id.index))
+  for (const auto &[name, id] : h.bindings) {
+    // The pool's named boundary can coincide with a pipe or a switch channel.
+    const bool pool_boundary =
+        (name.starts_with("burst_service/") && name.find("/pool_") != std::string::npos) ||
+        (name.starts_with("source/") && name.find("/request.pool_") != std::string::npos);
+    const bool shared_payload =
+        name.starts_with("pipe/") && name.find("/shared_payload/") != std::string::npos;
+    if (emitted(id) && !internal_binding(name) &&
+        (pool_boundary || shared_payload || !in_channels.contains(id.index)))
       signals[name] = id.index;
+  }
   const Json manifest = {{"format_version", 1},
                          {"module", ir.name},
                          {"netlist", ir.name + ".netlist.txt"},
