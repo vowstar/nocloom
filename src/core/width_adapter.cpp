@@ -137,11 +137,12 @@ struct Fragment {
 std::vector<ValueId> used_lanes(logic::Logic &l, const WidthAdapterPlan &plan, ValueId address,
                                 ValueId count) {
   std::vector<ValueId> used;
-  address = l.fit(address, 32); // lane selection uses only low address bits
-  auto offset = l.b.binary(Op::BitAnd, address, l.b.constant(32, plan.lanes_wide * lane_bytes - 1));
-  auto wide_count = l.b.unary(Op::ZeroExtend, count, 32);
+  const unsigned wide_bytes = plan.lanes_wide * lane_bytes;
+  const unsigned w = reach_bits(wide_bytes) + 1;
+  auto offset = l.b.binary(Op::BitAnd, l.fit(address, w), l.b.constant(w, wide_bytes - 1));
+  auto wide_count = l.fit(count, w);
   for (unsigned i = 0; i < plan.lanes_wide; ++i) {
-    auto lane_start = l.b.constant(32, i * lane_bytes);
+    auto lane_start = l.b.constant(w, i * lane_bytes);
     auto distance = l.b.binary(Op::Subtract, lane_start, offset);
     auto started_inside = l.b.binary(Op::UnsignedLess, distance, wide_count);
     if (!plan.parameters.burst) {
@@ -149,7 +150,7 @@ std::vector<ValueId> used_lanes(logic::Logic &l, const WidthAdapterPlan &plan, V
       continue;
     }
     auto covers_offset = l.b.binary(Op::UnsignedLess, l.b.binary(Op::Subtract, offset, lane_start),
-                                    l.b.constant(32, lane_bytes));
+                                    l.b.constant(w, lane_bytes));
     used.push_back(l.either(started_inside, covers_offset));
   }
   return used;
@@ -649,16 +650,24 @@ Result<NodeHardware> lower_width_deserializer(const WidthAdapterParameters &para
   Fragment wide;
   wide.ready = l.b.input("nl_wide_ready", 1, "wide", "ready");
   // Gather state: one stored narrow fragment (the first group) plus the
-  // captured control, first marker and accumulated error.
+  // captured control (for burst runs only the low start offset inside the half, since every other
+  // control field and upper address bits are identical on the completing fragment), first marker
+  // and accumulated error.
   auto have_low = l.state("des.have_low", 1);
   auto err_accum = l.state("des.err_accum", 1);
   auto first_saved = l.state("des.first_saved", 1);
+  const bool burst_run = runs(plan.parameters);
+  const unsigned run_k = reach_bits(plan.lanes_narrow * lane_bytes);
+  ValueId start_reg{};
   std::vector<ValueId> control_reg;
-  for (std::size_t i = 0; i < control.size(); ++i)
-    control_reg.push_back(l.state("des.control." + control[i].first, control[i].second));
+  if (burst_run) {
+    start_reg = l.state("des.control.start", run_k);
+  } else {
+    for (std::size_t i = 0; i < control.size(); ++i)
+      control_reg.push_back(l.state("des.control." + control[i].first, control[i].second));
+  }
   // A run's end is the completing run's: the deserializer stores no count of request runs.
-  const auto count_reg =
-      runs(plan.parameters) ? ValueId{} : l.state("des.control.count", plan.count_bits);
+  const auto count_reg = burst_run ? ValueId{} : l.state("des.control.count", plan.count_bits);
   std::vector<ValueId> lane_data, lane_be;
   for (unsigned j = 0; j < plan.lanes_narrow; ++j) {
     lane_data.push_back(l.state("des.lane_data" + std::to_string(j), lane_bits(parameters.burst)));
@@ -667,17 +676,17 @@ Result<NodeHardware> lower_width_deserializer(const WidthAdapterParameters &para
   }
   // Derivations use the captured control once a first fragment is stored; a joined run ends
   // where the run that completes it ends.
-  auto address_eff = l.b.select(have_low, control_reg[0], narrow.control[0]);
-  auto count_eff =
-      runs(plan.parameters) ? narrow.count : l.b.select(have_low, count_reg, narrow.count);
+  auto count_eff = burst_run ? narrow.count : l.b.select(have_low, count_reg, narrow.count);
   // A request run's lanes outside it are zero already (the source clears them); others mask.
   const auto used =
-      runs(plan.parameters) ? std::vector<ValueId>{} : used_lanes(l, plan, address_eff, count_eff);
+      burst_run
+          ? std::vector<ValueId>{}
+          : used_lanes(l, plan, l.b.select(have_low, control_reg[0], narrow.control[0]), count_eff);
   ValueId this_group{}, completes{};
-  if (runs(plan.parameters)) {
+  if (burst_run) {
     // A run in the low half that ends at the boundary and is not its packet's last waits for the
     // run from the boundary: the rest of a split beat, or (while merging) the next whole beats.
-    const unsigned k = reach_bits(plan.lanes_narrow * lane_bytes);
+    const unsigned k = run_k;
     const auto a = narrow.control[0];
     const auto at = [&](const char *name) {
       return narrow.control[control_index(plan.parameters, name)];
@@ -713,10 +722,14 @@ Result<NodeHardware> lower_width_deserializer(const WidthAdapterParameters &para
   l.bind("des.hold", l.both(narrow.valid, l.inv(narrow.ready)));
   l.b.update(have_low,
              l.b.select(low_accept, l.bit(1), l.b.select(wide_accept, l.bit(0), have_low)));
-  for (std::size_t i = 0; i < control.size(); ++i)
-    l.b.update(control_reg[i], l.b.select(low_accept, narrow.control[i], control_reg[i]));
-  if (!runs(plan.parameters))
+  if (burst_run) {
+    l.b.update(start_reg,
+               l.b.select(low_accept, l.b.slice(narrow.control[0], 0, run_k), start_reg));
+  } else {
+    for (std::size_t i = 0; i < control.size(); ++i)
+      l.b.update(control_reg[i], l.b.select(low_accept, narrow.control[i], control_reg[i]));
     l.b.update(count_reg, l.b.select(low_accept, narrow.count, count_reg));
+  }
   l.b.update(err_accum, l.b.select(low_accept, narrow.error, err_accum));
   l.b.update(first_saved, l.b.select(low_accept, narrow.first, first_saved));
   for (unsigned j = 0; j < plan.lanes_narrow; ++j) {
@@ -742,8 +755,18 @@ Result<NodeHardware> lower_width_deserializer(const WidthAdapterParameters &para
       wide.be.push_back(used.empty() ? raw_be : l.b.select(used[i], raw_be, zero_be));
     }
   }
-  for (std::size_t i = 0; i < control.size(); ++i)
-    wide.control.push_back(l.b.select(have_low, control_reg[i], narrow.control[i]));
+  if (burst_run) {
+    wide.control = narrow.control;
+    const auto addr = narrow.control[0];
+    const auto aw = l.width(addr);
+    wide.control[0] = l.b.select(
+        have_low,
+        l.b.concat(l.b.slice(addr, run_k + 1, aw - run_k - 1), l.b.concat(l.bit(0), start_reg)),
+        addr);
+  } else {
+    for (std::size_t i = 0; i < control.size(); ++i)
+      wide.control.push_back(l.b.select(have_low, control_reg[i], narrow.control[i]));
+  }
   wide.count = count_eff;
   if (runs(plan.parameters)) {
     // The completing address names the half. Combine first-beat terms before its extent.

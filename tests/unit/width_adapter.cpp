@@ -1045,3 +1045,80 @@ TEST_CASE("Granule groups move across width adapters and converters", "[width-ad
     }
   }
 }
+
+TEST_CASE(
+    "Burst request deserializer stores only low-half start offset and preserves joined address",
+    "[width-adapter]") {
+  BurstProfile burst{4, 8};
+  burst.segments = true;
+  burst.response_runs = true;
+  for (const auto &[wide, narrow, bits] :
+       {std::tuple{8U, 4U, 2U}, std::tuple{16U, 8U, 3U}, std::tuple{32U, 16U, 4U}}) {
+    const auto res = lower_width_deserializer({wide, narrow, false, 2, burst});
+    REQUIRE(res);
+    const auto &h = res.value();
+    REQUIRE(verify_structure(h.ir));
+    REQUIRE(h.bindings.contains("des.control.start"));
+    CHECK(h.ir.values.at(h.bindings.at("des.control.start").index).width == bits);
+    CHECK_FALSE(h.bindings.contains("des.control.length"));
+    CHECK_FALSE(h.bindings.contains("des.control.address"));
+  }
+  const auto res = lower_width_deserializer({8U, 4U, false, 2, burst});
+  REQUIRE(res);
+  const auto &h = res.value();
+  const auto state = [&](const std::string &name) {
+    return h.ir.values.at(h.bindings.at(name).index).state.index;
+  };
+  const auto port = [&](const std::string &name) {
+    return static_cast<std::size_t>(std::ranges::find(h.ir.ports, name, &Port::name) -
+                                    h.ir.ports.begin());
+  };
+  const auto driven = [&](const std::string &name) {
+    const auto at = port(name);
+    return std::ranges::find_if(h.ir.drivers, [&](const auto &d) { return d.port.index == at; })
+        ->value.index;
+  };
+  // Low half starts at 0x302 (offset 2 inside 4B word), single 2B beat ends at boundary 0x303
+  // (first_beat_last = 3, reach = 3, so extent = 3 ^ 3 = 0), !last.
+  {
+    const std::map<std::size_t, std::uint64_t> ins{{port("nl_reset_n"), 1},
+                                                   {port("nl_narrow_valid"), 1},
+                                                   {port("nl_narrow_address"), 0x302},
+                                                   {port("nl_narrow_write"), 1},
+                                                   {port("nl_narrow_size"), 1},
+                                                   {port("nl_narrow_burst"), 1},
+                                                   {port("nl_narrow_length"), 2},
+                                                   {port("nl_narrow_extent"), 0},
+                                                   {port("nl_narrow_ends"), 1},
+                                                   {port("nl_narrow_last"), 0},
+                                                   {port("nl_wide_ready"), 1}};
+    CHECK(evaluate_cone(h.ir, h.ir.states.at(state("des.have_low")).next.index, {}, ins) == 1U);
+    CHECK(evaluate_cone(h.ir, h.ir.states.at(state("des.control.start")).next.index, {}, ins) ==
+          2U);
+  }
+  // High half completes 0x304..0x307 (first_beat_last = 1, reach = 3, so extent = 2):
+  // wide.address reconstructs 0x302 and wide.extent is (3 ^ 7) = 4.
+  {
+    const std::map<std::size_t, std::uint64_t> ins{{port("nl_reset_n"), 1},
+                                                   {port("nl_narrow_valid"), 1},
+                                                   {port("nl_narrow_address"), 0x304},
+                                                   {port("nl_narrow_write"), 1},
+                                                   {port("nl_narrow_size"), 1},
+                                                   {port("nl_narrow_burst"), 1},
+                                                   {port("nl_narrow_length"), 2},
+                                                   {port("nl_narrow_extent"), 2},
+                                                   {port("nl_narrow_ends"), 1},
+                                                   {port("nl_narrow_last"), 1},
+                                                   {port("nl_wide_ready"), 1}};
+    const std::map<std::size_t, std::uint64_t> st{{state("des.have_low"), 1},
+                                                  {state("des.control.start"), 2}};
+    CHECK(evaluate_cone(h.ir, driven("nl_wide_valid"), st, ins) == 1U);
+    CHECK(evaluate_cone(h.ir, driven("nl_wide_address"), st, ins) == 0x302U);
+    CHECK(evaluate_cone(h.ir, driven("nl_wide_extent"), st, ins) == 4U);
+    // Flipping bit 1 of des.control.start alters wide.address (0x300) and wide.extent (6).
+    auto bad = st;
+    bad[state("des.control.start")] = 0;
+    CHECK(evaluate_cone(h.ir, driven("nl_wide_address"), bad, ins) == 0x300U);
+    CHECK(evaluate_cone(h.ir, driven("nl_wide_extent"), bad, ins) == 6U);
+  }
+}

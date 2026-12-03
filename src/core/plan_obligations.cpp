@@ -35,7 +35,7 @@ unsigned tilelink_context_bits(const NetworkPlan &plan, const TargetPlan &target
 // fragment (control bundle, occupancy and lanes; a request run's end is the completing run's, not
 // stored); the serializer keeps only its occupation bit and stores no payload. The burst control
 // bundle is field-derived (it carries the descriptor).
-unsigned adapter_payload_bits(const StagePlan &adapter, unsigned source_bits,
+unsigned adapter_payload_bits(const StagePlan &adapter, unsigned /*source_bits*/,
                               const BurstProfile &burst) {
   if (adapter.serializer)
     return 0;
@@ -53,19 +53,11 @@ unsigned adapter_payload_bits(const StagePlan &adapter, unsigned source_bits,
            static_cast<unsigned>(std::countr_zero(adapter.wide_bytes)) + burst.result_bits +
            (burst.exclusive ? 1 : 0) + tag_bits;
   }
-  unsigned control = 0;
-  for (const auto &[name, width] :
-       fragment_fields(adapter.response, adapter.narrow_bytes, source_bits, burst)) {
-    if (name == "error" || name == "first" || name == "last" || name == "cut" || name == "extent" ||
-        name == "ends" || name == "wrap_end" || name.starts_with("data") ||
-        name.starts_with("be") || name.starts_with("granules"))
-      continue;
-    control += width;
-  }
+  // A burst request deserializer stores only the low half's start offset and narrow lanes.
+  const unsigned control = static_cast<unsigned>(std::countr_zero(adapter.narrow_bytes));
   const unsigned tag_bits =
       burst.memory_tags ? tag_granules_width(adapter.narrow_bytes, adapter.response) : 0U;
-  return control + lanes * ((adapter.response ? 32 : 36) + 4 * burst.data_user_bits_per_byte) +
-         tag_bits;
+  return control + lanes * (36 + 4 * burst.data_user_bits_per_byte) + tag_bits;
 }
 // Payload register bits of the burst endpoint engine storage records, computed from the profile.
 // The lowering registers the actual state words and the verifier compares, so a drift between this
