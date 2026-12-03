@@ -229,3 +229,75 @@ TEST_CASE("Packet consumers retain nine and ten length bits", "[packet-lengths]"
                               l.in("test", "address", 32))) == 1);
   }
 }
+
+TEST_CASE("packetizer_no_split keeps split state whenever any legal burst can divide",
+          "[packet-lengths][no-split]") {
+  Axi4PacketizerProfile base;
+  base.name = "nosplit";
+  base.data_bits = 32;
+  base.packet_len_bits = 8;
+  base.max_outstanding = 4;
+  base.tag_bits = 2;
+  base.id_bits = 3;
+  Axi4PacketWindow w;
+  w.window = {0, 65536};
+  w.max_bytes = 1024;
+  w.boundary_bytes = 4096;
+  w.align_bytes = 4;
+  w.pack_bytes = 4;
+  base.windows = {w};
+  CHECK(packetizer_no_split(base));
+  {
+    const auto h = lower_axi4_packetizer(base);
+    checked(h);
+    CHECK_FALSE(h.value().bindings.contains("w.remaining"));
+    CHECK_FALSE(h.value().bindings.contains("r.remaining"));
+  }
+  // Sub-4 KiB boundaries can always be crossed by legal AXI4 bursts (e.g. 0x7f8 + 12 beats).
+  for (const std::uint64_t bound : {512ULL, 1024ULL, 2048ULL}) {
+    auto sub = base;
+    sub.windows[0].boundary_bytes = bound;
+    CHECK_FALSE(packetizer_no_split(sub));
+    const auto h = lower_axi4_packetizer(sub);
+    checked(h);
+    CHECK(h.value().bindings.contains("w.remaining"));
+    CHECK(h.value().bindings.contains("r.remaining"));
+  }
+  // A wider alignment word can shorten max_bytes from an unaligned start unless max_bytes covers
+  // the alignment slack (or reaches 4 KiB).
+  {
+    auto wide_align = base;
+    wide_align.windows[0].align_bytes = 8;
+    wide_align.windows[0].max_bytes = 1024;
+    CHECK_FALSE(packetizer_no_split(wide_align));
+    wide_align.windows[0].max_bytes = 2048;
+    CHECK(packetizer_no_split(wide_align));
+  }
+  // Translation windows, memory tags, and atomics keep the full split path.
+  {
+    auto trans = base;
+    trans.translation_window = w;
+    CHECK_FALSE(packetizer_no_split(trans));
+  }
+  {
+    auto mte = base;
+    mte.memory_tags = true;
+    CHECK_FALSE(packetizer_no_split(mte));
+  }
+  {
+    auto atom = base;
+    atom.atomic = true;
+    CHECK_FALSE(packetizer_no_split(atom));
+  }
+  // Default-target miss fallback must also satisfy the 4 KiB boundary rule.
+  {
+    auto miss = base;
+    miss.source_miss = AddressWindow{0, 4096};
+    miss.miss_drop = true;
+    miss.fallback = w;
+    miss.fallback->miss = AddressWindow{0, 4096};
+    CHECK(packetizer_no_split(miss));
+    miss.fallback->boundary_bytes = 2048;
+    CHECK_FALSE(packetizer_no_split(miss));
+  }
+}

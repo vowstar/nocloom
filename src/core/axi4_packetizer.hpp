@@ -1,5 +1,6 @@
 #pragma once
 #include "component.hpp"
+#include <algorithm>
 #include <cstdint>
 #include <nocloom/definition.hpp>
 #include <optional>
@@ -191,6 +192,41 @@ struct Axi4PacketizerProfile : ComponentProfileBase {
   // narrow write-packing accumulator instead of duplicating w.word_data and w.word_be.
   bool reuse_w_pipe = false;
 };
+
+// Whether every legal AXI burst admitted to this splitter fits in one packet (no boundary, length,
+// alignment, WRAP, or miss splitting), so split bookkeeping and multi-packet reassembly state can
+// be omitted. Any boundary below the 4 KiB AXI page limit can be crossed by a legal burst starting
+// near that boundary and must keep the split path.
+inline bool packetizer_no_split(const Axi4PacketizerProfile &p) {
+  if (p.split_narrow || p.decompose_wrap_bursts || p.serialize || p.merger_holds ||
+      p.packet_hints || p.miss_lag || p.windows.empty() || p.translation_window || p.memory_tags ||
+      p.atomic)
+    return false;
+  const std::uint64_t bytes = p.data_bits / 8;
+  const std::uint64_t max_burst = std::min<std::uint64_t>(bytes << p.packet_len_bits, 4096);
+  const auto ok_window = [&](const Axi4PacketWindow &w, bool allow_miss, bool allow_align) {
+    if ((!allow_miss && w.miss) || w.exact || w.partial || w.refused ||
+        (!allow_align && w.align_wrap) || w.read_granule || w.read_pack_aligned ||
+        w.physical_words || w.ordered_wrap)
+      return false;
+    if (w.boundary_bytes < 4096)
+      return false;
+    const std::uint64_t align_slack = w.align_bytes > bytes ? w.align_bytes - bytes : 0;
+    const std::uint64_t need_max = std::min<std::uint64_t>(4096, max_burst + align_slack);
+    if (w.max_bytes < need_max)
+      return false;
+    if (w.pack_bytes != bytes || (w.read_pack_bytes && w.read_pack_bytes != bytes))
+      return false;
+    return true;
+  };
+  if (p.source_miss || p.fallback || p.miss_drop) {
+    if (p.max_outstanding < 2 || !p.source_miss || !p.fallback || (p.write && !p.miss_drop) ||
+        !ok_window(*p.fallback, true, false))
+      return false;
+  }
+  return std::ranges::all_of(p.windows,
+                             [&](const Axi4PacketWindow &w) { return ok_window(w, false, true); });
+}
 
 Result<NodeHardware> lower_axi4_packetizer(const Axi4PacketizerProfile &profile);
 // Write ("w.") and read ("r.") state bits of the lowered splitter, for budgets.

@@ -53,7 +53,8 @@ struct PacketizerLowering {
                                           return std::max(most, w.group + 1);
                                         }))),
         gb(std::bit_width(groups)), unlimited(l.num(wide, (std::uint64_t{1} << ab) * 2 - 1)),
-        contexts(multi ? std::min(p.max_outstanding, piece_count::kInFlight) : 1) {
+        contexts(multi ? std::min(p.max_outstanding, piece_count::kInFlight) : 1),
+        no_split(packetizer_no_split(p)) {
     burst.exclusive = p.exclusive;
     burst.tag_bits = p.tag_bits;
     burst.user_bits = p.user_bits;
@@ -124,6 +125,7 @@ struct PacketizerLowering {
   const unsigned groups, gb;
   const ValueId unlimited;
   const unsigned contexts;
+  const bool no_split;
   // Feedback wires from initiator's registered R staging (when p.reuse_r_data) and backward W
   // port pipe (when p.reuse_w_pipe).
   std::optional<ValueId> r_data_fb, r_result_fb, r_error_fb, r_id_fb, r_exclusive_fb, r_user_fb;
@@ -969,6 +971,26 @@ struct PacketizerLowering {
       lanes = l.b.concat(lane(k), lanes);
     return l.both(data, strobe_lanes(l.b, lanes, bytes));
   }
+  ValueId read_word_data_slim(ValueId data, ValueId size, ValueId offset, ValueId left,
+                              std::optional<ValueId> word0, std::optional<ValueId> start_low) {
+    const unsigned width = lb + lw + 1;
+    const auto here = l.zext(offset, width);
+    const auto low = l.dec(l.pow2(size, width, lw));
+    const auto end =
+        l.plus(l.floor(here, l.inc(low)), l.either(l.shl(l.zext(left, width), size, lw), low));
+    const auto begin =
+        word0 && start_low
+            ? std::optional{l.pick(*word0, l.zext(*start_low, width), l.num(width, 0))}
+            : std::nullopt;
+    const auto lane = [&](unsigned k) {
+      const auto hi = l.inv(l.below(end, l.num(width, k)));
+      return begin ? l.both(l.inv(l.below(l.num(width, k), *begin)), hi) : hi;
+    };
+    auto lanes = lane(0);
+    for (unsigned k = 1; k < bytes; ++k)
+      lanes = l.b.concat(lane(k), lanes);
+    return l.both(data, strobe_lanes(l.b, lanes, bytes));
+  }
   void read_response();
   void read_packet();
 };
@@ -1055,6 +1077,78 @@ void PacketizerLowering::write_request() {
   wb = io.inputs("down_wrsp", p.data_bits, false);
   const auto down_ready = io.in("down_wreq", "ready", 1);
   up_b_ready = io.in("up_wrsp", "ready", 1);
+  if (no_split) {
+    const auto w_untrans = untranslated_of(wi);
+    const auto start_key = Key{start_of(wi), wi.at("error"), std::nullopt, w_untrans};
+    const auto beat_key = Key{wi.at("address"), wi.at("error"), std::nullopt, w_untrans};
+    const auto begins = wi.at("first");
+    const auto plan = plan_write(wi, start_key, beat_key, zero, l.num(lb + 1, 0));
+    const auto wfold = plan.fold, wpack = plan.pack;
+    const auto packet = plan.packet;
+    const auto packed = plan.packed;
+    const auto beat_length = l.pick(wpack, packed.length, packet.length);
+    const auto beat_size = l.pick(wpack, packed.size, wi.at("size"));
+    const auto beat_start = packed.start;
+    const auto beat_end = plan.beat_end;
+    packet_last = wi.at("last");
+    const auto wgap = misses ? wi.at("error") : zero;
+    ValueId wmoved = beat_start;
+    if (misses) {
+      const auto &mw = *p.fallback->miss;
+      const std::uint64_t kept = p.miss_kept_bits.value_or(mw.size < 4096 ? 0 : 4095);
+      wmoved =
+          l.pick(wgap, l.either(l.num(ab, mw.base & ~kept), l.both(beat_start, l.num(ab, kept))),
+                 beat_start);
+    }
+    const auto word_done = l.either(
+        l.either(packet_last, wgap),
+        l.both(l.inv(wfold), l.eq(l.both(beat_end, l.b.slice(low_mask(word_size), 0, 13)), 0)));
+    dropped = zero;
+    const auto fills_now = l.either(l.inv(wpack), word_done);
+    const auto ready = io.active(l.either(l.inv(fills_now), down_ready));
+    load = l.bind("w.load", l.both(wi.at("valid"), ready));
+    fills = l.both(load, fills_now);
+    const auto [word_data, word_be, word_err, word_first, word_groups, word_granules] =
+        collect_write_word(begins);
+    Fields wn = wi;
+    wn.erase("valid");
+    wn["length"] = beat_length;
+    wn["start_address"] = beat_start;
+    wn["first"] = word_first;
+    wn["last"] = packet_last;
+    wn["burst"] = l.pick(wpack, l.num(2, 1), wi.at("burst"));
+    wn["size"] = beat_size;
+    wn["count"] = count_of(beat_size);
+    wn["data"] = l.pick(wpack, word_data, wi.at("data"));
+    if (word_groups)
+      wn["data_user"] = l.pick(wpack, *word_groups, wi.at("data_user"));
+    if (word_granules)
+      wn["granules"] = l.pick(wpack, *word_granules, wi.at("granules"));
+    wn["be"] = l.pick(wpack, word_be, wi.at("be"));
+    wn["error"] = l.pick(wpack, word_err, wi.at("error"));
+    wn["address"] = l.pick(wpack,
+                           narrow_address(l.pick(l.same(beat_size, word_size),
+                                                 floor_to(widen(wi.at("address")), word_size),
+                                                 floor_to(widen(beat_start), beat_size))),
+                           wi.at("address"));
+    if (misses) {
+      for (auto [name, value] : {std::pair{"length", l.num(lb, 0)},
+                                 {"be", l.num(bytes, 0)},
+                                 {"size", l.num(3, 2)},
+                                 {"address", narrow_address(floor_to(widen(wmoved), l.num(3, 2)))}})
+        wn[name] = l.pick(wgap, value, wn.at(name));
+      wn["error"] = l.either(wgap, wn.at("error")), wn["start_address"] = wmoved;
+      wn["count"] = count_of(wn.at("size"));
+    }
+    const auto valid = io.active(l.both(wi.at("valid"), fills_now));
+    l.bind("w.burst_final_packet", valid);
+    bind_charge("w.charge", wi);
+    const auto wo = down_beat(wn);
+    io.out("up_wreq", "ready", ready);
+    io.out("down_wreq", "valid", valid);
+    io.fields_out("down_wreq", wo, p.data_bits, true);
+    return;
+  }
   // count: context packets whose last beat has left and whose B has not come back.
   w_count = piece_count::counter(l, "w.count");
   auto opening = l.state("w.opening", 1); // the next beat starts a packet
@@ -1243,6 +1337,14 @@ void PacketizerLowering::write_request() {
 }
 
 void PacketizerLowering::write_response() {
+  if (no_split) {
+    if (write_dropping && p.miss_drop)
+      l.bind("w.miss_hold", *write_dropping);
+    io.out("up_wrsp", "valid", io.active(wb.at("valid")));
+    io.out("down_wrsp", "ready", io.active(up_b_ready));
+    io.fields_out("up_wrsp", wb, p.data_bits, false);
+    return;
+  }
   // Responses: the B of one context come back in packet order; its final one finds it closed
   // with one packet left and carries the merge (network miss first) of the earlier ones. A B of
   // no context passes. With several bursts the down ready is the up face's, never the tag's. While
@@ -1370,6 +1472,73 @@ void PacketizerLowering::read_request() {
   rr = io.inputs("down_rrsp", p.data_bits, false);
   const auto down_r_ready = io.in("down_rreq", "ready", 1);
   up_r_ready = io.in("up_rrsp", "ready", 1);
+  if (no_split && multi) {
+    const auto ri_untrans = untranslated_of(ri);
+    rstart_key = Key{start_of(ri), ri.at("error"), std::nullopt, ri_untrans};
+    rfold_now = folds(ri, rstart_key, true);
+    rsplit_now = zero;
+    rwrap_now = align_any ? wrap_packs(ri, zero, rstart_key) : zero;
+    rpack_now = packs_of(ri, zero, rstart_key, true);
+    if (align_any)
+      rpack_now = l.either(rpack_now, rwrap_now);
+    replay_now = l.both(rpack_now, l.inv(l.eq(ri.at("length"), 0)));
+    serial_now = l.bind("r.serial_class", replay_now);
+    const bool direct_tag = p.max_outstanding <= contexts;
+    r_used = std::vector<ValueId>(contexts, one);
+    ValueId vacant = zero;
+    for (unsigned k = 0; k < contexts; ++k)
+      vacant = l.either(vacant,
+                        l.inv(r_used[k] = l.state("r.context" + std::to_string(k) + ".used", 1)));
+    const auto admitted =
+        l.bind("r.burst_admit", direct_tag ? one : l.either(l.inv(serial_now), vacant));
+    rq_valid = io.active(l.both(ri.at("valid"), admitted));
+    ri_ready = io.active(l.both(down_r_ready, admitted));
+    rload = l.bind("r.load", l.both(ri.at("valid"), ri_ready));
+    rr_valid = io.active(rr.at("valid"));
+    const auto whole = l.plus(l.zext(ri.at("length"), lb + 1), l.num(lb + 1, 1));
+    const auto box = top_of(start_of(ri), container_of(ri));
+    const auto rpacket =
+        packet_of(start_of(ri), rstart_key, ri.at("size"), ri.at("burst"), ri.at("cache"), whole,
+                  p.exclusive ? std::optional{ri.at("lock")} : std::nullopt, read_lock_hint, zero,
+                  box, zero, true);
+    const auto rpacked = packed_of(ri, start_of(ri), rpacket, rfold_now, rstart_key,
+                                   align_any ? l.either(rfold_now, rwrap_now) : rfold_now, true);
+    len_now = l.pick(rpack_now, rpacked.length, rpacket.length);
+    size_now = l.pick(rpack_now, rpacked.size, ri.at("size"));
+    start_now = rpacked.start;
+    Fields ro = ri;
+    ro["address"] =
+        l.pick(rpack_now, narrow_address(floor_to(widen(start_now), size_now)), ri.at("address"));
+    ro["start_address"] = start_now;
+    ro["length"] = len_now;
+    ro["size"] = size_now;
+    const auto incr = align_any ? l.both(rpack_now, l.inv(rwrap_now)) : rpack_now;
+    ro["burst"] = l.pick(incr, l.num(2, 1), ri.at("burst"));
+    if (misses) {
+      const auto rgap = ri.at("error");
+      const auto &mw = *p.fallback->miss;
+      const std::uint64_t kept = p.miss_kept_bits.value_or(mw.size < 4096 ? 0 : 4095);
+      const auto rmoved =
+          l.pick(rgap, l.either(l.num(ab, mw.base & ~kept), l.both(start_now, l.num(ab, kept))),
+                 start_now);
+      ro["size"] = l.pick(rgap, l.num(3, 2), ro.at("size"));
+      ro["address"] = l.pick(
+          rgap, narrow_address(floor_to(widen(moved_by_source(ro.at("address"))), l.num(3, 2))),
+          ro.at("address"));
+      ro["error"] = l.either(rgap, ro.at("error"));
+      ro["start_address"] = rmoved;
+    }
+    ro["count"] = count_of(ro.at("size"));
+    ro["wrap_end"] = l.num(1, 0);
+    ro["data"] = l.num(p.data_bits, 0);
+    ro["be"] = l.num(bytes, 0);
+    bind_charge("r.charge", ri);
+    l.bind("r.burst_final_packet", rq_valid);
+    io.out("up_rreq", "ready", ri_ready);
+    io.out("down_rreq", "valid", rq_valid);
+    io.fields_out("down_rreq", ro, p.data_bits, true);
+    return;
+  }
   busy = l.state("r.busy", 1);
   auto pending = l.state("r.pending", 1);
   // first_packet: the request on the down face is the burst's first packet. r.start/r.remaining
@@ -1539,18 +1708,39 @@ void PacketizerLowering::read_response() {
   // pass between its packets and words. A packed word answers every source beat it holds (a folded
   // WRAP: all), followed by the beat's byte in its word. A word to answer again holds the down
   // face with one burst in flight, else waits in a register: the ready never depends on the tag.
-  Fields up = rr, shape{{"word", pack_of(rstart_key, true)}};
-  if (multi) {
+  const bool slim_ctx = no_split && multi;
+  const bool direct_tag = slim_ctx && p.max_outstanding <= contexts;
+  // When reusing the initiator's RDATA feedback without byte groups, the initiator's own beat-0
+  // prefix mask already clears bytes below start_low before latching r_data_fb, so word0/start_low
+  // are redundant inside the narrow-read contexts.
+  const bool drop_start_low = slim_ctx && p.reuse_r_data && !p.carry_groups;
+  const unsigned slim_size_bits =
+      std::max(1U, static_cast<unsigned>(std::bit_width(lw > 1 ? lw - 1 : 1U)));
+  Fields up = rr, shape;
+  if (!slim_ctx)
+    shape["word"] = pack_of(rstart_key, true);
+  if (slim_ctx) {
+    if (align_any)
+      shape["playback"] =
+          l.pick(rfold_now, l.num(2, 2), l.pick(l.eq(ri.at("burst"), 1), l.num(2, 3), l.num(2, 1)));
+    else
+      shape["fold"] = rfold_now;
+    shape["size"] = l.b.slice(ri.at("size"), 0, slim_size_bits);
+    if (!drop_start_low)
+      shape["start_low"] = l.b.slice(start_of(ri), 0, lw);
+  } else if (multi) {
     // Playback: 0 pass, 1 word replay, 2 folded WRAP, 3 packed INCR.
     const auto playback =
         l.pick(rfold_now, l.num(2, 2), l.pick(l.eq(ri.at("burst"), 1), l.num(2, 3), l.num(2, 1)));
     shape["playback"] = l.pick(replay_now, playback, l.num(2, 0));
+    for (const auto *name : {"length", "size"})
+      shape[name] = ri.at(name);
   } else {
     // A sole response keeps its request descriptor until its last beat leaves.
     shape["fold"] = rfold_now, shape["replay"] = replay_now;
+    for (const auto *name : {"length", "size"})
+      shape[name] = ri.at(name);
   }
-  for (const auto *name : {"length", "size"})
-    shape[name] = ri.at(name);
   ValueId full = zero, up_valid = rr_valid;
   if (multi) {
     full = l.state("r.word_full", 1);
@@ -1574,8 +1764,10 @@ void PacketizerLowering::read_response() {
         up[name] = l.pick(full, v, rr.at(name));
     }
     up_valid = l.either(rr_valid, io.active(full));
-    shape["tag"] = ri.at("tag");
-    shape["split"] = rsplit_now;
+    if (!direct_tag)
+      shape["tag"] = ri.at("tag");
+    if (!no_split)
+      shape["split"] = rsplit_now;
   }
   // Exact packets: the burst's bytes [start, end) as page offsets; a beat whose blocks are not done
   // gathers their data, results and error flags (only the first beat has several).
@@ -1599,12 +1791,55 @@ void PacketizerLowering::read_response() {
     gathered_groups = spread(up.at("data_user"));
   if (p.memory_tags && exact_any)
     gathered_granules = up.at("granules");
+  ValueId slim_clip = zero, slim_size = l.num(3, 0), slim_offset = l.num(lw, 0),
+          slim_left = l.num(lb, 0), slim_word0 = zero, slim_start_low = l.num(lw, 0);
   for (unsigned k = 0; k < contexts; ++k) {
     const auto name = "r.context" + std::to_string(k);
-    const auto load_k =
-        multi ? l.both(l.both(rload, serial_now), l.both(l.inv(r_used[k]), earlier)) : rload;
+    const auto load_k = direct_tag ? l.both(l.both(rload, serial_now), l.eq(ri.at("tag"), k))
+                        : multi
+                            ? l.both(l.both(rload, serial_now), l.both(l.inv(r_used[k]), earlier))
+                            : rload;
     earlier = l.both(earlier, r_used[k]);
     const auto c = l.latch_fields(name, shape, load_k);
+    if (slim_ctx) {
+      const auto folding = align_any ? l.eq(c.at("playback"), 2) : c.at("fold");
+      const auto clipping = align_any ? l.eq(c.at("playback"), 3) : l.inv(folding);
+      const auto left = l.state(name + ".left", lb);
+      const auto first = l.state(name + ".first", 1);
+      const auto word0 = drop_start_low ? zero : l.state(name + ".word0", 1);
+      const auto offset = l.state(name + ".offset", lw);
+      const auto hit = direct_tag ? l.both(r_used[k], l.eq(up.at("tag"), k))
+                                  : l.both(r_used[k], l.same(up.at("tag"), c.at("tag")));
+      const auto full_size = l.fit(c.at("size"), 3);
+      const auto here = l.zext(offset, lw + 1), stride = l.pow2(full_size, lw + 1, lw);
+      const auto next = l.plus(here, stride);
+      const auto fire = l.both(r_fire, hit);
+      const auto last = l.eq(left, 0);
+      slim_clip = l.either(slim_clip, l.both(hit, clipping));
+      slim_size = l.pick(hit, full_size, slim_size);
+      slim_offset = l.pick(hit, offset, slim_offset);
+      slim_left = l.pick(hit, left, slim_left);
+      if (!drop_start_low) {
+        slim_word0 = l.pick(hit, word0, slim_word0);
+        slim_start_low = l.pick(hit, c.at("start_low"), slim_start_low);
+      }
+      l.b.update(left, l.pick(load_k, ri.at("length"), l.pick(fire, l.dec(left), left)));
+      l.b.update(first, l.pick(load_k, one, l.pick(fire, zero, first)));
+      if (!drop_start_low)
+        l.b.update(
+            word0,
+            l.pick(load_k, one, l.pick(fire, l.both(word0, l.inv(l.b.slice(next, lw, 1))), word0)));
+      l.b.update(offset, l.pick(load_k, l.b.slice(start_of(ri), 0, lw),
+                                l.pick(fire, l.b.slice(next, 0, lw), offset)));
+      l.b.update(r_used[k], l.pick(load_k, one, l.pick(l.both(fire, last), zero, r_used[k])));
+      mine = l.either(mine, hit);
+      counted_last = l.either(counted_last, l.both(hit, last));
+      counted_first = l.either(counted_first, l.both(hit, first));
+      const auto replay =
+          l.both(l.both(hit, l.inv(last)), l.either(folding, l.inv(l.b.slice(next, lw, 1))));
+      again = l.either(again, replay);
+      continue;
+    }
     const auto playing = multi ? l.inv(l.eq(c.at("playback"), 0)) : c.at("replay");
     const auto folding = multi ? l.eq(c.at("playback"), 2) : c.at("fold");
     // Only INCR and WRAP replay, so their captured burst high bit distinguishes them.
@@ -1720,17 +1955,32 @@ void PacketizerLowering::read_response() {
                                 l.pick(fire, l.b.slice(next, 0, lw), offset)));
     if (multi) {
       l.b.update(r_used[k], l.pick(load_k, one, l.pick(l.both(answer, last), zero, r_used[k])));
-      split_hit = l.either(split_hit, l.both(hit, c.at("split")));
+      if (!no_split)
+        split_hit = l.either(split_hit, l.both(hit, c.at("split")));
     }
     mine = l.either(mine, hit);
     counted_last = l.either(counted_last, l.both(hit, last));
     counted_first = l.either(counted_first, l.both(hit, l.eq(answered, 0)));
-    auto replay = l.both(
-        l.both(hit, l.both(playing, l.inv(last))),
-        l.either(folding, l.same(l.shr(next, c.at("word"), lw), l.shr(here, c.at("word"), lw))));
+    const auto word_shift = no_split && multi ? word_size : c.at("word");
+    auto replay =
+        l.both(l.both(hit, l.both(playing, l.inv(last))),
+               l.either(folding, l.same(l.shr(next, word_shift, lw), l.shr(here, word_shift, lw))));
     if (exact_any)
       replay = l.both(replay, l.inv(l.either(absorb, cut)));
     again = l.either(again, replay);
+  }
+  if (slim_ctx) {
+    const auto opt_w0 = drop_start_low ? std::nullopt : std::optional{slim_word0};
+    const auto opt_sl = drop_start_low ? std::nullopt : std::optional{slim_start_low};
+    gathered.first = l.pick(
+        slim_clip,
+        read_word_data_slim(gathered.first, slim_size, slim_offset, slim_left, opt_w0, opt_sl),
+        gathered.first);
+    if (gathered_groups)
+      gathered_groups = l.pick(
+          slim_clip,
+          read_word_data_slim(*gathered_groups, slim_size, slim_offset, slim_left, opt_w0, opt_sl),
+          *gathered_groups);
   }
   up["data"] = gathered.first;
   if (gathered_groups)
@@ -1747,28 +1997,30 @@ void PacketizerLowering::read_response() {
   const auto taken = l.both(rr_valid, l.both(up_r_ready, l.inv(hold)));
   up["first"] = l.pick(mine, counted_first, up.at("first"));
   up["last"] = l.pick(mine, counted_last, up.at("last"));
-  const auto req_serial = multi ? l.pick(rload, serial_now, rserial) : one;
-  // A packet leaving in the load cycle takes the new burst's narrow-split mark, not the held one.
-  const auto sent_split = multi ? l.pick(rload, rsplit_now, rsplit) : zero;
-  piece_count::step(l, r_count, l.both(l.both(rq_fire, req_serial), l.inv(sent_split)),
-                    l.both(l.both(taken, l.both(mine, l.inv(split_hit))), rr.at("last")));
-  if (p.serialize && multi) {
-    // A load clears the count to whether the burst's first packet left in it.
-    const auto rdec =
-        l.both(l.both(l.both(taken, rr.at("last")), l.same(rr.at("tag"), d.at("tag"))),
-               l.inv(l.eq(rsent, 0)));
-    l.b.update(rsent,
-               l.pick(rload, l.zext(rq_fire, piece_bits),
-                      l.pick(l.both(rq_fire, l.inv(rdec)), l.plus(rsent, l.num(piece_bits, 1)),
-                             l.pick(l.both(rdec, l.inv(rq_fire)),
-                                    l.minus(rsent, l.num(piece_bits, 1)), rsent))));
+  if (!(no_split && multi)) {
+    const auto req_serial = multi ? l.pick(rload, serial_now, rserial) : one;
+    // A packet leaving in the load cycle takes the new burst's narrow-split mark, not the held one.
+    const auto sent_split = multi ? l.pick(rload, rsplit_now, rsplit) : zero;
+    piece_count::step(l, r_count, l.both(l.both(rq_fire, req_serial), l.inv(sent_split)),
+                      l.both(l.both(taken, l.both(mine, l.inv(split_hit))), rr.at("last")));
+    if (p.serialize && multi) {
+      // A load clears the count to whether the burst's first packet left in it.
+      const auto rdec =
+          l.both(l.both(l.both(taken, rr.at("last")), l.same(rr.at("tag"), d.at("tag"))),
+                 l.inv(l.eq(rsent, 0)));
+      l.b.update(rsent,
+                 l.pick(rload, l.zext(rq_fire, piece_bits),
+                        l.pick(l.both(rq_fire, l.inv(rdec)), l.plus(rsent, l.num(piece_bits, 1)),
+                               l.pick(l.both(rdec, l.inv(rq_fire)),
+                                      l.minus(rsent, l.num(piece_bits, 1)), rsent))));
+    }
+    const auto release =
+        multi ? l.both(rq_fire, final_now)
+              : l.both(exact_any ? l.both(r_fire, l.inv(gathering)) : r_fire, up.at("last"));
+    l.b.update(busy, l.pick(rload, l.inv(multi ? l.both(rq_fire, final_now) : zero),
+                            l.pick(release, zero, busy)));
+    read_packet();
   }
-  const auto release =
-      multi ? l.both(rq_fire, final_now)
-            : l.both(exact_any ? l.both(r_fire, l.inv(gathering)) : r_fire, up.at("last"));
-  l.b.update(busy, l.pick(rload, l.inv(multi ? l.both(rq_fire, final_now) : zero),
-                          l.pick(release, zero, busy)));
-  read_packet();
   io.out("up_rrsp", "valid", up_valid);
   io.out("down_rrsp", "ready", l.both(io.active(up_r_ready), l.inv(hold)));
   io.fields_out("up_rrsp", up, p.data_bits, false);
