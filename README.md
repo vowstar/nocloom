@@ -208,7 +208,8 @@ all tests.
 
 Formal tests also need SymbiYosys (`sby`) with Z3, slang, Lean
 4.24.0 with `lake`, and CaDiCaL 2.1, which the Lean release includes.
-The direct AXI4 port proofs require ABC (`yosys-abc` or `abc` on `PATH`).
+The direct AXI4 port proofs and fault replay require ABC (`yosys-abc` or `abc`
+on `PATH`).
 rIC3 1.5.2 is optional. The `clang-format` target reformats the sources in place.
 
 [tests/SUITES.md](tests/SUITES.md) describes the test tiers and resource limits.

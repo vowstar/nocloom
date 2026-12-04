@@ -61,6 +61,8 @@ release includes CaDiCaL 2.1. `formal_tools` runs in tier `ci`.
 
 Tests `rtl_proof_32`, `rtl_proof_64` and `rtl_proof_ar_fault` need ABC
 (`yosys-abc` or `abc` on `PATH`).
+The direct AXI4 fault matrix in `rtl_mutants_32` and `rtl_mutants_64` also
+uses ABC to search for traces and Lean to replay them.
 
 The `formal_tools` version check requires
 1.5.2 when CMake finds rIC3 or `NOCLOOM_RIC3` names it. A test that needs a

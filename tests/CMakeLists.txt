@@ -497,6 +497,13 @@ foreach(width IN ITEMS 32 64)
   set_tests_properties(rtl_proof_${width} PROPERTIES TIMEOUT 5400 LABELS "formal;release"
     PROCESSORS 2 ENVIRONMENT "LEAN_NUM_THREADS=2")
   nocloom_test_memory(6144 rtl_proof_${width})
+  add_test(NAME rtl_mutants_${width}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_rtl_mutants.py
+      --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/rtl_mutants_${width}
+      --width ${width} --cadical ${NOCLOOM_CADICAL} --jobs 6)
+  set_tests_properties(rtl_mutants_${width} PROPERTIES TIMEOUT 7200 LABELS "formal;release"
+    PROCESSORS 12 ENVIRONMENT "LEAN_NUM_THREADS=2")
+  nocloom_test_memory(18432 rtl_mutants_${width})
 endforeach()
 add_test(NAME rtl_proof_ar_fault
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_rtl_proof_control.py
