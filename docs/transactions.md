@@ -1,8 +1,8 @@
 # Transactions
 
-Related manuals: [Read response interleaving](read-responses.md),
-[Packets](packets.md), [Progress and target timeouts](timeout-and-progress.md),
-[Exclusive access](exclusive-access.md), [AXI5 atomic transactions](axi5-atomic.md).
+Related manuals: [Target capacity](target-capacity.md),
+[Read responses](read-responses.md), [Packets](packets.md), [Timeouts](timeout-and-progress.md),
+[Exclusive](exclusive-access.md), [AXI5 atomic](axi5-atomic.md).
 
 ## Initiator capacity
 
@@ -40,17 +40,12 @@ An entry frees when its last response reaches the initiator.
 
 ## Target capacity
 
-AXI4 and AXI3 accept 1 to 16, 32, 64 or 128 entries. Read-write AXI4 and
-AXI3 can set [separate pools](target-capacity.md#split-read-and-write-pools).
-See [target limits](target-capacity.md#limits-by-protocol) for every protocol.
-
-| Transfer | Capacity and order |
-| --- | --- |
-| Target default | Configured capacity 1, independent of transport capacity. Tagged classic Wishbone can queue another write packet. Back-to-back APB can queue a write and hold a response for the network |
-| Full AXI | See [release timing](#capacity-and-ordering-boundaries), including silent timeout reclamation. Writes can overlap across IDs. Read overlap depends on interleaving and width conversion |
-| Native atomic | Normally occupies one capacity entry until B and any required R leave. A data-returning operation uses a write slot and a read slot |
-| AXI4-Lite | Serves one direction until its earlier packets finish |
-| Saved WRAP words | Storage at the source or target does not reduce admission capacity. See [WRAP conversion](width-conversion.md#width-transformation-details) |
+Target `max_outstanding` limits, `capacity_split` pools, storage, release timing
+and local reads are in [Target capacity](target-capacity.md). Full AXI writes
+can overlap across target IDs, and read overlap follows target interleaving and
+width conversion rules. A narrow WRAP read can replay bytes from a word
+saved at the target or the initiator. This uses no extra admission entry.
+See [WRAP conversion](width-conversion.md#width-transformation-details).
 
 ## Target identifiers
 
@@ -79,12 +74,16 @@ A route class that does not reach the target has no index.
 | Map field in `ports.<target>` | Meaning |
 | --- | --- |
 | `width` | Width of the ID port |
+| `policy` | `"pooled"` when the target uses `id_policy: pooled` |
+| `slots_per_direction` | Pooled ID slot count per direction with shared packet capacity |
+| `read_slots`, `write_slots` | Pooled ID slot counts with split packet capacity |
 | `fields` | Fields on the port with `lsb` and `width`. Zero-width fields are absent |
 | `sources` | Initiator and `source_path` (route class index) of each index, in index order |
 | `folded` | True when the port carries the folded form |
 
-Target port widths come from `id_width` (up to 31 bits so `2^id_width` fits
-32-bit unsigned counts) or the [default width](width-conversion.md#axi-targets).
+Target port widths come from `id_width` or the
+[default width](width-conversion.md#axi-targets). The `id_width` limit of 31
+keeps the count `2^id_width` representable as an unsigned 32-bit integer.
 A default width for several bursts holds all three fields when each connected
 initiator has one route class. An `atomic: target` port without `id_width` also
 gets a width holding all three fields.
@@ -103,10 +102,10 @@ Set `id_policy` on a full AXI target to choose the allocation rule.
 | `pooled` | One ID per active key in each direction |
 
 On a pooled AXI4, AXI5 or ACE5-Lite target, each direction has the smaller of
-its packet capacity and `2^id_width` slots. With `capacity_split`, use the
-configured quota for that direction. Set a
-nonzero `id_width`, `max_outstanding` above 1 and one flow. Exclusives,
-timeouts and `atomic: target` are unsupported.
+its direction capacity (`reads` or `writes` with `capacity_split`, otherwise
+`max_outstanding`) and `2^id_width` ID-pool slots. Set a nonzero `id_width`,
+`max_outstanding` above 1 and one flow. Exclusives, timeouts and
+`atomic: target` are unsupported.
 
 The first request of a key takes the lowest free ID. Further requests of that
 key share the ID and complete in order. A new key waits when every ID is live.
@@ -114,10 +113,8 @@ key share the ID and complete in order. A new key waits when every ID is live.
 Slot tables count owned RLAST and ordinary B transfers from the ID return stage.
 Two-part writes need both parts. The last request of a key frees its ID.
 Row tables count a selected native B or the expected final read beat on receipt.
-The target must return IDs it owns.
-
-The target ID port in the map and bundle reports `slots_per_direction` for a
-shared pool or `read_slots` and `write_slots` for a split pool.
+The target must return IDs it owns. The map and bundle record the ID slot
+counts under the target's ID port.
 
 ## Folded target identifiers
 
@@ -198,7 +195,10 @@ B matches the oldest eligible write of BID. Two-part writes need both parts.
 follow the configured layout, ID policy and read mode.
 
 Refused directions hold entries until their responses leave. Local writes keep
-target ID order. See [local reads](target-capacity.md#local-read-completion).
+ID order. A [local read](target-capacity.md#local-read-completion) on a full AXI
+target waits for earlier target beats and completes in order with earlier local
+reads. A row table also checks for buffered target tails.
+
 AHB accepts the next packet after the previous packet's final response transfers
 to the network. The AXI initiator can deliver B or the final R beat later.
 AXI4-Lite and pipelined Wishbone overlap one direction at a time.

@@ -157,3 +157,6 @@ Some targets bypass an empty read response buffer without an extra cycle for
 target reads that do not merge widths. This applies when
 `read_interleaving_disabled: true` is set, or on read-only targets with one
 flow and effective target ID width 0.
+
+See the [RTL proof scope](formal-sva.md#target-capacity-and-wrap-reads) for
+row ownership, read data and write completion.

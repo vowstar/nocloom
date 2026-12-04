@@ -66,7 +66,8 @@ covers ready/valid behavior.
 The plan lists unsupported logging and endpoint pool contracts, including
 atomic transactions. Selecting one of those checkers fails with its reason.
 The same networks still have checks for switches, pipes and width adapters.
-AXI4 row-table pools need a checker that binds their row and order queues.
+AXI4 row-table pools need a [separate checker](#target-capacity-and-wrap-reads)
+that binds their row and order queues.
 
 When a write pipe shares registers with a packetizer, the pipe checker
 covers its handshakes and independent fields. The shared data and write
@@ -189,3 +190,60 @@ selection to generate this checker.
 --extensions tests/formal/sva/lite_bindings.json \
     --extension-source tests/formal/sva/extension.sv --select response_fragment_stall
 ```
+
+## Target capacity and WRAP reads
+
+The target adapter checks bind to generated RTL. They track requests and
+responses at the ports and compare them with row ownership and completion.
+The split-pool checks below allow reads and writes to overlap. The invalid
+read, packed read and pooled ID checks allow native writes of two to four
+beats. The packed read and pooled ID checks assume legal target responses.
+
+| Mechanism | Unbounded checks and scope |
+| --- | --- |
+| Invalid target reads | Two read and two write rows, two IDs, interleaved INCR reads of one to four beats. An accepted beat reports an error on the direct or buffered path in two cases. A mismatched non-pooled RID has an eligible fallback read, or a matching RID has incorrect RLAST. See [read responses](read-responses.md#unexpected-target-response-ids) |
+| Packed reads | Two read and two write rows, one ID, no read interleaving. A word-aligned four-beat halfword WRAP crosses two 32-bit words. Each valid byte of a successful read matches its target word. RUSER matches the first target beat |
+| Response order | The two-read, two-write row case uses two IDs and interleaving. Unbounded checks prove read FIFO order per ID, paired read response identity, younger reads waiting for older partners, and global read rank order. The three-read, three-write row case uses two IDs and address windows. It proves read FIFO order per ID and both queue counts. Its cover reaches simultaneous retirement, receipt and admission at step 4 |
+| Pooled IDs | Two read and two write rows, four logical IDs, one- or two-beat reads. The cumulative handshake counts match both physical IDs in each direction |
+| Mixed write completion | Three write rows in a 32-row split pool. Local and native writes share one ID and can interleave with reads. The checks cover single-beat writes and writes of two to four beats. Each write keeps its error flag. Only a paired native write at the head of its ID queue starts the B timer |
+
+Split pools with 32 rows also have unbounded checks. The invalid-read,
+packed-byte and release checks use one row in the direction under test.
+The pooled-ID checks use two rows in that direction.
+
+Two source tags can interleave a 16-beat byte WRAP and an eight-beat
+halfword WRAP on a 32-bit interface. The packetizer checks cover each valid
+byte and response status under backpressure. Each response keeps the user
+bits that the outlet supplied for its tag.
+In both packet-limit modes, the saved tail completes if the receiver keeps
+offering ready cycles. To generate both proof inputs, build the test fixtures
+and run the `target_capacity_formal_bind` test. In its `wrap` and
+`wrap_split` directories, elaborate `formal_top.sv` with `network.v` and
+select `source_wrap_formal_top`.
+
+With two read and two write rows, one ID and a direct read response path, a
+held read of one to four beats releases. A selected native write reaches
+its own WLAST. Each full pool eventually releases a row. These checks
+require ready receivers, target responses and all remaining source write beats.
+
+For shared pools of 32, 64 and 128 rows, the port balance, full flag, queue
+updates and turn changes have unbounded checks. Row occupancy has unbounded
+checks with the cone cut at its boundary. With arbitrary inputs, the
+overflow check reaches the first 32, 64 or 128 steps, respectively.
+Accounting for a new AR of each ID was checked through steps 35, 65 and 130.
+
+Fixed legal traffic fills the pools at depths 33, 65 and 129. A scheduled
+256-beat INCR read reaches the source tail at depth 259, with its position
+checked through depth 601. The maximum AR timeout is 1,048,576 cycles.
+Its counter step and expiry have unbounded proofs. Holding an AR from reset
+reaches the failed state at depth 1,048,578. Icarus replays the boundary
+traces cycle by cycle.
+
+For arbitrary mixed traffic, 22 obligations remain open in the combined
+RTL at each of 32, 64 and 128 shared rows. Some bounds stop below ten steps.
+Two simulation engines each compare 1,848 transactions.
+
+The [Lean ordering model](../formal/lean/README.md) proves abstract queue
+and row transitions, with rank bounds checked for capacities from 2 to 128.
+A refinement proof from the generated row-table RTL to that model remains
+open.
