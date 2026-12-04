@@ -451,6 +451,7 @@ initial begin : tgt_cut_w
     end else begin
       @(posedge clk_main);
       check(!nl_t_cut_full_wvalid, "CUT_DATALESS_NO_W");
+      @(negedge clk_main);  // drive B away from the sampling edge
     end
     nl_t_cut_full_bid = id; nl_t_cut_full_bresp = 3'd0;
     nl_t_cut_full_bcomp = 1'b1;

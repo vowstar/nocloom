@@ -842,6 +842,7 @@ initial begin : target_w
   @(negedge clk_main); nl_t_ram_bvalid = 0;
   repeat (6) @(posedge clk_main);
   check(!b_seen[0], "NO_EARLY_B_AFTER_COMP0");
+  @(negedge clk_main);  // drive the next B away from the sampling edge
 
   // 2) Write 1: Combined B (OKAY + Fail) interleaved while write 0 is half-done.
   nl_t_ram_bid = got_awid[1]; nl_t_ram_bresp = 2'd0; nl_t_ram_bcomp = 1'b1;
@@ -856,6 +857,7 @@ initial begin : target_w
   @(negedge clk_main); nl_t_ram_bvalid = 0;
   repeat (6) @(posedge clk_main);
   check(!b_seen[2], "NO_EARLY_B_AFTER_MATCH2");
+  @(negedge clk_main);  // drive the next B away from the sampling edge
 
   // 4) Write 3 (Invalid): Combined B (OKAY + None) interleaved while 0 and 2 are half-done.
   nl_t_ram_bid = got_awid[3]; nl_t_ram_bresp = 2'd0; nl_t_ram_bcomp = 1'b1;
