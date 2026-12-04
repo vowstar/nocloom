@@ -511,6 +511,15 @@ add_test(NAME rtl_proof_ar_fault
 set_tests_properties(rtl_proof_ar_fault PROPERTIES TIMEOUT 600 LABELS "formal;release"
   PROCESSORS 2 ENVIRONMENT "LEAN_NUM_THREADS=2")
 nocloom_test_memory(2048 rtl_proof_ar_fault)
+foreach(sources IN ITEMS 1 2)
+  add_test(NAME port_read_proof_${sources}x1
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_port_read_proof.py
+      --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/port_read_proof_${sources}x1
+      --sources ${sources} --cadical ${NOCLOOM_CADICAL} --ric3 ${NOCLOOM_RIC3})
+  set_tests_properties(port_read_proof_${sources}x1 PROPERTIES TIMEOUT 1800 LABELS "formal;release"
+    PROCESSORS 2 ENVIRONMENT "LEAN_NUM_THREADS=2")
+  nocloom_test_memory(6144 port_read_proof_${sources}x1)
+endforeach()
 add_test(NAME read_refinement
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_read_refinement.py
     --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/read_refinement)

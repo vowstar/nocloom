@@ -38,7 +38,7 @@ A build with `NOCLOOM_BUILD_TESTS` also needs these tools.
 Tests with the `formal` label also need SymbiYosys (`sby`) with the Z3 solver,
 slang, and Lean 4.24.0 with `lake`. They also need CaDiCaL 2.1, which the Lean
 release includes. The direct AXI4 port proofs and fault replay require ABC
-(`yosys-abc` or `abc` on `PATH`). rIC3 1.5.2 is optional.
+(`yosys-abc` or `abc` on `PATH`). The read-order tests require rIC3 1.5.2.
 
 CMake finds CaDiCaL and rIC3 and prints their versions. It does not check the
 other formal tools. The tests fail without the tools they need. The `quick`
@@ -96,7 +96,7 @@ a complete definition.
 | `NOCLOOM_OTHER_CXX` | Empty | Path of that second compiler. Empty searches `PATH`. A path that fails the configure check stops configuration |
 | `NOCLOOM_IPXACT_SCHEMA_DIR` | Empty | IEEE 1685-2009 schema directory. Registers the IP-XACT schema test, which also needs `xmllint` |
 | `NOCLOOM_CADICAL` | `cadical` on `PATH` | CaDiCaL 2.1 for the Lean SAT checks. Test `formal_tools` checks the version |
-| `NOCLOOM_RIC3` | `rIC3` on `PATH` | rIC3. When set or found, test `formal_tools` requires version 1.5.2 |
+| `NOCLOOM_RIC3` | `rIC3` on `PATH` | rIC3 1.5.2 for the read-order tests. Test `formal_tools` checks the version when set or found |
 
 A top-level build defaults to the `Release` build type. A build with tests
 requires clang-format and cppcheck. CMake checks the stated dependency versions.

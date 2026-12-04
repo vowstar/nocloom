@@ -64,9 +64,9 @@ Tests `rtl_proof_32`, `rtl_proof_64` and `rtl_proof_ar_fault` need ABC
 The direct AXI4 fault matrix in `rtl_mutants_32` and `rtl_mutants_64` also
 uses ABC to search for traces and Lean to replay them.
 
-The `formal_tools` version check requires
-1.5.2 when CMake finds rIC3 or `NOCLOOM_RIC3` names it. A test that needs a
-missing tool fails.
+Tests `port_read_proof_1x1` and `port_read_proof_2x1` need rIC3 1.5.2.
+`formal_tools` checks the version when CMake finds rIC3 or
+`NOCLOOM_RIC3` names it.
 
 ## Verify manifest
 
