@@ -1,9 +1,8 @@
 # Netlist
 
-`--netlist` adds `nocloom_<name>.netlist.txt`. It lists the hardware that
-`nocloom_<name>.v` prints, one record per line. The bundle lists the file with
-role `netlist`. The flag adds nothing else to the other files.
-The [format](#format) section at the end lists the records.
+`--netlist` adds `nocloom_<name>.netlist.txt` with one hardware
+[record](#format) per line. The bundle lists it with role `netlist`.
+This flag adds only the netlist.
 
 ## Lean check
 
@@ -19,15 +18,14 @@ prints, and rejects any other text.
 | Registers, clock gates, synchronizer cells | Compared one by one with the netlist |
 | Parity keep buffers | One instance per `keep` value, with the exact width, instance name and pin connections |
 
-For a `keep` value, `i` is its number, `a` its operand number, and `w` its
-width. The printer uses the decimal forms of these numbers in the instance.
+For a `keep` value, the printer uses decimal numbers for value `i`,
+operand `a` and width `w`.
 
 ```text
 _nocloom_parity_keep #(.WIDTH(w)) nl_internal_vi_keep (.d(nl_internal_va), .q(nl_internal_vi));
 ```
 
-Both pins connect to whole nets of width `w`. The cell model gives `q` the
-value of `d`.
+Both pins connect to whole nets of width `w`. The cell model assigns `d` to `q`.
 
 The check covers the top module and netlist. Cell files are outside its
 scope. CTest runs `netlist_roundtrip` on every example and on definitions
@@ -36,8 +34,8 @@ for the transport step checker.
 
 ## Checks of the Verilog meaning
 
-`check_sound` uses the Lean meaning of the printed subset. Three tests compare
-that meaning with other tools. They are evidence, not proof.
+`check_sound` uses Lean's semantics for the printed subset. These tests
+compare sampled values and structure with other tools.
 
 | Test | What it compares |
 | --- | --- |
@@ -50,8 +48,59 @@ computes `Netlist.eval` and `Split.update`. The comparison covers the values
 that the stimulus reaches. Inputs change only while every clock is low. There
 is no `x` or `z`, and the cell models are the ones that NocLoom writes.
 
-The three tests are in tier `release`. `rtl_differential_small` runs four small
-designs and the signed order change in tier `ci`.
+The three tests are in tier `release`. Tier `ci` runs `rtl_differential_small`
+on four designs and the signed order change. See the
+[design list](../tests/run_netlist_roundtrip.py) and
+[clock variants](../tests/run_rtl_differential.py).
+
+## Port theorems
+
+CTest runs `rtl_proof_32` with 32-bit data and asynchronous reset, and
+`rtl_proof_64` with 64-bit data and synchronous reset, on direct AXI4 pairs.
+The proofs use `check` to compare Verilog with the netlist and bind ports by name.
+Both proofs and fault replay require ABC (`yosys-abc` or `abc` on `PATH`).
+
+`rtlRefines` maps every `Admitted` run to a transport run from empty state.
+`rtlSpec` uses the following premises.
+
+| Premise | Requirement |
+| --- | --- |
+| `Admitted` | Reset is active on the first edge and released on later edges. The initiator offers only single-beat reads and writes after reset |
+| `AxiSources` | The initiator offers aligned, full-width INCR requests |
+| `AxiTargets` | The target offers R and B in request order, with the matching IDs and without EXOKAY. R follows its AR and has RLAST set. B follows its AW and W |
+| `AxiWaits` | Endpoint waits last at most two consecutive edges. This covers stalls on target AR, AW and W and initiator R and B. It also covers waiting for the target to offer R or B for an open request. When one of AW or W has transferred at the initiator, the same bound applies to waiting for the other offer |
+
+`rtlSpec` proves ordered AR and AW forwarding within the 64 KiB window.
+Forwarded AR and AW keep the address, length, size, burst, protection and
+ID. They carry the mapped cache field and a cleared lock. In-window writes
+also forward W in order, with matching strobes, enabled bytes and WLAST.
+
+R and B match their initiator requests in order and carry the matching IDs.
+R has RLAST set, and B follows its W. In-window responses carry the target
+status and OKAY read data. Out-of-window requests receive DECERR. Read data
+is zero on errors.
+
+Target AR, AW and W and initiator R and B hold VALID and the checked payload
+while stalled. Initiator AR, AW and W stall for at most 17 consecutive edges.
+Each accepted AR or AW gets its response within 81 edges. An in-window
+request also gets its target AR or AW handshake within 81 edges.
+
+See the [fault list](../tests/rtl_mutants.py) and the
+[fault test](../tests/run_rtl_mutants.py) for changes that preserve the theorem.
+
+CTest runs `port_read_proof_1x1` and `port_read_proof_2x1` on fixtures with one
+or two initiators, one target and `max_outstanding: 1` in `transport`.
+Reset is active on the first edge and released on every later edge. After
+reset, each initiator offers only single-beat reads and writes. The target
+transfers R only while a read is open. On each target R transfer, RLAST is
+high exactly on beat ARLEN + 1 of the oldest open read. The target asserts
+BVALID only for an open write.
+
+`checkedRead` proves that the j-th final R transfer at `s0` answers its j-th
+AR transfer. The AR transfer occurs on an earlier edge, and R carries its
+ARID. The count of AR transfers minus final R transfers at `s0` stays between
+zero and three. The theorem proves read-order safety only. It gives no
+progress guarantee or response deadline.
 
 CMake takes CaDiCaL and rIC3 from `NOCLOOM_CADICAL` and `NOCLOOM_RIC3`, or
 finds `cadical` and `rIC3` on the path, and prints their versions. Test
@@ -59,21 +108,27 @@ finds `cadical` and `rIC3` on the path, and prints their versions. Test
 and CaDiCaL is 2.1. Lean 4.24 rejects the LRAT proofs of CaDiCaL 3.0. The Lean
 release includes CaDiCaL 2.1. `formal_tools` runs in tier `ci`.
 
-Tests `rtl_proof_32`, `rtl_proof_64` and `rtl_proof_ar_fault` need ABC
-(`yosys-abc` or `abc` on `PATH`).
-The direct AXI4 fault matrix in `rtl_mutants_32` and `rtl_mutants_64` also
-uses ABC to search for traces and Lean to replay them.
+The read-order tests use rIC3 1.5.2 to produce a certificate. The
+`formal_tools` version check runs when CMake finds or is given rIC3.
 
-Tests `port_read_proof_1x1` and `port_read_proof_2x1` need rIC3 1.5.2.
-`formal_tools` checks the version when CMake finds rIC3 or
-`NOCLOOM_RIC3` names it.
+The trusted base of `rtlRefines`, `rtlSpec` and `checkedRead` includes
+`propext`, `Classical.choice`, `Quot.sound`, `Lean.ofReduceBool` and
+`Lean.trustCompiler`. This includes Lean's compiled evaluation of the
+structural and certificate checks.
+
+ABC and rIC3 supply candidate invariants. Lean checks that reset establishes
+each invariant, each step preserves it and it implies the checked property.
+CaDiCaL supplies LRAT certificates, which Lean checks. All three solvers are
+outside the trusted base.
+
+The theorems use Lean's Verilog-2001 subset. All registers share one ungated
+clock. The model samples two-valued signals and reset on rising edges.
 
 ## Verify manifest
 
 `--verify-manifest` writes the netlist and `nocloom_<name>.verify_manifest.json`.
-The bundle lists them with the roles `netlist` and `verify_manifest`. The flag
-adds nothing else to the other files. The manifest names netlist values by
-their number. Like the other JSON files, it starts with the field `_license`.
+The bundle lists them as `netlist` and `verify_manifest`. The manifest starts
+with `_license` and refers to netlist values by number.
 
 | Field | Content |
 | --- | --- |
@@ -84,10 +139,8 @@ their number. Like the other JSON files, it starts with the field `_license`.
 | `ports` | Each port: `name`, `input` (true for an input), `width` and `value`, the input value or the value that drives the output |
 | `parts` | Per lowering step: `step`, `kind`, `registers`, the `clocks` and `resets` of those registers, `inputs` (values of other parts that it reads) and `outputs` (its values that other parts or output ports read) |
 | `origins` | For each value, the number of its part |
-| `channels` | Each channel at a pipe, switch output, link, crossing or width adapter boundary: `name`, `valid`, `ready`, `clock`, `reset` and `fields`. Each field has a `name`, a `width` and a `value`. A field that the hardware does not use has the value `null`. Transport fields carry their names, such as `last`. Fields after the transport fields keep their position as name, such as `field21`. The fields of a pipe on an AXI channel at an endpoint port are `field0` and up |
+| `channels` | Each channel at a pipe, switch output, link, crossing or width adapter boundary: `name`, `valid`, `ready`, `clock`, `reset` and `fields`. Each field gives `name`, `width` and `value`. Unused fields have `null` values. Transport fields use names such as `last`, and later fields use positions such as `field21`. AXI endpoint pipe fields start at `field0`. Source packet and marker pipes can also use positions |
 | `signals` | Named internal values, such as arbiter owners, pipe slot flags and pool boundaries. Pool boundary names can also appear as channel values |
-
-Source packet and marker pipes can also use positional field names.
 
 The `clock` and `reset` of a channel are those of the domain that samples its
 handshake. The clock is the clock port of the domain. For a divided or enabled
@@ -149,9 +202,8 @@ one switch output to prove that at most one input is ready. That formula reads
 no register after the edge. Two changes must fail: a stale fragment against a
 changed netlist, and a ready that ignores the selection.
 
-The test also compares the manifests of the other `netlist_roundtrip` designs,
-of divided, enabled and gated clock domains and of separate paths that join.
-The test runs in tier `ci`.
+In tier `ci`, the test compares the `netlist_roundtrip` manifests, including
+divided, enabled and gated clocks and separate paths that join.
 
 `GenericNoC.QueueComposition.Chain.sound` joins queue contracts that agree on
 their shared transfers. The joined queue keeps delivery order and holds at most
