@@ -2200,6 +2200,8 @@ Axi4OutletProfile axi4_outlet_profile(const NetworkPlan &plan, unsigned index) {
       tp_tf || (tp.axi5 && (tp.axi5->prefetch || tp.axi5->shareable_cache)) ? 3U : 2U;
   profile.extended_read_ok = plan.extended_read_ok;
   profile.id_sources = reaching_sources(plan, tp.name);
+  profile.constant_source = profile.compact_rows && plan.sources.size() == 1 &&
+                            profile.id_sources.size() == 1 && profile.source_bits > 0;
   if (profile.axi5_ports.mmu_valid && !plan.axi5_attributes.mmu_valid &&
       !profile.id_sources.empty() && std::ranges::all_of(profile.id_sources, [&](unsigned si) {
         return axi5_request_ports(plan.sources[si].axi5).mmu_always_valid;

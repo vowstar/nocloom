@@ -4291,10 +4291,6 @@ Result<NodeHardware> lower_axi4_outlet(const Axi4OutletProfile &p) {
     return Result<NodeHardware>::failure(
         error("NCL_AXI4_CAPACITY_COMBINATION", "pooled_id_bits",
               "Pooled target IDs are not supported on AXI3 targets"));
-  if (compact && p.fused_merge)
-    return Result<NodeHardware>::failure(
-        error("NCL_AXI4_CAPACITY_COMBINATION", "max_outstanding",
-              "Row-table targets do not support target width merging"));
   if (p.atomic && p.atomic_target == AtomicAccess::Network) {
     auto inner = p;
     inner.atomic = false;

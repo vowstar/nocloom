@@ -94,12 +94,14 @@ struct Axi4OutletProfile {
   bool compact_rows = false;
   // Observe response arbitration and order-table transitions in the verification fixture.
   bool monitor_capacity = false;
-  // Request target width merging in the row-table plan. Generation rejects this combination.
+  // Narrow-to-wide target merge fused directly into the compact outlet.
   bool fused_merge = false;
   // Low address bits kept in compact read rows (0 omits the read cursor when unused) and compact
   // write rows (0 unless error logging or network exclusive monitoring observes write addresses).
   unsigned read_cursor_bits = 0;
   unsigned write_address_bits = 0;
+  // Single reachable initiator with constant per-direction source code; omits stored source bits.
+  bool constant_source = false;
   // The global indices of the sources reaching the target, with their part of the key in id_key.
   // A target ID is the flow number in its lowest bits, the key's index above it, then AxID.
   // The network gives a port narrower than these fields the folded form below.

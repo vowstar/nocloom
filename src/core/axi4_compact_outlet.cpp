@@ -1,5 +1,6 @@
 #include "axi4_compact_outlet.hpp"
 #include "attribute_map.hpp"
+#include "axi4_width_plan.hpp"
 #include "beat_stage.hpp"
 #include "burst_faces.hpp"
 #include "byte_groups.hpp"
@@ -62,21 +63,23 @@ unsigned extra_key_bits(const Axi4OutletProfile &p) {
 }
 
 bool keeps_burst_shape(const Axi4OutletProfile &p) {
-  return p.read_cursor_bits > 0 || p.response_run_bits > 0;
+  return p.read_cursor_bits > 0 || p.fused_merge || p.response_run_bits > 0;
 }
 
 // Per-key active native read progress (`r.key#.{in_prog,left,cursor}`) keeps row left/cursor
 // immutable, drops `row.first`, and shrinks `row.shape` (3b) to `row.burst` (2b) whenever the
 // key space is small enough that eliminating per-row progress write-back muxes pays back the
-// per-key register file (non-interleaving 1 key, or wide >= 512b targets with <= 16 keys). On
-// narrower targets, keeping progress in the rows avoids fixed per-key state and removes the 2^P
-// key mux from the native R critical path.
+// per-key register file (non-interleaving 1 key, fused cross-width <= 32 keys, or wide >= 512b
+// targets with <= 16 keys). On narrower non-fused targets, keeping progress in the rows avoids
+// fixed per-key state and removes the 2^P key mux from the native R critical path.
 bool uses_keyed_progress(const Axi4OutletProfile &p, unsigned r_cap, unsigned target_id_bits) {
   if (p.write_only)
     return false;
   if (!p.interleave)
     return true;
-  return p.data_bits >= 512 && target_id_bits <= 4 && (1U << target_id_bits) <= r_cap;
+  const bool fits4 = p.data_bits >= 512 && target_id_bits <= 4 && (1U << target_id_bits) <= r_cap;
+  const bool fits5 = p.fused_merge && target_id_bits <= 5 && (1U << target_id_bits) <= r_cap;
+  return fits4 || fits5;
 }
 
 // Whether `row.id` can be recovered directly as a bit slice of the order-queue matching key.
@@ -151,8 +154,39 @@ ValueId advance_cursor(Logic &l, ValueId cursor, ValueId size, ValueId shape, un
                               shape_to_wrap_len(l, shape), sizes);
 }
 
+// Target width-conversion burst plan via shared `axi4_width_plan` (multi-word narrow WRAP reads
+// whose start is unaligned to the target word remain mode 0 native passthrough).
+Axi4WidthPlan compute_fused_plan(Logic &l, const Fields &f, bool write, unsigned bytes, unsigned t,
+                                 unsigned lb) {
+  const auto raw_a = f.at(f.contains("start_address") ? "start_address" : "address");
+  const unsigned ab = std::max(l.width(raw_a), lb + t + 2);
+  auto plan = axi4_width_plan(l, f, write, bytes, t, lb, ab, l.num(ab, bytes), !write);
+  if (l.global_addresses.contains(raw_a.index))
+    plan.start = l.global(plan.start);
+  return plan;
+}
+
+// Byte mask for packed INCR words held in H[deq] (prefix from start_low when in_start_word,
+// suffix from cursor beat offset + remaining source beats via shared `axi4_incr_read_upper_lanes`).
+ValueId read_word_byte_mask(Logic &l, ValueId size, ValueId shape, ValueId merge,
+                            ValueId in_start_word, ValueId start_low, ValueId cursor,
+                            ValueId sub_left, unsigned bytes, unsigned t, unsigned lb) {
+  const auto one = l.bit(1);
+  const auto all_ones = l.b.unary(Op::BitNot, l.num(bytes, 0), bytes);
+  const auto upper =
+      axi4_incr_read_upper_lanes(l, size, l.b.slice(cursor, 0, t), sub_left, one, bytes, t, lb);
+  ValueId mask = l.num(1, 0);
+  for (unsigned byte = 0; byte < bytes; ++byte) {
+    const auto lane = l.num(t, byte);
+    const auto from = l.either(l.inv(in_start_word), l.inv(l.below(lane, start_low)));
+    const auto keep = l.both(from, l.b.slice(upper, byte, 1));
+    mask = byte ? l.b.concat(keep, mask) : keep;
+  }
+  return l.pick(l.both(merge, l.eq(shape, 1)), mask, all_ones);
+}
+
 struct CompactRow {
-  ValueId occupied{}, is_read{}, is_miss{}, first{}, dataless{};
+  ValueId occupied{}, is_read{}, is_miss{}, first{}, merge{}, dataless{};
   ValueId id{}, source{}, tag{};
   ValueId size{}, left{}, shape{}, cursor{};
   ValueId lock{}, user_head{};
@@ -169,6 +203,7 @@ struct RSlot {
   ValueId data{}, data_user{}, user{}, code{}, excl{};
   ValueId row{}, ahead{}, id{}, source{}, tag{}, flow{}, key{};
   ValueId size{}, shape{}, cursor{}, tail{}, first{};
+  ValueId merge{}, in_start_word{}, start_low{}, sub_left{};
 };
 
 struct CompactOutletLowering {
@@ -275,7 +310,8 @@ CompactOutletLowering::CompactOutletLowering(const Axi4OutletProfile &p, unsigne
       shared_ahead_bits(std::max(r_ahead_bits, w_ahead_bits)),
       sources(
           static_cast<unsigned>(p.id_route ? p.id_route->sources.size() : p.id_key.sources.size())),
-      const_src(false), stored_source_bits(p.source_bits),
+      const_src(p.constant_source && p.source_bits > 0 && p.id_sources.size() == 1),
+      stored_source_bits(const_src ? 0U : p.source_bits),
       network(p.exclusive_target.mode == ExclusiveAccess::Network),
       passthrough(p.exclusive_target.mode == ExclusiveAccess::Target),
       owned(passthrough && !p.exclusive_target.id_flags.empty()), indexed(true),
@@ -298,7 +334,11 @@ CompactOutletLowering::CompactOutletLowering(const Axi4OutletProfile &p, unsigne
           (p.axi5_ports.read_cmo || p.axi5_ports.deallocation || p.axi5_ports.shareable_cache)),
       has_read_cmo(!p.write_only && p.axi5_ports.read_cmo && p.axi5_attributes.cmo > 0),
       has_read_snoop(!p.write_only && p.axi5_ports.read_snoop),
-      has_ar_domain(!p.write_only && p.axi5_ports.domain), cursor_bits(p.read_cursor_bits),
+      has_ar_domain(!p.write_only && p.axi5_ports.domain),
+      cursor_bits(p.fused_merge
+                      ? std::max(p.read_cursor_bits,
+                                 static_cast<unsigned>(std::bit_width(p.data_bits / 8) - 1))
+                      : p.read_cursor_bits),
       w_addr_bits(p.write_address_bits), ilv(p.interleave),
       direct(p.interleave && p.response_direct), report_only(timeout && !p.timeout_error_on_expiry),
       write_timer(timeout && !p.read_only), windowed(!p.mappings.empty()),
@@ -658,15 +698,149 @@ void CompactOutletLowering::build() {
   const Fields w_in = request("wreq");
   const Fields r = request("rreq");
   const unsigned bytes = p.data_bits / 8;
+  const unsigned t_word = std::bit_width(bytes) - 1;
+  const bool use_w_merge = p.fused_merge && !p.read_only;
 
+  // Fused write-side beat gatherer (shares w.data/w.strobes as its gathering word; only shifted
+  // multi-word narrow WRAP writes keep a hold word; zero states when !use_w_merge).
   const auto wdata_reg = !p.read_only ? l.state("w.data", p.data_bits) : l.num(p.data_bits, 0);
   const auto wstrb_reg = !p.read_only ? l.state("w.strobes", bytes) : l.num(bytes, 0);
   std::optional<ValueId> wgroups_reg;
   if (!p.read_only && p.carry_groups)
     wgroups_reg = l.state("w.data_user", bytes * p.data_user_bits_per_byte);
 
-  const Fields &w = w_in;
-  const ValueId w_orig_addr = w_in.at("address");
+  Fields w = w_in;
+  ValueId w_merge_emits = one, w_merge_pass = one;
+  ValueId w_orig_addr = w_in.at("address");
+  struct WriteMergeRegs {
+    ValueId active_pkt{}, mode{}, length{}, size{}, start{}, kind{}, start_word{}, shift{};
+    ValueId fresh_word{}, hold_data{}, hold_be{}, sent{}, acc_error{};
+    ValueId hold_groups{}, level{}, orig_addr{};
+    ValueId keep_word{}, emit_word{}, to_hold{}, emit_hold{};
+    ValueId word_data{}, word_be{}, hold_now_data{}, hold_now_be{};
+    ValueId word_groups{}, hold_now_groups{};
+    Axi4WidthPlan plan{};
+    ValueId shift_now{}, start_word_in{};
+  } wm{};
+  if (use_w_merge) {
+    const auto w_start_in = w_in.at(p.start_address ? "start_address" : "address");
+    const bool w_is_global = l.global_addresses.contains(w_start_in.index);
+    const unsigned in_ab = l.width(w_start_in);
+    const unsigned keep_ab = l.narrows(in_ab) ? l.block.keep : in_ab;
+    const unsigned sw_bits = keep_ab - t_word;
+    wm.plan = compute_fused_plan(l, w_in, true, bytes, t_word, p.packet_len_bits);
+    const auto start_off = l.b.slice(w_start_in, 0, t_word);
+    wm.shift_now = l.both(l.eq(wm.plan.mode, 2), l.inv(l.eq(start_off, 0)));
+    wm.start_word_in = l.b.slice(w_start_in, t_word, sw_bits);
+
+    wm.active_pkt = l.state("w.merge.active", 1);
+    wm.mode = l.state("w.merge.mode", 2);
+    wm.length = l.state("w.merge.length", p.packet_len_bits);
+    wm.size = l.state("w.merge.size", 3);
+    wm.start = l.address_state("w.merge.start", in_ab);
+    wm.kind = l.state("w.merge.kind", 2);
+    wm.start_word = l.state("w.merge.start_word", sw_bits);
+    wm.shift = l.state("w.merge.shift", 1);
+    wm.fresh_word = l.state("w.merge.fresh_word", 1);
+    wm.hold_data = l.state("w.merge.hold_data", p.data_bits);
+    wm.hold_be = l.state("w.merge.hold_be", bytes);
+    wm.sent = l.state("w.merge.sent", 1);
+    wm.acc_error = l.state("w.merge.error", 1);
+    if (p.carry_groups) {
+      const unsigned gbits = bytes * p.data_user_bits_per_byte;
+      wm.hold_groups = l.state("w.merge.hold_data_user", gbits);
+    }
+    if (p.level_bits)
+      wm.level = l.state("w.merge.level", p.level_bits);
+    if (w_addr_bits)
+      wm.orig_addr = l.state("w.merge.orig_addr", w_addr_bits);
+
+    const auto in_first = w_in.at("first");
+    const auto in_last_w = w_in.at("last");
+    const auto beat_mode = l.pick(in_first, wm.plan.mode, wm.mode);
+    const auto beat_shift = l.pick(in_first, wm.shift_now, wm.shift);
+    const auto beat_start_word = l.pick(in_first, wm.start_word_in, wm.start_word);
+    w_merge_pass = l.eq(beat_mode, 0);
+    const auto beat_word_hi = l.b.slice(w_in.at("address"), t_word, sw_bits);
+    const auto beat_word_full =
+        l.b.concat(l.b.slice(w_in.at("address"), t_word, in_ab - t_word), l.num(t_word, 0));
+    const auto data_mask = strobe_lanes(l.b, w_in.at("be"), bytes);
+    auto merge_into = [&](ValueId data, ValueId be, bool fresh) {
+      const auto kept = fresh ? l.num(p.data_bits, 0) : data;
+      return std::pair{l.either(l.both(kept, l.b.unary(Op::BitNot, data_mask, p.data_bits)),
+                                l.both(w_in.at("data"), data_mask)),
+                       l.either(fresh ? l.num(bytes, 0) : be, w_in.at("be"))};
+    };
+    const auto small_wrap = l.both(l.eq(beat_mode, 1), l.eq(w_in.at("burst"), 2));
+    const auto word_done = l.either(in_last_w, l.both(l.inv(small_wrap), w_in.at("ends")));
+    const auto in_start = l.both(beat_shift, l.same(beat_word_hi, beat_start_word));
+    const auto cur_fresh = l.either(in_first, wm.fresh_word);
+    const auto [fresh_data, fresh_be] = merge_into(wdata_reg, wstrb_reg, true);
+    const auto [merged_data, merged_be] = merge_into(wdata_reg, wstrb_reg, false);
+    const auto [held_data, held_be] = merge_into(wm.hold_data, wm.hold_be, false);
+    wm.word_data = l.pick(cur_fresh, fresh_data, merged_data);
+    wm.word_be = l.pick(cur_fresh, fresh_be, merged_be);
+    wm.hold_now_data = l.pick(in_first, fresh_data, held_data);
+    wm.hold_now_be = l.pick(in_first, fresh_be, held_be);
+
+    wm.emit_hold = l.both(in_start, in_last_w);
+    wm.to_hold = l.both(in_start, l.inv(in_last_w));
+    wm.emit_word = l.both(l.inv(in_start), word_done);
+    wm.keep_word = l.every(std::array{l.inv(w_merge_pass), l.inv(in_start), l.inv(word_done)});
+    w_merge_emits = l.either(w_merge_pass, l.either(wm.emit_hold, wm.emit_word));
+
+    const auto beat_length = l.pick(in_first, wm.plan.length, wm.length);
+    const auto beat_size = l.pick(in_first, wm.plan.size, wm.size);
+    const auto beat_start = l.pick(in_first, wm.plan.start, wm.start);
+    const auto beat_kind = l.pick(in_first, wm.plan.kind, wm.kind);
+    const auto low_sz =
+        l.per_size(beat_size, t_word, [&](unsigned n) { return l.num(in_ab, (1ULL << n) - 1); });
+    const auto beat_start_floored = l.both(beat_start, l.b.unary(Op::BitNot, low_sz, in_ab));
+
+    w["valid"] = active(l.both(w_in.at("valid"), w_merge_emits));
+    w["data"] =
+        l.pick(w_merge_pass, w_in.at("data"), l.pick(wm.emit_hold, wm.hold_now_data, wm.word_data));
+    w["be"] = l.pick(w_merge_pass, w_in.at("be"), l.pick(wm.emit_hold, wm.hold_now_be, wm.word_be));
+    w["address"] = l.pick(w_merge_pass, w_in.at("address"),
+                          l.pick(l.eq(beat_size, t_word), beat_word_full, beat_start_floored));
+    if (w_is_global)
+      w["address"] = l.global(w["address"]);
+    w["first"] = l.pick(w_merge_pass, in_first, l.inv(l.pick(in_first, zero, wm.sent)));
+    w["error"] = l.either(l.pick(in_first, zero, wm.acc_error), w_in.at("error"));
+    w["length"] = l.pick(w_merge_pass, w_in.at("length"), beat_length);
+    w["size"] = l.pick(w_merge_pass, w_in.at("size"), beat_size);
+    if (p.start_address) {
+      w["start_address"] = l.pick(w_merge_pass, w_in.at("start_address"), beat_start);
+      if (w_is_global)
+        w["start_address"] = l.global(w["start_address"]);
+    }
+    w["burst"] = l.pick(w_merge_pass, w_in.at("burst"),
+                        l.pick(l.eq(beat_kind, 2), l.num(2, 2), l.num(2, 1)));
+    w["count"] = l.pick(w_merge_pass, w_in.at("count"),
+                        l.pow2(beat_size, burst_count_bits(p.data_bits), t_word));
+    if (p.carry_groups) {
+      const auto gpb = p.data_user_bits_per_byte;
+      auto merge_g = [&](std::optional<ValueId> held_g) {
+        const auto kept = held_g ? groups::spread(l, *held_g, bytes, gpb) : l.num(p.data_bits, 0);
+        return groups::gather(
+            l,
+            l.either(l.both(kept, l.b.unary(Op::BitNot, data_mask, p.data_bits)),
+                     l.both(groups::spread(l, w_in.at("data_user"), bytes, gpb), data_mask)),
+            bytes, gpb);
+      };
+      const auto fresh_g = merge_g(std::nullopt);
+      wm.word_groups = l.pick(cur_fresh, fresh_g, merge_g(*wgroups_reg));
+      wm.hold_now_groups = l.pick(in_first, fresh_g, merge_g(wm.hold_groups));
+      w["data_user"] = l.pick(w_merge_pass, w_in.at("data_user"),
+                              l.pick(wm.emit_hold, wm.hold_now_groups, wm.word_groups));
+    }
+    if (p.level_bits)
+      w["level"] = l.pick(in_first, w_in.at("level"), wm.level);
+    if (w_addr_bits)
+      w_orig_addr =
+          l.pick(w_merge_pass, w_in.at("address"),
+                 l.pick(in_first, w_in.at("address"), expand_address(wm.orig_addr, w_addr_bits)));
+  }
   const auto target_awready = in("axi", "awready", 1);
   const auto target_wready = in("axi", "wready", 1);
   const auto target_bvalid = in("axi", "bvalid", 1);
@@ -792,6 +966,8 @@ void CompactOutletLowering::build() {
       row.is_miss = l.state(at + "is_miss", 1);
     if (!use_keyed_progress)
       row.first = l.state(at + "first", 1);
+    if (p.fused_merge)
+      row.merge = l.state(at + "merge", 1);
     if (has_read_cmo)
       row.dataless = l.state(at + "dataless", 1);
     if (p.id_bits && !id_in_key)
@@ -1024,12 +1200,18 @@ void CompactOutletLowering::build() {
       if (q_bits)
         h[s].key = l.state(at + "key", q_bits);
       h[s].size = l.state(at + "size", 3);
-      if (p.response_run_bits > 0)
+      if (p.fused_merge || p.response_run_bits > 0)
         h[s].shape = l.state(at + "shape", 3);
       if (cursor_bits)
         h[s].cursor = l.state(at + "cursor", cursor_bits);
       h[s].tail = l.state(at + "tail", 1);
       h[s].first = l.state(at + "first", 1);
+      if (p.fused_merge) {
+        h[s].merge = l.state(at + "merge", 1);
+        h[s].in_start_word = l.state(at + "in_start_word", 1);
+        h[s].start_low = l.state(at + "start_low", t_word);
+        h[s].sub_left = l.state(at + "sub_left", p.packet_len_bits);
+      }
     }
   }
 
@@ -1266,8 +1448,56 @@ void CompactOutletLowering::build() {
   const auto w_beat_room = l.both(l.both(w_room, l.inv(head_in)), w_pool_head);
   const auto wr_ready =
       active(l.pick(collecting, w_room, l.both(w_head_ok, l.either(head_in, w_room))));
-  out("wreq", "ready", wr_ready);
+  const auto w_merge_room = write_timer ? l.both(w_room, l.inv(l.both(failed, held_w))) : w_room;
+  const auto w_in_ready =
+      use_w_merge ? active(l.pick(w_merge_emits, wr_ready, l.pick(wm.keep_word, w_merge_room, one)))
+                  : wr_ready;
+  out("wreq", "ready", w_in_ready);
   const auto take_w = l.bind("w.accept", l.both(w.at("valid"), wr_ready));
+  ValueId wm_keep_load = zero;
+  if (use_w_merge) {
+    const auto wm_load = l.both(w_in.at("valid"), w_in_ready);
+    const auto wm_head = l.both(wm_load, w_in.at("first"));
+    wm_keep_load = write_timer ? l.both(l.both(wm_load, wm.keep_word), l.inv(failed))
+                               : l.both(wm_load, wm.keep_word);
+    l.b.update(wm.active_pkt, l.pick(wm_load, l.inv(w_in.at("last")), wm.active_pkt));
+    l.b.update(wm.mode, l.pick(wm_head, wm.plan.mode, wm.mode));
+    l.b.update(wm.length, l.pick(wm_head, wm.plan.length, wm.length));
+    l.b.update(wm.size, l.pick(wm_head, wm.plan.size, wm.size));
+    l.b.update(wm.start, l.pick(wm_head, wm.plan.start, wm.start));
+    l.b.update(wm.kind, l.pick(wm_head, wm.plan.kind, wm.kind));
+    l.b.update(wm.start_word, l.pick(wm_head, wm.start_word_in, wm.start_word));
+    l.b.update(wm.shift, l.pick(wm_head, wm.shift_now, wm.shift));
+    l.b.update(wm.sent,
+               l.pick(l.both(wm_load, w_merge_emits), one, l.pick(wm_head, zero, wm.sent)));
+    l.b.update(wm.fresh_word,
+               l.pick(wm_load,
+                      l.pick(wm.keep_word, zero,
+                             l.pick(l.either(w_merge_emits, w_in.at("first")), one, wm.fresh_word)),
+                      wm.fresh_word));
+    l.b.update(wm.hold_data,
+               l.pick(l.both(wm_load, wm.to_hold), wm.hold_now_data,
+                      l.pick(l.both(wm_load, wm.emit_hold), l.num(p.data_bits, 0), wm.hold_data)));
+    l.b.update(wm.hold_be,
+               l.pick(l.both(wm_load, wm.to_hold), wm.hold_now_be,
+                      l.pick(l.both(wm_load, wm.emit_hold), l.num(bytes, 0), wm.hold_be)));
+    l.b.update(wm.acc_error, l.pick(wm_load,
+                                    l.pick(w_merge_emits, zero,
+                                           l.either(l.pick(w_in.at("first"), zero, wm.acc_error),
+                                                    w_in.at("error"))),
+                                    wm.acc_error));
+    if (p.carry_groups) {
+      const unsigned gbits = bytes * p.data_user_bits_per_byte;
+      l.b.update(wm.hold_groups,
+                 l.pick(l.both(wm_load, wm.to_hold), wm.hold_now_groups,
+                        l.pick(l.both(wm_load, wm.emit_hold), l.num(gbits, 0), wm.hold_groups)));
+    }
+    if (p.level_bits)
+      l.b.update(wm.level, l.pick(wm_head, w_in.at("level"), wm.level));
+    if (w_addr_bits)
+      l.b.update(wm.orig_addr,
+                 l.pick(wm_head, l.fit(w_in.at("address"), w_addr_bits), wm.orig_addr));
+  }
   const auto w_head_word = active(l.both(w.at("valid"), l.inv(collecting)));
   const auto w_head = l.bind("w.head", l.both(w_head_word, w_head_ok));
   const auto w_admit =
@@ -1563,8 +1793,8 @@ void CompactOutletLowering::build() {
     unsigned width = 0;
   };
   std::vector<ValueId> row_pay(r_cap);
-  PackSlot sl_size{}, sl_left{}, sl_single{}, sl_first{}, sl_dataless{}, sl_is_miss{}, sl_id{},
-      sl_source{}, sl_tag{}, sl_shape{}, sl_cursor{}, sl_lock{}, sl_user_head{};
+  PackSlot sl_size{}, sl_left{}, sl_single{}, sl_first{}, sl_merge{}, sl_dataless{}, sl_is_miss{},
+      sl_id{}, sl_source{}, sl_tag{}, sl_shape{}, sl_cursor{}, sl_lock{}, sl_user_head{};
   for (unsigned k = 0; k < r_cap; ++k) {
     const auto &row = r_rows[k];
     unsigned off = 0;
@@ -1578,10 +1808,12 @@ void CompactOutletLowering::build() {
     };
     push(row.size, sl_size);
     push(row.left, sl_left);
-    if (!p.write_only)
+    if (!p.write_only && !p.fused_merge)
       push(l.eq(row.left, 0), sl_single);
     if (!use_keyed_progress)
       push(row.first, sl_first);
+    if (p.fused_merge)
+      push(row.merge, sl_merge);
     if (has_read_cmo)
       push(row.dataless, sl_dataless);
     if (store_is_miss)
@@ -1610,6 +1842,7 @@ void CompactOutletLowering::build() {
   const auto r_desc_size = unpack_field(sl_size, zero);
   const auto r_desc_left = unpack_field(sl_left, zero);
   const auto r_desc_first = use_keyed_progress ? one : unpack_field(sl_first, one);
+  const auto r_desc_merge = p.fused_merge ? unpack_field(sl_merge, zero) : zero;
   const auto r_desc_dataless = has_read_cmo ? unpack_field(sl_dataless, zero) : zero;
   const auto r_desc_is_miss =
       store_is_miss ? unpack_field(sl_is_miss, zero) : (windowed ? one : zero);
@@ -1663,18 +1896,51 @@ void CompactOutletLowering::build() {
     cur_first = l.inv(cur_in_prog);
   }
   ValueId exp_native_tail = l.eq(cur_left, 0);
-  if (!p.write_only) {
+  if (!p.write_only && !p.fused_merge) {
     const auto r_desc_single = unpack_field(sl_single, zero);
     exp_native_tail =
         use_keyed_progress ? l.pick(cur_in_prog, k_left_zero, r_desc_single) : r_desc_single;
   }
 
   // Expected native tail, RRESP/RLAST/RID check, and next progress broadcast.
-  const auto r_next_left = l.dec(cur_left);
-  const auto r_next_cursor =
-      cursor_bits
-          ? advance_cursor_burst(l, cur_cursor, r_desc_size, r_desc_burst, r_desc_wrap_len, sizes)
-          : zero;
+  ValueId r_next_left = l.dec(cur_left);
+  ValueId r_next_cursor = cursor_bits ? advance_cursor_burst(l, cur_cursor, r_desc_size,
+                                                             r_desc_burst, r_desc_wrap_len, sizes)
+                                      : zero;
+  if (p.fused_merge && !p.write_only) {
+    const auto off_t = l.b.slice(cur_cursor, 0, t_word);
+    const auto is_wrap = l.eq(r_desc_burst, 2);
+    const auto wlen = r_desc_wrap_len;
+    const auto below_ext = l.per_size(
+        r_desc_size, t_word, [&](unsigned n) { return l.num(t_word + 4, (1ULL << n) - 1); });
+    const auto wmask_ext = l.either(l.shl(l.fit(wlen, t_word + 4), r_desc_size, t_word), below_ext);
+    const auto small_wrap = l.both(is_wrap, l.below(wmask_ext, l.num(t_word + 4, bytes)));
+    const auto cap_beats = l.per_size(r_desc_size, t_word, [&](unsigned n) {
+      const unsigned per_word = 1U << (t_word - n);
+      const auto beat_off =
+          (n == t_word) ? l.num(t_word + 1, 0) : l.fit(l.b.slice(off_t, n, t_word - n), t_word + 1);
+      return l.minus(l.num(t_word + 1, per_word), beat_off);
+    });
+    const unsigned cw = std::max(p.packet_len_bits, t_word + 1);
+    const auto fits_this_word = l.below(l.fit(cur_left, cw), l.fit(cap_beats, cw));
+    const auto merge_tail = l.either(small_wrap, fits_this_word);
+    const auto merge_next_left =
+        l.fit(l.minus(l.fit(cur_left, cw), l.fit(cap_beats, cw)), p.packet_len_bits);
+    ValueId merge_next_cursor = l.num(cursor_bits, 0);
+    if (cursor_bits > t_word) {
+      const auto word_base =
+          l.b.concat(l.b.slice(cur_cursor, t_word, cursor_bits - t_word), l.num(t_word, 0));
+      const auto word_step = l.plus(word_base, l.num(cursor_bits, bytes));
+      const auto wmask_c = l.fit(wmask_ext, cursor_bits);
+      const auto wrapped_word =
+          l.either(l.both(word_base, l.b.unary(Op::BitNot, wmask_c, cursor_bits)),
+                   l.both(word_step, wmask_c));
+      merge_next_cursor = l.pick(is_wrap, wrapped_word, word_step);
+    }
+    exp_native_tail = l.pick(r_desc_merge, merge_tail, exp_native_tail);
+    r_next_left = l.pick(r_desc_merge, merge_next_left, r_next_left);
+    r_next_cursor = l.pick(r_desc_merge, merge_next_cursor, r_next_cursor);
+  }
   const auto receive_tail = l.both(receive, exp_native_tail);
   const auto rlast_bad = l.inv(l.same(target_rlast, exp_native_tail));
   const auto rid_bad = target_id_bits ? l.inv(any_native_key_hit) : zero;
@@ -1725,7 +1991,7 @@ void CompactOutletLowering::build() {
   const auto h_head_flow = !p.write_only && flow_bits
                                ? pick_h([](const RSlot &s) { return s.flow; })
                                : (flow_bits ? l.num(flow_bits, 0) : zero);
-  const auto h_head_shape = !p.write_only && p.response_run_bits > 0
+  const auto h_head_shape = !p.write_only && (p.fused_merge || p.response_run_bits > 0)
                                 ? pick_h([](const RSlot &s) { return s.shape; })
                                 : l.num(3, 1);
   const auto h_head_cursor = !p.write_only && cursor_bits
@@ -1741,13 +2007,52 @@ void CompactOutletLowering::build() {
       !p.write_only && p.carry_groups
           ? pick_h([](const RSlot &s) { return s.data_user; })
           : (p.carry_groups ? l.num(p.data_bits / 8 * p.data_user_bits_per_byte, 0) : zero);
+  const auto h_head_merge =
+      !p.write_only && p.fused_merge ? pick_h([](const RSlot &s) { return s.merge; }) : zero;
+  const auto h_head_in_start_word = !p.write_only && p.fused_merge
+                                        ? pick_h([](const RSlot &s) { return s.in_start_word; })
+                                        : zero;
+  const auto h_head_start_low = !p.write_only && p.fused_merge
+                                    ? pick_h([](const RSlot &s) { return s.start_low; })
+                                    : l.num(t_word, 0);
+  const auto h_head_sub_left = !p.write_only && p.fused_merge
+                                   ? pick_h([](const RSlot &s) { return s.sub_left; })
+                                   : l.num(p.packet_len_bits, 0);
   const auto h_head_key =
       !p.write_only ? l.pick(buf_deq, h1_key, h0_key) : l.num(std::max(1U, target_id_bits), 0);
   const auto h_spare_row =
       !p.write_only ? l.pick(buf_deq, h[0].row, h[1].row) : l.num(r_index_bits, 0);
 
-  const auto h_beat_last = h_head_tail;
-  const auto h_leaves_word = one;
+  // Fused sub-beat serialization inside H[deq] (passthrough/same-width always leaves word in 1
+  // beat).
+  ValueId h_beat_last = h_head_tail, h_leaves_word = one, next_h_cursor = h_head_cursor;
+  if (p.fused_merge && !p.write_only) {
+    const auto h_off = l.b.slice(h_head_cursor, 0, t_word);
+    const auto h_below =
+        l.per_size(h_head_size, t_word, [&](unsigned n) { return l.num(t_word, (1ULL << n) - 1); });
+    const auto h_top = l.either(h_off, h_below);
+    const auto h_at_end = l.eq(h_top, bytes - 1);
+    const auto h_is_wrap = l.inv(l.below(h_head_shape, l.num(3, 2)));
+    const auto h_wlen = shape_to_wrap_len(l, h_head_shape);
+    const auto h_below_ext = l.per_size(
+        h_head_size, t_word, [&](unsigned n) { return l.num(t_word + 4, (1ULL << n) - 1); });
+    const auto h_wmask_ext =
+        l.either(l.shl(l.fit(h_wlen, t_word + 4), h_head_size, t_word), h_below_ext);
+    const auto h_small_wrap = l.both(h_is_wrap, l.below(h_wmask_ext, l.num(t_word + 4, bytes)));
+    h_beat_last = l.pick(h_head_merge, l.eq(h_head_sub_left, 0), h_head_tail);
+    h_leaves_word =
+        l.pick(h_head_merge, l.either(h_beat_last, l.both(h_at_end, l.inv(h_small_wrap))), one);
+    const auto h_stepped = l.plus(h_top, l.num(t_word, 1));
+    const auto h_wmask_t = l.b.slice(h_wmask_ext, 0, t_word);
+    const auto h_turned =
+        l.either(l.both(h_head_start_low, l.b.unary(Op::BitNot, h_wmask_t, t_word)),
+                 l.both(h_stepped, h_wmask_t));
+    const auto h_next_off = l.pick(h_small_wrap, h_turned, h_stepped);
+    next_h_cursor =
+        cursor_bits > t_word
+            ? l.b.concat(l.b.slice(h_head_cursor, t_word, cursor_bits - t_word), h_next_off)
+            : h_next_off;
+  }
 
   // Local read active packet signals.
   const auto local_last = l.either(local_miss_desc, l.eq(local_left, 0));
@@ -1761,10 +2066,15 @@ void CompactOutletLowering::build() {
   // target-to-source tail latency; if backpressured or preempted, it latches into H[enq] == H[deq]
   // with bit-identical stall-locked outputs on the following cycle).
   const bool can_direct_bypass = direct && !p.write_only;
-  const auto direct_bypass_avail = can_direct_bypass ? l.both(l.inv(have_word), receive) : zero;
+  const auto direct_bypass_avail =
+      can_direct_bypass ? l.every(std::array{l.inv(have_word), receive,
+                                             p.fused_merge ? l.inv(r_desc_merge) : one})
+                        : zero;
   const auto h_has_beat = can_direct_bypass ? l.either(have_word, direct_bypass_avail) : have_word;
   const auto h_eff_tail =
       can_direct_bypass ? l.pick(direct_bypass_avail, exp_native_tail, h_beat_last) : h_beat_last;
+  const auto h_eff_leaves_word =
+      can_direct_bypass ? l.pick(direct_bypass_avail, one, h_leaves_word) : h_leaves_word;
   const auto h_eff_row =
       can_direct_bypass ? l.pick(direct_bypass_avail, r_tree_idx, h_head_row) : h_head_row;
 
@@ -1846,7 +2156,8 @@ void CompactOutletLowering::build() {
     l.bind("sva/r.out_row", l.pick(out_is_local, local_row, h_eff_row));
     l.bind("sva/r.direct_offer", l.both(direct_bypass_avail, l.both(rrsp_valid, out_is_h)));
   }
-  const auto h_pop = r_pop;
+  const auto h_pop = p.fused_merge ? l.both(r_pop, h_eff_leaves_word) : r_pop;
+  const auto h_sub_step = p.fused_merge ? l.both(r_pop, l.inv(h_eff_leaves_word)) : zero;
   const auto local_fire_out = l.both(rrsp_fire, out_is_local);
   const auto local_done_out =
       l.both(local_fire_out, report_only ? l.either(local_last, silent) : local_last);
@@ -1947,7 +2258,7 @@ void CompactOutletLowering::build() {
   const auto h_eff_flow = can_direct_bypass && flow_bits
                               ? l.pick(direct_bypass_avail, r_desc_flow, h_head_flow)
                               : h_head_flow;
-  const auto h_eff_shape = can_direct_bypass && p.response_run_bits > 0
+  const auto h_eff_shape = can_direct_bypass && (p.fused_merge || p.response_run_bits > 0)
                                ? l.pick(direct_bypass_avail, r_desc_shape, h_head_shape)
                                : h_head_shape;
   const auto h_eff_cursor = can_direct_bypass && cursor_bits
@@ -1960,11 +2271,27 @@ void CompactOutletLowering::build() {
                               ? l.pick(direct_bypass_avail, r_user_in, h_head_user)
                               : h_head_user;
   const auto h_head_ok = l.eq(h_eff_code, 0);
-  const auto h_emit_data = l.pick(h_head_ok, h_eff_data, l.num(p.data_bits, 0));
-  const auto h_emit_groups =
-      p.carry_groups
-          ? l.pick(h_head_ok, h_eff_groups, l.num(p.data_bits / 8 * p.data_user_bits_per_byte, 0))
-          : h_eff_groups;
+  ValueId h_emit_data = h_eff_data, h_emit_groups = h_eff_groups;
+  if (p.fused_merge && !p.write_only) {
+    const auto bmask = read_word_byte_mask(l, h_head_size, h_head_shape, h_head_merge,
+                                           h_head_in_start_word, h_head_start_low, h_head_cursor,
+                                           h_head_sub_left, bytes, t_word, p.packet_len_bits);
+    const auto dmask = strobe_lanes(l.b, bmask, bytes);
+    const auto masked_data = l.both(h_head_data, dmask);
+    h_emit_data =
+        can_direct_bypass ? l.pick(direct_bypass_avail, r_data_in, masked_data) : masked_data;
+    if (p.carry_groups) {
+      const auto gpb = p.data_user_bits_per_byte;
+      const auto masked_groups = groups::gather(
+          l, l.both(groups::spread(l, h_head_groups, bytes, gpb), dmask), bytes, gpb);
+      h_emit_groups = can_direct_bypass ? l.pick(direct_bypass_avail, *r_groups_in, masked_groups)
+                                        : masked_groups;
+    }
+  }
+  h_emit_data = l.pick(h_head_ok, h_emit_data, l.num(p.data_bits, 0));
+  if (p.carry_groups)
+    h_emit_groups =
+        l.pick(h_head_ok, h_emit_groups, l.num(p.data_bits / 8 * p.data_user_bits_per_byte, 0));
   const auto r_out_data = l.pick(out_is_local, local_face_data, h_emit_data);
   const auto r_out_code = l.pick(out_is_local, local_face_code, h_eff_code);
   const auto r_out_first =
@@ -2330,12 +2657,19 @@ void CompactOutletLowering::build() {
   if (!p.read_only) {
     const auto w_data_in = l.pick(void_beat, l.num(p.data_bits, 0), w.at("data"));
     const auto w_strb_in = l.pick(void_beat, l.num(bytes, 0), w.at("be"));
-    l.b.update(wdata_reg, l.pick(w_load_port, w_data_in, wdata_reg));
-    l.b.update(wstrb_reg, l.pick(w_load_port, w_strb_in, wstrb_reg));
+    l.b.update(wdata_reg, use_w_merge ? l.pick(w_load_port, w_data_in,
+                                               l.pick(wm_keep_load, wm.word_data, wdata_reg))
+                                      : l.pick(w_load_port, w_data_in, wdata_reg));
+    l.b.update(wstrb_reg, use_w_merge ? l.pick(w_load_port, w_strb_in,
+                                               l.pick(wm_keep_load, wm.word_be, wstrb_reg))
+                                      : l.pick(w_load_port, w_strb_in, wstrb_reg));
     if (p.carry_groups) {
       const auto w_grp_in =
           l.pick(void_beat, l.num(bytes * p.data_user_bits_per_byte, 0), w.at("data_user"));
-      l.b.update(*wgroups_reg, l.pick(w_load_port, w_grp_in, *wgroups_reg));
+      l.b.update(*wgroups_reg, use_w_merge
+                                   ? l.pick(w_load_port, w_grp_in,
+                                            l.pick(wm_keep_load, wm.word_groups, *wgroups_reg))
+                                   : l.pick(w_load_port, w_grp_in, *wgroups_reg));
     }
   }
 
@@ -2419,7 +2753,7 @@ void CompactOutletLowering::build() {
   // ---------------- 13. Update AR head, AR ports, R ID pool, H[0..1], local_active, keyed progress
   // ----------------
   const auto raw_ra = r.at(p.start_address ? "start_address" : "address");
-  ValueId r_req_dataless = zero;
+  ValueId r_req_merge = zero, r_req_dataless = zero;
   if (!p.write_only) {
     ValueId r_cmo = zero;
     if (has_read_op) {
@@ -2430,13 +2764,25 @@ void CompactOutletLowering::build() {
         r_req_dataless =
             p.axi5_attributes.cmo <= 2 ? l.inv(l.eq(r_cmo, 0)) : shareable::is_read_cmo(l, r_cmo);
     }
+    ValueId ar_ra_src = raw_ra;
     ValueId ar_len_src = r.at("length");
     ValueId ar_size_src = r.at("size");
     ValueId ar_burst_src = r.at("burst");
+    if (p.fused_merge) {
+      const auto rplan = compute_fused_plan(l, r, false, bytes, t_word, p.packet_len_bits);
+      r_req_merge = has_read_cmo ? l.both(l.inv(l.eq(rplan.mode, 0)), l.inv(r_req_dataless))
+                                 : l.inv(l.eq(rplan.mode, 0));
+      ar_ra_src = l.pick(r_req_merge, rplan.start, raw_ra);
+      if (l.global_addresses.contains(raw_ra.index))
+        ar_ra_src = l.global(ar_ra_src);
+      ar_len_src = l.pick(r_req_merge, rplan.length, ar_len_src);
+      ar_size_src = l.pick(r_req_merge, rplan.size, ar_size_src);
+      ar_burst_src = l.pick(r_req_merge, rplan.kind, ar_burst_src);
+    }
     auto rc_val = map_attributes(l, attr_map.read_cache, r.at("cache"), r.at("protection"), zero);
     if (p.axi3 && passthrough)
       rc_val = l.pick(r.at("lock"), l.both(rc_val, l.num(4, 1)), rc_val);
-    ValueId loc_ra = windowed ? localized(raw_ra) : raw_ra;
+    ValueId loc_ra = windowed ? localized(ar_ra_src) : ar_ra_src;
     if (has_read_cmo) {
       loc_ra = l.pick(r_req_dataless, shareable::line_base(l, loc_ra), loc_ra);
       ar_len_src = l.pick(r_req_dataless, l.num(l.width(ar_len_src), shareable::line_length(bytes)),
@@ -2580,6 +2926,7 @@ void CompactOutletLowering::build() {
       const auto wr_tp_s = l.both(h_enq_evt, l.eq(buf_enq, s));
       const auto wr_data_s = l.both(l.both(rready_active, valid_owned_r), l.eq(buf_enq, s));
       const auto rd_s = l.both(h_pop_evt, l.eq(buf_deq, s));
+      const auto sub_s = l.both(h_sub_step, l.eq(buf_deq, s));
       const auto &tp_reg = s == 0 ? buf_tail_p0 : buf_tail_p1;
       l.b.update(tp_reg, l.pick(wr_tp_s, exp_native_tail, l.pick(rd_s, zero, tp_reg)));
       l.b.update(h[s].data, l.pick(has_read_cmo ? wr_s : wr_data_s, r_data_in, h[s].data));
@@ -2606,12 +2953,21 @@ void CompactOutletLowering::build() {
       if (q_bits)
         l.b.update(h[s].key, l.pick(wr_s, r_desc_key_seq, h[s].key));
       l.b.update(h[s].size, l.pick(wr_s, r_desc_size, h[s].size));
-      if (p.response_run_bits > 0)
+      if (p.fused_merge || p.response_run_bits > 0)
         l.b.update(h[s].shape, l.pick(wr_s, r_desc_shape, h[s].shape));
       if (cursor_bits)
-        l.b.update(h[s].cursor, l.pick(wr_s, cur_cursor, h[s].cursor));
+        l.b.update(h[s].cursor,
+                   l.pick(wr_s, cur_cursor, l.pick(sub_s, next_h_cursor, h[s].cursor)));
       l.b.update(h[s].tail, l.pick(wr_s, exp_native_tail, h[s].tail));
-      l.b.update(h[s].first, l.pick(wr_s, cur_first, h[s].first));
+      l.b.update(h[s].first, l.pick(wr_s, cur_first, l.pick(sub_s, zero, h[s].first)));
+      if (p.fused_merge) {
+        l.b.update(h[s].merge, l.pick(wr_s, r_desc_merge, h[s].merge));
+        l.b.update(h[s].in_start_word,
+                   l.pick(wr_s, l.both(r_desc_merge, cur_first), h[s].in_start_word));
+        l.b.update(h[s].start_low, l.pick(wr_s, l.b.slice(cur_cursor, 0, t_word), h[s].start_low));
+        l.b.update(h[s].sub_left,
+                   l.pick(wr_s, cur_left, l.pick(sub_s, l.dec(h[s].sub_left), h[s].sub_left)));
+      }
     }
   }
 
@@ -2879,6 +3235,8 @@ void CompactOutletLowering::build() {
                                      l.pick(l.either(w_ret_hold, w_ret_sil), zero, row.w_nat)));
 
       // Constant burst header metadata: 2-way enable when !p.separate, 3-way when p.separate.
+      if (p.fused_merge)
+        l.b.update(row.merge, l.pick(tr, r_req_merge, row.merge));
       if (has_read_cmo)
         l.b.update(row.dataless, l.pick(tr, r_req_dataless, row.dataless));
       if (p.id_bits && !id_in_key)
@@ -2947,6 +3305,8 @@ void CompactOutletLowering::build() {
       l.b.update(row.occupied, l.pick(tr, one, l.pick(r_free_dec[k], zero, row.occupied)));
       if (store_is_miss)
         l.b.update(row.is_miss, l.pick(tr, r_missed, row.is_miss));
+      if (p.fused_merge)
+        l.b.update(row.merge, l.pick(tr, r_req_merge, row.merge));
       if (has_read_cmo)
         l.b.update(row.dataless, l.pick(tr, r_req_dataless, row.dataless));
       if (p.id_bits && !id_in_key)
@@ -3200,8 +3560,11 @@ std::pair<unsigned, unsigned> axi4_compact_outlet_outstanding_bits(const Axi4Out
   const unsigned axi_len_bits = p.axi_len_bits.value_or(p.packet_len_bits);
   const unsigned phys_id_bits = p.pooled_id_bits ? p.pooled_id_bits : target_id_bits;
   const unsigned bytes = p.data_bits / 8;
-  const unsigned cursor_bits = p.read_cursor_bits;
-  const unsigned stored_source_bits = p.source_bits;
+  const unsigned t_word = std::bit_width(bytes) - 1;
+  const unsigned cursor_bits =
+      p.fused_merge ? std::max(p.read_cursor_bits, t_word) : p.read_cursor_bits;
+  const unsigned stored_source_bits =
+      (p.constant_source && p.source_bits > 0 && p.id_sources.size() == 1) ? 0U : p.source_bits;
   const unsigned groups = p.carry_groups ? bytes * p.data_user_bits_per_byte : 0U;
   const bool use_keyed_progress = uses_keyed_progress(p, r_cap, target_id_bits);
   const unsigned r_num_keys =
@@ -3234,7 +3597,8 @@ std::pair<unsigned, unsigned> axi4_compact_outlet_outstanding_bits(const Axi4Out
     // 2-slot shared R buffer H[0..1] payload.
     const unsigned h_slot = p.data_bits + groups + (has_ruser ? p.response_user_bits : 0U) +
                             p.result_bits + p.id_bits + stored_source_bits + flow_bits + q_bits +
-                            3 + (p.response_run_bits > 0 ? 3U : 0U) + cursor_bits;
+                            3 + (p.fused_merge || p.response_run_bits > 0 ? 3U : 0U) + cursor_bits +
+                            (p.fused_merge ? t_word + p.packet_len_bits : 0U);
     read_bits += 2 * h_slot;
     if (pooled)
       read_bits += axi4_target_id_payload_bits(p.pooled_id_bits, r_cap, target_id_bits);
@@ -3249,6 +3613,14 @@ std::pair<unsigned, unsigned> axi4_compact_outlet_outstanding_bits(const Axi4Out
     const unsigned w_row_bits = p.result_bits + (id_in_key ? 0U : p.id_bits) + stored_source_bits +
                                 p.write_address_bits + (network ? 3U + p.packet_len_bits + 2U : 0U);
     write_bits += w_cap * w_row_bits + w_cap * target_id_bits;
+  }
+  // Fused write beat gatherer payload (shares w.data/w.strobes; holds only shifted WRAP word).
+  if (p.fused_merge && !p.read_only) {
+    const unsigned full_ab =
+        p.transport_address_bits ? p.transport_address_bits : std::max(32U, p.address_bits);
+    const unsigned req_ab = (p.arrival.keep && p.arrival.keep < full_ab) ? p.arrival.keep : full_ab;
+    write_bits += p.packet_len_bits + 3U + req_ab + 2U + (req_ab - t_word) + p.data_bits + bytes +
+                  (p.carry_groups ? groups : 0U) + p.level_bits + p.write_address_bits;
   }
   // AW head + W forward stage payload.
   if (!p.read_only) {

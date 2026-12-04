@@ -4,7 +4,9 @@
 #include <algorithm>
 #include <cstdint>
 
-// Burst shape and packed INCR read masks for the standalone AXI target width merger.
+// Shared AXI4 narrow-to-wide burst planning and packed INCR read byte-mask arithmetic used by both
+// the standalone upsize adapter (`axi4_upsize.cpp`) and the fused compact target outlet
+// (`axi4_compact_outlet.cpp`).
 namespace nocloom::detail {
 
 struct Axi4WidthPlan {
@@ -30,7 +32,7 @@ inline ValueId axi4_incr_read_upper_lanes(logic::Logic &l, ValueId size, ValueId
 
 // Burst plan from a descriptor: mode 0 pass, 1 INCR (including a WRAP contained in one word), 2
 // target WRAP; plus target length/size/start/kind and WRAP container span/base. When
-// `passthrough_unaligned_wrap_read` is set, multi-word narrow WRAP reads
+// `passthrough_unaligned_wrap_read` is set (fused compact read path), multi-word narrow WRAP reads
 // whose start is not aligned to the target word remain mode 0 native passthrough.
 inline Axi4WidthPlan axi4_width_plan(logic::Logic &l, const logic::Fields &f, bool write,
                                      unsigned bytes, unsigned t, unsigned lb, unsigned ab,

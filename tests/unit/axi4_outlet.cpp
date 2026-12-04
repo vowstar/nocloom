@@ -1,5 +1,6 @@
 #include "core/axi4_outlet.hpp"
 #include "core/atomic.hpp"
+#include "core/axi4_compact_outlet.hpp"
 #include "core/axi4_width_plan.hpp"
 #include "core/ir_cone.hpp"
 #include "core/logic.hpp"
@@ -1369,9 +1370,8 @@ TEST_CASE("Outlet profile validates compact capacities, splits and align_wrap", 
     p.compact_rows = true;
     REQUIRE(lower_axi4_outlet(p));
     p.fused_merge = true;
-    auto rejected = lower_axi4_outlet(p);
-    REQUIRE_FALSE(rejected);
-    CHECK(rejected.diagnostics().front().code == "NCL_AXI4_CAPACITY_COMBINATION");
+    p.read_cursor_bits = 3;
+    REQUIRE(lower_axi4_outlet(p));
   }
   {
     Axi4OutletProfile p{"unit", 64, 4, 4, 3, true};
@@ -1613,6 +1613,353 @@ TEST_CASE("Compact outlet row table handles concurrency, ordering, local errors 
   }
 }
 
+TEST_CASE("Compact outlet fuses width conversion for writes and reads", "[axi4-outlet]") {
+  auto fused_profile = [](unsigned cap, unsigned timeout = 0) {
+    Axi4OutletProfile p;
+    p.name = "unit_fused";
+    p.data_bits = 64;
+    p.id_bits = 4;
+    p.packet_len_bits = 8;
+    p.axi_len_bits = 8;
+    p.source_bits = 2;
+    p.start_address = true;
+    p.address_bits = 16;
+    p.transport_address_bits = 32;
+    p.id_sources = {0};
+    p.max_outstanding = cap;
+    p.compact_rows = true;
+    p.fused_merge = true;
+    p.read_cursor_bits = 8;
+    p.interleave = true;
+    p.separate = true;
+    p.timeout_cycles = timeout;
+    p.timeout_error_on_expiry = timeout != 0;
+    p.mappings = {nocloom::AddressMapping{0x0000ULL, 0x8000ULL, 0x0000ULL}};
+    return p;
+  };
+
+  auto send_fused_write =
+      [](OutletHarness &dut, std::uint64_t start_addr, std::uint64_t len, std::uint64_t size,
+         std::uint64_t burst, std::uint64_t id, const std::vector<std::uint64_t> &addrs,
+         const std::vector<std::uint64_t> &datas, const std::vector<std::uint64_t> &strbs) {
+        constexpr std::uint64_t kTargetBytes = 8;
+        const std::uint64_t beat_mask = (std::uint64_t{1} << size) - 1;
+        for (std::size_t k = 0; k < datas.size(); ++k) {
+          const bool ends = ((addrs[k] | beat_mask) & (kTargetBytes - 1)) == (kTargetBytes - 1);
+          dut.sim.set("nl_wreq_valid", 1);
+          dut.sim.set("nl_wreq_write", 1);
+          dut.sim.set("nl_wreq_address", addrs[k]);
+          dut.sim.set("nl_wreq_start_address", start_addr);
+          dut.sim.set("nl_wreq_length", len);
+          dut.sim.set("nl_wreq_size", size);
+          dut.sim.set("nl_wreq_burst", burst);
+          dut.sim.set("nl_wreq_cache", 0);
+          dut.sim.set("nl_wreq_protection", 0);
+          dut.sim.set("nl_wreq_count", std::uint64_t{1} << size);
+          dut.sim.set("nl_wreq_error", 0);
+          dut.sim.set("nl_wreq_source", 0);
+          dut.sim.set("nl_wreq_id", id);
+          dut.sim.set("nl_wreq_data", datas[k]);
+          dut.sim.set("nl_wreq_be", strbs[k]);
+          dut.sim.set("nl_wreq_first", k == 0 ? 1 : 0);
+          dut.sim.set("nl_wreq_last", k + 1 == datas.size() ? 1 : 0);
+          if (dut.sim.has_in("nl_wreq_ends"))
+            dut.sim.set("nl_wreq_ends", ends ? 1 : 0);
+          bool accepted = false;
+          for (int cyc = 0; cyc < 30; ++cyc) {
+            const bool ready = dut.sim.get("nl_wreq_ready") != 0;
+            dut.step();
+            if (ready) {
+              accepted = true;
+              break;
+            }
+          }
+          REQUIRE(accepted);
+        }
+        dut.sim.set("nl_wreq_valid", 0);
+      };
+
+  auto send_fused_read = [](OutletHarness &dut, std::uint64_t start_addr, std::uint64_t len,
+                            std::uint64_t size, std::uint64_t burst, std::uint64_t id) {
+    dut.sim.set("nl_rreq_valid", 1);
+    dut.sim.set("nl_rreq_write", 0);
+    dut.sim.set("nl_rreq_address", start_addr);
+    dut.sim.set("nl_rreq_start_address", start_addr);
+    dut.sim.set("nl_rreq_length", len);
+    dut.sim.set("nl_rreq_size", size);
+    dut.sim.set("nl_rreq_burst", burst);
+    dut.sim.set("nl_rreq_cache", 0);
+    dut.sim.set("nl_rreq_protection", 0);
+    dut.sim.set("nl_rreq_count", std::uint64_t{1} << size);
+    dut.sim.set("nl_rreq_error", 0);
+    dut.sim.set("nl_rreq_source", 1);
+    dut.sim.set("nl_rreq_id", id);
+    dut.sim.set("nl_rreq_first", 1);
+    dut.sim.set("nl_rreq_last", 1);
+    bool accepted = false;
+    for (int cyc = 0; cyc < 30; ++cyc) {
+      const bool ready = dut.sim.get("nl_rreq_ready") != 0;
+      dut.step();
+      if (ready) {
+        accepted = true;
+        break;
+      }
+    }
+    REQUIRE(accepted);
+    dut.sim.set("nl_rreq_valid", 0);
+  };
+
+  // 1. Fused write gathering: aligned INCR, unaligned INCR, small WRAP, and shifted multi-word
+  // WRAP.
+  {
+    auto p = fused_profile(32);
+    const auto h = lower_axi4_outlet(p);
+    REQUIRE(h);
+    OutletHarness dut(h.value().ir);
+
+    // Aligned INCR: 4 narrow 32-bit beats -> 2 wide 64-bit beats.
+    send_fused_write(dut, 0x100, 3, 2, 1, 1, {0x100, 0x104, 0x108, 0x10C},
+                     {0x0000000011111111ULL, 0x2222222200000000ULL, 0x0000000033333333ULL,
+                      0x4444444400000000ULL},
+                     {0x0F, 0xF0, 0x0F, 0xF0});
+    for (int i = 0; i < 6; ++i)
+      dut.step();
+    REQUIRE(dut.aws.size() == 1);
+    CHECK(dut.aws[0].addr == 0x100);
+    CHECK(dut.aws[0].len == 1);
+    CHECK(dut.aws[0].size == 3);
+    CHECK(dut.aws[0].burst == 1);
+    REQUIRE(dut.ws.size() == 2);
+    CHECK(dut.ws[0].data == 0x2222222211111111ULL);
+    CHECK(dut.ws[0].strb == 0xFF);
+    CHECK(dut.ws[0].last == 0);
+    CHECK(dut.ws[1].data == 0x4444444433333333ULL);
+    CHECK(dut.ws[1].strb == 0xFF);
+    CHECK(dut.ws[1].last == 1);
+    dut.drive_b(dut.aws[0].id, 0);
+    for (int i = 0; i < 4; ++i)
+      dut.step();
+    REQUIRE(dut.wrsps.size() == 1);
+    CHECK(dut.wrsps[0].id == 1);
+
+    // Unaligned INCR: 3 narrow beats starting at 0x104 -> 2 wide beats (upper half, then full).
+    dut.clear();
+    send_fused_write(dut, 0x104, 2, 2, 1, 2, {0x104, 0x108, 0x10C},
+                     {0xAAAA000100000000ULL, 0x00000000BBBB0002ULL, 0xCCCC000300000000ULL},
+                     {0xF0, 0x0F, 0xF0});
+    for (int i = 0; i < 6; ++i)
+      dut.step();
+    REQUIRE(dut.aws.size() == 1);
+    CHECK(dut.aws[0].addr == 0x104);
+    CHECK(dut.aws[0].len == 1);
+    CHECK(dut.aws[0].size == 3);
+    REQUIRE(dut.ws.size() == 2);
+    CHECK(dut.ws[0].data == 0xAAAA000100000000ULL);
+    CHECK(dut.ws[0].strb == 0xF0);
+    CHECK(dut.ws[1].data == 0xCCCC0003BBBB0002ULL);
+    CHECK(dut.ws[1].strb == 0xFF);
+    dut.drive_b(dut.aws[0].id, 0);
+    for (int i = 0; i < 4; ++i)
+      dut.step();
+    REQUIRE(dut.wrsps.size() == 1);
+
+    // Small WRAP: 4 x 2B beats in [0x120, 0x128) starting at 0x126 -> 1 wide INCR word.
+    dut.clear();
+    send_fused_write(dut, 0x126, 3, 1, 2, 3, {0x126, 0x120, 0x122, 0x124},
+                     {0x4444000000000000ULL, 0x0000000000001111ULL, 0x0000000022220000ULL,
+                      0x0000333300000000ULL},
+                     {0xC0, 0x03, 0x0C, 0x30});
+    for (int i = 0; i < 6; ++i)
+      dut.step();
+    REQUIRE(dut.aws.size() == 1);
+    CHECK(dut.aws[0].addr == 0x120);
+    CHECK(dut.aws[0].len == 0);
+    CHECK(dut.aws[0].size == 3);
+    CHECK(dut.aws[0].burst == 1);
+    REQUIRE(dut.ws.size() == 1);
+    CHECK(dut.ws[0].data == 0x4444333322221111ULL);
+    CHECK(dut.ws[0].strb == 0xFF);
+    dut.drive_b(dut.aws[0].id, 0);
+    for (int i = 0; i < 4; ++i)
+      dut.step();
+    REQUIRE(dut.wrsps.size() == 1);
+
+    // Unaligned multi-word WRAP write: 4 x 4B beats in [0x140, 0x150) starting at 0x144 ->
+    // shifts start word to 0x148, emits 0x148 then held 0x140.
+    dut.clear();
+    send_fused_write(dut, 0x144, 3, 2, 2, 4, {0x144, 0x148, 0x14C, 0x140},
+                     {0x2222222200000000ULL, 0x0000000033333333ULL, 0x4444444400000000ULL,
+                      0x0000000011111111ULL},
+                     {0xF0, 0x0F, 0xF0, 0x0F});
+    for (int i = 0; i < 6; ++i)
+      dut.step();
+    REQUIRE(dut.aws.size() == 1);
+    CHECK(dut.aws[0].addr == 0x148);
+    CHECK(dut.aws[0].len == 1);
+    CHECK(dut.aws[0].size == 3);
+    CHECK(dut.aws[0].burst == 2);
+    REQUIRE(dut.ws.size() == 2);
+    CHECK(dut.ws[0].data == 0x4444444433333333ULL);
+    CHECK(dut.ws[0].strb == 0xFF);
+    CHECK(dut.ws[1].data == 0x2222222211111111ULL);
+    CHECK(dut.ws[1].strb == 0xFF);
+    dut.drive_b(dut.aws[0].id, 0);
+    for (int i = 0; i < 4; ++i)
+      dut.step();
+    REQUIRE(dut.wrsps.size() == 1);
+  }
+
+  // 2. Fused read serialization: unaligned INCR with prefix/suffix masking, small WRAP,
+  //    aligned multi-word WRAP, and unaligned multi-word narrow WRAP mode=0 passthrough.
+  {
+    auto p = fused_profile(32);
+    const auto h = lower_axi4_outlet(p);
+    REQUIRE(h);
+    OutletHarness dut(h.value().ir);
+
+    // Unaligned INCR: 3 narrow 32-bit beats from 0x204 -> 2 wide target words.
+    send_fused_read(dut, 0x204, 2, 2, 1, 1);
+    for (int i = 0; i < 4; ++i)
+      dut.step();
+    REQUIRE(dut.ars.size() == 1);
+    CHECK(dut.ars[0].addr == 0x204);
+    CHECK(dut.ars[0].len == 1);
+    CHECK(dut.ars[0].size == 3);
+    CHECK(dut.ars[0].burst == 1);
+    dut.drive_r(dut.ars[0].id, {0xAAAA1111DEADBEEFULL, 0xCCCC3333BBBB2222ULL});
+    for (int i = 0; i < 8; ++i)
+      dut.step();
+    REQUIRE(dut.rrsps.size() == 3);
+    CHECK((dut.rrsps[0].addr & 0xFF) == 0x04);
+    CHECK(dut.rrsps[0].first == 1);
+    CHECK(dut.rrsps[0].last == 0);
+    CHECK(dut.rrsps[0].data == 0xAAAA111100000000ULL);
+    CHECK((dut.rrsps[1].addr & 0xFF) == 0x08);
+    CHECK(dut.rrsps[1].first == 0);
+    CHECK(dut.rrsps[1].last == 0);
+    CHECK(dut.rrsps[1].data == 0xCCCC3333BBBB2222ULL);
+    CHECK((dut.rrsps[2].addr & 0xFF) == 0x0C);
+    CHECK(dut.rrsps[2].first == 0);
+    CHECK(dut.rrsps[2].last == 1);
+    CHECK(dut.rrsps[2].data == 0xCCCC3333BBBB2222ULL);
+
+    // Small WRAP: 4 x 2B beats in [0x240, 0x248) starting at 0x246 -> 1 target word, 4 serialized
+    // beats.
+    dut.clear();
+    send_fused_read(dut, 0x246, 3, 1, 2, 2);
+    for (int i = 0; i < 4; ++i)
+      dut.step();
+    REQUIRE(dut.ars.size() == 1);
+    CHECK(dut.ars[0].addr == 0x240);
+    CHECK(dut.ars[0].len == 0);
+    CHECK(dut.ars[0].size == 3);
+    CHECK(dut.ars[0].burst == 1);
+    dut.drive_r(dut.ars[0].id, {0x4444333322221111ULL});
+    for (int i = 0; i < 8; ++i)
+      dut.step();
+    REQUIRE(dut.rrsps.size() == 4);
+    CHECK((dut.rrsps[0].addr & 0xFF) == 0x46);
+    CHECK(dut.rrsps[0].first == 1);
+    CHECK((dut.rrsps[1].addr & 0xFF) == 0x40);
+    CHECK((dut.rrsps[2].addr & 0xFF) == 0x42);
+    CHECK((dut.rrsps[3].addr & 0xFF) == 0x44);
+    CHECK(dut.rrsps[3].last == 1);
+
+    // Aligned multi-word WRAP: 4 x 4B beats in [0x260, 0x270) starting at 0x268 -> 2 wide WRAP
+    // words.
+    dut.clear();
+    send_fused_read(dut, 0x268, 3, 2, 2, 3);
+    for (int i = 0; i < 4; ++i)
+      dut.step();
+    REQUIRE(dut.ars.size() == 1);
+    CHECK(dut.ars[0].addr == 0x268);
+    CHECK(dut.ars[0].len == 1);
+    CHECK(dut.ars[0].size == 3);
+    CHECK(dut.ars[0].burst == 2);
+    dut.drive_r(dut.ars[0].id, {0x2222222211111111ULL, 0x4444444433333333ULL});
+    for (int i = 0; i < 10; ++i)
+      dut.step();
+    REQUIRE(dut.rrsps.size() == 4);
+    CHECK((dut.rrsps[0].addr & 0xFF) == 0x68);
+    CHECK((dut.rrsps[1].addr & 0xFF) == 0x6C);
+    CHECK((dut.rrsps[2].addr & 0xFF) == 0x60);
+    CHECK((dut.rrsps[3].addr & 0xFF) == 0x64);
+    CHECK(dut.rrsps[3].last == 1);
+
+    // Unaligned multi-word narrow WRAP read: stays mode=0 native passthrough (0 replay!).
+    dut.clear();
+    send_fused_read(dut, 0x284, 3, 2, 2, 4);
+    for (int i = 0; i < 4; ++i)
+      dut.step();
+    REQUIRE(dut.ars.size() == 1);
+    CHECK(dut.ars[0].addr == 0x284);
+    CHECK(dut.ars[0].len == 3);
+    CHECK(dut.ars[0].size == 2);
+    CHECK(dut.ars[0].burst == 2);
+    dut.drive_r(dut.ars[0].id, {0x1111111100000000ULL, 0x0000000022222222ULL, 0x3333333300000000ULL,
+                                0x0000000044444444ULL});
+    for (int i = 0; i < 10; ++i)
+      dut.step();
+    REQUIRE(dut.rrsps.size() == 4);
+    CHECK((dut.rrsps[0].addr & 0xFF) == 0x84);
+    CHECK((dut.rrsps[1].addr & 0xFF) == 0x88);
+    CHECK((dut.rrsps[2].addr & 0xFF) == 0x8C);
+    CHECK((dut.rrsps[3].addr & 0xFF) == 0x80);
+    CHECK(dut.rrsps[3].last == 1);
+  }
+
+  // 3. Keyed-opt timeout takeover of a partially received merged read: first 2 beats answer OK
+  //    from H, remaining 2 beats complete as SLVERR from local_active with first=0.
+  {
+    auto p = fused_profile(32, 16);
+    const auto h = lower_axi4_outlet(p);
+    REQUIRE(h);
+    OutletHarness dut(h.value().ir);
+
+    send_fused_read(dut, 0x300, 3, 2, 1, 5);
+    for (int i = 0; i < 4; ++i)
+      dut.step();
+    REQUIRE(dut.ars.size() == 1);
+    CHECK(dut.ars[0].len == 1);
+    // Deliver ONLY the first target word (RLAST=0), then let watchdog expire.
+    dut.sim.set("nl_axi_rvalid", 1);
+    dut.sim.set("nl_axi_rid", dut.ars[0].id);
+    dut.sim.set("nl_axi_rdata", 0x2222222211111111ULL);
+    dut.sim.set("nl_axi_rresp", 0);
+    dut.sim.set("nl_axi_rlast", 0);
+    bool rx = false;
+    for (int cyc = 0; cyc < 10; ++cyc) {
+      const bool ready = dut.sim.get("nl_axi_rready") != 0;
+      dut.step();
+      if (ready) {
+        rx = true;
+        break;
+      }
+    }
+    REQUIRE(rx);
+    dut.sim.set("nl_axi_rvalid", 0);
+    for (int i = 0; i < 40; ++i)
+      dut.step();
+    REQUIRE(dut.rrsps.size() == 4);
+    CHECK(dut.rrsps[0].result == 0);
+    CHECK(dut.rrsps[0].first == 1);
+    CHECK(dut.rrsps[0].last == 0);
+    CHECK((dut.rrsps[0].addr & 0xFF) == 0x00);
+    CHECK(dut.rrsps[1].result == 0);
+    CHECK(dut.rrsps[1].first == 0);
+    CHECK(dut.rrsps[1].last == 0);
+    CHECK((dut.rrsps[1].addr & 0xFF) == 0x04);
+    CHECK(dut.rrsps[2].result == 2);
+    CHECK(dut.rrsps[2].first == 0);
+    CHECK(dut.rrsps[2].last == 0);
+    CHECK((dut.rrsps[2].addr & 0xFF) == 0x08);
+    CHECK(dut.rrsps[3].result == 2);
+    CHECK(dut.rrsps[3].first == 0);
+    CHECK(dut.rrsps[3].last == 1);
+    CHECK((dut.rrsps[3].addr & 0xFF) == 0x0C);
+  }
+}
+
 TEST_CASE("Shared width plan matches across all burst shapes and fused read passthrough",
           "[axi4-outlet]") {
   for (unsigned bytes : {8U, 16U, 32U}) {
@@ -1812,9 +2159,9 @@ TEST_CASE("Compact outlet enforces illegal RID frontiers, direct bypass, and CMO
     REQUIRE(dut.rrsps.size() == 2);
   }
 
-  // 3. I-1 CMO dataless interface: zero FFs when disabled; when enabled, 1-bit row.dataless
-  //    applies 64B line envelope on AR and zeroes RDATA, RUSER data group, and RPOISON while
-  //    preserving RUSER response bits and RTRACE under out-of-order interleaving.
+  // Dataless reads allocate a row flag only when CMO is enabled. They use a 64-byte AR
+  // line and clear RDATA, data-group RUSER and RPOISON. Interleaved responses keep their
+  // response-user and trace bits.
   {
     const auto base = make_compact(32);
     const auto hw_no_cmo = lower_axi4_outlet(base);

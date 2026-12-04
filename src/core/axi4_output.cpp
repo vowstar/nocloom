@@ -770,8 +770,8 @@ private:
     // Per-target widths, or a target wider than a source on a network of its width: AXI4 targets
     // merge narrow bursts (a wide source alone keeps them).
     if (merging()) {
-      widths["narrow_to_wide"] =
-          "AXI4_target_merges_bursts_into_target_words_whatever_their_AxCACHE";
+      widths["narrow_to_wide"] = "planned_mergers_pack_eligible_INCR_and_WRAP_shapes_for_any_"
+                                 "AxCACHE_fused_unaligned_multiword_WRAP_reads_keep_native_shape";
       widths["narrow_bursts_default"] = "merge";
     }
     if (multi_source)
@@ -2012,7 +2012,7 @@ private:
           "packets_of_one_direction_in_flight_up_to_the_capacity_words_of_a_burst_issue_back_"
           "to_back_without_waiting_for_B_or_R_a_direction_change_waits_for_every_earlier_"
           "packet_response_one_B_after_the_last_words_B";
-    if (!any(p.targets, compact_axi_target) && any(p.targets, [](const auto &t) {
+    if (!any(p.targets, compact_axi_target) && any(p.targets, [](const TargetPlan &t) {
           return t.protocol == Protocol::Axi4 && t.outstanding > 1 && t.upsize.has_value();
         }))
       pool["merge_contexts"] =
@@ -2061,6 +2061,15 @@ private:
             entry["local_read_buffer_wait"] = keyed ? "same_target_ID_tail" : "any_read_tail";
             entry["read_response_words"] = 2;
           }
+        }
+        if (t.fused_merge) {
+          entry["width_merge"] = "in_row_table";
+        } else if (t.upsize) {
+          entry["width_merge"] = "standalone";
+          if (!t.read_only)
+            entry["write_merge_contexts"] = t.outstanding;
+          if (!t.write_only)
+            entry["read_merge_contexts"] = t.outstanding;
         }
       }
     }

@@ -2020,7 +2020,7 @@ output: {backend: verilog, language: verilog_2001}
   const auto &id_port = gen_map["definition"]["target_ids"]["ports"]["t0"];
   CHECK(id_port["read_slots"] == 8);
   CHECK(id_port["write_slots"] == 8);
-  // Row-table targets that require width merging are rejected.
+  // Cross-width fused merge lowers directly inside the compact outlet without a standalone upsizer.
   {
     auto d = funnel();
     d.initiators[0].data_width = 128;
@@ -2029,9 +2029,14 @@ output: {backend: verilog, language: verilog_2001}
     d.targets[0].max_outstanding = 64;
     d.transport->data_width.reset();
     d.transport->transport_word_bytes = 32;
-    const auto rejected_fused = generate(d);
-    REQUIRE_FALSE(rejected_fused);
-    CHECK(rejected_fused.diagnostics().front().code == "NCL_EXCHANGE_COMPOSE");
+    const auto g_fused = generate(d);
+    REQUIRE(g_fused);
+    const auto m_fused = map_of(g_fused.value());
+    CHECK(m_fused["definition"]["contract"]["endpoint_widths"]["narrow_to_wide"] ==
+          "planned_mergers_pack_eligible_INCR_and_WRAP_shapes_for_any_AxCACHE_fused_unaligned_"
+          "multiword_WRAP_reads_keep_native_shape");
+    for (const auto &entry : m_fused["network"]["storage"])
+      CHECK(entry["resource"].get<std::string>().find("upsize") == std::string::npos);
   }
   // K <= 16 non-split keeps legacy per_target merge planning and map contracts unchanged.
   {
@@ -2053,6 +2058,54 @@ output: {backend: verilog, language: verilog_2001}
           "target_ID_reads_after_earlier_issued_reads_are_received_and_earlier_"
           "local_reads_complete");
     CHECK_FALSE(map16["definition"]["contract"]["target_outstanding"].contains("split"));
+  }
+}
+
+TEST_CASE("Target width merge contracts follow the generated outlet layouts",
+          "[multi-outstanding]") {
+  for (unsigned variant = 0; variant < 3; ++variant) {
+    auto d = funnel();
+    d.initiators[0].data_width = 128;
+    d.initiators[1].data_width = 256;
+    d.targets[0].data_width = 256;
+    d.targets[0].max_outstanding = 64;
+    d.transport->data_width.reset();
+    d.transport->transport_word_bytes = 32;
+    if (variant == 1)
+      d.targets[0].capacity_split = TargetCapacitySplit{40, 24};
+    if (variant == 2) {
+      d.targets[1].data_width = 256;
+      d.targets[1].max_outstanding = 16;
+    } else {
+      d.targets.resize(1);
+    }
+    const auto generated = generate(d);
+    REQUIRE(generated);
+    const auto map = map_of(generated.value());
+    const auto bundle = nlohmann::json::parse(artifact_text(generated.value(), ".bundle.json"));
+    const auto &pool = map["definition"]["contract"]["target_outstanding"];
+    CHECK(bundle["definition"]["contract"]["target_outstanding"] == pool);
+    CHECK_FALSE(pool.contains("merge_contexts"));
+    const auto &rows = pool["targets"]["bank0"];
+    CHECK(rows["layout"] == "row_table");
+    CHECK(rows["width_merge"] == "in_row_table");
+    CHECK(rows["read_response_words"] == 2);
+    CHECK_FALSE(rows.contains("read_merge_contexts"));
+    if (variant == 1) {
+      CHECK(rows["read_slots"] == 40);
+      CHECK(rows["write_slots"] == 24);
+      CHECK_FALSE(rows.contains("shared_slots"));
+    } else {
+      CHECK(rows["shared_slots"] == 64);
+    }
+    if (variant == 2) {
+      const auto &slots = pool["targets"]["bank1"];
+      CHECK(slots["layout"] == "slot_table");
+      CHECK(slots["width_merge"] == "standalone");
+      CHECK(slots["read_merge_contexts"] == 16);
+      CHECK(slots["write_merge_contexts"] == 16);
+      CHECK(slots["local_read_ar_wait"] == "none");
+    }
   }
 }
 
@@ -2183,5 +2236,106 @@ TEST_CASE("Compact row table lowers same-width large and split targets", "[multi
     d.clock_domains[0].gated = true;
     d.targets[0].clock_gating = EndpointClockGates{.single_gate = single_gate};
     must_generate(d, single_gate ? "single_gate" : "dual_gate");
+  }
+}
+
+TEST_CASE("Compact row table fuses target width conversion state", "[multi-outstanding]") {
+  auto must_generate = [](const Definition &d, const char *label) {
+    const auto g = generate(d);
+    const std::string diag = g ? std::string{}
+                               : std::string(label) + ": " + g.diagnostics().front().code + " [" +
+                                     g.diagnostics().front().field +
+                                     "]: " + g.diagnostics().front().message;
+    INFO(diag);
+    REQUIRE(g);
+  };
+
+  // Cross-width fused merge across K = 32, 64, 128 and width ratios 128->256, 64->256, 256->1024,
+  // plus 512/1024-bit targets over a 32-byte transport word.
+  for (const auto &[src_w, dst_w, twb, cap] :
+       std::array<std::tuple<unsigned, unsigned, unsigned, unsigned>, 7>{{{128, 256, 32, 32},
+                                                                          {128, 256, 32, 64},
+                                                                          {128, 256, 32, 128},
+                                                                          {128, 256, 16, 64},
+                                                                          {64, 256, 32, 64},
+                                                                          {256, 1024, 32, 64},
+                                                                          {512, 512, 32, 128}}}) {
+    auto d = funnel();
+    d.initiators.resize(1);
+    d.targets.resize(1);
+    d.initiators[0].data_width = src_w;
+    d.targets[0].data_width = dst_w;
+    d.targets[0].max_outstanding = cap;
+    d.transport->data_width.reset();
+    d.transport->transport_word_bytes = twb;
+    must_generate(d, "cross_width_matrix");
+  }
+
+  // P > 5 target ID width falls back cleanly from keyed-opt to per-row progress & popcount.
+  for (const unsigned src_w : {256U, 128U}) {
+    auto d = funnel();
+    d.initiators.resize(1);
+    d.targets.resize(1);
+    d.initiators[0].data_width = src_w;
+    d.initiators[0].id_width = 6;
+    d.targets[0].data_width = 256;
+    d.targets[0].id_width = 6;
+    d.targets[0].max_outstanding = 64;
+    d.transport->data_width.reset();
+    d.transport->transport_word_bytes = 32;
+    must_generate(d, src_w == 256 ? "p6_same_width" : "p6_cross_width");
+  }
+
+  // Split pool, pooled ID, mixed sources, exclusive, timeout and clock gating on fused cross-width.
+  {
+    auto d = funnel();
+    d.initiators[0].data_width = 128;
+    d.initiators[1].data_width = 256;
+    d.targets.resize(1);
+    d.targets[0].data_width = 256;
+    d.targets[0].max_outstanding = 64;
+    d.targets[0].capacity_split = TargetCapacitySplit{40, 24};
+    d.transport->data_width.reset();
+    d.transport->transport_word_bytes = 32;
+    must_generate(d, "fused_split_mixed");
+
+    d.targets[0].capacity_split.reset();
+    d.targets[0].id_width = 3;
+    d.targets[0].id_policy = TargetIdPolicy::Pooled;
+    d.read_write = ReadWritePaths::Separate;
+    must_generate(d, "fused_pooled_separate");
+  }
+  for (const ExclusiveAccess mode : {ExclusiveAccess::Target, ExclusiveAccess::Network}) {
+    auto d = funnel();
+    d.initiators.resize(1);
+    d.targets.resize(1);
+    d.initiators[0].data_width = 128;
+    d.targets[0].data_width = 256;
+    d.targets[0].max_outstanding = 32;
+    d.targets[0].id_width = 4;
+    d.targets[0].exclusive = mode;
+    d.targets[0].timeout = TargetTimeout{32, TimeoutAction::Error};
+    d.transport->data_width.reset();
+    d.transport->transport_word_bytes = 32;
+    if (mode == ExclusiveAccess::Target) {
+      owner_flag(d, d.targets[0]);
+    } else {
+      d.targets[0].exclusive_monitor = ExclusiveMonitorOptions{4, 8};
+    }
+    must_generate(d, mode == ExclusiveAccess::Target ? "fused_excl_target" : "fused_excl_net");
+  }
+  for (const bool single_gate : {false, true}) {
+    auto d = funnel();
+    d.initiators.resize(1);
+    d.targets.resize(1);
+    d.initiators[0].data_width = 128;
+    d.targets[0].data_width = 256;
+    d.targets[0].max_outstanding = 32;
+    d.transport->data_width.reset();
+    d.transport->transport_word_bytes = 32;
+    d.clock_gating = true;
+    d.clock_domains[0].gated = true;
+    d.targets[0].clock_gating = EndpointClockGates{.single_gate = single_gate};
+    must_generate(d, single_gate ? "fused_single_gate" : "fused_dual_gate");
   }
 }

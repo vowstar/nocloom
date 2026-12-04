@@ -202,8 +202,8 @@ struct TargetPlan {
   std::optional<TargetTimeout> timeout;
   ExclusiveTarget exclusive{}; // mode None without support
   AtomicAccess atomic = AtomicAccess::None;
-  // Payload state of a standalone target width merger. A row table that needs width
-  // merging sets fused_merge in the plan. Generation rejects that combination.
+  // The state bits of the narrow-burst merge of a legacy upsized target, counted in its outlet
+  // engine. Compact targets fuse width conversion directly into the outlet (fused_merge).
   std::optional<StateBits> upsize;
   bool fused_merge = false;
   // Its pipes in data flow order: arrival, dispatch, aw, w, ar, response.

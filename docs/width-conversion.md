@@ -61,8 +61,10 @@ one word becomes one INCR at the container base with the container size.
 Replayed packed INCR read words contain zero in bytes beyond the source burst's
 end. These words also keep bytes below an unaligned start at zero.
 
-A larger WRAP becomes full-width target WRAP. An unaligned write sends the
-completed start word last after wrapping. Full-width WRAP and FIXED pass
+When the converter packs a multi-word WRAP, the target receives full-width
+transfers. A fused row-table merger keeps a narrow multi-word WRAP read
+unchanged when its start is not aligned to a target word. A packed unaligned
+write sends the completed start word last. Full-width WRAP and FIXED pass
 unchanged when no other conversion rule applies.
 
 Downsizing keeps the first piece's raw start address. Later pieces start at

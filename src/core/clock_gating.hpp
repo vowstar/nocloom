@@ -129,7 +129,7 @@ inline constexpr std::string_view outlet_rest =
     "bus.step bus.local r.unissued";
 inline constexpr std::string_view compact_outlet_rest =
     "w.busy w.head_pending w.head_beat_in w.full w.b_parked w.bhold.valid w.tail_pending "
-    "w.atomic_state w.compact_owner_gone r.ar_pending r.buf.used r.local.valid "
+    "w.atomic_state w.compact_owner_gone w.merge.active r.ar_pending r.buf.used r.local.valid "
     "r.local.load_req r.out_stalled r.seg_mid r.burst_held r.owed r.lock_active pool.count "
     "pool.read_count pool.write_count pool.read_release pool.write_release r.id_pool_held "
     "w.id_pool_held r.segment_phase r.join_block timeout.awvalid timeout.wvalid timeout.arvalid "

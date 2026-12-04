@@ -40,9 +40,10 @@ For `axi4` and `axi3` targets, storage and two protocol rules depend on
 | Layout | Trigger (`axi4` and `axi3`) | Same-width narrow WRAP read packing | Local-read service |
 | --- | --- | --- | --- |
 | Single-entry or slot-table layout | `max_outstanding` 1 to 16 without `capacity_split` | Supported (AXI4 only, [Width conversion](width-conversion.md#width-transformation-details)) | In arrival order |
-| Row-table layout | `max_outstanding` 32, 64 or 128, or any `capacity_split` | Native narrow WRAP | Alternates turns with target reads |
+| Row-table layout | `max_outstanding` 32, 64 or 128, or any `capacity_split` | Native narrow WRAP without target merging | Alternates turns with target reads |
 
-Row-table targets support routes that do not need a target width merger.
+Row-table targets merge widths inside the outlet when the route needs it.
+The row quotas also govern merged requests.
 
 Values outside these limits fail with `NCL_AXI4_CAPACITY`, with two
 protocol-specific rules. APB, AHB and classic Wishbone targets with
@@ -126,6 +127,11 @@ and local response rules by name in
 `shared_slots`. A split pool has `read_slots` and `write_slots`.
 The `local_read_completion`, `local_read_buffer_wait` and `local_read_ar_wait`
 fields give the read rules. A pooled target uses its logical ID key for this wait.
+
+The `width_merge` field distinguishes merging in the row table from a
+standalone merger. The latter records `read_merge_contexts` and
+`write_merge_contexts` for the directions it serves.
+The row table uses its two read response words for merged reads as well.
 
 ## Storage
 

@@ -3094,6 +3094,12 @@ bool axi4_outlet_control(const std::string &name) {
                                                       "w.tail_pending",
                                                       "w.tail_slot",
                                                       "w.compact_owner_gone",
+                                                      "w.merge.active",
+                                                      "w.merge.mode",
+                                                      "w.merge.shift",
+                                                      "w.merge.fresh_word",
+                                                      "w.merge.sent",
+                                                      "w.merge.error",
                                                       "w.bhold.has_row",
                                                       "w.b_loc.row",
                                                       "w.b_loc.pos",
@@ -3136,7 +3142,8 @@ bool axi4_outlet_control(const std::string &name) {
        (name.ends_with(".state") || name.ends_with(".occupied") || name.ends_with(".is_read") ||
         name.ends_with(".is_miss") || name.ends_with(".w_armed") || name.ends_with(".w_nat") ||
         name.ends_with(".first") || name.ends_with(".tail") || name.ends_with(".row") ||
-        name.ends_with(".pos") || name.ends_with(".excl") || name.ends_with(".dataless") ||
+        name.ends_with(".pos") || name.ends_with(".excl") || name.ends_with(".merge") ||
+        name.ends_with(".dataless") || name.ends_with(".in_start_word") ||
         name.ends_with(".count") || name.ends_with(".in_prog") || name.ends_with(".has")));
   return controls.contains(name) || stage_controls.contains(name) ||
          entry_controls.contains(name) || join_controls.contains(name) ||

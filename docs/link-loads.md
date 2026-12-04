@@ -111,6 +111,7 @@ D bytes and starts at byte offset `o` of a word.
 
 For a narrower initiator, the model packs writes for words of up to four bytes
 or a planned [width merger](width-conversion.md#width-transformation-details).
+This includes a fused row-table merger.
 
 Useful bytes are D for a write request and a read response, and 0 for the
 other packets. Wasted bytes are transfers times W minus useful bytes.

@@ -743,10 +743,10 @@ struct Target {
   // room. Normal completion uses the final response, including the network tail of a standalone
   // read merger. A report timeout can reclaim the entry silently. Reads and writes can overlap
   // across target IDs. Read data follows the target's interleaving rules. See
-  // docs/width-conversion.md for narrow burst packing. Row tables do not generate target width
-  // merging or same-width narrow WRAP replay. AXI4-Lite and APB sources reach it with AxID 0.
-  // Packets each occupy one pool entry, independently of the source's original burst capacity and
-  // its split-packet limit, which is four counted packets in flight for each direction
+  // docs/width-conversion.md for narrow burst packing. On a row table, a selected width merger
+  // shares the outlet storage. AXI4-Lite and APB sources reach it with AxID 0. Packets each occupy
+  // one pool entry, independently of the source's original burst capacity and its split-packet
+  // limit, which is four counted packets in flight for each direction
   // (docs/packets.md#split-packet-limit).
   std::optional<unsigned> max_outstanding = std::nullopt;
   // Optional split of a read-write AXI4 or AXI3 target's pool. The counts must each be at

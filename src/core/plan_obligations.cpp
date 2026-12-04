@@ -134,6 +134,8 @@ unsigned outlet_engine_bits(const NetworkPlan &plan, const std::string &target,
     const auto [read_bits, write_bits] = compact_address_bits(plan, plan.target_index(target));
     outlet.read_cursor_bits = read_bits;
     outlet.write_address_bits = write_bits;
+    outlet.constant_source = plan.sources.size() == 1 &&
+                             reaching_sources(plan, target).size() == 1 && outlet.source_bits > 0;
   }
   outlet.user_bits = plan.burst_user_bits;
   outlet.user = plan.target(target).user;
