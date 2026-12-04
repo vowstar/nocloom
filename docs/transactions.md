@@ -50,7 +50,7 @@ See [target limits](target-capacity.md#limits-by-protocol) for every protocol.
 | Full AXI | See [release timing](#capacity-and-ordering-boundaries), including silent timeout reclamation. Writes can overlap across IDs. Read overlap depends on interleaving and width conversion |
 | Native atomic | Normally occupies one capacity entry until B and any required R leave. A data-returning operation uses a write slot and a read slot |
 | AXI4-Lite | Serves one direction until its earlier packets finish |
-| Saved WRAP words | Storage does not reduce admission capacity. See [WRAP conversion](width-conversion.md#width-transformation-details) |
+| Saved WRAP words | Storage at the source or target does not reduce admission capacity. See [WRAP conversion](width-conversion.md#width-transformation-details) |
 
 ## Target identifiers
 

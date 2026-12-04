@@ -3,14 +3,16 @@
 ## AXI targets
 
 AXI4 targets accept ID widths from 0 to 31. Without `id_width`, a single-packet
-target defaults to 4 unless it uses `exclusive: target`. Otherwise, NocLoom
+target defaults to 4 unless it uses `exclusive: target` or `atomic: target`.
+Otherwise, NocLoom
 derives the width from initiator IDs and initiator count, with enough bits for
 target flows and exclusive owners. Read each AXI target's ID width from
 `definition.endpoint_transactions.targets.<target>.id_width` in the map. AXI4
 target length widths are 4 to 8 bits, default 4.
 
-AXI3 targets require a length width of 4. Capacity and read interleaving are
-described in [transactions](transactions.md).
+AXI3 targets require a length width of 4. Target capacity is in
+[target capacity](target-capacity.md). Initiator capacity and read interleaving
+are in [transactions](transactions.md) and [read responses](read-responses.md).
 
 AXI targets preserve supported FIXED, INCR and WRAP accesses within packet and
 conversion limits. A packet can become a separate target burst. The initiator
@@ -50,10 +52,6 @@ Use this profile only with targets that accept those transformations. Without
 a target merger, the target receives the INCR descriptor from the initiator's
 packetizer.
 
-In per-endpoint width mode, a slot-table target keeps its merger when a
-request or response route contains a width adapter. It also keeps the merger
-when a reaching source has more than four engine slots.
-
 `narrow_bursts: merge_modifiable` sends each eligible non-modifiable narrow INCR
 beat as a separate packet. It also changes the transaction shape. See
 [bounded packets](packets.md#bounded-packets) for the scope of this option.
@@ -66,9 +64,8 @@ Replayed packed INCR read words contain zero in bytes beyond the source burst's
 end. These words also keep bytes below an unaligned start at zero.
 
 When the converter packs a multi-word WRAP, the target receives full-width
-transfers. A fused row-table merger keeps a narrow multi-word WRAP read
-unchanged when its start is not aligned to a target word. A packed unaligned
-write sends the completed start word last. Full-width WRAP and FIXED pass
+transfers. A packed unaligned write sends the completed start word last.
+Full-width WRAP and FIXED pass
 unchanged when no other conversion rule applies.
 
 Downsizing keeps the first piece's raw start address. Later pieces start at
@@ -86,18 +83,45 @@ RLAST, including 64-bit Lite to 32-bit targets.
 
 Width conversion creates no additional outstanding entry.
 
-A narrow nonexclusive AXI4 WRAP read can become full-word WRAP when initiator
-and target widths match and the target uses the single-entry or slot-table
-layout. This requires no dispatch pipe, folding, packet cut or
-read side effects, and does not apply to AXI3. For an unaligned start, the saved
-start word's low lanes return after the last target word. RREADY pauses for that
-replay cycle. Each read descriptor owns its saved-word storage until its final
-response leaves.
+The following rules apply to multi-word, nonexclusive AXI4 WRAP reads.
+Source packing requires equal endpoint widths, ordinary memory and an uncut
+burst. A WRAP contained in one target word can fold to a single read.
+AXI3 does not use saved-word replay at the initiator.
 
-Read replay storage grows with `K` times the target data width, where `K` is the
-target capacity.
+| Target layout and route | Target read | Return of the start word's low lanes |
+| --- | --- | --- |
+| Slot table with target replay | Full-word WRAP | Each active read slot can save one word. The outlet holds target RREADY low during replay |
+| Row table with source replay | Full-word WRAP | The initiator saves low lanes for each active read and emits them after the final target word |
+| Row table without source replay or a width merger | Native narrow WRAP | The target supplies the beats in source order |
+| Row table with a width merger | Packs an aligned multi-word WRAP. An unaligned multi-word WRAP keeps its shape | Packed reads use the [shared read buffer](target-capacity.md#storage) |
 
-Different target IDs can retain saved words concurrently.
+In per-endpoint width mode, a slot-table target keeps its merger when a
+request or response route contains a width adapter. It also keeps the merger
+when a reaching source has more than four engine slots. A dispatch pipe
+prevents source packing.
+
+Source replay needs a read-capable AXI4 engine on a row-table target with
+no merger, dispatch pipe, error log observer or read side effects. Read
+interleaving blocks larger than one target word prevent source replay.
+Exclusive access, atomic operations or memory tags anywhere in the network
+prevent source replay.
+
+Every reaching initiator must use an AXI4 engine at the target word width.
+AXI3, AHB, Wishbone and TileLink initiators, clamped initiators and initiators
+that split narrow bursts are excluded. The target and all reaching initiators
+must also have no translation or byte-group metadata.
+
+The initiator engine normally has `max_outstanding` slots. For a pooled
+initiator with a scheduling marker, the count includes packet-pipe slots up
+to the counter limit. The slot count times the source width in bits must be
+at most 256. With no merger or source replay, an uncut narrow multi-word
+WRAP read keeps its native shape at the row-table target.
+
+A saved word at the source needs no second transfer from the target. With
+one source slot, the packetizer holds the final incoming word until the last
+source beat transfers. With multiple slots it can accept that word earlier.
+Without a target width merger, multi-word WRAP writes to a row-table target
+keep their narrow shape. For capacity limits, see [Target capacity](target-capacity.md#limits-by-protocol).
 
 ## Beat rates
 

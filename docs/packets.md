@@ -147,32 +147,22 @@ bytes, so L is 9.
 
 ## Split-packet limit
 
-Each initiator that sends bursts can have four counted packets in flight for
-reads and four for writes. The count is fixed. `transport.packet_limits` and
-`max_outstanding` do not change it.
+The ordinary splitter counts up to four packets per direction across IDs and
+targets. It counts a piece from issue until its response completes. Packet
+limits and source capacity do not increase these four credits. A passthrough
+packet needs no such credit. Pieces produced by `merge_modifiable` use source
+capacity instead.
 
-A counted burst is a burst that the initiator splits into several packets,
-folds, or packs from several beats. Its packets are counted packets. A packet is
-in flight from the time its request leaves until its response completes. All
-counted bursts of one initiator share the count, with any IDs and targets. A
-burst that leaves unchanged as one packet is not counted. The packets that
-`merge_modifiable` makes are not counted, although that option also splits
-bursts.
+When all four credits are in use, a packet that needs one waits. Other packets
+can proceed when their request path, ordering and capacity permit. A burst
+waiting to issue its next piece can hold the source request path. Each source
+has its own credits. A target that leaves a counted packet unanswered can
+stall that source. See [target timeouts](timeout-and-progress.md).
 
-When four counted packets are in flight, another counted packet in that
-direction waits until one completes. An uncounted packet can proceed when the
-initiator's request path is free.
-
-Other initiators do not wait. The other direction of the same initiator waits in
-one case. A burst that has sent a packet and waits before a later packet keeps
-the initiator request path until its last packet leaves. Data, responses and
-per-ID order do not change. If a target never answers a counted packet, the wait
-does not end. A [target timeout](timeout-and-progress.md#target-timeouts) with
-`on_expiry: error` answers that packet and ends the wait.
-
-A separate limit counts bursts. For each direction, an initiator can have four
-unfinished bursts that are counted or that `merge_modifiable` splits. A
-fifth such burst waits until one completes.
+Ordinary read and write reassembly each use up to four burst contexts, within
+the source capacity. [Source WRAP read replay](width-conversion.md) can use
+one read context per source slot. A replay path that needs no packet splitting
+can admit reads by source tag without charging the ordinary piece counter.
 
 ## Packet shape rules
 

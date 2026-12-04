@@ -1246,8 +1246,8 @@ static bool same_width_skips_upsize(const NetworkPlan &plan, unsigned target) {
     return endpoint_word(plan, s.name) == dst_w && s.protocol == Protocol::Axi4 && !s.ahb &&
            !s.axi3 && !s.clamp && !s.split_narrow && s.external_protocol != Protocol::Wishbone &&
            s.external_protocol != Protocol::TlUl && s.external_protocol != Protocol::TlUh &&
-           !moves_groups(plan, s) && (!s.axi5 || s.axi5->mte == Axi5Tagging::None) && !s.atomics() &&
-           !s.translation_target;
+           !moves_groups(plan, s) && (!s.axi5 || s.axi5->mte == Axi5Tagging::None) &&
+           !s.atomics() && !s.translation_target;
   });
 }
 
@@ -1350,6 +1350,14 @@ static void packet_windows(const NetworkPlan &plan, unsigned index,
         profile.decompose_wrap_bursts || (kept < reach && largest > kept);
     const auto pack = std::min<std::uint64_t>(profile.data_bits / 8, defaults.bytes);
     const bool aligned = wrap_aligned(plan, index, pair.target);
+    // Keep saved payload bounded by source capacity. Wide or deeply queued sources retain the
+    // native WRAP shape, and the compact outlet never allocates storage for saved words.
+    constexpr unsigned wrap_replay_bits = 256;
+    const bool replay_at_source =
+        !target.logs_errors && compact_axi_target(target) && !target.upsize &&
+        !target.fused_merge && !target.write_only &&
+        profile.max_outstanding <= wrap_replay_bits / profile.data_bits && !profile.atomic &&
+        !profile.carry_groups && !profile.memory_tags && same_width_skips_upsize(plan, pair.target);
     const bool align_write = plan.per_target && !target.upsize && !compact_axi_target(target) &&
                              !target.read_only && !source.read_only &&
                              same_width_skips_upsize(plan, pair.target);
@@ -1407,12 +1415,13 @@ static void packet_windows(const NetworkPlan &plan, unsigned index,
         profile.decompose_wrap_bursts =
             profile.decompose_wrap_bursts || (cut && (sub ? largest : source_wrap) > wrap);
         across = across || (edge && largest > wrap);
-        (holds ? outer : profile.windows)
-            .push_back(packet_window_policy(
-                profile,
-                {window, own.max_bytes, own.boundary_bytes, own.bytes, wrap, pack,
-                 plan.flow_group(pair.target, x.flow), std::nullopt},
-                target, reaching != all_flows(source), aligned, align_write, pack));
+        auto policy = packet_window_policy(
+            profile,
+            {window, own.max_bytes, own.boundary_bytes, own.bytes, wrap, pack,
+             plan.flow_group(pair.target, x.flow), std::nullopt},
+            target, reaching != all_flows(source), aligned || replay_at_source, align_write, pack);
+        policy.replay_wrap_at_source = replay_at_source;
+        (holds ? outer : profile.windows).push_back(policy);
       };
       std::uint64_t held = 0;
       for (const auto &[block, boundary] : x.boundaries) {
@@ -1445,6 +1454,7 @@ static void packet_windows(const NetworkPlan &plan, unsigned index,
     miss.refused = false;
     miss.align_wrap = false;
     miss.align_wrap_write = false;
+    miss.replay_wrap_at_source = false;
     miss.ordered_wrap = false;
     miss.read_granule = 0;
     if (source.default_target)

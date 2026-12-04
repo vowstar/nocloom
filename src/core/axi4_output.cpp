@@ -927,7 +927,8 @@ private:
     }
     if (any(p.sources,
             [](const auto &s) { return s.outstanding > 1 && s.protocol == Protocol::Axi4; })) {
-      packets["issue"] = "up_to_four_pieces_of_serial_bursts_in_flight_per_direction_narrow_split_"
+      packets["issue"] = "ordinary_splitter_counts_up_to_four_pieces_per_direction_source_WRAP_"
+                         "read_replay_uses_source_contexts_see_docs/packets.md_narrow_split_"
                          "pieces_take_pool_units_instead";
       packets["outstanding"] =
           "single_packet_passthrough_preserves_tag_serial_write_or_read_takes_a_vacant_reassembly_"
@@ -1995,7 +1996,7 @@ private:
                "write_of_the_same_target_ID_reads_after_earlier_issued_reads_are_"
                "received_and_earlier_local_reads_complete"},
               {"packets", "each_packet_uses_one_pool_entry_same_source_tag_keeps_separate_ordered_"
-                          "contexts_source_burst_capacity_and_four_packet_splitter_limit_are_"
+                          "contexts_source_burst_capacity_and_ordinary_splitter_credits_are_"
                           "independent"}};
       pool["release_event"] =
           "normal_completion_final_response_transfer_standalone_merged_read_uses_network_tail_"

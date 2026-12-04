@@ -123,6 +123,27 @@ def logging_recipe(bursts):
     return entry
 
 
+def wrap_logging_recipe(bursts):
+    entry = logging_recipe(bursts)
+    cfg = entry["dut"]["config"]
+    cfg["error_logging"]["logs"][0]["whole_record"] = True
+    # The same initiator can replay reads from an unobserved row-table target.
+    peer = dict(cfg["targets"][0], name="t1", max_outstanding=32,
+                mappings=[dict(base="0x10000", size="0x8000")])
+    cfg["targets"].append(peer)
+    cfg["connectivity"]["s0"].append("t1")
+    entry["bfms"].append(dict(name="t1", kind="axi_slave", endpoint="target:t1", salt=1))
+    entry["model"]["routes"]["s0"].append(("t1", 0x10000, 0x8000))
+    entry["model"]["targets"]["t1"] = dict(entry["model"]["targets"]["t0"])
+    entry["scenario_args"] = dict(logging_wrap=True)
+    entry["faults"] = [dict(
+        id="log_aligned_address", op="text",
+        subs=source_output("prdata", lambda old: f"({old}) & 32'hfffffffc", source="cfg"),
+        contract="AXI.ERR.READ_PACKET", expect=["ORACLE"],
+        note="discard the lane offset in the observed read address")]
+    return entry
+
+
 def logger_records(checker, events, sources, targets):
     out = []
     for source in sources:
@@ -208,16 +229,28 @@ CASE = dict(
              dict(label="exclusive", **exclusive_recipe()),
              dict(label="exclusive_wide", **exclusive_recipe(128)),
              dict(label="logger_one", **logging_recipe(1)),
-             dict(label="logger_four", **logging_recipe(4))],
+             dict(label="logger_four", **logging_recipe(4)),
+             dict(label="logger_wrap", **wrap_logging_recipe(32)),
+             dict(label="logger_wrap_slot_table", **wrap_logging_recipe(4))],
 )
 
 
-def scenario(t, seed, logging=False, exclusive=False):
+def scenario(t, seed, logging=False, exclusive=False, logging_wrap=False):
     t.set("t0", "seed", 0x1357 * seed + 1)
     t.set("t0", "r_user_base", 3)
     t.set("t0", "r_user_step", 1)
     t.reset(4)
     t.delay(2)
+    if logging_wrap:
+        t.set("t0", "reg0_lo", 0x100)
+        t.set("t0", "reg0_hi", 0x110)
+        t.set("t0", "reg0_r", 2)
+        t.read("s0", 0x103, beats=16, size=0, burst="wrap", id=1, cache=3)
+        t.drain(limit=1000, label="WRAP_COMPLETE")
+        t.read("cfg", 0x100008, target="none", skip=True, logger_bits=[0x103, 0xffffffff])
+        t.drain(limit=1000, label="LOG_ADDRESS")
+        t.end()
+        return
     if logging:
         logging_scenario(t)
         return

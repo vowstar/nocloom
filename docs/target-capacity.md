@@ -40,7 +40,7 @@ For `axi4` and `axi3` targets, storage and two protocol rules depend on
 | Layout | Trigger (`axi4` and `axi3`) | Same-width narrow WRAP read packing | Local-read service |
 | --- | --- | --- | --- |
 | Single-entry or slot-table layout | `max_outstanding` 1 to 16 without `capacity_split` | Supported (AXI4 only, [Width conversion](width-conversion.md#width-transformation-details)) | In arrival order |
-| Row-table layout | `max_outstanding` 32, 64 or 128, or any `capacity_split` | Native narrow WRAP without target merging | Alternates turns with target reads |
+| Row-table layout | `max_outstanding` 32, 64 or 128, or any `capacity_split` | [Source replay or target merging](width-conversion.md#width-transformation-details), depending on the route | Alternates turns with target reads |
 
 Row-table targets merge widths inside the outlet when the route needs it.
 The row quotas also govern merged requests.

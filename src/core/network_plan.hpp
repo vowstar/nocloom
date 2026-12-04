@@ -190,6 +190,7 @@ struct TargetPlan {
   std::optional<unsigned> read_interleave_size;
   bool read_only = false, write_only = false, back_to_back = false, fixed_single = false,
        fixed_length = false, read_side_effects = false;
+  bool logs_errors = false; // The target error record captures the original request address.
   // Some source sends its decode misses here (default_target); planning sets it.
   bool fallback = false;
   // Some source names this target as its translation_target; planning sets it.

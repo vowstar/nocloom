@@ -88,6 +88,8 @@ struct Axi4PacketWindow {
   unsigned physical_words = 0;
   // Preserve WRAP byte order by sending its tail and head as separate runs.
   bool ordered_wrap = false;
+  // Return the start word's low lanes from its source context after the final target word.
+  bool replay_wrap_at_source = false;
 };
 // The packet tail rule of a window, one rule for the packetizer and the link load report. An INCR
 // packet that starts at page offset `o` ends at the packet limit from its aligned start or at the

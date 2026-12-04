@@ -79,9 +79,30 @@ def same_width_mixed(dispatch):
                 oracle=oracle, scenario_args=dict(mode="same_width"))
 
 
+def source_wrap_replay(slots):
+    variant = same_width_mixed(False)
+    variant["label"] = "source_wrap_replay" if slots == 4 else f"source_wrap_{slots}_slots"
+    variant["dut"]["config"]["initiators"][0]["max_outstanding"] = slots
+    variant["dut"]["config"]["targets"][0]["max_outstanding"] = 32
+    variant["scenario_args"] = dict(mode="source_replay", slots=slots)
+
+    def oracle(checker, events, sources, targets):
+        ars = [(x.addr, x.length, x.size, x.burst)
+               for x in targets if x.port == "t0" and x.dir == "r"]
+        starts = [0x100, 0x120] + [0x200 + 0x20 * i for i in range(slots)]
+        expected = [(addr, 4, 2, 2) for addr in starts]
+        if ars != expected:
+            return [dict(detail="packed WRAP target AR sequence", expected=expected, got=ars)]
+        return []
+
+    variant["oracle"] = oracle
+    return variant
+
+
 CASE = dict(name="axi4_mixed_wrap_read", contracts=["AXI.OUTLET.FRAMING"],
             configs=[companion(k) for k in (1, 3, 4)] +
-                    [same_width_mixed(True), same_width_mixed(False)],
+                    [same_width_mixed(True), same_width_mixed(False)] +
+                    [source_wrap_replay(slots) for slots in (1, 4, 8)],
             max_cycles=30000,
             negative_runs_all=True,
             faults=[dict(id="missing_last", op="text", contract="AXI.OUTLET.FRAMING",
@@ -90,9 +111,22 @@ CASE = dict(name="axi4_mixed_wrap_read", contracts=["AXI.OUTLET.FRAMING"],
                          expect=["AXI.R.LAST", "SOURCE_R_LAST"])])
 
 
-def scenario(t, seed, mode="mixed"):
+def scenario(t, seed, mode="mixed", slots=4):
     t.reset(8)
     t.delay(8)
+    if mode == "source_replay":
+        t.set("t0", "r_rate", 25)
+        for addr, beats, size in ((0x103, 16, 0), (0x122, 8, 1)):
+            t.read("s0", addr, beats=beats, size=size, burst="wrap", id=1, cache=3)
+            t.drain(limit=400, label="SLOW_PACKED_WRAP")
+        t.set("t0", "r_rate", 100)
+        t.set("t0", "r_ilv", 1)
+        t.ready("s0", "r", "modulo", 3, 0)
+        for index in range(slots):
+            t.read("s0", 0x203 + 0x20 * index, beats=16, size=0, burst="wrap", id=index, cache=3)
+        t.drain(limit=800, label="INTERLEAVED_PACKED_WRAP")
+        t.end()
+        return
     if mode == "same_width":
         t.set("t0", "r_rate", 25)
         t.set("t0", "b_rate", 25)

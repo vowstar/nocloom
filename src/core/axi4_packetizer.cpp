@@ -49,6 +49,8 @@ struct PacketizerLowering {
         align_write_any(
             p.write &&
             std::ranges::any_of(p.windows, [](const auto &w) { return w.align_wrap_write; })),
+        source_wrap_replay(
+            std::ranges::any_of(p.windows, [](const auto &w) { return w.replay_wrap_at_source; })),
         groups(std::max(p.translation_window ? p.translation_window->group + 1 : 0U,
                         std::accumulate(p.windows.begin(), p.windows.end(),
                                         p.fallback ? p.fallback->group + 1 : 0U,
@@ -57,6 +59,7 @@ struct PacketizerLowering {
                                         }))),
         gb(std::bit_width(groups)), unlimited(l.num(wide, (std::uint64_t{1} << ab) * 2 - 1)),
         contexts(multi ? std::min(p.max_outstanding, piece_count::kInFlight) : 1),
+        read_contexts(source_wrap_replay ? p.max_outstanding : contexts),
         no_split(packetizer_no_split(p)) {
     burst.exclusive = p.exclusive;
     burst.tag_bits = p.tag_bits;
@@ -126,9 +129,11 @@ struct PacketizerLowering {
   const bool granule_any; // a window with a read granule (Axi4PacketWindow::read_granule)
   const bool align_any;   // a window whose target aligns WRAP reads (Axi4PacketWindow::align_wrap)
   const bool align_write_any; // a window aligning multi-word narrow WRAP writes
+  const bool source_wrap_replay;
   const unsigned groups, gb;
   const ValueId unlimited;
   const unsigned contexts;
+  const unsigned read_contexts;
   const bool no_split;
   // Feedback wires from initiator's registered R staging (when p.reuse_r_data) and backward W
   // port pipe (when p.reuse_w_pipe).
@@ -589,6 +594,17 @@ struct PacketizerLowering {
                              [&](const Axi4PacketWindow &w) { return w.align_wrap ? one : zero; },
                              [](const Axi4PacketWindow &w) { return w.align_wrap; }));
   }
+  ValueId wrap_replays_at_source(const Key &at) {
+    return per_window(
+        at, zero, [&](const Axi4PacketWindow &w) { return w.replay_wrap_at_source ? one : zero; },
+        [](const Axi4PacketWindow &w) { return w.replay_wrap_at_source; });
+  }
+  ValueId wrap_target_start(ValueId start, ValueId wrap, const Key &at) {
+    if (!source_wrap_replay)
+      return start;
+    const auto align = l.both(wrap, wrap_replays_at_source(at));
+    return l.pick(align, narrow_address(floor_to(widen(start), word_size)), start);
+  }
   // Multi-word narrow WRAP writes on a same-width target that skipped upsize merge into full
   // target-word WRAP bursts, shifting an unaligned start word to the final beat.
   ValueId wrap_packs_write(const Fields &f, ValueId cut, const Key &at) {
@@ -988,7 +1004,7 @@ struct PacketizerLowering {
   WriteWord collect_write_word(ValueId begins, ValueId skip_word = ValueId{});
   ValueId in_wrap_start_word(const WritePlan &plan, ValueId rejected);
   WriteWord collect_wrap_write_word(const WritePlan &plan, ValueId begins, ValueId in_start_word,
-                                   ValueId fills_now);
+                                    ValueId fills_now);
   void write_request();
   void write_response();
   void read_request();
@@ -1121,9 +1137,10 @@ ValueId PacketizerLowering::in_wrap_start_word(const WritePlan &plan, ValueId re
   return l.every(std::array{plan.wrap_shift, l.inv(rejected), l.same(word, plan.wrap_start_word)});
 }
 
-PacketizerLowering::WriteWord
-PacketizerLowering::collect_wrap_write_word(const WritePlan &plan, ValueId begins,
-                                           ValueId in_start_word, ValueId fills_now) {
+PacketizerLowering::WriteWord PacketizerLowering::collect_wrap_write_word(const WritePlan &plan,
+                                                                          ValueId begins,
+                                                                          ValueId in_start_word,
+                                                                          ValueId fills_now) {
   if (!align_write_any)
     return collect_write_word(begins);
   auto word = collect_write_word(begins, in_start_word);
@@ -1134,9 +1151,8 @@ PacketizerLowering::collect_wrap_write_word(const WritePlan &plan, ValueId begin
   const auto lanes = strobe_lanes(l.b, wi.at("be"), bytes);
   const auto kept_hdata = l.pick(begins, l.num(p.data_bits, 0), hold_data);
   const auto kept_hbe = l.pick(begins, l.num(bytes, 0), hold_be);
-  const auto hold_now_data =
-      l.either(l.both(kept_hdata, l.b.unary(Op::BitNot, lanes, p.data_bits)),
-               l.both(wi.at("data"), lanes));
+  const auto hold_now_data = l.either(l.both(kept_hdata, l.b.unary(Op::BitNot, lanes, p.data_bits)),
+                                      l.both(wi.at("data"), lanes));
   const auto hold_now_be = l.either(kept_hbe, wi.at("be"));
   const auto hold_now_err = l.either(l.both(l.inv(begins), hold_err), wi.at("error"));
   const auto save_hold = l.every(std::array{load, in_start_word, l.inv(packet_last)});
@@ -1215,14 +1231,14 @@ void PacketizerLowering::write_request() {
       wn["granules"] = l.pick(wpack, *word_granules, wi.at("granules"));
     wn["be"] = l.pick(wpack, word_be, wi.at("be"));
     wn["error"] = l.pick(wpack, word_err, wi.at("error"));
-    const auto packed_addr =
-        narrow_address(l.pick(l.same(beat_size, word_size), floor_to(widen(wi.at("address")), word_size),
-                              floor_to(widen(beat_start), beat_size)));
-    wn["address"] =
-        l.pick(wpack, align_write_any
-                          ? l.pick(l.both(w_in_start, packet_last), plan.wrap_start_word, packed_addr)
-                          : packed_addr,
-               wi.at("address"));
+    const auto packed_addr = narrow_address(l.pick(l.same(beat_size, word_size),
+                                                   floor_to(widen(wi.at("address")), word_size),
+                                                   floor_to(widen(beat_start), beat_size)));
+    wn["address"] = l.pick(
+        wpack,
+        align_write_any ? l.pick(l.both(w_in_start, packet_last), plan.wrap_start_word, packed_addr)
+                        : packed_addr,
+        wi.at("address"));
     if (misses) {
       for (auto [name, value] : {std::pair{"length", l.num(lb, 0)},
                                  {"be", l.num(bytes, 0)},
@@ -1584,10 +1600,10 @@ void PacketizerLowering::read_request() {
       rpack_now = l.either(rpack_now, rwrap_now);
     replay_now = l.both(rpack_now, l.inv(l.eq(ri.at("length"), 0)));
     serial_now = l.bind("r.serial_class", replay_now);
-    const bool direct_tag = p.max_outstanding <= contexts;
-    r_used = std::vector<ValueId>(contexts, one);
+    const bool direct_tag = p.max_outstanding <= read_contexts;
+    r_used = std::vector<ValueId>(read_contexts, one);
     ValueId vacant = zero;
-    for (unsigned k = 0; k < contexts; ++k)
+    for (unsigned k = 0; k < read_contexts; ++k)
       vacant = l.either(vacant,
                         l.inv(r_used[k] = l.state("r.context" + std::to_string(k) + ".used", 1)));
     const auto admitted =
@@ -1606,7 +1622,7 @@ void PacketizerLowering::read_request() {
                                    align_any ? l.either(rfold_now, rwrap_now) : rfold_now, true);
     len_now = l.pick(rpack_now, rpacked.length, rpacket.length);
     size_now = l.pick(rpack_now, rpacked.size, ri.at("size"));
-    start_now = rpacked.start;
+    start_now = wrap_target_start(rpacked.start, rwrap_now, rstart_key);
     Fields ro = ri;
     ro["address"] =
         l.pick(rpack_now, narrow_address(floor_to(widen(start_now), size_now)), ri.at("address"));
@@ -1655,12 +1671,11 @@ void PacketizerLowering::read_request() {
   rsplit_now = p.split_narrow
                    ? split_one(ri.at("burst"), ri.at("size"), ri.at("cache"), *read_lock_hint)
                    : zero;
-  // Reassembly contexts, one per burst needing one and at most one per packet in flight; a burst
-  // needing one waits for a vacant context.
-  r_used = std::vector<ValueId>(contexts, one);
+  // Each packed read holds a context through its final source beat.
+  r_used = std::vector<ValueId>(read_contexts, one);
   ValueId vacant = zero, admitted = one;
   serial_now = rserial = one;
-  for (unsigned k = 0; multi && k < contexts; ++k)
+  for (unsigned k = 0; multi && k < read_contexts; ++k)
     vacant =
         l.either(vacant, l.inv(r_used[k] = l.state("r.context" + std::to_string(k) + ".used", 1)));
   if (multi) {
@@ -1719,10 +1734,10 @@ void PacketizerLowering::read_request() {
         rlock_hint, r.cut_eff, r.box, r.exact, true);
     r.wrap_plan = align_any ? l.pick(ridle, r.wrap_now, rwrap) : zero;
     const auto fold_plan = l.pick(ridle, rfold_now, rfold);
-    r.packed =
-        packed_of(r.view, r.cur_start, r.packet, fold_plan,
-                  start_key.at(v.at("start_address"), std::pair{busy, d.at("start_address")}),
-                  align_any ? l.either(fold_plan, r.wrap_plan) : fold_plan, true);
+    const auto window = start_key.at(v.at("start_address"), std::pair{busy, d.at("start_address")});
+    r.packed = packed_of(r.view, r.cur_start, r.packet, fold_plan, window,
+                         align_any ? l.either(fold_plan, r.wrap_plan) : fold_plan, true);
+    r.packed.start = wrap_target_start(r.packed.start, r.wrap_plan, window);
     r.pack_plan = l.pick(ridle, r.pack_now, rpack);
     r.fold_size = folded_size(container_of(r.view));
     r.end = packet_end(r.view.at("burst"),
@@ -1810,7 +1825,7 @@ void PacketizerLowering::read_response() {
   // WRAP: all), followed by the beat's byte in its word. A word to answer again holds the down
   // face with one burst in flight, else waits in a register: the ready never depends on the tag.
   const bool slim_ctx = no_split && multi;
-  const bool direct_tag = slim_ctx && p.max_outstanding <= contexts;
+  const bool direct_tag = slim_ctx && p.max_outstanding <= read_contexts;
   // When reusing the initiator's RDATA feedback without byte groups, the initiator's own beat-0
   // prefix mask already clears bytes below start_low before latching r_data_fb, so word0/start_low
   // are redundant inside the narrow-read contexts.
@@ -1818,6 +1833,12 @@ void PacketizerLowering::read_response() {
   const unsigned slim_size_bits =
       std::max(1U, static_cast<unsigned>(std::bit_width(lw > 1 ? lw - 1 : 1U)));
   Fields up = rr, shape;
+  const auto start_low = l.b.slice(start_of(ri), 0, lw);
+  if (source_wrap_replay) {
+    const auto enabled = wrap_replays_at_source(rstart_key);
+    const auto beats = l.shr(l.zext(start_low, lw + 1), ri.at("size"), lw);
+    shape["wrap_tail_beats"] = l.pick(l.both(enabled, rwrap_now), l.fit(beats, lw), l.num(lw, 0));
+  }
   if (!slim_ctx)
     shape["word"] = pack_of(rstart_key, true);
   if (slim_ctx) {
@@ -1886,6 +1907,29 @@ void PacketizerLowering::read_response() {
   ValueId split_hit = zero, gathering = zero;
   auto gathered = std::pair{up.at("data"), up.at("result")};
   auto gathered_error = up.at("error");
+  const auto wrap_tail = source_wrap_replay ? l.state("r.wrap_tail", 1) : zero;
+  ValueId start_wrap_tail = zero;
+  const auto add_wrap_tail = [&](const std::string &name, const Fields &c, ValueId hit,
+                                 ValueId first, ValueId left, ValueId last, ValueId replay) {
+    if (!source_wrap_replay)
+      return replay;
+    const auto count = c.at("wrap_tail_beats");
+    const auto save = l.every(std::array{r_fire, hit, first, l.inv(l.eq(count, 0))});
+    // The final byte lane is always sent on the first visit to the start word.
+    const auto data =
+        l.latch(name + ".wrap_data", l.b.slice(rr.at("data"), 0, p.data_bits - 8), save);
+    const auto result = l.latch(name + ".wrap_result", rr.at("result"), save);
+    const auto error = l.latch(name + ".wrap_error", rr.at("error"), save);
+    const auto emit = l.both(hit, wrap_tail);
+    gathered.first = l.pick(emit, l.zext(data, p.data_bits), gathered.first);
+    gathered.second = l.pick(emit, result, gathered.second);
+    gathered_error = l.pick(emit, error, gathered_error);
+    // Leaving a full word with exactly the low lanes outstanding starts the saved word.
+    const auto turn =
+        l.every(std::array{hit, l.inv(last), l.inv(replay), l.same(left, l.fit(count, lb))});
+    start_wrap_tail = l.either(start_wrap_tail, turn);
+    return l.either(replay, l.either(turn, l.both(emit, l.inv(last))));
+  };
   // The answered beat's byte groups at the data width, gathered and clipped as its data.
   std::optional<ValueId> gathered_groups, gathered_granules;
   if (p.carry_groups)
@@ -1894,7 +1938,7 @@ void PacketizerLowering::read_response() {
     gathered_granules = up.at("granules");
   ValueId slim_clip = zero, slim_size = l.num(3, 0), slim_offset = l.num(lw, 0),
           slim_left = l.num(lb, 0), slim_word0 = zero, slim_start_low = l.num(lw, 0);
-  for (unsigned k = 0; k < contexts; ++k) {
+  for (unsigned k = 0; k < read_contexts; ++k) {
     const auto name = "r.context" + std::to_string(k);
     const auto load_k = direct_tag ? l.both(l.both(rload, serial_now), l.eq(ri.at("tag"), k))
                         : multi
@@ -1938,7 +1982,7 @@ void PacketizerLowering::read_response() {
       counted_first = l.either(counted_first, l.both(hit, first));
       const auto replay =
           l.both(l.both(hit, l.inv(last)), l.either(folding, l.inv(l.b.slice(next, lw, 1))));
-      again = l.either(again, replay);
+      again = l.either(again, add_wrap_tail(name, c, hit, first, left, last, replay));
       continue;
     }
     const auto playing = multi ? l.inv(l.eq(c.at("playback"), 0)) : c.at("replay");
@@ -2068,7 +2112,9 @@ void PacketizerLowering::read_response() {
                l.either(folding, l.same(l.shr(next, word_shift, lw), l.shr(here, word_shift, lw))));
     if (exact_any)
       replay = l.both(replay, l.inv(l.either(absorb, cut)));
-    again = l.either(again, replay);
+    const auto first = l.eq(answered, 0);
+    const auto left = source_wrap_replay ? l.minus(c.at("length"), answered) : zero;
+    again = l.either(again, add_wrap_tail(name, c, hit, first, left, last, replay));
   }
   if (slim_ctx) {
     const auto opt_w0 = drop_start_low ? std::nullopt : std::optional{slim_word0};
@@ -2084,6 +2130,12 @@ void PacketizerLowering::read_response() {
           *gathered_groups);
   }
   up["data"] = gathered.first;
+  if (source_wrap_replay) {
+    up["result"] = gathered.second;
+    up["error"] = gathered_error;
+    l.b.update(wrap_tail,
+               l.pick(r_fire, l.either(start_wrap_tail, l.both(wrap_tail, again)), wrap_tail));
+  }
   if (gathered_groups)
     up["data_user"] = gather(*gathered_groups);
   if (gathered_granules)

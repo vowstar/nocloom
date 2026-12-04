@@ -344,7 +344,7 @@ TEST_CASE("Bounded packets keep independent target capacity and source burst cre
     CHECK(map["definition"]["outstanding"]["initiators"]["cpu0"] == 4);
     CHECK(map["definition"]["contract"]["target_outstanding"]["packets"] ==
           "each_packet_uses_one_pool_entry_same_source_tag_keeps_separate_ordered_contexts_"
-          "source_burst_capacity_and_four_packet_splitter_limit_are_independent");
+          "source_burst_capacity_and_ordinary_splitter_credits_are_independent");
     // Per-target mode also equips the equal-width target with a merge.
     d.targets[1].data_width = 64;
     REQUIRE(generate(d));

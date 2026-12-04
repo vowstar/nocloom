@@ -554,10 +554,9 @@ struct Initiator {
   // support, clocked graphs, packets and width conversion, including
   // per-target widths. A conversion that needs several pieces or a local
   // error drains earlier responses and excludes later packets until complete.
-  // The bursts that this source splits into several packets, folds, or packs
-  // from several beats share four packets in flight for reads and four for
-  // writes. max_outstanding does not change that count
-  // (docs/packets.md#split-packet-limit). Every full AXI and
+  // The ordinary splitter has four counted packet credits per direction. Source WRAP read
+  // replay can use one context per source slot. A no-split replay path does not charge the
+  // ordinary piece counter (docs/packets.md#split-packet-limit). Every full AXI and
   // AXI4-Lite source also keeps at most n = max_outstanding transactions in
   // flight, reads and writes together: a burst takes one entry as its first
   // packet leaves and holds it until the last packet of its response arrives
@@ -744,10 +743,10 @@ struct Target {
   // read merger. A report timeout can reclaim the entry silently. Reads and writes can overlap
   // across target IDs. Read data follows the target's interleaving rules. See
   // docs/width-conversion.md for narrow burst packing. On a row table, a selected width merger
-  // shares the outlet storage. AXI4-Lite and APB sources reach it with AxID 0. Packets each occupy
-  // one pool entry, independently of the source's original burst capacity and its split-packet
-  // limit, which is four counted packets in flight for each direction
-  // (docs/packets.md#split-packet-limit).
+  // shares the outlet storage. Eligible AXI4 initiators can replay packed WRAP reads from their
+  // source contexts. AXI4-Lite and APB sources reach it with AxID 0. Packets each occupy one pool
+  // entry, independently of the source's original burst capacity and its split-packet limit, which
+  // is four counted packets in flight for each direction (docs/packets.md#split-packet-limit).
   std::optional<unsigned> max_outstanding = std::nullopt;
   // Optional split of a read-write AXI4 or AXI3 target's pool. The counts must each be at
   // least 1 and sum to max_outstanding. A split has no shared last-entry turn.

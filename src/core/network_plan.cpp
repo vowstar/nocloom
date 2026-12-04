@@ -1832,6 +1832,12 @@ Result<NetworkPlan> build_network_plan(const Definition &d, const InternalNetwor
     }
     plan.observes_miss_address = std::ranges::any_of(
         internal.error_logs, [](const ErrorLogRequest &log) { return !log.watch_parity; });
+    for (auto &target : plan.targets)
+      target.logs_errors =
+          std::ranges::any_of(internal.error_logs, [&](const ErrorLogRequest &log) {
+            return !log.watch_parity &&
+                   std::ranges::find(log.targets, target.name) != log.targets.end();
+          });
     if (plan.observes_miss_address && record_last_offset_bits(plan) > 2)
       plan.burst_record_bits = record_last_offset_bits(plan) + 1;
     auto status = plan_audit_flags(plan, internal);
