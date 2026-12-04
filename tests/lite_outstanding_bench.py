@@ -566,17 +566,21 @@ _AXI = '''
 integer @T@_rlat = 0, @T@_blat = 0, @T@_hang = 0, @T@_err = -1, @T@_rwait, @T@_bwait;
 reg @T@_rbusy, @T@_rv, @T@_aw, @T@_w, @T@_bv; reg [31:0] @T@_ra, @T@_wa;
 reg [@IW@-1:0] @T@_ri, @T@_wi;
-assign nl_t_@T@_arready = !@T@_rbusy;
-assign nl_t_@T@_rvalid = @T@_rv && @T@_hang != 1;
+// The port shows a copy of the state taken by nonblocking update after each
+// edge: the network samples the state from before the edge.
+reg @T@_v_rbusy = 0, @T@_v_rv = 0, @T@_v_aw = 0, @T@_v_w = 0, @T@_v_bv = 0;
+reg [31:0] @T@_v_ra = 0, @T@_v_wa = 0; reg [@IW@-1:0] @T@_v_ri = 0, @T@_v_wi = 0;
+assign nl_t_@T@_arready = !@T@_v_rbusy;
+assign nl_t_@T@_rvalid = @T@_v_rv && @T@_hang != 1;
 assign nl_t_@T@_rdata = @RDATA@;
-assign nl_t_@T@_rresp = serial_of(@T@_ra) == @T@_err ? 2'b10 : 2'b00;
+assign nl_t_@T@_rresp = serial_of(@T@_v_ra) == @T@_err ? 2'b10 : 2'b00;
 assign nl_t_@T@_rlast = 1'b1;
-assign nl_t_@T@_rid = @T@_ri;
-assign nl_t_@T@_awready = !@T@_aw;
-assign nl_t_@T@_wready = @T@_aw && !@T@_w;
-assign nl_t_@T@_bvalid = @T@_bv && @T@_hang != 2;
-assign nl_t_@T@_bresp = serial_of(@T@_wa) == @T@_err ? 2'b10 : 2'b00;
-assign nl_t_@T@_bid = @T@_wi;
+assign nl_t_@T@_rid = @T@_v_ri;
+assign nl_t_@T@_awready = !@T@_v_aw;
+assign nl_t_@T@_wready = @T@_v_aw && !@T@_v_w;
+assign nl_t_@T@_bvalid = @T@_v_bv && @T@_hang != 2;
+assign nl_t_@T@_bresp = serial_of(@T@_v_wa) == @T@_err ? 2'b10 : 2'b00;
+assign nl_t_@T@_bid = @T@_v_wi;
 always @(posedge @CLK@) begin
  if (!reset_n) begin
   @T@_rbusy = 0; @T@_rv = 0; @T@_aw = 0; @T@_w = 0; @T@_bv = 0;
@@ -607,6 +611,8 @@ always @(posedge @CLK@) begin
    @T@_aw = 1; @T@_wa = nl_t_@T@_awaddr; @T@_wi = nl_t_@T@_awid;
   end
  end
+ @T@_v_rbusy <= @T@_rbusy; @T@_v_rv <= @T@_rv; @T@_v_aw <= @T@_aw; @T@_v_w <= @T@_w;
+ @T@_v_bv <= @T@_bv; @T@_v_ra <= @T@_ra; @T@_v_wa <= @T@_wa; @T@_v_ri <= @T@_ri; @T@_v_wi <= @T@_wi;
 end
 '''
 
@@ -710,14 +716,17 @@ end
 _LITE = '''
 integer @T@_delay = 0, @T@_hang = 0, @T@_err = -1, @T@_rwait, @T@_bwait;
 reg @T@_rbusy, @T@_rv, @T@_aw, @T@_w, @T@_bv; reg [31:0] @T@_ra, @T@_wa;
-assign nl_t_@T@_arready = !@T@_rbusy;
-assign nl_t_@T@_rvalid = @T@_rv;
-assign nl_t_@T@_rdata = data_of(@IDX@, @T@_ra);
-assign nl_t_@T@_rresp = serial_of(@T@_ra) == @T@_err ? 2'b10 : 2'b00;
-assign nl_t_@T@_awready = !@T@_aw;
-assign nl_t_@T@_wready = @T@_aw && !@T@_w;
-assign nl_t_@T@_bvalid = @T@_bv;
-assign nl_t_@T@_bresp = serial_of(@T@_wa) == @T@_err ? 2'b10 : 2'b00;
+// The port shows the state from before each edge, as in _AXI.
+reg @T@_v_rbusy = 0, @T@_v_rv = 0, @T@_v_aw = 0, @T@_v_w = 0, @T@_v_bv = 0;
+reg [31:0] @T@_v_ra = 0, @T@_v_wa = 0;
+assign nl_t_@T@_arready = !@T@_v_rbusy;
+assign nl_t_@T@_rvalid = @T@_v_rv;
+assign nl_t_@T@_rdata = data_of(@IDX@, @T@_v_ra);
+assign nl_t_@T@_rresp = serial_of(@T@_v_ra) == @T@_err ? 2'b10 : 2'b00;
+assign nl_t_@T@_awready = !@T@_v_aw;
+assign nl_t_@T@_wready = @T@_v_aw && !@T@_v_w;
+assign nl_t_@T@_bvalid = @T@_v_bv;
+assign nl_t_@T@_bresp = serial_of(@T@_v_wa) == @T@_err ? 2'b10 : 2'b00;
 always @(posedge @CLK@) begin
  if (!reset_n) begin
   @T@_rbusy = 0; @T@_rv = 0; @T@_aw = 0; @T@_w = 0; @T@_bv = 0;
@@ -743,14 +752,17 @@ always @(posedge @CLK@) begin
    @T@_aw = 1; @T@_wa = nl_t_@T@_awaddr;
   end
  end
+ @T@_v_rbusy <= @T@_rbusy; @T@_v_rv <= @T@_rv; @T@_v_aw <= @T@_aw; @T@_v_w <= @T@_w;
+ @T@_v_bv <= @T@_bv; @T@_v_ra <= @T@_ra; @T@_v_wa <= @T@_wa;
 end
 '''
 
 # APB4 target model: PREADY after @T@_delay ACCESS cycles. The setup phase is
 # the request acceptance the ordering rule observes.
 _APB = '''
-integer @T@_delay = 0, @T@_hang = 0, @T@_err = -1, @T@_acc;
-assign nl_t_@T@_pready = nl_t_@T@_psel && nl_t_@T@_penable && @T@_acc >= @T@_delay;
+integer @T@_delay = 0, @T@_hang = 0, @T@_err = -1, @T@_acc, @T@_v_acc = 0;
+// PREADY reads the wait count from before each edge, as in _AXI.
+assign nl_t_@T@_pready = nl_t_@T@_psel && nl_t_@T@_penable && @T@_v_acc >= @T@_delay;
 assign nl_t_@T@_prdata = data_of(@IDX@, nl_t_@T@_paddr);
 assign nl_t_@T@_pslverr = nl_t_@T@_pready && serial_of(nl_t_@T@_paddr) == @T@_err;
 always @(posedge @CLK@) begin
@@ -762,6 +774,7 @@ always @(posedge @CLK@) begin
   if (nl_t_@T@_psel && nl_t_@T@_penable && !nl_t_@T@_pready) @T@_acc = @T@_acc + 1;
   else @T@_acc = 0;
  end
+ @T@_v_acc <= @T@_acc;
 end
 '''
 
@@ -959,13 +972,13 @@ def write_bench(work, mapping, mode, eps, rules=True, single=False):
                 registers.update(driven)
             else:
                 target_bits = widths[f'nl_t_{name}_rdata']
-                rdata = f'data_of({model.index[name]}, {name}_ra)'
+                rdata = f'data_of({model.index[name]}, {name}_v_ra)'
                 wdata, strb = f'nl_t_{name}_wdata', f'nl_t_{name}_wstrb'
                 checks = ''
                 if target_bits != bits:
                     assert target_bits > bits
                     lane_bits = (target_bits // 8).bit_length() - 1
-                    rlane = f'{name}_ra[{lane_bits - 1}:0]'
+                    rlane = f'{name}_v_ra[{lane_bits - 1}:0]'
                     wlane = f'{name}_wa[{lane_bits - 1}:0]'
                     rdata = f"({{{target_bits - bits}'b0, {rdata}}} << ({rlane} * 8))"
                     # Check the complete target word before the source-sized

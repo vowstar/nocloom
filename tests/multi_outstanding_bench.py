@@ -502,18 +502,22 @@ integer @T@_rn, @T@_rcur, @T@_rk, @T@_rwait, @T@_rmax, @T@_an, @T@_wq, @T@_wk, @
         @T@_wmax, @T@_k, @T@_j, @T@_pick, @T@_ok;
 reg [31:0] @T@_ra [0:16]; reg [7:0] @T@_rl [0:16]; reg [@IW@-1:0] @T@_ri [0:16];
 reg [31:0] @T@_wa [0:16]; reg [7:0] @T@_wl [0:16]; reg [@IW@-1:0] @T@_wi [0:16]; reg @T@_wd [0:16];
-assign nl_t_@T@_arready = @T@_rn < 16 && @T@_go_r;
-assign nl_t_@T@_rvalid = @T@_rcur >= 0 && @T@_rwait == 0 && @T@_hang != 1;
-assign nl_t_@T@_rid = @T@_rcur >= 0 ? @T@_ri[@T@_rcur] : 0;
-assign nl_t_@T@_rlast = @T@_rcur >= 0 && @T@_rk == @T@_rl[@T@_rcur];
-wire [31:0] @T@_rbeat = (@T@_rcur >= 0 ? @T@_ra[@T@_rcur] : 0) + @T@_rk * 4;
+// The port drives a view of the queues that changes only by nonblocking update
+// after each edge, so the network samples the state from before the edge.
+reg @T@_v_ar = 0, @T@_v_rc = 0, @T@_v_rv = 0, @T@_v_rl = 0, @T@_v_aw = 0, @T@_v_w = 0,
+    @T@_v_bc = 0, @T@_v_bv = 0;
+reg [@IW@-1:0] @T@_v_ri = 0, @T@_v_bi = 0; reg [31:0] @T@_rbeat = 0; reg [7:0] @T@_v_re = 0, @T@_v_be = 0;
+assign nl_t_@T@_arready = @T@_v_ar && @T@_go_r;
+assign nl_t_@T@_rvalid = @T@_v_rv && @T@_hang != 1;
+assign nl_t_@T@_rid = @T@_v_ri;
+assign nl_t_@T@_rlast = @T@_v_rl;
 assign nl_t_@T@_rdata = {8'ha0 | 8'd@IDX@, 8'h00, @T@_rbeat[15:0]};
-assign nl_t_@T@_rresp = @T@_rcur >= 0 && @T@_ra[@T@_rcur][13:6] == @T@_err ? 2'b10 : 2'b00;
-assign nl_t_@T@_awready = @T@_an < 16 && @T@_go_a;
-assign nl_t_@T@_wready = @T@_wq < @T@_an && @T@_go_w;
-assign nl_t_@T@_bvalid = @T@_bcur >= 0 && @T@_bwait == 0 && @T@_hang != 2;
-assign nl_t_@T@_bid = @T@_bcur >= 0 ? @T@_wi[@T@_bcur] : 0;
-assign nl_t_@T@_bresp = @T@_bcur >= 0 && @T@_wa[@T@_bcur][13:6] == @T@_err ? 2'b10 : 2'b00;
+assign nl_t_@T@_rresp = @T@_v_rc && @T@_v_re == @T@_err ? 2'b10 : 2'b00;
+assign nl_t_@T@_awready = @T@_v_aw && @T@_go_a;
+assign nl_t_@T@_wready = @T@_v_w && @T@_go_w;
+assign nl_t_@T@_bvalid = @T@_v_bv && @T@_hang != 2;
+assign nl_t_@T@_bid = @T@_v_bi;
+assign nl_t_@T@_bresp = @T@_v_bc && @T@_v_be == @T@_err ? 2'b10 : 2'b00;
 wire @T@_arhs = nl_t_@T@_arvalid && nl_t_@T@_arready, @T@_rhs = nl_t_@T@_rvalid && nl_t_@T@_rready;
 wire @T@_awhs = nl_t_@T@_awvalid && nl_t_@T@_awready, @T@_whs = nl_t_@T@_wvalid && nl_t_@T@_wready;
 wire @T@_bhs = nl_t_@T@_bvalid && nl_t_@T@_bready;
@@ -593,6 +597,13 @@ always @(posedge @CLK@) begin
   if (@T@_rn > @T@_rmax) @T@_rmax = @T@_rn;
   if (@T@_an > @T@_wmax) @T@_wmax = @T@_an;
  end
+ @T@_v_ar <= @T@_rn < 16; @T@_v_rc <= @T@_rcur >= 0; @T@_v_rv <= @T@_rcur >= 0 && @T@_rwait == 0;
+ @T@_v_ri <= @T@_rcur >= 0 ? @T@_ri[@T@_rcur] : 0; @T@_v_rl <= @T@_rcur >= 0 && @T@_rk == @T@_rl[@T@_rcur];
+ @T@_rbeat <= (@T@_rcur >= 0 ? @T@_ra[@T@_rcur] : 0) + @T@_rk * 4;
+ @T@_v_re <= @T@_rcur >= 0 ? @T@_ra[@T@_rcur][13:6] : 0;
+ @T@_v_aw <= @T@_an < 16; @T@_v_w <= @T@_wq < @T@_an; @T@_v_bc <= @T@_bcur >= 0;
+ @T@_v_bv <= @T@_bcur >= 0 && @T@_bwait == 0; @T@_v_bi <= @T@_bcur >= 0 ? @T@_wi[@T@_bcur] : 0;
+ @T@_v_be <= @T@_bcur >= 0 ? @T@_wa[@T@_bcur][13:6] : 0;
 end
 '''
 
