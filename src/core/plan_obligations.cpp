@@ -111,6 +111,10 @@ unsigned half(const std::optional<StateBits> &bits, unsigned direction) {
 // counts with its outlet engine: with the merge in front, one burst's lifecycle spans both.
 unsigned outlet_engine_bits(const NetworkPlan &plan, const std::string &target,
                             unsigned direction) {
+  if (compact_axi_target(plan.target(target))) {
+    const auto outlet = axi4_outlet_profile(plan, plan.target_index(target));
+    return half(axi4_outlet_outstanding_bits(outlet), direction);
+  }
   Axi4OutletProfile outlet;
   outlet.data_bits = endpoint_word(plan, target) * 8;
   outlet.id_bits = plan.burst_id_bits;

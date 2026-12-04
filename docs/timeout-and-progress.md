@@ -76,9 +76,13 @@ On [pipelined Wishbone](wishbone-pipelined.md#target-timeout) with several
 requests,
 acceptance, termination or a buffered response restarts the shared count.
 
-AXI counts AW, W, AR, B and R separately. Any channel that reaches the limit
-sets the target status. When the adapter holds off an eligible B or R, all five
-counts restart. Each response channel still shares its count across IDs, so
+AXI counts AW, W, AR, B and R separately. Any channel that reaches the
+limit sets the target status. When the adapter holds off an eligible B or R,
+all five counts restart. A row table requires an outstanding response in that
+direction. Its pooled ID check also requires an owner for the offered ID.
+Network definitions reject pooled IDs with timeouts.
+
+Each response channel still shares its count across IDs, so
 continued responses on that channel can hide an unanswered request.
 
 TL-UH and multi-context TL-UL use one watchdog per packet context. Each A or D

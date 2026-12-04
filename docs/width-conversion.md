@@ -81,7 +81,8 @@ RLAST, including 64-bit Lite to 32-bit targets.
 Width conversion creates no additional outstanding entry.
 
 A narrow nonexclusive AXI4 WRAP read can become full-word WRAP when initiator
-and target widths match. This requires no dispatch pipe, folding, packet cut or
+and target widths match and the target uses the single-entry or slot-table
+layout. This requires no dispatch pipe, folding, packet cut or
 read side effects, and does not apply to AXI3. For an unaligned start, the saved
 start word's low lanes return after the last target word. RREADY pauses for that
 replay cycle. Each read descriptor owns its saved-word storage until its final

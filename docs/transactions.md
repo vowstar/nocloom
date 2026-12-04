@@ -40,12 +40,9 @@ An entry frees when its last response reaches the initiator.
 
 ## Target capacity
 
-| Target | Configured capacity |
-| --- | --- |
-| Full AXI | 1 to 16 (four-bit slot index). Contending directions take the last shared entry by turns on [separate paths](read-write-paths.md#capacity) |
-| AXI4-Lite | 1 to 256 (eight-bit FIFO index), one direction at a time |
-| APB, AHB-Lite, AHB5, classic Wishbone | 1 |
-| Pipelined Wishbone, TileLink | 1 to 16 requests or packet contexts |
+AXI4 and AXI3 accept 1 to 16, 32, 64 or 128 entries. Read-write AXI4 and
+AXI3 can set [separate pools](target-capacity.md#split-read-and-write-pools).
+See [target limits](target-capacity.md#limits-by-protocol) for every protocol.
 
 | Transfer | Capacity and order |
 | --- | --- |
@@ -106,15 +103,21 @@ Set `id_policy` on a full AXI target to choose the allocation rule.
 | `pooled` | One ID per active key in each direction |
 
 On a pooled AXI4, AXI5 or ACE5-Lite target, each direction has the smaller of
-`max_outstanding` and `2^id_width` slots. Set a nonzero `id_width`, one flow
-and capacity above 1. Exclusives, timeouts and `atomic: target` are unsupported.
+its packet capacity and `2^id_width` slots. With `capacity_split`, use the
+configured quota for that direction. Set a
+nonzero `id_width`, `max_outstanding` above 1 and one flow. Exclusives,
+timeouts and `atomic: target` are unsupported.
 
 The first request of a key takes the lowest free ID. Further requests of that
 key share the ID and complete in order. A new key waits when every ID is live.
 
 Slot tables count owned RLAST and ordinary B transfers from the ID return stage.
 Two-part writes need both parts. The last request of a key frees its ID.
-The target must return IDs it owns. The map records `slots_per_direction`.
+Row tables count a selected native B or the expected final read beat on receipt.
+The target must return IDs it owns.
+
+The target ID port in the map and bundle reports `slots_per_direction` for a
+shared pool or `read_slots` and `write_slots` for a split pool.
 
 ## Folded target identifiers
 
@@ -194,9 +197,8 @@ B matches the oldest eligible write of BID. Two-part writes need both parts.
 [Unexpected response IDs](read-responses.md#unexpected-target-response-ids)
 follow the configured layout, ID policy and read mode.
 
-Refused directions occupy entries until their local responses leave. A local
-write completes before later writes of its target ID. A local read waits
-for earlier target beats and completes in order with earlier local reads.
+Refused directions hold entries until their responses leave. Local writes keep
+target ID order. See [local reads](target-capacity.md#local-read-completion).
 AHB accepts the next packet after the previous packet's final response transfers
 to the network. The AXI initiator can deliver B or the final R beat later.
 AXI4-Lite and pipelined Wishbone overlap one direction at a time.

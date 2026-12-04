@@ -94,3 +94,11 @@ that read. The adapter does not check this promise.
 
 With room and an eligible read, a slot table can accept a mismatched beat.
 Its oldest eligible read receives SLVERR for that beat.
+
+A row table can take B when its parking path has room. With field or folded
+IDs, an unmatched B can park until a write matches. With pooled IDs, an
+outlet handshake discards a B or R whose physical ID has no owner.
+In normal operation, row-table RREADY needs an outstanding target read and
+room in the response path. With an owned pooled ID, an accepted R with
+no eligible match is discarded. With field or folded IDs, the oldest eligible
+read can receive SLVERR for an accepted mismatched beat.

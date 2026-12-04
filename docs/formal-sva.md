@@ -55,8 +55,8 @@ relationships required by the checker.
 | Pipe | Occupancy, visibility and ordered payload. Witness a stalled offer when full, a drain from full to empty, and an output stall. A static bypass has a separate case |
 | Switch output | Output hold, exclusive transfer, matching transfers and payload, and service of the grant owner. Check grant retention during stalls and transfers until a packet or response segment ends. Witness an output stall and service of each input. Multi-input switches also witness contention and a held grant. Switches that accept non-tail beats witness repeated service of the same grant owner |
 | Switch with a configured unconditional release bound | Count other completed packet or response segment grants while a request waits continuously. Witness service after waiting. The bound is in releases |
-| Width adapter | Output hold and an input hold assumption. Witness transfers on both faces and output stall. A deserializer also witnesses a full-width gather |
-| AXI4 and AXI4-Lite endpoint pool | Check capacity and the stored count against admission and retirement. Witness full occupancy and drain to empty with cuts at the local boundary |
+| Width adapter | Output hold and an input hold assumption. Witness transfers on both faces and output stall. Witness a deserializer gathering ordered groups from one wide word |
+| AXI4 and AXI4-Lite endpoint pool | Check capacity, admission and retirement. Witness full occupancy and drain at the local boundary. AXI4 targets use the single-entry or slot-table counter layout |
 
 Fixed-priority and level-filtered arbiters have no unconditional release
 bound. Clock crossings, source arbiters without named boundaries and
@@ -66,6 +66,7 @@ covers ready/valid behavior.
 The plan lists unsupported logging and endpoint pool contracts, including
 atomic transactions. Selecting one of those checkers fails with its reason.
 The same networks still have checks for switches, pipes and width adapters.
+AXI4 row-table pools need a checker that binds their row and order queues.
 
 When a write pipe shares registers with a packetizer, the pipe checker
 covers its handshakes and independent fields. The shared data and write

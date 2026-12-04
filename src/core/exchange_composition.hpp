@@ -58,7 +58,7 @@ Status verify_axi4_exchange_obligations(const NetworkPlan &plan, bool clocked = 
 //
 // AXI initiators share capacity across reads and writes. Within a direction, outstanding bursts
 // of one AXI ID share a destination. Other IDs can issue to other targets.
-// Full AXI targets share 1..16 entries across reads and writes.
+// AXI4 and AXI3 support 1..16, 32, 64 or 128 entries, shared or split by direction.
 // AXI4-Lite targets admit up to 256 packets of one direction at a time. Each bounded packet uses
 // a target entry. The initiator retains burst boundaries and limits counted split, folded and
 // packed packets to four per direction (docs/packets.md). A standalone merger retains packet

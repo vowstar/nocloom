@@ -77,7 +77,7 @@ Endpoint `data_width` sets physical bus width. Nodes and links can override the
 | `data_width` | Network width | 32 or 64 bits. The default is the smallest endpoint width, capped at 64 bits. APB engines count as 32 bits |
 | `max_outstanding` | Default initiator capacity | 1, range 1 to 64 |
 | `id_table_entries` | Default initiator ordering-key capacity | Derived from capacity and ID width |
-| `transport_word_bytes` | Default word size of switches and links, in bytes | 4, 8, 16 or 32. Defaults to `transport.data_width` divided by 8 |
+| `transport_word_bytes` | Default word size of switches and links, in bytes | 4, 8, 16 or 32. Defaults to `transport.data_width` divided by 8. Without `transport.data_width`, an `axi4` or `axi3` target with `max_outstanding` above 16 or [`capacity_split`](target-capacity.md#split-read-and-write-pools) changes the default. It then uses the smallest endpoint width in bytes, capped at 32 (APB counts as 4) |
 | `packet_limits` | Narrower limits for connected endpoint pairs | Empty |
 | `user_flags` | Named one-bit request fields | Empty, at most 256 |
 | `response_user_bits` | Response user field width | 0, at most 256 |
@@ -86,8 +86,11 @@ Endpoint `data_width` sets physical bus width. Nodes and links can override the
 | `link_parity` | Parity on every link, `header` and `payload` | Both `false`. See [link parity](link-parity.md) |
 
 Endpoints use their own [protocol widths](protocols.md) on either network
-width. See [transactions](transactions.md) for capacity and ordering keys,
-including the target [`id_policy`](transactions.md#target-identifiers) field.
+width. See [transactions](transactions.md) for initiator capacity, ordering
+keys and target [`id_policy`](transactions.md#target-identifiers). See
+[target capacity](target-capacity.md) for target `max_outstanding` limits by
+protocol and optional `capacity_split` on read-write `axi4` and `axi3` targets
+(C++ `TargetCapacitySplit`).
 
 APB5 uses endpoint `user_width`, `user_flags`, `user` and `response_user_width`
 for [user signals](user-signals.md#apb5-user-ports). The request port is at most
@@ -160,7 +163,7 @@ group of the other kind.
 | --- | --- |
 | Root | `Definition` |
 | Initiator | `Initiator` |
-| Target | `Target` |
+| Target | `Target`, `TargetCapacitySplit` |
 | Mapping | `AddressMapping` |
 | Clock domain | `ClockDomain` |
 | Crossing | `ClockCrossing` |

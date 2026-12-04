@@ -21,7 +21,7 @@ paths carries no write.
 | Endpoint | Attachment |
 | --- | --- |
 | Initiator | Writes enter the write request graph and reads the read request graph. A started write does not hold back a read of the same initiator. Responses arrive on the response graph of their direction |
-| [full AXI](protocols.md) target | Each request graph has its own request input into the target adapter. The two directions share the target capacity. B and R have separate response storage and leave on the response graph of their direction |
+| [full AXI](protocols.md) target | Each request graph has its own request input into the target adapter. The two directions share the target capacity unless [`capacity_split`](target-capacity.md#split-read-and-write-pools) reserves separate pools on a read-write `axi4` or `axi3` target. B and R have separate response storage and leave on the response graph of their direction |
 | APB, AHB or AXI4-Lite target | A join at the target takes the two request graphs into one request input. The join is a packet arbiter. It takes the graphs by turns, a read first after reset, and keeps a packet from its first to its last fragment. The target then serves the packets in arrival order, as with shared paths. B and R leave on their own response graphs |
 
 ## Capacity
@@ -34,13 +34,18 @@ that holds AR, the next write of its initiator waits in the initiator.
 
 A full AXI target can receive a write and a read in the same cycle. It can
 also receive a read while a write packet is still arriving. When the
-[target capacity](transactions.md#target-capacity) has one free entry, the two
+[target capacity](target-capacity.md) has one free entry, the two
 directions take it by turns.
 
 | Contention for one entry | Direction that goes first |
 | --- | --- |
 | First time after reset | Read |
 | Later | The direction that did not take the last entry |
+
+When a read-write `axi4` or `axi3` target sets
+[`capacity_split`](target-capacity.md#split-read-and-write-pools), reads and
+writes draw from separate pools. They do not contend for a shared last entry,
+and the turn rule does not apply.
 
 The other packets of a started burst do not wait for the other direction. A
 request that waits for its ordering key or destination blocks only its own

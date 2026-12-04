@@ -29,7 +29,7 @@ formats. Profile-specific JSON records appear only for that profile.
 | `network.read_request_nodes`, `network.read_response_nodes`, `network.read_request_routes`, `network.read_response_routes` | With separate read and write paths, the node names and routes of the read graphs. The other node and route fields name the write graphs |
 | `network.admission` | Per-source read and write route matches, with target and address plane signals when present |
 | `network.resources` | Resource name, role and payload width, with capacity, domain and pipe settings where recorded |
-| `network.storage` | Resource, payload and control signals, acquire and release signals, and clock where recorded |
+| `network.storage` | Resource, payload and control signals, acquire and release signals, and clock where recorded. `axi4` and `axi3` targets with `max_outstanding` above 16 or `capacity_split` record their [row tables](target-capacity.md#storage) under `burst_service/<target>/read` and `burst_service/<target>/write`. Read-capable row tables also record their two shared response words |
 | `network.link_stages` | Each link with stage lists. It has `link`, the switch names `from` and `to`, and the position word widths `sender_words` and `receiver_words` in bytes. Its `stages` are in data flow order. See [stage lists](pipes.md#stage-lists) |
 | `network.adapters` | Width conversion stages with `name`, `segment`, `direction`, `kind`, `wide_bytes`, `narrow_bytes` and optional `clock_domain`. A `serializer` splits a word and a `deserializer` joins words |
 | `network.formal` | Observation signal bindings for sources, targets and scheduling |
@@ -43,7 +43,7 @@ formats. Profile-specific JSON records appear only for that profile.
 | `definition.translation_targets` | Configured translation target by initiator name |
 | `definition.address_selection_holes` | Coverage by initiator when the network has more than 16 selectors. `possible` is true if a selector assignment leaves an unmapped address or the search reaches its budget. `exact` is false when `possible` is based on the budget |
 | `definition.local_decode_misses` | Initiators that answer decode misses without sending a network request |
-| `definition.outstanding` | Configured capacities by endpoint |
+| `definition.outstanding` | Configured capacities by endpoint, plus `target_capacity_splits.<target>` (`reads` and `writes`) when a target sets [`capacity_split`](target-capacity.md#split-read-and-write-pools) |
 | `definition.outstanding.initiator_id_tables` | Ordering-key limits for multi-burst initiators where recorded |
 | `definition.target_id_bits` | Effective target ID widths for multi-burst, target-monitor or native atomic profiles |
 | `definition.target_ids` | Target ID layouts in `ports`, compact route-class and target-flow indices, and folded transaction `route_bits` and `route_fields`. See [target identifiers](transactions.md#target-identifiers) for when these fields appear |
@@ -139,7 +139,7 @@ These names are relative to `definition.contract`.
 
 | Field | Rules |
 | --- | --- |
-| `profile`, `routing`, `progress`, `capacity` | Exchange profile, route selection, progress and shared capacity |
+| `profile`, `routing`, `progress`, `capacity` | Exchange profile, route selection, progress and shared or split capacity |
 | `connectivity` | Admission, miss responses and untranslated routing. When `local_decode_misses` is present, the miss rule names the local path and `target_fallback` describes any target path. For misses sent to a target, a named default takes precedence over implicit selection. `translation_target` and `untranslated_address_map` record how untranslated requests route |
 | `transport_address`, `address_transform`, `start_address` | Restored addresses, target local address and burst start address |
 | `burst_admission`, `attributes`, `omitted_attributes`, `target_attributes` | Burst limits and endpoint attribute handling. `omitted_attributes.AxQOS_present_on` and `AxREGION_present_on` list the physical ports in each group |
@@ -149,7 +149,7 @@ These names are relative to `definition.contract`.
 | `axi_initiator_failure_responses` | The response code sent at each AXI initiator port for each kind of failure (`decode_miss`, `target_decerr`, `target_slverr`, `refused_transfer`, `timeout_on_expiry_error`, `other_failure`). `decode_miss` covers address and connectivity misses, including ordinary misses inside a decoded page. The timeout failure code applies to failed work. A mapped unmatched network exclusive write returns OKAY under `on_expiry: error` |
 | `endpoint_widths`, `endpoint_widths.narrow_bursts_default` | Conversion and narrow-burst handling |
 | `packets`, `packets.narrow`, `packets.narrow_exclusive` | Packet limits and issue rules. Narrow packet rules include how target `exclusive` affects cuts |
-| `ordering`, `target_id`, `target_outstanding` | Ordering, ID guarantees and target capacity |
+| `ordering`, `target_id`, `target_outstanding` | Ordering, ID guarantees and [target capacity](target-capacity.md) (`targets` gives per-target rules in a network with a row table. Other multi-entry full AXI pools use `local_completion`. `split` appears when `capacity_split` is set) |
 | `lite_ingress.outstanding`, `lite_ingress.id_table` | Lite pipeline capacity and direction-key limits |
 | `apb_ingress`, `ahb_ingress`, `axi3_ingress`, `axi3_egress` | Protocol adapter rules |
 | `apb_targets`, `apb_target_words`, `apb_back_to_back` | APB target and word access behavior |

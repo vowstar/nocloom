@@ -131,7 +131,7 @@ burst tags) and `tilelink_uh_target.yaml` (TL-UH packet contexts).
 | Link parity | Optional odd [parity](docs/link-parity.md) on the header and payload of each transfer on a link. An error output for each clock domain that holds an endpoint or a switch, and optional error log records |
 | Timing results | The [path report](docs/path-report.md) and the stage plan can take [timing results](docs/timing-results.md) of static timing analysis in place of delay estimates |
 | Link loads | A [link load report](docs/link-loads.md) for a traffic matrix of AXI INCR bursts. It gives transfers, capacity and load at every link position and at declared cuts. It states limits, not throughput |
-| Transactions | Several AXI transactions in flight, AXI5 atomic transactions, exclusive access, target timeouts and an error response on a decode miss |
+| Transactions | Several AXI transactions in flight, AXI5 atomic transactions, exclusive access, target timeouts and decode-miss errors. AXI4 and AXI3 targets accept up to 128 packets in flight, with optional split read and write pools. See [target capacity](docs/target-capacity.md) |
 | Scheduling levels | Fixed levels from 0 to 7 on [full AXI](docs/protocols.md), AHB-Lite and AHB5 initiators to full AXI targets, or on 32-bit APB networks. Full AXI initiators support AxQOS maps. AXI5, ACE5-Lite and AXI4 targets can drive AxQOS from the level |
 | Bandwidth limits | A full AXI or 32-bit APB initiator can have a byte budget. A shaper holds requests while the initiator is over the budget. A marker selects the level from the budget instead. See [Scheduling](docs/scheduling.md) |
 | Endpoints with levels | In a network with scheduling levels, a full AXI target must be at least as wide as the network. Full AXI initiators and targets can be read-only or write-only |
@@ -173,7 +173,8 @@ field path, a message, the file line and column when known, and a [diagnostic co
 | [AXI5](docs/axi5.md) | Properties, [ACE5-Lite](docs/ace5-lite.md), [extended opcodes](docs/ace5-lite-opcodes.md), [untranslated transactions](docs/axi5-untranslated.md), [memory tagging](docs/axi5-mte.md), [atomic transactions](docs/axi5-atomic.md), [data side](docs/axi5-data.md) and [interface checks](docs/axi5-interface-checks.md) |
 | [TileLink](docs/tilelink.md) | Shared fields and integration, [TL-UL](docs/tilelink-ul.md), [TL-UH initiators](docs/tilelink-uh-initiators.md) and [TL-UH targets](docs/tilelink-uh-targets.md) |
 | [Wishbone](docs/wishbone.md) | Shared fields and signals, [classic cycles](docs/wishbone-classic.md), [pipelined cycles](docs/wishbone-pipelined.md) and [registered feedback bursts](docs/wishbone-registered-feedback.md) |
-| [Transactions](docs/transactions.md) | Bursts in flight, target IDs, read interleaving, [AXI5 atomic transactions](docs/axi5-atomic.md), exclusive access and timeouts |
+| [Transactions](docs/transactions.md) | Initiator bursts in flight, target IDs, read interleaving, [AXI5 atomic transactions](docs/axi5-atomic.md), exclusive access and timeouts |
+| [Target capacity](docs/target-capacity.md) | Target `max_outstanding` limits by protocol (AXI4 and AXI3 up to 128), split pools, local read rules and storage |
 | [Scheduling](docs/scheduling.md) | Levels, AxQOS maps, bandwidth shapers and bandwidth markers |
 | [Output files](docs/outputs.md) | Map, bundle, dependency graph, [IP-XACT](docs/ipxact.md), address table, CDC constraints, C headers and [path report](docs/path-report.md) |
 | [Dependency checks](docs/dependency-checks.md) | Four wait checks, hardware wait coverage matrix, exclusions and acyclicity limits |

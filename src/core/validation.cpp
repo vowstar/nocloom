@@ -2139,7 +2139,7 @@ void check_target_options(Checks &c, const Target &t, const std::string &field) 
     } else if (axi_large) {
       if (!detail::valid_axi_target_capacity(n))
         c("NCL_AXI4_CAPACITY", field + ".max_outstanding",
-          "AXI4 and AXI3 capacity plans accept 1 to 16, 32, 64 or 128 packets");
+          "An AXI4 or AXI3 target keeps 1 to 16, 32, 64 or 128 packets in flight");
     } else if (n == 0 || n > detail::max_target_packet_contexts) {
       c("NCL_AXI4_CAPACITY", field + ".max_outstanding",
         proto == Protocol::Axi5 || proto == Protocol::Ace5Lite

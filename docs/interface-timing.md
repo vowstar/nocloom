@@ -42,18 +42,26 @@ response storage and the network are ready.
 
 ## AXI target responses
 
-With several bursts, R and B have separate input stages followed by shared
+In a multi-burst slot table, R and B have separate input stages followed by
+shared
 response storage. RREADY and BREADY have no combinational dependency on network
 ready. A word becomes valid when a successor is visible, it is final, or one
 cycle after no successor was found. RVALID and BVALID can affect network
 response valid in that cycle.
 
-A read-only target without per-target merging uses a two-entry registered-ready
+A read-only slot-table target without per-target merging uses a two-entry
+registered-ready
 R stage. Behind merging with several bursts, one entry holds its R word and
 permits replacement when the merge takes it. The registered data prevents target
 RVALID from directly reaching network valid. A write-only target can pass B in
 its BREADY cycle while its response storage is empty. It therefore completes a
 write one cycle earlier than the corresponding read/write target join.
+
+A [row table](target-capacity.md#storage) has two shared read words and separate
+write response storage. An eligible target R can bypass an empty read buffer.
+This requires disabled interleaving or a read-only port with one flow and zero
+effective ID bits. The beat uses the direct path without width merging.
+If the network stalls or another response wins, the buffer retains the word.
 
 ## Width and packet stages
 

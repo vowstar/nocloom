@@ -1840,6 +1840,26 @@ TEST_CASE("Large AXI4 and AXI3 target capacities plan width conversion and split
     d.targets[0].max_outstanding = 32;
     rejected(make_plan(d), "NCL_AXI4_CAPACITY", "targets[0].max_outstanding");
   }
+  // A single-entry target and a row table release capacity on different cycles.
+  {
+    auto d = funnel();
+    d.targets[0].max_outstanding = 32;
+    d.targets[1].max_outstanding = 1;
+    const auto generated = generate(d);
+    REQUIRE(generated);
+    const auto map = map_of(generated.value());
+    const auto artifact = std::ranges::find_if(
+        generated.value(), [](const auto &a) { return a.path.ends_with(".bundle.json"); });
+    REQUIRE(artifact != generated.value().end());
+    const auto bundle = nlohmann::json::parse(artifact->text);
+    const auto &pool = map.at("definition").at("contract").at("target_outstanding");
+    CHECK(pool == bundle.at("definition").at("contract").at("target_outstanding"));
+    CHECK(pool.at("pool").get<std::string>().starts_with(
+        "normal_single_entry_on_final_response_multi_entry_cycle_after_final_response"));
+    const auto &targets = pool.at("targets");
+    CHECK(targets.at("bank0").at("release") == "cycle_after_final_response");
+    CHECK(targets.at("bank1").at("release") == "on_final_response");
+  }
   // capacity_split validation errors.
   {
     auto d = funnel();
@@ -1945,7 +1965,7 @@ TEST_CASE("Large AXI4 and AXI3 target capacities plan width conversion and split
     const auto prof = axi4_outlet_profile(plan.value(), ti);
     CHECK(prof.read_cursor_bits == 7U);
   }
-  // YAML parsing of capacity_split and explicit rejection of unready compact lowering.
+  // Parse and generate a target with separate 40-read and 24-write quotas.
   const std::string yaml = R"(
 schema_version: 10
 name: large_cap_unit
@@ -1982,9 +2002,37 @@ output: {backend: verilog, language: verilog_2001}
   const auto planned = build_network_plan(loaded.value().definition);
   REQUIRE(planned);
   CHECK(planned.value().target("t0").capacity_split == TargetCapacitySplit{40, 24});
-  const auto rejected_gen = generate(loaded.value().definition);
-  REQUIRE_FALSE(rejected_gen);
-  CHECK(rejected_gen.diagnostics().front().code == "NCL_EXCHANGE_COMPOSE");
+  const auto generated = generate(loaded.value().definition);
+  REQUIRE(generated);
+  const auto gen_map = map_of(generated.value());
+  CHECK(gen_map["definition"]["contract"]["target_outstanding"]["split"] ==
+        "targets_with_capacity_split_reserve_reads_and_writes_in_separate_counters_and_row_tables_"
+        "without_turn_rule");
+  const auto &target = gen_map["definition"]["contract"]["target_outstanding"]["targets"]["t0"];
+  CHECK(target["layout"] == "row_table");
+  CHECK(target["read_slots"] == 40);
+  CHECK(target["write_slots"] == 24);
+  CHECK_FALSE(target.contains("shared_slots"));
+  const auto &split_plan = planned.value();
+  const auto &split_target = split_plan.target("t0");
+  const bool keyed = joined_target(split_plan, split_target);
+  CHECK(target["local_read_ar_wait"] == (keyed ? "same_target_ID" : "all_later_AR"));
+  const auto &id_port = gen_map["definition"]["target_ids"]["ports"]["t0"];
+  CHECK(id_port["read_slots"] == 8);
+  CHECK(id_port["write_slots"] == 8);
+  // Row-table targets that require width merging are rejected.
+  {
+    auto d = funnel();
+    d.initiators[0].data_width = 128;
+    d.initiators[1].data_width = 256;
+    d.targets[0].data_width = 256;
+    d.targets[0].max_outstanding = 64;
+    d.transport->data_width.reset();
+    d.transport->transport_word_bytes = 32;
+    const auto rejected_fused = generate(d);
+    REQUIRE_FALSE(rejected_fused);
+    CHECK(rejected_fused.diagnostics().front().code == "NCL_EXCHANGE_COMPOSE");
+  }
   // K <= 16 non-split keeps legacy per_target merge planning and map contracts unchanged.
   {
     auto d16 = funnel();
@@ -2005,5 +2053,135 @@ output: {backend: verilog, language: verilog_2001}
           "target_ID_reads_after_earlier_issued_reads_are_received_and_earlier_"
           "local_reads_complete");
     CHECK_FALSE(map16["definition"]["contract"]["target_outstanding"].contains("split"));
+  }
+}
+
+TEST_CASE("Compact row table lowers same-width large and split targets", "[multi-outstanding]") {
+  // Large shared pools at K = 32, 64, 128 across same-width 64/256/512/1024-bit targets.
+  for (const auto &[width, cap] : std::array<std::pair<unsigned, unsigned>, 5>{
+           {{64, 32}, {256, 32}, {256, 64}, {512, 64}, {1024, 128}}}) {
+    auto d = funnel();
+    d.initiators.resize(1);
+    d.targets.resize(1);
+    d.initiators[0].data_width = width;
+    d.targets[0].data_width = width;
+    d.targets[0].max_outstanding = cap;
+    d.transport->data_width.reset();
+    d.transport->transport_word_bytes = 32;
+    const auto g = generate(d);
+    INFO("width=" << width << " cap=" << cap);
+    REQUIRE(g);
+  }
+  // Split pools including R/W=1 and non-power-of-2 splits on K=2, 3, 16, 32, 64, 128.
+  for (const auto &[cap, r, w] : std::array<std::tuple<unsigned, unsigned, unsigned>, 6>{
+           {{2, 1, 1}, {3, 2, 1}, {16, 10, 6}, {32, 20, 12}, {64, 40, 24}, {128, 96, 32}}}) {
+    auto d = funnel();
+    d.targets.resize(1);
+    d.targets[0].max_outstanding = cap;
+    d.targets[0].capacity_split = TargetCapacitySplit{r, w};
+    const auto g = generate(d);
+    INFO("cap=" << cap << " r=" << r << " w=" << w);
+    REQUIRE(g);
+  }
+  // Pooled target IDs, read-only/write-only, separate read/write, response_direct, granules,
+  // exclusive Target/Network, AXI3, timeout error/report, flows > 1, and clock gating modes.
+  {
+    auto d = funnel();
+    d.targets.resize(1);
+    d.targets[0].max_outstanding = 64;
+    d.targets[0].id_width = 3;
+    d.targets[0].id_policy = TargetIdPolicy::Pooled;
+    d.read_write = ReadWritePaths::Separate;
+    REQUIRE(generate(d));
+  }
+  for (const Access access : {Access::ReadOnly, Access::WriteOnly}) {
+    auto d = funnel();
+    d.targets.resize(1);
+    d.targets[0].max_outstanding = 32;
+    d.targets[0].access = access;
+    REQUIRE(generate(d));
+  }
+  auto must_generate = [](const Definition &d, const char *label) {
+    const auto g = generate(d);
+    const std::string diag = g ? std::string{}
+                               : std::string(label) + ": " + g.diagnostics().front().code + " [" +
+                                     g.diagnostics().front().field +
+                                     "]: " + g.diagnostics().front().message;
+    INFO(diag);
+    REQUIRE(g);
+  };
+  {
+    auto d = funnel();
+    d.targets.resize(1);
+    d.transport.reset();
+    d.targets[0].max_outstanding = 32;
+    d.targets[0].read_interleaving_disabled = true;
+    must_generate(d, "response_direct");
+    d.targets[0].read_interleaving_disabled = false;
+    d.targets[0].read_block_words = 2;
+    must_generate(d, "read_block_words_2");
+    d.targets[0].read_block_words = 4;
+    must_generate(d, "read_block_words_4");
+  }
+  {
+    auto d = funnel();
+    d.targets.resize(1);
+    d.targets[0].max_outstanding = 32;
+    d.targets[0].id_width = 0; // Non-interleaving (merger_hints)
+    must_generate(d, "non_interleave");
+  }
+  {
+    auto d = funnel();
+    d.targets.resize(1);
+    d.targets[0].max_outstanding = 32;
+    d.targets[0].protocol = Protocol::Axi3;
+    d.targets[0].len_width = 4;
+    must_generate(d, "axi3");
+  }
+  for (const ExclusiveAccess mode : {ExclusiveAccess::Target, ExclusiveAccess::Network}) {
+    auto d = funnel();
+    d.targets.resize(1);
+    d.targets[0].max_outstanding = 32;
+    d.targets[0].id_width = 4;
+    d.targets[0].exclusive = mode;
+    if (mode == ExclusiveAccess::Target) {
+      owner_flag(d, d.targets[0]);
+    } else {
+      d.targets[0].exclusive_monitor = ExclusiveMonitorOptions{4, 8};
+    }
+    must_generate(d, mode == ExclusiveAccess::Target ? "excl_target" : "excl_network");
+  }
+  for (const TimeoutAction action : {TimeoutAction::Error, TimeoutAction::Report}) {
+    auto d = funnel();
+    d.targets.resize(1);
+    d.targets[0].max_outstanding = 32;
+    d.targets[0].timeout = TargetTimeout{32, action};
+    must_generate(d, action == TimeoutAction::Error ? "timeout_error" : "timeout_report");
+  }
+  {
+    auto d = funnel();
+    d.targets.resize(1);
+    d.targets[0].max_outstanding = 32;
+    d.targets[0].id_width = 4;
+    d.targets[0].flows = 2;
+    d.targets[0].mappings = {
+        AddressMapping{.base = 0x0000'0000ULL, .size = 0x0000'1000ULL, .flow = 0},
+        AddressMapping{.base = 0x0000'1000ULL,
+                       .size = 0x0000'1000ULL,
+                       .local_address = 0x0000'1000ULL,
+                       .flow = 1},
+    };
+    must_generate(d, "flows_2_shared");
+    d.read_write = ReadWritePaths::Separate;
+    must_generate(d, "flows_2_separate");
+  }
+  for (const bool single_gate : {false, true}) {
+    auto d = funnel();
+    d.targets.resize(1);
+    d.targets[0].max_outstanding = 32;
+    d.clock_gating = true;
+    d.clock_domains[0].gated = true;
+    d.targets[0].clock_gating = EndpointClockGates{.single_gate = single_gate};
+    must_generate(d, single_gate ? "single_gate" : "dual_gate");
   }
 }

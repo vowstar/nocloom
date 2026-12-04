@@ -9,22 +9,10 @@
 
 namespace nocloom::detail {
 
-// Internal burst-preserving AXI4 target outlet. Inputs are admitted, well-formed burst packets with
-// an originally beat-aligned start address, or the explicit start_address extension for unaligned
-// AxADDR. No split, coalescing or CDC is provided. One burst (read or write) is outstanding unless
-// max_outstanding allows more (see below); the pool is shared by both directions. W beats pass
-// through one forward entry (a register that takes the next beat while it is empty or its beat
-// leaves, so the network W ready follows WREADY) and R beats through a two-entry stage, one beat
-// per cycle without stalls; behind a target merge (merged) R takes one entry instead, and with
-// interleave R and B pass the joined stage described there. A write head
-// word's AW and first beat enter apart: the AW takes the main entry (one AW stage) and the beat the
-// W entry, each when it has room, and the word leaves when both are in. With several bursts a
-// read waits for its AR in one AR stage, so AWREADY and ARREADY reach the network write and read
-// readies in the same cycle (as the W entry's WREADY does). No other target-side ready or valid
-// reaches a network-side output in the same cycle (a write-only outlet's B and an interleaving
-// outlet's BVALID and RVALID aside, see interleave), nor the reverse. The target must complete all
-// descriptor-specified beats, including after errors. A common reset cancels the outlet, transport
-// and target together.
+// Internal full AXI target outlet. One admitted burst packet supplies one descriptor. The
+// single-entry and slot-table paths can use a separate width merger. A row-table outlet
+// shares two target words across its reads. See docs/target-capacity.md for admission,
+// response storage and retirement. A common reset cancels the outlet, transport and target.
 // The constant part of a target's route word (Axi4OutletProfile::id_route). AxID lies
 // direction_bits up, and a source with direction takes its write direction in bit 0.
 struct TargetIdRoute {
@@ -86,26 +74,30 @@ struct Axi4OutletProfile {
   // further W beat is sent, BREADY and RREADY stay high, and nl_status_timed_out goes high.
   unsigned timeout_cycles = 0;
   bool timeout_error_on_expiry = false;
-  // Generate a shared pool of 1..16 packet entries for reads and writes.
-  // Larger or split AXI4 and AXI3 pools can be planned at this stage only.
+  // AXI4 and AXI3 support 1..16, 32, 64 or 128 packet entries. AXI5 and ACE5-Lite
+  // support 1..16 shared entries. A split assigns separate read and write row tables.
   // Report expiry can reclaim entries silently. On normal completion the single entry returns
   // with the final response. Multi-entry pools return the entry
-  // one cycle later. Before timeout, the slot table can park an unmatched B. A write-only port
-  // can take B into its input pipe. A pooled return stage holds an unowned ID until it has an
-  // owner. A B part matches the oldest eligible write of BID. A two-part response needs both
-  // parts for completion. R selects the oldest eligible read of RID on a per-beat path. A slot
-  // table can report SLVERR for a mismatched beat only with an eligible read. Local writes
-  // precede later writes of their ID. Local reads wait for earlier issued reads to be received
-  // and for earlier local reads. See docs/read-responses.md for the per-target port rules.
+  // one cycle later. Before timeout, a port can accept B into a pipe or park it while a write
+  // match is pending. A two-part B needs both parts for completion. A pooled slot table holds
+  // unowned IDs in its return stage. A pooled row table discards unowned responses on an outlet
+  // handshake and also discards an owned R that matches no eligible read on the per-beat path.
+  // With field or folded IDs, a mismatched R can give the oldest eligible read SLVERR. Local
+  // writes precede later writes of their ID. Local reads wait for earlier issued reads to be
+  // received and for earlier local reads. Row tables also wait for blocking buffered tails.
+  // See docs/read-responses.md and docs/target-capacity.md for each layout's port rules.
   unsigned max_outstanding = 1;
-  // Planned AXI4 or AXI3 read and write quotas. Each is positive and their sum is
-  // max_outstanding. Generation supports only a shared pool here.
+  // Read and write quotas on a read-write AXI4 or AXI3 target. Each is positive and
+  // their sum is max_outstanding. A split has separate tables and no shared last entry.
   std::optional<TargetCapacitySplit> capacity_split = std::nullopt;
-  // Select the planned row-table layout. This outlet cannot generate it yet.
+  // Shared rows or separate read and write tables. Read-capable outlets share two read words.
   bool compact_rows = false;
+  // Observe response arbitration and order-table transitions in the verification fixture.
+  bool monitor_capacity = false;
   // Request target width merging in the row-table plan. Generation rejects this combination.
   bool fused_merge = false;
-  // Planned address widths for read and write rows.
+  // Low address bits kept in compact read rows (0 omits the read cursor when unused) and compact
+  // write rows (0 unless error logging or network exclusive monitoring observes write addresses).
   unsigned read_cursor_bits = 0;
   unsigned write_address_bits = 0;
   // The global indices of the sources reaching the target, with their part of the key in id_key.
@@ -188,8 +180,8 @@ struct Axi4OutletProfile {
   bool merged = false;
   // Separate read and write paths (neither merged nor admitted): each face has its own transport,
   // so a write head and a read head may be offered together, and a read head while a write packet
-  // is still collecting beats. Where one pool entry is left the two take it by turns: the read
-  // after a write head took one, the write after a read did (a read first after reset).
+  // is still collecting beats. With one shared entry left, the directions take it by turns: the
+  // read after a write head took one, the write after a read did (a read first after reset).
   bool separate = false;
   // Merged with one burst and nothing stored between the merge and the outlet: the request faces
   // are steered from one transport, so a read and a write head are never offered together, and
@@ -200,26 +192,12 @@ struct Axi4OutletProfile {
   // entering that stage) and the outlet takes heads without checking the pool; pool.write_ok and
   // pool.read_ok tell the stage whether a head may enter.
   bool admitted = false;
-  // With several bursts, the network's response merger follows the outlet: the hint inputs
-  // write_picked and read_picked are high while it offers the outlet's B or R (taken or not). A B
-  // or R in the main entry that it does not offer holds BREADY or RREADY low, as a one-entry pipe
-  // per direction ahead of one response register for both would (BREADY and RREADY read no
-  // network ready). A B whose ID names no write whose turn has come (a protocol error, or a write
-  // behind a local completion of its target ID) parks in one register, BREADY low, until it does.
+  // With an external response merger, write_picked and read_picked indicate the
+  // response it offers. The outlet uses these hints to apply backpressure.
   bool merger_hints = false;
-  // Interleaved read data (an outlet that serves multi-beat reads, with several flows, a nonzero ID
-  // width or writes). With several bursts, R
-  // beats of different target IDs may arrive interleaved, each filling the oldest read of its RID
-  // not yet received; B and R each pass a one-entry backward pipe to a merge and one response
-  // register shared by both directions. With one burst, the ordinary two-entry R stage and B
-  // register feed a direction join: no second read can interleave. In either case a response offers
-  // its word once the next word is there, the word is its packet's last, or one cycle after it
-  // found no next word, so the target valids reach the response face in the same cycle. A segment
-  // ends (hint output cut, message.hpp point 17) at a word that is not its packet's last where the
-  // next word belongs to another packet, or two cycles pass without one. Both response faces share
-  // the network ready on shared paths, and at most one is valid. On separate paths each direction
-  // has its own response storage and ready. The network keeps no response merger of its own for
-  // such an outlet, and merger_hints stays off.
+  // Select the joined read response path. Each target R beat selects by RID.
+  // Shared paths arbitrate B and R at packet or response segment boundaries. Separate
+  // paths have independent storage and ready signals. See docs/read-responses.md.
   bool interleave = false;
   // With interleave: the target words a read keeps together, a power of two. Above one a counter
   // runs over the words entering the response stage from each packet's first: a word inside such a
@@ -227,6 +205,7 @@ struct Axi4OutletProfile {
   // pause after it). The target must alternate IDs only there.
   unsigned interleave_beats = 1;
   // Hold each read through its final beat on a shared path. Each beat still selects by RID.
+  // A read that needs no width merging can bypass an empty row-table response buffer.
   bool response_direct = false;
   // The address bits of the widest response word a run gathers to (message.hpp point 18): the
   // outlet marks where a run ends; zero without runs.

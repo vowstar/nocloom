@@ -470,10 +470,14 @@ private:
         const auto &target = p.targets[ti];
         if (target.id_policy == TargetIdPolicy::Pooled) {
           pooled = true;
-          ports[target.name] = {
-              {"width", width},
-              {"policy", "pooled"},
-              {"slots_per_direction", axi4_target_id_slots(width, target.outstanding)}};
+          auto &port = ports[target.name];
+          port = {{"width", width}, {"policy", "pooled"}};
+          if (target.capacity_split) {
+            port["read_slots"] = axi4_target_id_slots(width, target.capacity_split->reads);
+            port["write_slots"] = axi4_target_id_slots(width, target.capacity_split->writes);
+          } else {
+            port["slots_per_direction"] = axi4_target_id_slots(width, target.outstanding);
+          }
           continue;
         }
         const bool folds = folds_target_id(p, ti);
@@ -1730,6 +1734,9 @@ private:
         } else if (t.protocol == Protocol::Axi4 || t.protocol == Protocol::Axi4Lite) {
           entry["measure"] = "independent_AW_W_AR_handshake_waits_and_B_R_response_waits_"
                              "outlet_backpressure_on_eligible_response_restarts_all_counts";
+          if (compact_axi_target(t))
+            entry["measure"] = "independent_AW_W_AR_B_R_waits_blocked_response_restarts_all_counts_"
+                               "only_when_response_due_and_ID_owned_for_pooled_target";
           bus = t.protocol == Protocol::Axi4Lite
                     ? "hold_offered_transfers_continue_words_of_started_reads_discard_late_B_R_no_"
                       "further_W"
@@ -2005,7 +2012,7 @@ private:
           "packets_of_one_direction_in_flight_up_to_the_capacity_words_of_a_burst_issue_back_"
           "to_back_without_waiting_for_B_or_R_a_direction_change_waits_for_every_earlier_"
           "packet_response_one_B_after_the_last_words_B";
-    if (any(p.targets, [](const auto &t) {
+    if (!any(p.targets, compact_axi_target) && any(p.targets, [](const auto &t) {
           return t.protocol == Protocol::Axi4 && t.outstanding > 1 && t.upsize.has_value();
         }))
       pool["merge_contexts"] =
@@ -2014,28 +2021,72 @@ private:
           "gather_selects_oldest_matching_key_at_start_then_holds_read";
     if (widened && has_split)
       pool["split"] =
-          "targets_with_capacity_split_reserve_reads_and_writes_in_separate_counters_and_slot_"
+          "targets_with_capacity_split_reserve_reads_and_writes_in_separate_counters_and_row_"
           "tables_without_turn_rule";
+    if (any(p.targets, compact_axi_target)) {
+      pool.erase("reads");
+      pool.erase("local_completion");
+      auto &targets = pool["targets"];
+      for (const auto &t : p.targets) {
+        if (t.protocol != Protocol::Axi4)
+          continue;
+        const bool rows = compact_axi_target(t);
+        auto &entry = targets[t.name];
+        entry["layout"] = rows ? "row_table" : t.outstanding == 1 ? "single_entry" : "slot_table";
+        if (t.capacity_split) {
+          entry["read_slots"] = t.capacity_split->reads;
+          entry["write_slots"] = t.capacity_split->writes;
+        } else {
+          entry["shared_slots"] = t.outstanding;
+        }
+        entry["release"] = t.outstanding == 1 ? "on_final_response" : "cycle_after_final_response";
+        if (t.timeout && t.timeout->on_expiry == TimeoutAction::Report)
+          entry["release"] = t.outstanding == 1
+                                 ? "on_final_response_or_silent_reclaim"
+                                 : "cycle_after_final_response_or_silent_reclaim_on_report_expiry";
+        if (t.upsize && !t.write_only)
+          entry["read_release_event"] = "normal_completion_at_standalone_merger_network_tail";
+        if (!t.read_only)
+          entry["local_write_completion"] = "before_later_writes_of_the_same_target_ID";
+        if (!t.write_only) {
+          entry["local_read_completion"] =
+              rows ? "after_earlier_issued_reads_are_received_earlier_local_reads_are_"
+                     "ordered_and_no_blocking_tail_is_buffered_alternate_with_ready_target_reads"
+                   : "after_earlier_issued_reads_are_received_and_earlier_local_reads_complete";
+          entry["local_read_ar_wait"] = "none";
+          if (rows) {
+            const bool keyed = joined_target(p, t) &&
+                               (t.id_policy == TargetIdPolicy::Pooled || t.id_bits.value_or(0));
+            entry["local_read_ar_wait"] = keyed ? "same_target_ID" : "all_later_AR";
+            entry["local_read_buffer_wait"] = keyed ? "same_target_ID_tail" : "any_read_tail";
+            entry["read_response_words"] = 2;
+          }
+        }
+      }
+    }
   }
   void target_response_ids(Json &pool) {
     for (unsigned i = 0; i < p.targets.size(); ++i) {
       const auto &t = p.targets[i];
       if (t.protocol != Protocol::Axi4 || t.outstanding <= 1 || !t.id_bits.value_or(0))
         continue;
+      const bool rows = compact_axi_target(t);
       const bool pooled = t.id_policy == TargetIdPolicy::Pooled;
       const bool by_beat = joined_target(p, t);
       auto &ids = pool["unexpected_response_id"][t.name];
-      ids["layout"] = "slot_table";
+      ids["layout"] = rows ? "row_table" : "slot_table";
       if (t.timeout)
         ids["scope"] = "before_timeout_expiry_late_responses_follow_target_timeout";
       ids["id_policy"] = pooled ? "pooled" : folds_target_id(p, i) ? "folded" : "fields";
-      const bool parks_b = by_beat || !t.write_only;
+      const bool parks_b = rows || by_beat || !t.write_only;
       if (!t.read_only) {
         auto &b = ids["B"];
-        b["port"] = t.write_only ? "accepts_into_B_pipe_if_room"
-                    : pooled     ? "accepts_into_ID_return_stage_if_room"
-                                 : "accepts_if_parking_path_has_room";
-        b["unowned_pooled_id"] = pooled ? "held_in_ID_return_stage_until_owned" : "not_applicable";
+        b["port"] = t.write_only      ? "accepts_into_B_pipe_if_room"
+                    : !rows && pooled ? "accepts_into_ID_return_stage_if_room"
+                                      : "accepts_if_parking_path_has_room";
+        b["unowned_pooled_id"] = !pooled ? "not_applicable"
+                                 : rows  ? "discarded_on_outlet_handshake"
+                                         : "held_in_ID_return_stage_until_owned";
         b["completion"] = "match_oldest_eligible_write_of_BID_for_response_part_complete_after_all_"
                           "required_parts_no_error_synthesized_for_mismatch";
         b["unmatched_owned_or_unpooled"] = parks_b  ? "parked_until_eligible_match"
@@ -2047,11 +2098,15 @@ private:
         r["interleaving_allowed"] = interleaved_target(p, t);
         r["selection"] = by_beat ? "oldest_eligible_read_of_RID_on_each_beat"
                                  : "oldest_eligible_read_of_RID_then_hold_through_burst";
-        r["port"] = pooled ? "accepts_into_ID_return_stage_if_room"
-                           : "accepts_if_target_read_is_owed_and_path_has_room";
-        r["unowned_pooled_id"] = pooled ? "held_in_ID_return_stage_until_owned" : "not_applicable";
+        r["port"] = !rows && pooled ? "accepts_into_ID_return_stage_if_room"
+                                    : "accepts_if_target_read_is_owed_and_path_has_room";
+        r["unowned_pooled_id"] = !pooled ? "not_applicable"
+                                 : rows  ? "discarded_on_outlet_handshake"
+                                         : "held_in_ID_return_stage_until_owned";
         r["unmatched"] =
-            "accepted_unmatched_R_uses_oldest_eligible_read_and_returns_SLVERR_for_its_beat";
+            rows && pooled && by_beat
+                ? "accepted_owned_R_without_eligible_match_is_discarded_without_completion"
+                : "accepted_unmatched_R_uses_oldest_eligible_read_and_returns_SLVERR_for_its_beat";
         if (!by_beat) {
           r["unmatched"] =
               "without_a_held_read_accepted_unmatched_R_uses_oldest_eligible_read_and_returns_"

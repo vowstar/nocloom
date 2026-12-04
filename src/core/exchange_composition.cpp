@@ -3079,8 +3079,68 @@ bool axi4_outlet_control(const std::string &name) {
   static const std::set<std::string> join_controls{"r.out_write",     "r.join_mid",
                                                    "r.join_index",    "r.merge_phase",
                                                    "r.segment_phase", "r.join_block"};
+  // Compact row-table outlet control registers (disjoint from legacy K<=16 names).
+  static const std::set<std::string> compact_controls{"pool.full",
+                                                      "pool.nearly_full",
+                                                      "pool.read_count",
+                                                      "pool.write_count",
+                                                      "pool.read_full",
+                                                      "pool.write_full",
+                                                      "pool.read_release_row",
+                                                      "pool.write_release_row",
+                                                      "pool.write_release_has_row",
+                                                      "w.aw_row",
+                                                      "w.admit_row",
+                                                      "w.tail_pending",
+                                                      "w.tail_slot",
+                                                      "w.compact_owner_gone",
+                                                      "w.bhold.has_row",
+                                                      "w.b_loc.row",
+                                                      "w.b_loc.pos",
+                                                      "w.b_loc.key",
+                                                      "w.b_loc.is_nat",
+                                                      "w.ord_cnt",
+                                                      "w.tail_pos",
+                                                      "r.live_count",
+                                                      "r.ar_pending",
+                                                      "r.ar_blocked",
+                                                      "r.ar_row",
+                                                      "r.ar_ord_pos",
+                                                      "r.owed",
+                                                      "r.lock_active",
+                                                      "r.lock_pos",
+                                                      "r.lock_row",
+                                                      "r.buf.used",
+                                                      "r.buf.enq",
+                                                      "r.buf.deq",
+                                                      "r.buf.tail_pending0",
+                                                      "r.buf.tail_pending1",
+                                                      "r.local.load_req",
+                                                      "r.local.turn",
+                                                      "r.local.miss_desc",
+                                                      "r.out_stalled",
+                                                      "r.out_stall_owner",
+                                                      "r.out_stall_cut",
+                                                      "r.out_b_turn",
+                                                      "r.seg_mid",
+                                                      "r.burst_held"};
+  const bool compact_ord_ctrl =
+      (name.starts_with("r.ord") || name.starts_with("w.ord")) && !name.ends_with(".key");
+  const bool compact_prefix = name.starts_with("r.row") || name.starts_with("w.row") ||
+                              name.starts_with("r.buf") || name.starts_with("r.local.") ||
+                              name.starts_with("w.bhold.") || name.starts_with("r.key") ||
+                              name.starts_with("w.key");
+  const bool compact_suffix =
+      compact_ord_ctrl ||
+      (compact_prefix &&
+       (name.ends_with(".state") || name.ends_with(".occupied") || name.ends_with(".is_read") ||
+        name.ends_with(".is_miss") || name.ends_with(".w_armed") || name.ends_with(".w_nat") ||
+        name.ends_with(".first") || name.ends_with(".tail") || name.ends_with(".row") ||
+        name.ends_with(".pos") || name.ends_with(".excl") || name.ends_with(".dataless") ||
+        name.ends_with(".count") || name.ends_with(".in_prog") || name.ends_with(".has")));
   return controls.contains(name) || stage_controls.contains(name) ||
-         entry_controls.contains(name) || join_controls.contains(name) || name.ends_with(".beat") ||
+         entry_controls.contains(name) || join_controls.contains(name) ||
+         compact_controls.contains(name) || compact_suffix || name.ends_with(".beat") ||
          name.ends_with(".decode") || name.starts_with("r.age") || name.ends_with(".valid") ||
          name.ends_with(".local") || name.ends_with(".bad") || name.ends_with(".ahead") ||
          name.ends_with(".reject") || name.ends_with(".miss") || name.ends_with(".lock") ||
@@ -3279,6 +3339,8 @@ private:
     std::optional<ValueId> cut;
     // Where the target's responses end a run (hint output wrap_end, message.hpp point 18).
     std::optional<ValueId> wrap_end;
+    // Compact target with multiple flows: response flow hint(s) replacing address-based flow_at.
+    std::optional<ValueId> response_flow, w_response_flow, r_response_flow;
     // The response merger's output carries the (write, read) face
     // (Axi4OutletProfile::merger_hints).
     std::optional<std::array<ValueId, 2>> picked;
@@ -4731,12 +4793,13 @@ private:
   }
   // The return path of a target's response (message.hpp point 14) from its source and AxID: of
   // the target's response route to that source and flow.
-  ValueId return_of(const std::string &target, const Channel &response) {
+  ValueId return_of(const std::string &target, const Channel &response,
+                    std::optional<ValueId> flow_hint = std::nullopt) {
     const auto &g = plan.exchange.response;
     const auto source = response.data[c.endpoint_field_index(true, "source")];
     auto path = b.constant(plan.burst_path_bits, 0);
     std::map<unsigned, ValueId> flows;
-    std::optional<ValueId> target_path;
+    std::optional<ValueId> target_path = flow_hint;
     for (const auto &route : g.routes) {
       const auto value = return_path(g, route);
       if (route.entry != target || !value)
@@ -5745,10 +5808,22 @@ private:
       next_offer =
           b.concat(*level, c.and_(c.not_(rejoined.ready), c.or_(response_pending, rejoined.valid)));
     }
-    auto framed = c.frame_burst(true, rejoined, std::nullopt, t.word,
-                                plan.burst_path_bits ? std::optional{return_of(target, rejoined)}
-                                                     : std::nullopt,
-                                std::nullopt, 0, level, segment, t.wrap_end);
+    std::optional<ValueId> flow_hint;
+    if (compact_axi_target(tp) && tp.flows > 1 && plan.burst_path_bits) {
+      if (joined) {
+        t.response_flow = c.wire(tp.flow_bits());
+        flow_hint = t.response_flow;
+      } else {
+        t.w_response_flow = c.wire(tp.flow_bits());
+        t.r_response_flow = c.wire(tp.flow_bits());
+        flow_hint = t.picked ? b.select((*t.picked)[0], *t.w_response_flow, *t.r_response_flow)
+                             : *t.w_response_flow;
+      }
+    }
+    auto framed = c.frame_burst(
+        true, rejoined, std::nullopt, t.word,
+        plan.burst_path_bits ? std::optional{return_of(target, rejoined, flow_hint)} : std::nullopt,
+        std::nullopt, 0, level, segment, t.wrap_end);
     if (target_inherited_level)
       framed.inherited_level = target_inherited_level->inherited_level;
     const auto sent = endpoint_pipe(tp.pipes, "response", object, framed, true, t.word);
@@ -5857,16 +5932,21 @@ private:
     const auto segment = joined ? response_segment(t) : std::nullopt;
     if (plan.response_runs)
       t.wrap_end = c.wire(1);
+    if (compact_axi_target(tp) && tp.flows > 1 && plan.burst_path_bits) {
+      t.w_response_flow = c.wire(tp.flow_bits());
+      t.r_response_flow = c.wire(tp.flow_bits());
+    }
     std::array<Channel, 2> sent;
     const bool separate_b = joined && (tp.outstanding > 1 || joins_directly(tp));
     for (unsigned d = 0; d < 2; ++d) {
       const auto &face = d ? t.rrsp : t.wrsp;
       const bool read_marks = d || !separate_b;
-      sent[d] = c.frame_burst(true, face, std::nullopt, t.word,
-                              plan.burst_path_bits ? std::optional{return_of(target, face)}
-                                                   : std::nullopt,
-                              std::nullopt, 0, std::nullopt, read_marks ? segment : std::nullopt,
-                              read_marks ? t.wrap_end : std::nullopt);
+      const auto flow_hint = d ? t.r_response_flow : t.w_response_flow;
+      sent[d] = c.frame_burst(
+          true, face, std::nullopt, t.word,
+          plan.burst_path_bits ? std::optional{return_of(target, face, flow_hint)} : std::nullopt,
+          std::nullopt, 0, std::nullopt, read_marks ? segment : std::nullopt,
+          read_marks ? t.wrap_end : std::nullopt);
     }
     if (t.miss_answer)
       close_miss_split(t, miss_offered, miss_taken, sent);
@@ -5956,12 +6036,19 @@ private:
       c.drive(*t.cut, ep.bound.at("cut"));
     if (t.wrap_end && !t.upsize)
       c.drive(*t.wrap_end, ep.bound.at("wrap_end"));
+    if (t.response_flow)
+      c.drive(*t.response_flow, ep.bound.at("response_flow"));
+    if (t.w_response_flow)
+      c.drive(*t.w_response_flow, ep.bound.at("w_response_flow"));
+    if (t.r_response_flow)
+      c.drive(*t.r_response_flow, ep.bound.at("r_response_flow"));
     // The protocol zone wakes on a request or a response valid of the target face; the transport
     // zone on the outlet's responses.
     auto *transport = c.region("target/" + target);
     if (auto *zone = c.region("target/" + target + "/protocol")) {
       zone->claim(b, first, ep.states, outlet_free);
-      zone->idle.push_back(at_rest(b, ep.states, outlet_rest));
+      zone->idle.push_back(at_rest(
+          b, ep.states, compact_axi_target(plan.targets[o]) ? compact_outlet_rest : outlet_rest));
       if (plan.targets[o].wishbone_burst_tags)
         zone->idle.push_back(at_rest(b, ep.states,
                                      "bus.busy w.filling w.bank0.used w.bank1.used r.pending "
@@ -7497,7 +7584,12 @@ private:
     if (profile.one_head)
       c.bind(t.key + "/pool_one_head", ep.bound.at("pool.read_ok"));
     if (refinement) {
-      c.bind("refinement/context", ep.states.at("r.count"));
+      if (const auto r_cnt = ep.states.find("r.count"); r_cnt != ep.states.end())
+        c.bind("refinement/context", r_cnt->second);
+      else if (const auto r_pool = ep.states.find("pool.read_count"); r_pool != ep.states.end())
+        c.bind("refinement/context", r_pool->second);
+      else if (const auto pool = ep.states.find("pool.count"); pool != ep.states.end())
+        c.bind("refinement/context", pool->second);
       if (const auto write = ep.states.find("w.busy"); write != ep.states.end())
         c.bind("refinement/write_context", write->second);
     }

@@ -1,6 +1,7 @@
 #include "atomic_engine.hpp"
 #include "atomic.hpp"
 #include "ir_component.hpp"
+#include "mapping_decode.hpp"
 #include "message.hpp"
 #include <algorithm>
 #include <array>
@@ -203,6 +204,7 @@ Result<NodeHardware> lower_atomic_engine(const NodeHardware &outlet, const Axi4O
   Fields up_wreq, up_rreq, dn_wreq, dn_rreq, dn_wrsp, dn_rrsp;
   ValueId up_wrsp_ready{}, up_rrsp_ready{}, dn_wreq_ready{}, dn_rreq_ready{};
   std::optional<ValueId> dn_read_tail, up_read_tail, dn_cut, dn_wrap_end;
+  std::optional<ValueId> dn_resp_flow, dn_w_resp_flow, dn_r_resp_flow;
   std::vector<ValueId> wires;
 
   for (const auto &value : outlet.ir.values) {
@@ -278,6 +280,12 @@ Result<NodeHardware> lower_atomic_engine(const NodeHardware &outlet, const Axi4O
       dn_cut = value;
     else if (ep == "hint" && sig == "wrap_end")
       dn_wrap_end = value;
+    else if (ep == "hint" && sig == "response_flow")
+      dn_resp_flow = value;
+    else if (ep == "hint" && sig == "w_response_flow")
+      dn_w_resp_flow = value;
+    else if (ep == "hint" && sig == "r_response_flow")
+      dn_r_resp_flow = value;
     else
       l.b.output(port.name, value, ep, sig);
   }
@@ -765,6 +773,23 @@ Result<NodeHardware> lower_atomic_engine(const NodeHardware &outlet, const Axi4O
     l.b.output("nl_hint_cut", l.pick(eng_r_offer, zero, *dn_cut), "hint", "cut");
   if (dn_wrap_end)
     l.b.output("nl_hint_wrap_end", l.pick(eng_r_offer, one, *dn_wrap_end), "hint", "wrap_end");
+  if (dn_resp_flow || dn_w_resp_flow || dn_r_resp_flow) {
+    const unsigned flow_w = l.width(
+        dn_resp_flow ? *dn_resp_flow : (dn_w_resp_flow ? *dn_w_resp_flow : *dn_r_resp_flow));
+    const auto eng_flow = p.mappings.empty()
+                              ? l.num(flow_w, 0)
+                              : mapping_decode::flow(l, base_reg, addr_bits, p.mappings, flow_w);
+    if (dn_resp_flow)
+      l.b.output("nl_hint_response_flow",
+                 l.pick(l.either(eng_b_offer, eng_r_offer), eng_flow, *dn_resp_flow), "hint",
+                 "response_flow");
+    if (dn_w_resp_flow)
+      l.b.output("nl_hint_w_response_flow", l.pick(eng_b_offer, eng_flow, *dn_w_resp_flow), "hint",
+                 "w_response_flow");
+    if (dn_r_resp_flow)
+      l.b.output("nl_hint_r_response_flow", l.pick(eng_r_offer, eng_flow, *dn_r_resp_flow), "hint",
+                 "r_response_flow");
+  }
 
   // Rebind lifecycle anchors for exchange composition checks.
   l.bindings["w.head"] = l.both(up_w_take, up_wreq.at("first"));

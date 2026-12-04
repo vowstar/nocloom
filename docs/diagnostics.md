@@ -82,8 +82,8 @@ The codes of the C++ tree helper are in
 | `NCL_UNSUPPORTED_PROTOCOL` | Unsupported protocol or endpoint role |
 | `NCL_AHB_OUTLET_PROFILE`, `NCL_APB_BURST_OUTLET_PROFILE` | Invalid AHB or APB target profile. Target addresses have at most 32 local bits. APB data widths are 8, 16 or 32 bits |
 | `NCL_AXI_LITE_OUTLET_PROFILE` | An AXI4-Lite target needs 32-bit or 64-bit data and at most 32 local address bits |
-| `NCL_AXI4_CAPACITY` | Capacity outside the initiator or target range |
-| `NCL_AXI4_CAPACITY_COMBINATION` | Unsupported capacity combination, including a multi-burst initiator with more than 256 routing windows |
+| `NCL_AXI4_CAPACITY` | [Initiator](transactions.md#initiator-capacity) or [target](target-capacity.md#limits-by-protocol) `max_outstanding` outside its supported values, or an invalid [`capacity_split`](target-capacity.md#split-read-and-write-pools) on a target |
+| `NCL_AXI4_CAPACITY_COMBINATION` | Unsupported capacity combination. Covers `max_outstanding` 2 to 16 on APB, AHB or classic Wishbone targets, and above 1 on those initiators. Also covers pipelined Wishbone targets with `exclusive` and `max_outstanding` above 1, or a multi-burst initiator with over 256 routing windows |
 | `NCL_AXI4_ID_CAPACITY` | Invalid, unused or unsupported ID table configuration |
 | `NCL_AXI4_EXCHANGE_ID_WIDTH` | Target ID cannot hold required flow or exclusive-owner bits |
 | `NCL_TARGET_ID_POLICY` | Unsupported target ID policy or an ID port too narrow for the selected policy. Also reported for `folded` when AXI5 or ACE5-Lite features forbid ID folding |
@@ -103,7 +103,8 @@ The codes of the C++ tree helper are in
 | `NCL_UNSUPPORTED_TOPOLOGY` | Initiator or target count outside 1 to 256. Clock domain count outside 1 to 64 in a clocked graph, or other than 1 without one. An unsupported error-log shape or revision value |
 
 See [protocols](protocols.md), [transactions](transactions.md),
-[packets](packets.md) and [error logs](error-logging.md).
+[target capacity](target-capacity.md), [packets](packets.md) and
+[error logs](error-logging.md).
 
 ## Connectivity and routes
 

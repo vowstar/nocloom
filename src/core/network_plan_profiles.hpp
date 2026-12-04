@@ -69,9 +69,9 @@ PacketLimits pair_limits(const NetworkPlan &plan, const PairPlan &pair,
                          std::optional<std::size_t> mapping = std::nullopt,
                          std::uint64_t block = 0);
 unsigned network_len_bits(const NetworkPlan &plan);
-// Whether an AXI4 or AXI3 target selects a compact row-table plan.
+// Whether an AXI4 or AXI3 target uses the compact row-table outlet engine.
 bool compact_axi_target(const TargetPlan &target);
-// Planned address widths for compact read and write rows.
+// Low address bits retained in compact read and write rows for a target.
 std::pair<unsigned, unsigned> compact_address_bits(const NetworkPlan &plan, unsigned target);
 // Whether an AXI4 target aligns the WRAP reads of an AXI4 source (Axi4PacketWindow::align_wrap):
 // both as wide as the target's word, with no width conversion between, no dispatch pipe at the

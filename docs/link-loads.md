@@ -8,6 +8,9 @@ initiators, targets and cache stages need.
 The report states demand and capacity limits. It gives no queueing delay,
 stability, fairness or sustained throughput guarantee.
 
+Related manuals: [Path report](path-report.md), [Packets](packets.md),
+[Target capacity](target-capacity.md), [CLI](cli.md).
+
 ## Request the report
 
 | Interface | Request |
@@ -175,12 +178,12 @@ cuts:
 
 ## Occupancy
 
-Each number is a rate times a time, as Little's law gives it.
+Each number is a rate times a time from Little's law.
 
 | Row | Rate | Time | Compared with |
 | --- | --- | --- | --- |
 | `initiators[]` | Bursts | Pipe cycles of the request route, `occupancy_ns` of the target, pipe cycles of the response route | `limit`, the `max_outstanding` of the initiator |
-| `targets[]` | Packets | `occupancy_ns` | `limit`, the `max_outstanding` of the target |
+| `targets[]` | Packets | `occupancy_ns` | `limit`, the total `max_outstanding` of the target (even with `capacity_split`) |
 | `caches[]` | Fills | `miss_occupancy_ns` | Nothing. NocLoom has no miss table |
 
 For nonzero traffic, `entries` of an initiator is a lower bound when known.
@@ -224,14 +227,12 @@ write rate is unknown. `listed` is false when the back has no declared flow.
 
 ## Report fields
 
-See [link load report fields](link-load-report-fields.md) for the CLI text
-and the JSON and CSV fields.
+See [CLI, JSON and CSV fields](link-load-report-fields.md).
 
 ## Examples
 
-Run [single.yaml](../examples/link_loads/single.yaml) with
-[single.traffic.yaml](../examples/link_loads/single.traffic.yaml). The other
-definitions in `examples/link_loads` use the same file naming pattern.
+Pair each definition below with its `.traffic.yaml` file, such as
+[single.traffic.yaml](../examples/link_loads/single.traffic.yaml).
 
 | Example | Traffic | Peak load |
 | --- | --- | --- |

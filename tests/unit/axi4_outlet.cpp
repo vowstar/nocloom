@@ -777,6 +777,10 @@ struct OutletHarness {
     sim.set("nl_axi_arready", 1);
     sim.set("nl_wrsp_ready", 1);
     sim.set("nl_rrsp_ready", 1);
+    if (sim.has_in("nl_hint_write_picked"))
+      sim.set("nl_hint_write_picked", 1);
+    if (sim.has_in("nl_hint_read_picked"))
+      sim.set("nl_hint_read_picked", 1);
   }
 
   void clear() {
@@ -824,16 +828,18 @@ struct OutletHarness {
   void send_wreq(std::uint64_t addr, std::uint64_t len, std::uint64_t size, std::uint64_t atomic,
                  std::uint64_t source, std::uint64_t id, std::uint64_t tag, std::uint64_t pair_tag,
                  const std::vector<std::uint64_t> &datas, std::uint64_t strb,
-                 std::uint64_t lock = 0) {
+                 std::uint64_t lock = 0, std::uint64_t cache = 0) {
     const std::uint64_t stride = std::uint64_t{1} << size;
     for (std::size_t k = 0; k < datas.size(); ++k) {
       sim.set("nl_wreq_valid", 1);
       sim.set("nl_wreq_write", 1);
       sim.set("nl_wreq_address", addr + k * stride);
+      if (sim.has_in("nl_wreq_start_address"))
+        sim.set("nl_wreq_start_address", addr);
       sim.set("nl_wreq_length", len);
       sim.set("nl_wreq_size", size);
       sim.set("nl_wreq_burst", 1);
-      sim.set("nl_wreq_cache", 0);
+      sim.set("nl_wreq_cache", cache);
       sim.set("nl_wreq_protection", 0);
       sim.set("nl_wreq_count", stride);
       sim.set("nl_wreq_error", 0);
@@ -872,6 +878,8 @@ struct OutletHarness {
     sim.set("nl_rreq_valid", 1);
     sim.set("nl_rreq_write", 0);
     sim.set("nl_rreq_address", addr);
+    if (sim.has_in("nl_rreq_start_address"))
+      sim.set("nl_rreq_start_address", addr);
     sim.set("nl_rreq_length", len);
     sim.set("nl_rreq_size", size);
     sim.set("nl_rreq_burst", 1);
@@ -1359,9 +1367,249 @@ TEST_CASE("Outlet profile validates compact capacities, splits and align_wrap", 
     p.id_sources = {0, 1};
     p.max_outstanding = 32;
     p.compact_rows = true;
+    REQUIRE(lower_axi4_outlet(p));
+    p.fused_merge = true;
     auto rejected = lower_axi4_outlet(p);
     REQUIRE_FALSE(rejected);
     CHECK(rejected.diagnostics().front().code == "NCL_AXI4_CAPACITY_COMBINATION");
+  }
+  {
+    Axi4OutletProfile p{"unit", 64, 4, 4, 3, true};
+    p.id_sources = {0, 1};
+    p.max_outstanding = 32;
+    p.axi3 = true;
+    p.axi_len_bits = 4;
+    p.pooled_id_bits = 2;
+    auto rejected = lower_axi4_outlet(p);
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.diagnostics().front().code == "NCL_AXI4_CAPACITY_COMBINATION");
+  }
+}
+
+TEST_CASE("Compact outlet row table handles concurrency, ordering, local errors and timeouts",
+          "[axi4-outlet]") {
+  auto base_profile = [](unsigned cap) {
+    Axi4OutletProfile p;
+    p.name = "unit_compact";
+    p.data_bits = 64;
+    p.id_bits = 4;
+    p.packet_len_bits = 8;
+    p.axi_len_bits = 8;
+    p.source_bits = 2;
+    p.start_address = true;
+    p.address_bits = 16;
+    p.transport_address_bits = 32;
+    p.id_sources = {0};
+    p.max_outstanding = cap;
+    p.compact_rows = true;
+    p.interleave = true;
+    p.separate = true;
+    p.mappings = {nocloom::AddressMapping{0x0000ULL, 0x8000ULL, 0x0000ULL}};
+    return p;
+  };
+
+  // 1. Same-group dual free-row allocation on the last 2 rows of an 8-row shared pool +
+  //    back-to-back same-RID ordering + out-of-order different-RID completion.
+  {
+    auto p = base_profile(8);
+    const auto h = lower_axi4_outlet(p);
+    REQUIRE(h);
+    OutletHarness dut(h.value().ir);
+
+    // Fill 6 rows with reads (2 with ID 1, 4 with IDs 2..5).
+    dut.send_rreq(0x100, 1, 3, 1, 1, 0);
+    dut.send_rreq(0x120, 0, 3, 1, 1, 0);
+    for (unsigned id = 2; id <= 5; ++id)
+      dut.send_rreq(0x200 + 0x20 * id, 0, 3, 1, id, 0);
+    for (int i = 0; i < 12; ++i)
+      dut.step();
+    REQUIRE(dut.ars.size() == 6);
+
+    // Offer a read (ID 6) and a single-beat write (ID 7) simultaneously into the last 2 rows (6,
+    // 7).
+    dut.sim.set("nl_rreq_valid", 1);
+    dut.sim.set("nl_rreq_write", 0);
+    dut.sim.set("nl_rreq_address", 0x300);
+    dut.sim.set("nl_rreq_start_address", 0x300);
+    dut.sim.set("nl_rreq_length", 0);
+    dut.sim.set("nl_rreq_size", 3);
+    dut.sim.set("nl_rreq_burst", 1);
+    dut.sim.set("nl_rreq_count", 8);
+    dut.sim.set("nl_rreq_error", 0);
+    dut.sim.set("nl_rreq_source", 1);
+    dut.sim.set("nl_rreq_id", 6);
+    dut.sim.set("nl_rreq_first", 1);
+    dut.sim.set("nl_rreq_last", 1);
+
+    dut.sim.set("nl_wreq_valid", 1);
+    dut.sim.set("nl_wreq_write", 1);
+    dut.sim.set("nl_wreq_address", 0x400);
+    dut.sim.set("nl_wreq_start_address", 0x400);
+    dut.sim.set("nl_wreq_length", 0);
+    dut.sim.set("nl_wreq_size", 3);
+    dut.sim.set("nl_wreq_burst", 1);
+    dut.sim.set("nl_wreq_count", 8);
+    dut.sim.set("nl_wreq_error", 0);
+    dut.sim.set("nl_wreq_source", 0);
+    dut.sim.set("nl_wreq_id", 7);
+    dut.sim.set("nl_wreq_data", 0xCAFEBABE12345678ULL);
+    dut.sim.set("nl_wreq_be", 0xFF);
+    dut.sim.set("nl_wreq_first", 1);
+    dut.sim.set("nl_wreq_last", 1);
+    REQUIRE(dut.sim.get("nl_rreq_ready") == 1);
+    REQUIRE(dut.sim.get("nl_wreq_ready") == 1);
+    dut.step();
+    dut.sim.set("nl_rreq_valid", 0);
+    dut.sim.set("nl_wreq_valid", 0);
+    for (int i = 0; i < 6; ++i)
+      dut.step();
+    REQUIRE(dut.ars.size() == 7);
+    REQUIRE(dut.aws.size() == 1);
+    REQUIRE(dut.ws.size() == 1);
+
+    // Complete out-of-order: ID 6 first, then the two ID 1 reads in FIFO order, plus the B for
+    // ID 7.
+    dut.drive_r(dut.ars[6].id, {0x6666ULL});
+    dut.drive_r(dut.ars[0].id, {0x11110001ULL, 0x11110002ULL});
+    dut.drive_r(dut.ars[1].id, {0x11110003ULL});
+    dut.drive_b(dut.aws[0].id, 0);
+    for (unsigned k = 2; k <= 5; ++k)
+      dut.drive_r(dut.ars[k].id, {0xA000ULL + k});
+    for (int i = 0; i < 12; ++i)
+      dut.step();
+    REQUIRE(dut.wrsps.size() == 1);
+    CHECK(dut.wrsps[0].id == 7);
+    CHECK(dut.wrsps[0].result == 0);
+    REQUIRE(dut.rrsps.size() == 8);
+    CHECK(dut.rrsps[0].id == 6);
+    CHECK(dut.rrsps[0].data == 0x6666ULL);
+    CHECK(dut.rrsps[1].id == 1);
+    CHECK(dut.rrsps[1].data == 0x11110001ULL);
+    CHECK(dut.rrsps[1].first == 1);
+    CHECK(dut.rrsps[1].last == 0);
+    CHECK(dut.rrsps[2].id == 1);
+    CHECK(dut.rrsps[2].data == 0x11110002ULL);
+    CHECK(dut.rrsps[2].first == 0);
+    CHECK(dut.rrsps[2].last == 1);
+    CHECK(dut.rrsps[3].id == 1);
+    CHECK(dut.rrsps[3].data == 0x11110003ULL);
+    CHECK(dut.rrsps[3].first == 1);
+    CHECK(dut.rrsps[3].last == 1);
+  }
+
+  // 2. Local decode miss read interleaved with active native R + single-beat refused write +
+  //    B parking under wrsp backpressure.
+  {
+    auto p = base_profile(8);
+    const auto h = lower_axi4_outlet(p);
+    REQUIRE(h);
+    OutletHarness dut(h.value().ir);
+
+    // Send a native read (ID 1) and an out-of-window decode miss read (ID 2, 2 beats).
+    dut.send_rreq(0x100, 0, 3, 1, 1, 0);
+    dut.send_rreq(0x9000, 1, 3, 1, 2, 0);
+    // Send a single-beat out-of-window write (ID 3) -> refused bypasses target AW/W.
+    dut.send_wreq(0x9000, 0, 3, 0, 0, 3, 0, 0, {0xDEADULL}, 0xFF);
+    for (int i = 0; i < 6; ++i)
+      dut.step();
+    CHECK(dut.aws.empty());
+    REQUIRE(dut.wrsps.size() == 1);
+    CHECK(dut.wrsps[0].id == 3);
+    CHECK(dut.wrsps[0].result == 1);
+
+    // Native read answers while local miss drains through local_active.
+    REQUIRE(dut.ars.size() == 1);
+    dut.drive_r(dut.ars[0].id, {0xBEEF0001ULL});
+    for (int i = 0; i < 16; ++i)
+      dut.step();
+    REQUIRE(dut.rrsps.size() == 3);
+    unsigned native_beats = 0, miss_beats = 0;
+    for (const auto &r : dut.rrsps) {
+      if (r.id == 1) {
+        CHECK(r.result == 0);
+        CHECK(r.data == 0xBEEF0001ULL);
+        ++native_beats;
+      } else {
+        CHECK(r.id == 2);
+        CHECK(r.result == 1);
+        ++miss_beats;
+      }
+    }
+    CHECK(native_beats == 1);
+    CHECK(miss_beats == 2);
+
+    // Backpressure wrsp_ready=0 across two native writes to exercise b_parked.
+    dut.clear();
+    dut.send_wreq(0x200, 0, 3, 0, 0, 4, 0, 0, {0x11ULL}, 0xFF);
+    dut.send_wreq(0x208, 0, 3, 0, 0, 5, 0, 0, {0x22ULL}, 0xFF);
+    for (int i = 0; i < 6; ++i)
+      dut.step();
+    REQUIRE(dut.aws.size() == 2);
+    dut.sim.set("nl_wrsp_ready", 0);
+    dut.drive_b(dut.aws[0].id, 0);
+    dut.drive_b(dut.aws[1].id, 2);
+    for (int i = 0; i < 4; ++i)
+      dut.step();
+    CHECK(dut.wrsps.empty());
+    dut.sim.set("nl_wrsp_ready", 1);
+    for (int i = 0; i < 6; ++i)
+      dut.step();
+    REQUIRE(dut.wrsps.size() == 2);
+    CHECK(dut.wrsps[0].id == 4);
+    CHECK(dut.wrsps[0].result == 0);
+    CHECK(dut.wrsps[1].id == 5);
+    CHECK(dut.wrsps[1].result == 2);
+  }
+
+  // 3. Fused ID pool (2-bit physical ID across K=32 rows) + timeout error mode.
+  {
+    auto p = base_profile(32);
+    p.pooled_id_bits = 2;
+    p.port_id_bits = 4;
+    const auto h = lower_axi4_outlet(p);
+    REQUIRE(h);
+    OutletHarness dut(h.value().ir);
+    for (unsigned id = 0; id < 5; ++id)
+      dut.send_rreq(0x100 + 0x10 * id, 0, 3, 1, id, 0);
+    for (int i = 0; i < 16; ++i)
+      dut.step();
+    // Only 4 distinct physical IDs can be active simultaneously; 5th sits in ar_head until one
+    // completes, then a 6th distinct ID can enter.
+    REQUIRE(dut.ars.size() == 4);
+    dut.drive_r(dut.ars[0].id, {0x1000ULL});
+    for (int i = 0; i < 8; ++i)
+      dut.step();
+    REQUIRE(dut.ars.size() == 5);
+    dut.send_rreq(0x150, 0, 3, 1, 5, 0);
+    for (unsigned k = 1; k < 5; ++k)
+      dut.drive_r(dut.ars[k].id, {0x1000ULL + k});
+    for (int i = 0; i < 8; ++i)
+      dut.step();
+    REQUIRE(dut.ars.size() == 6);
+    dut.drive_r(dut.ars[5].id, {0x1005ULL});
+    for (int i = 0; i < 8; ++i)
+      dut.step();
+    REQUIRE(dut.rrsps.size() == 6);
+  }
+  {
+    auto p = base_profile(8);
+    p.timeout_cycles = 16;
+    p.timeout_error_on_expiry = true;
+    const auto h = lower_axi4_outlet(p);
+    REQUIRE(h);
+    OutletHarness dut(h.value().ir);
+    dut.send_rreq(0x100, 1, 3, 1, 3, 0);
+    dut.send_wreq(0x200, 0, 3, 0, 0, 4, 0, 0, {0x55ULL}, 0xFF);
+    for (int i = 0; i < 48; ++i)
+      dut.step();
+    REQUIRE(dut.wrsps.size() == 1);
+    CHECK(dut.wrsps[0].id == 4);
+    CHECK(dut.wrsps[0].result == 2);
+    REQUIRE(dut.rrsps.size() == 2);
+    CHECK(dut.rrsps[0].id == 3);
+    CHECK(dut.rrsps[0].result == 2);
+    CHECK(dut.rrsps[1].id == 3);
+    CHECK(dut.rrsps[1].result == 2);
   }
 }
 
@@ -1424,6 +1672,353 @@ TEST_CASE("Shared width plan matches across all burst shapes and fused read pass
           }
         }
       }
+    }
+  }
+}
+
+TEST_CASE("Compact outlet enforces illegal RID frontiers, direct bypass, and CMO dataless",
+          "[axi4-outlet]") {
+  auto make_compact = [](unsigned cap, bool direct = false, unsigned timeout = 0) {
+    Axi4OutletProfile p;
+    p.name = "unit_compact_rework";
+    p.data_bits = 64;
+    p.id_bits = 4;
+    p.packet_len_bits = 8;
+    p.axi_len_bits = 8;
+    p.source_bits = 2;
+    p.address_bits = 16;
+    p.transport_address_bits = 32;
+    p.id_sources = {0};
+    p.max_outstanding = cap;
+    p.compact_rows = true;
+    p.interleave = true;
+    p.separate = true;
+    p.response_direct = direct;
+    p.timeout_cycles = timeout;
+    p.timeout_error_on_expiry = timeout != 0;
+    p.mappings = {nocloom::AddressMapping{0x0000ULL, 0x8000ULL, 0x0000ULL}};
+    return p;
+  };
+
+  // 1. Interleaved illegal RID fallback with row reuse + H holding tail picks key frontier
+  //    (rank 1, 2 beats) instead of reused row 0 (rank 2, 1 beat).
+  {
+    const auto p = make_compact(32);
+    const auto h = lower_axi4_outlet(p);
+    REQUIRE(h);
+    OutletHarness dut(h.value().ir);
+    // Warm up and free row 0 via key 3.
+    dut.send_rreq(0x100, 0, 3, 1, 3, 0);
+    for (int i = 0; i < 4; ++i)
+      dut.step();
+    REQUIRE(dut.ars.size() == 1);
+    dut.drive_r(dut.ars[0].id, {0x33ULL});
+    for (int i = 0; i < 4; ++i)
+      dut.step();
+    REQUIRE(dut.rrsps.size() == 1);
+    dut.clear();
+
+    // Admit three key-1 reads: A (1 beat, row 1), B (2 beats, row 2), C (1 beat, reused row 0).
+    // Hold rrsp_ready=0 so A's tail stays buffered in H[0] when illegal RID arrives.
+    dut.sim.set("nl_rrsp_ready", 0);
+    dut.send_rreq(0x200, 0, 3, 1, 1, 0);
+    dut.send_rreq(0x210, 1, 3, 1, 1, 0);
+    dut.send_rreq(0x220, 0, 3, 1, 1, 0);
+    for (int i = 0; i < 8; ++i)
+      dut.step();
+    REQUIRE(dut.ars.size() == 3);
+    // Return A's tail into H[0].
+    dut.drive_r(1, {0xAAULL});
+    // Send illegal RID=7, RLAST=0: must target B (beat 0 of 2, SLVERR), NOT C (1 beat).
+    dut.sim.set("nl_axi_rvalid", 1);
+    dut.sim.set("nl_axi_rid", 7);
+    dut.sim.set("nl_axi_rdata", 0xBAD0ULL);
+    dut.sim.set("nl_axi_rresp", 0);
+    dut.sim.set("nl_axi_rlast", 0);
+    bool acc = false;
+    for (int i = 0; i < 6; ++i) {
+      const bool rdy = dut.sim.get("nl_axi_rready") != 0;
+      dut.step();
+      if (rdy) {
+        acc = true;
+        break;
+      }
+    }
+    REQUIRE(acc);
+    dut.sim.set("nl_axi_rvalid", 0);
+    // Unstall rrsp and complete B's beat 1 and C's beat 0 normally.
+    dut.sim.set("nl_rrsp_ready", 1);
+    dut.drive_r(1, {0xBB11ULL});
+    dut.drive_r(1, {0xCC00ULL});
+    for (int i = 0; i < 10; ++i)
+      dut.step();
+    REQUIRE(dut.rrsps.size() == 4);
+    CHECK(dut.rrsps[0].result == 0);
+    CHECK(dut.rrsps[0].last == 1);
+    CHECK(dut.rrsps[0].data == 0xAAULL);
+    CHECK(dut.rrsps[1].result == 2);
+    CHECK(dut.rrsps[1].first == 1);
+    CHECK(dut.rrsps[1].last == 0);
+    CHECK(dut.rrsps[2].result == 0);
+    CHECK(dut.rrsps[2].first == 0);
+    CHECK(dut.rrsps[2].last == 1);
+    CHECK(dut.rrsps[2].data == 0xBB11ULL);
+    CHECK(dut.rrsps[3].result == 0);
+    CHECK(dut.rrsps[3].first == 1);
+    CHECK(dut.rrsps[3].last == 1);
+    CHECK(dut.rrsps[3].data == 0xCC00ULL);
+  }
+
+  // 2. Direct empty-slot zero-latency bypass: rrsp_valid asserts on the exact cycle rvalid arrives,
+  //    and holds bit-identical outputs across rrsp_ready backpressure.
+  {
+    const auto p = make_compact(32, true);
+    const auto h = lower_axi4_outlet(p);
+    REQUIRE(h);
+    OutletHarness dut(h.value().ir);
+    dut.send_rreq(0x300, 0, 3, 1, 2, 0);
+    dut.send_rreq(0x310, 0, 3, 1, 3, 0);
+    for (int i = 0; i < 6; ++i)
+      dut.step();
+    REQUIRE(dut.ars.size() == 2);
+    // Drive beat for ID 2 with rrsp_ready=1: must appear combinationally on rrsp_valid immediately!
+    dut.sim.set("nl_rrsp_ready", 1);
+    dut.sim.set("nl_axi_rvalid", 1);
+    dut.sim.set("nl_axi_rid", 2);
+    dut.sim.set("nl_axi_rdata", 0x123456789ABCDEF0ULL);
+    dut.sim.set("nl_axi_rresp", 0);
+    dut.sim.set("nl_axi_rlast", 1);
+    CHECK(dut.sim.get("nl_axi_rready") == 1);
+    CHECK(dut.sim.get("nl_rrsp_valid") == 1);
+    CHECK(dut.sim.get("nl_rrsp_id") == 2);
+    CHECK(dut.sim.get("nl_rrsp_data") == 0x123456789ABCDEF0ULL);
+    CHECK(dut.sim.get("nl_rrsp_last") == 1);
+    dut.step();
+    // Drive beat for ID 3 with rrsp_ready=0: stalls cleanly and stays bit-identical on next cycle.
+    dut.sim.set("nl_rrsp_ready", 0);
+    dut.sim.set("nl_axi_rid", 3);
+    dut.sim.set("nl_axi_rdata", 0xCAFEBABE00001111ULL);
+    CHECK(dut.sim.get("nl_rrsp_valid") == 1);
+    CHECK(dut.sim.get("nl_rrsp_id") == 3);
+    CHECK(dut.sim.get("nl_rrsp_data") == 0xCAFEBABE00001111ULL);
+    dut.step();
+    dut.sim.set("nl_axi_rvalid", 0);
+    dut.sim.set("nl_axi_rdata", 0);
+    CHECK(dut.sim.get("nl_rrsp_valid") == 1);
+    CHECK(dut.sim.get("nl_rrsp_id") == 3);
+    CHECK(dut.sim.get("nl_rrsp_data") == 0xCAFEBABE00001111ULL);
+    dut.sim.set("nl_rrsp_ready", 1);
+    dut.step();
+    REQUIRE(dut.rrsps.size() == 2);
+  }
+
+  // 3. I-1 CMO dataless interface: zero FFs when disabled; when enabled, 1-bit row.dataless
+  //    applies 64B line envelope on AR and zeroes RDATA, RUSER data group, and RPOISON while
+  //    preserving RUSER response bits and RTRACE under out-of-order interleaving.
+  {
+    const auto base = make_compact(32);
+    const auto hw_no_cmo = lower_axi4_outlet(base);
+    REQUIRE(hw_no_cmo);
+    for (const auto &[name, id] : hw_no_cmo.value().bindings)
+      CHECK(name.find(".dataless") == std::string::npos);
+
+    auto p = make_compact(32);
+    p.axi5_ports.read_cmo = true;
+    p.axi5_ports.read_snoop = true;
+    p.axi5_ports.domain = true;
+    p.axi5_attributes.cmo = 2;
+    p.user_bits = 2;
+    p.response_user_bits = 4;
+    p.response_user_port_bits = 4;
+    p.carry_groups = true;
+    p.byte_groups.user = 1;
+    p.byte_groups.poison = true;
+    p.byte_groups.trace = true;
+    p.data_user_bits_per_byte = 3;
+    p.data_ports.user = 8;
+    p.data_ports.poison = true;
+    p.data_ports.trace = true;
+    const auto hw = lower_axi4_outlet(p);
+    REQUIRE(hw);
+    REQUIRE(verify(hw.value().ir));
+    unsigned dataless_states = 0;
+    for (const auto &[name, id] : hw.value().bindings)
+      if (name.ends_with(".dataless"))
+        ++dataless_states;
+    CHECK(dataless_states == 32);
+
+    OutletIrSim sim(hw.value().ir);
+    sim.set("nl_axi_arready", 1);
+    sim.set("nl_rrsp_ready", 1);
+    auto issue_read = [&](std::uint64_t addr, unsigned id, unsigned cmo) {
+      sim.set("nl_rreq_valid", 1);
+      sim.set("nl_rreq_address", addr);
+      sim.set("nl_rreq_length", 0);
+      sim.set("nl_rreq_size", 3);
+      sim.set("nl_rreq_burst", 1);
+      sim.set("nl_rreq_cache", 0xF);
+      sim.set("nl_rreq_protection", 0);
+      sim.set("nl_rreq_count", 8);
+      sim.set("nl_rreq_error", 0);
+      sim.set("nl_rreq_source", 1);
+      sim.set("nl_rreq_id", id);
+      sim.set("nl_rreq_user", cmo);
+      sim.set("nl_rreq_first", 1);
+      sim.set("nl_rreq_last", 1);
+      REQUIRE(sim.get("nl_rreq_ready") == 1);
+      sim.tick();
+      sim.set("nl_rreq_valid", 0);
+    };
+    std::vector<std::tuple<std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t>> ar_log;
+    auto poll_ar = [&]() {
+      if (sim.get("nl_axi_arvalid") != 0)
+        ar_log.emplace_back(sim.get("nl_axi_arid"), sim.get("nl_axi_araddr"),
+                            sim.get("nl_axi_arsnoop"), sim.get("nl_axi_ardomain"));
+    };
+    issue_read(0x108, 1, 0); // Normal read
+    poll_ar();
+    issue_read(0x228, 2, 1); // CleanShared CMO (arsnoop=8, 64B line base 0x200)
+    poll_ar();
+    issue_read(0x310, 3, 0); // Normal read
+    for (int i = 0; i < 4; ++i) {
+      poll_ar();
+      sim.tick();
+    }
+    REQUIRE(ar_log.size() == 3);
+    CHECK(std::get<0>(ar_log[1]) == 2);
+    CHECK(std::get<1>(ar_log[1]) == 0x200);
+    CHECK(std::get<2>(ar_log[1]) == 8);
+    CHECK(std::get<3>(ar_log[1]) == 0);
+
+    // Return CMO (ID 2) out of order first, then normal read (ID 1), both carrying non-zero RDATA,
+    // RUSER (resp=0xA, data=0xFF), RPOISON=1, RTRACE=1.
+    struct ROut {
+      std::uint64_t id, data, user, groups;
+    };
+    std::vector<ROut> r_log;
+    auto drive_r_cmo = [&](unsigned id, std::uint64_t data, std::uint64_t ruser_full,
+                           std::uint64_t rpoison, std::uint64_t rtrace) {
+      sim.set("nl_axi_rvalid", 1);
+      sim.set("nl_axi_rid", id);
+      sim.set("nl_axi_rdata", data);
+      sim.set("nl_axi_rresp", 0);
+      sim.set("nl_axi_rlast", 1);
+      sim.set("nl_axi_ruser", ruser_full);
+      sim.set("nl_axi_rpoison", rpoison);
+      sim.set("nl_axi_rtrace", rtrace);
+      REQUIRE(sim.get("nl_axi_rready") == 1);
+      if (sim.get("nl_rrsp_valid") != 0)
+        r_log.push_back({sim.get("nl_rrsp_id"), sim.get("nl_rrsp_data"), sim.get("nl_rrsp_user"),
+                         sim.get("nl_rrsp_data_user")});
+      sim.tick();
+      sim.set("nl_axi_rvalid", 0);
+    };
+    drive_r_cmo(2, 0xDEADBEEFCAFEBABEULL, (0xFFULL << 4) | 0xAULL, 1, 1);
+    drive_r_cmo(1, 0x1122334455667788ULL, (0xFFULL << 4) | 0x5ULL, 1, 1);
+    drive_r_cmo(3, 0x99AABBCCDDEEFF00ULL, (0xAAULL << 4) | 0x3ULL, 0, 0);
+    for (int i = 0; i < 6; ++i) {
+      if (sim.get("nl_rrsp_valid") != 0)
+        r_log.push_back({sim.get("nl_rrsp_id"), sim.get("nl_rrsp_data"), sim.get("nl_rrsp_user"),
+                         sim.get("nl_rrsp_data_user")});
+      sim.tick();
+    }
+    REQUIRE(r_log.size() == 3);
+    // ID 2 (CMO): data==0, resp user==0xA preserved, each 3-bit byte group has only trace bit
+    // (0b100).
+    CHECK(r_log[0].id == 2);
+    CHECK(r_log[0].data == 0);
+    CHECK(r_log[0].user == 0xA);
+    std::uint64_t expect_trace_only = 0;
+    std::uint64_t expect_all_groups = 0;
+    for (unsigned byte = 0; byte < 8; ++byte) {
+      expect_trace_only |= std::uint64_t{0b100} << (3 * byte);
+      expect_all_groups |= std::uint64_t{0b111} << (3 * byte);
+    }
+    CHECK(r_log[0].groups == expect_trace_only);
+    // ID 1 (normal): full data, resp user==0x5, all byte group bits preserved.
+    CHECK(r_log[1].id == 1);
+    CHECK(r_log[1].data == 0x1122334455667788ULL);
+    CHECK(r_log[1].user == 0x5);
+    CHECK(r_log[1].groups == expect_all_groups);
+  }
+
+  SECTION("network atomic mode wraps compact AXI4 targets and preserves offset and flow") {
+    for (bool split : {false, true}) {
+      Axi4OutletProfile p;
+      p.name = split ? "compact_atomic_split" : "compact_atomic_shared";
+      p.data_bits = 64;
+      p.id_bits = 2;
+      p.source_bits = 1;
+      p.id_sources = {0};
+      p.max_outstanding = 32;
+      if (split)
+        p.capacity_split = nocloom::TargetCapacitySplit{16, 16};
+      p.interleave = true;
+      p.atomic = true;
+      p.atomic_target = AtomicAccess::Network;
+      p.pair_tag_bits = 3;
+      p.read_cursor_bits = 3;
+      p.flows = 2;
+      p.address_bits = 20;
+      p.mappings = {{.base = 0x00000, .size = 0x10000, .local_address = 0x00000, .flow = 0},
+                    {.base = 0x10000, .size = 0x10000, .local_address = 0x00000, .flow = 1}};
+
+      auto res = lower_axi4_outlet(p);
+      REQUIRE(res);
+      const auto &ir = res.value().ir;
+      bool has_wreq_atomic = false;
+      bool has_wreq_pair_tag = false;
+      for (const auto &port : ir.ports) {
+        if (port.endpoint == "wreq" && port.signal == "atomic")
+          has_wreq_atomic = true;
+        if (port.endpoint == "wreq" && port.signal == "pair_tag")
+          has_wreq_pair_tag = true;
+      }
+      CHECK(has_wreq_atomic);
+      CHECK(has_wreq_pair_tag);
+
+      auto no_atomic = p;
+      no_atomic.atomic = false;
+      no_atomic.atomic_target = AtomicAccess::None;
+      no_atomic.pair_tag_bits = 0;
+      const auto bits_atomic = axi4_outlet_outstanding_bits(p);
+      const auto bits_plain = axi4_outlet_outstanding_bits(no_atomic);
+      CHECK(bits_atomic.first > bits_plain.first);
+
+      // Execute a 4-byte AtomicLoad(ADD) to Normal memory at offset 4 in flow 1.
+      OutletHarness h(ir);
+      std::uint64_t b_flow = 0, r_flow = 0;
+      h.send_wreq(0x10004, 0, 2, atomic_code(AtomicOp::Add, false, true), 0, 1, 0, 2,
+                  {0x0000000500000000ULL}, 0xf0, /*lock=*/0, /*cache=*/2);
+      for (int i = 0; i < 12 && h.ars.empty(); ++i)
+        h.step();
+      REQUIRE(h.ars.size() == 1);
+      CHECK(h.ars[0].addr == 0x0004);
+      CHECK(h.ars[0].size == 2);
+      // Old 32-bit value at offset 4 is 0x00000010 (upper lane); lower lane has sentinel.
+      h.drive_r(h.ars[0].id, {0x00000010DEAD0000ULL}, 0);
+      for (int i = 0; i < 12 && h.ws.empty(); ++i)
+        h.step();
+      REQUIRE(h.aws.size() == 1);
+      REQUIRE(h.ws.size() == 1);
+      CHECK(h.aws[0].addr == 0x0004);
+      CHECK((h.ws[0].data >> 32) == 0x00000015ULL);
+      CHECK(h.ws[0].strb == 0xf0);
+      h.drive_b(h.aws[0].id, 0);
+      for (int i = 0; i < 16 && (h.wrsps.empty() || h.rrsps.empty()); ++i) {
+        if (h.sim.get("nl_wrsp_valid") != 0 && h.sim.has_out("nl_hint_response_flow"))
+          b_flow = h.sim.get("nl_hint_response_flow");
+        if (h.sim.get("nl_rrsp_valid") != 0 && h.sim.has_out("nl_hint_response_flow"))
+          r_flow = h.sim.get("nl_hint_response_flow");
+        h.step();
+      }
+      REQUIRE(h.wrsps.size() == 1);
+      REQUIRE(h.rrsps.size() == 1);
+      CHECK(h.wrsps[0].result == 0);
+      CHECK(h.rrsps[0].result == 0);
+      CHECK((h.rrsps[0].data >> 32) == 0x00000010ULL);
+      CHECK(b_flow == 1);
+      CHECK(r_flow == 1);
     }
   }
 }

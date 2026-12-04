@@ -127,6 +127,13 @@ inline constexpr std::string_view outlet_rest =
     "r.packet.t#.count r.rsp.full r.rsp.spare bus.open w.context#.valid bus.address_phase "
     "bus.data_phase r.inflight r.issuing w.next_full w.flight timeout.pending timeout.failed "
     "bus.step bus.local r.unissued";
+inline constexpr std::string_view compact_outlet_rest =
+    "w.busy w.head_pending w.head_beat_in w.full w.b_parked w.bhold.valid w.tail_pending "
+    "w.atomic_state w.compact_owner_gone r.ar_pending r.buf.used r.local.valid "
+    "r.local.load_req r.out_stalled r.seg_mid r.burst_held r.owed r.lock_active pool.count "
+    "pool.read_count pool.write_count pool.read_release pool.write_release r.id_pool_held "
+    "w.id_pool_held r.segment_phase r.join_block timeout.awvalid timeout.wvalid timeout.arvalid "
+    "timeout.pending timeout.failed";
 // States that change without a wake while their zone rests stay on the domain clock: an exclusive
 // monitor's LFSR steps.
 inline constexpr std::string_view outlet_free = "exclusive.lfsr";

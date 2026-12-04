@@ -664,7 +664,7 @@ struct TargetTimeout {
   TimeoutAction on_expiry = TimeoutAction::Report;
   bool operator==(const TargetTimeout &) const = default;
 };
-// Read and write quotas in the target capacity plan.
+// Read and write quotas for one read-write AXI4 or AXI3 target.
 struct TargetCapacitySplit {
   unsigned reads = 0;
   unsigned writes = 0;
@@ -731,8 +731,9 @@ struct Target {
   // Optional watchdog. APB2 rejects it. TileLink accepts Report only.
   // See TargetTimeout and docs/timeout-and-progress.md for responses and bus activity after expiry.
   std::optional<TargetTimeout> timeout = std::nullopt;
-  // Bursts a full AXI target keeps in flight, 1..16 over reads and writes.
-  // For a dedicated AXI4-Lite target, packets of one
+  // Bursts a full AXI target keeps in flight: 1..16, 32, 64 or 128 on AXI4 and AXI3 targets, and
+  // 1..16 on AXI5 and ACE5-Lite targets. Reads and writes share one pool unless capacity_split
+  // sets separate read and write limits. For a dedicated AXI4-Lite target, packets of one
   // direction in flight at once, 1..256 (a direction change waits for every earlier packet's
   // response; words can issue back to back when the channels and response storage are ready).
   // TileLink targets keep 1..16 packet contexts. Pipelined Wishbone targets keep 1..16 accepted
@@ -741,13 +742,15 @@ struct Target {
   // completed response for the network. Full AXI admits a head only with
   // room. Normal completion uses the final response, including the network tail of a standalone
   // read merger. A report timeout can reclaim the entry silently. Reads and writes can overlap
-  // across target IDs. A standalone width merger keeps separate read contexts across source and
-  // AxID keys. See docs/width-conversion.md for narrow burst packing. AXI4-Lite and APB sources
-  // reach it with AxID 0. Packets each occupy one pool entry, independently of the source's
-  // original burst capacity and its split-packet limit, which is four counted packets in flight for
-  // each direction (docs/packets.md#split-packet-limit).
+  // across target IDs. Read data follows the target's interleaving rules. See
+  // docs/width-conversion.md for narrow burst packing. Row tables do not generate target width
+  // merging or same-width narrow WRAP replay. AXI4-Lite and APB sources reach it with AxID 0.
+  // Packets each occupy one pool entry, independently of the source's original burst capacity and
+  // its split-packet limit, which is four counted packets in flight for each direction
+  // (docs/packets.md#split-packet-limit).
   std::optional<unsigned> max_outstanding = std::nullopt;
-  // Optional quota split for capacity planning. RTL generation requires a shared pool.
+  // Optional split of a read-write AXI4 or AXI3 target's pool. The counts must each be at
+  // least 1 and sum to max_outstanding. A split has no shared last-entry turn.
   std::optional<TargetCapacitySplit> capacity_split = std::nullopt;
   // Exclusive access support; absent means ExclusiveAccess::None.
   // Network needs a read-write target; Target needs a read-write full AXI (AXI5, ACE5-Lite,

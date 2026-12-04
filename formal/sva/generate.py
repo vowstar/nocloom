@@ -389,6 +389,7 @@ class Design:
         protocols = self.definition.get("endpoint_protocols", {})
         transactions = self.definition.get("endpoint_transactions", {})
         read_only_targets = transactions.get("read_only_targets", [])
+        target_pools = self.definition.get("contract", {}).get("target_outstanding", {})
         for role in ("initiators", "targets"):
             endpoint_protocols = protocols.get(role, {})
             if isinstance(endpoint_protocols, str):
@@ -402,6 +403,11 @@ class Design:
                         else f"burst_service/{endpoint}/pool.count")
                 if endpoint in atomic:
                     self.unsupported[stem] = "atomic transactions require a separate pool contract"
+                elif (role == "targets" and
+                      target_pools.get("targets", {}).get(endpoint, {}).get("layout") == "row_table"):
+                    reason = "row-table pools require a separate target capacity checker"
+                    self.unsupported[stem] = reason
+                    self.unsupported[f"burst_service/{endpoint}/r.count"] = reason
                 elif protocol not in ("axi4", "axi4_lite"):
                     self.unsupported[stem] = f"no endpoint pool contract for {protocol}"
                 else:

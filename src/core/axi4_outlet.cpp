@@ -2,6 +2,7 @@
 #include "atomic.hpp"
 #include "atomic_engine.hpp"
 #include "attribute_map.hpp"
+#include "axi4_compact_outlet.hpp"
 #include "axi5_attributes.hpp"
 #include "beat_stage.hpp"
 #include "burst_faces.hpp"
@@ -4265,8 +4266,8 @@ Result<NodeHardware> lower_axi4_outlet(const Axi4OutletProfile &p) {
   if (!valid_axi_target_capacity(p.max_outstanding) || (p.max_outstanding != 1 && !sources_known))
     return Result<NodeHardware>::failure(
         error("NCL_AXI4_OUTLET_PROFILE", "max_outstanding",
-              "Planning multiple outstanding bursts requires capacity 2..16, 32, 64 or 128 and "
-              "the indices of the reaching sources within the source field"));
+              "Multiple outstanding bursts need 2..16, 32, 64 or 128 in flight and the indices of "
+              "the reaching sources within the source field"));
   if (p.capacity_split) {
     const auto &split = *p.capacity_split;
     if (p.read_only || p.write_only || p.max_outstanding <= 1 || split.reads == 0 ||
@@ -4277,19 +4278,23 @@ Result<NodeHardware> lower_axi4_outlet(const Axi4OutletProfile &p) {
                 "capacity_split requires a read-write outlet with max_outstanding above 1 and "
                 "positive read and write counts summing to max_outstanding"));
   }
+  // AxSIZE values the outlet steps by: 0..3 for 32/64-bit outlets, then up to
+  // the bus width (AxSIZE 7, 128 bytes, at 1024 bits).
+  const unsigned sizes = p.data_bits <= 64 ? 4 : std::bit_width(p.data_bits / 8);
   const bool compact =
       p.compact_rows || p.max_outstanding > max_target_packet_contexts || p.capacity_split;
   if (p.align_wrap && compact)
     return Result<NodeHardware>::failure(
         error("NCL_AXI4_CAPACITY_COMBINATION", "align_wrap",
               "WRAP read alignment replay storage is not supported on compact target capacities"));
-  if (compact)
+  if (compact && p.axi3 && p.pooled_id_bits)
+    return Result<NodeHardware>::failure(
+        error("NCL_AXI4_CAPACITY_COMBINATION", "pooled_id_bits",
+              "Pooled target IDs are not supported on AXI3 targets"));
+  if (compact && p.fused_merge)
     return Result<NodeHardware>::failure(
         error("NCL_AXI4_CAPACITY_COMBINATION", "max_outstanding",
-              "RTL generation requires an unsplit target capacity of 1 to 16"));
-  // AxSIZE values the outlet steps by: 0..3 for 32/64-bit outlets, then up to
-  // the bus width (AxSIZE 7, 128 bytes, at 1024 bits).
-  const unsigned sizes = p.data_bits <= 64 ? 4 : std::bit_width(p.data_bits / 8);
+              "Row-table targets do not support target width merging"));
   if (p.atomic && p.atomic_target == AtomicAccess::Network) {
     auto inner = p;
     inner.atomic = false;
@@ -4299,16 +4304,19 @@ Result<NodeHardware> lower_axi4_outlet(const Axi4OutletProfile &p) {
     // Reserve the top inner tag bit (1 = engine internal read, 0 = ordinary traffic) so an
     // AtomicStore internal read never aliases an ordinary read with the same source and ID.
     inner.tag_bits = p.tag_bits + 1;
-    auto lowered = lower_engine(inner, address_bits, sizes);
+    auto lowered = compact ? lower_axi4_compact_outlet(inner, address_bits, sizes)
+                           : lower_engine(inner, address_bits, sizes);
     if (!lowered)
       return lowered;
-    if (inner.pooled_id_bits) {
+    if (!compact && inner.pooled_id_bits) {
       lowered = lower_axi4_target_id_pool(lowered.value(), inner);
       if (!lowered)
         return lowered;
     }
     return lower_atomic_engine(lowered.value(), p);
   }
+  if (compact)
+    return lower_axi4_compact_outlet(p, address_bits, sizes);
   auto lowered = lower_engine(p, address_bits, sizes);
   if (!lowered || !p.pooled_id_bits)
     return lowered;
@@ -4327,6 +4335,20 @@ unsigned axi4_outlet_id_bits(const Axi4OutletProfile &p) {
          static_cast<unsigned>(std::bit_width(p.flows - 1));
 }
 std::pair<unsigned, unsigned> axi4_outlet_outstanding_bits(const Axi4OutletProfile &p) {
+  if (p.compact_rows || p.max_outstanding > max_target_packet_contexts || p.capacity_split) {
+    if (p.atomic && p.atomic_target == AtomicAccess::Network) {
+      auto inner = p;
+      inner.atomic = false;
+      inner.pair_tag_bits = 0;
+      inner.atomic_target = AtomicAccess::None;
+      inner.admitted = false;
+      inner.tag_bits = p.tag_bits + 1;
+      auto bits = axi4_compact_outlet_outstanding_bits(inner);
+      bits.first += atomic_engine_payload_bits(p);
+      return bits;
+    }
+    return axi4_compact_outlet_outstanding_bits(p);
+  }
   const bool owned =
       p.exclusive_target.mode == ExclusiveAccess::Target && !p.exclusive_target.id_flags.empty();
   const unsigned address = p.arrival.keep             ? p.arrival.keep
