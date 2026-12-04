@@ -1634,6 +1634,65 @@ std::vector<Component> replay_safety(const Params &p) {
   return {{"dut", std::move(h.ir), std::move(h.bindings)}};
 }
 
+std::vector<Component> target_capacity_formal(const Params &p) {
+  const unsigned capacity = static_cast<unsigned>(std::stoul(param(p, "capacity", "32")));
+  const unsigned split_reads = static_cast<unsigned>(std::stoul(param(p, "split_reads", "0")));
+  const unsigned split_writes = static_cast<unsigned>(std::stoul(param(p, "split_writes", "0")));
+  const unsigned pooled_id_bits =
+      static_cast<unsigned>(std::stoul(param(p, "pooled_id_bits", "0")));
+  const unsigned id_bits = static_cast<unsigned>(std::stoul(param(p, "id_bits", "2")));
+  const unsigned data_bits = static_cast<unsigned>(std::stoul(param(p, "data_bits", "32")));
+  const unsigned len_bits = static_cast<unsigned>(std::stoul(param(p, "packet_len_bits", "4")));
+  const unsigned timeout_cycles =
+      static_cast<unsigned>(std::stoul(param(p, "timeout_cycles", "0")));
+  const unsigned cursor_bits = static_cast<unsigned>(std::stoul(param(p, "read_cursor_bits", "0")));
+  const unsigned block_words = static_cast<unsigned>(std::stoul(param(p, "read_block_words", "0")));
+  const bool separate = param(p, "separate", "0") == "1";
+  const bool interleave = param(p, "interleave", "0") == "1";
+  const bool compact = param(p, "compact", "1") == "1";
+  const bool windowed = param(p, "windowed", "0") == "1";
+  const bool axi3 = param(p, "axi3", "0") == "1";
+  const bool fused_merge = param(p, "fused_merge", "0") == "1";
+  const bool response_direct = param(p, "response_direct", "0") == "1";
+  const bool timeout_error = param(p, "timeout_error_on_expiry", "1") == "1";
+  Axi4OutletProfile q;
+  q.name = "target_cap";
+  q.data_bits = data_bits;
+  q.id_bits = id_bits;
+  q.packet_len_bits = len_bits;
+  q.axi_len_bits = axi3 ? 4U : len_bits;
+  q.axi3 = axi3;
+  q.max_outstanding = capacity;
+  q.compact_rows = compact;
+  q.separate = separate;
+  q.interleave = interleave;
+  q.response_direct = response_direct;
+  q.interleave_beats = block_words;
+  q.fused_merge = fused_merge;
+  q.start_address = fused_merge;
+  q.read_cursor_bits = cursor_bits;
+  q.source_bits = 1;
+  q.id_sources = {0};
+  q.pooled_id_bits = pooled_id_bits;
+  q.timeout_cycles = timeout_cycles;
+  q.timeout_error_on_expiry = timeout_cycles != 0 && timeout_error;
+  if (split_reads > 0 || split_writes > 0)
+    q.capacity_split = TargetCapacitySplit{split_reads, split_writes};
+  if (windowed) {
+    q.address_bits = 16;
+    q.mappings = {{0, 32768}};
+  }
+  auto h = take(lower_axi4_outlet(q), "target_capacity_formal");
+  for (const auto &[name, id] : h.bindings) {
+    auto signal = "nl_probe_" + name;
+    std::ranges::replace(signal, '.', '_');
+    const auto width = h.ir.values.at(id.index).width;
+    h.ir.ports.push_back({signal, false, width, "probe", name});
+    h.ir.drivers.push_back({PortId{h.ir.ports.size() - 1}, id});
+  }
+  return {{"dut", std::move(h.ir), std::move(h.bindings)}};
+}
+
 std::vector<Component> wishbone_unit(const Params &params) {
   BurstOutletProfile profile;
   profile.name = "unit";
@@ -1763,6 +1822,7 @@ std::vector<Component> build(const std::string &recipe, const Params &p) {
       {"axi4_outlet", axi4_outlet},
       {"axi4_upsize", axi4_upsize},
       {"replay_safety", replay_safety},
+      {"target_capacity_formal", target_capacity_formal},
       {"target_bounded", target_bounded},
       {"apb_outlet", apb_outlet},
       {"wishbone_unit", wishbone_unit},

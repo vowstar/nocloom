@@ -2116,6 +2116,67 @@ add_test(NAME link_load_adapter_counts
 set_tests_properties(link_load_adapter_counts PROPERTIES TIMEOUT 1800 PROCESSORS 3
   LABELS "formal;focused" ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
 nocloom_test_memory(3072 link_load_adapter_counts)
+# Large AXI4 and AXI3 target capacity simulation checks (K = 32, 64, 128, shared and split).
+foreach(cap_case IN ITEMS k32_shared k32_split local_fairness folded_ids pooled_ids timeout_error
+                          async_cdc axi3_k64 merge_k64 extended_edge)
+  set(cap_extra_args)
+  if(cap_case STREQUAL "local_fairness" OR cap_case STREQUAL "extended_edge")
+    set(cap_extra_args --fixture $<TARGET_FILE:nocloom_verif_fixture>)
+  endif()
+  add_test(NAME target_capacity_${cap_case}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_target_capacity.py
+      --cli $<TARGET_FILE:nocloom_cli>
+      --work ${CMAKE_CURRENT_BINARY_DIR}/target_capacity_${cap_case}
+      --case ${cap_case}
+      ${cap_extra_args})
+  set_tests_properties(target_capacity_${cap_case} PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 360 PROCESSORS 1
+    LABELS "rtl;axi4;focused;ci"
+    ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
+  nocloom_test_memory(1536 target_capacity_${cap_case})
+endforeach()
+foreach(cap_case IN ITEMS k64_shared k64_split k128_shared k128_split
+                          separate_k128_shared separate_k128_split)
+  add_test(NAME target_capacity_${cap_case}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_target_capacity.py
+      --cli $<TARGET_FILE:nocloom_cli>
+      --work ${CMAKE_CURRENT_BINARY_DIR}/target_capacity_${cap_case}
+      --case ${cap_case})
+  set_tests_properties(target_capacity_${cap_case} PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 450 PROCESSORS 1
+    LABELS "rtl;axi4;focused"
+    ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
+  nocloom_test_memory(2048 target_capacity_${cap_case})
+endforeach()
+add_test(NAME target_capacity_rate
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_target_capacity_rate.py
+    --cli $<TARGET_FILE:nocloom_cli>
+    --work ${CMAKE_CURRENT_BINARY_DIR}/target_capacity_rate)
+set_tests_properties(target_capacity_rate PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 450 PROCESSORS 1
+  LABELS "rtl;axi4;focused;ci"
+  ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
+nocloom_test_memory(1536 target_capacity_rate)
+add_test(NAME target_capacity_direct
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_target_capacity_rate.py
+    --cli $<TARGET_FILE:nocloom_cli>
+    --work ${CMAKE_CURRENT_BINARY_DIR}/target_capacity_direct
+    --mode direct)
+set_tests_properties(target_capacity_direct PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 450 PROCESSORS 1
+  LABELS "rtl;axi4;focused"
+  ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
+nocloom_test_memory(1536 target_capacity_direct)
+add_test(NAME target_capacity_wrap_mix
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_target_capacity_rate.py
+    --cli $<TARGET_FILE:nocloom_cli>
+    --work ${CMAKE_CURRENT_BINARY_DIR}/target_capacity_wrap_mix
+    --mode wrap-mix)
+set_tests_properties(target_capacity_wrap_mix PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 450 PROCESSORS 1
+  LABELS "rtl;axi4;focused"
+  ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
+nocloom_test_memory(1536 target_capacity_wrap_mix)
 # Unified verification environment; see tests/verif/CMakeLists.txt.
 add_subdirectory(verif)
 # The resource specification for the memory reservations above.
