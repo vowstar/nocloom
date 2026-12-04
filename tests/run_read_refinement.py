@@ -22,8 +22,9 @@ def checked(cmd, cwd=None):
     return result.stdout
 
 
-def prepare_lean(work):
-    for tool in ("lean", "lake", "sby"):
+def prepare_lean(work, *, require_sby=True):
+    tools = ("lean", "lake", "sby") if require_sby else ("lean", "lake")
+    for tool in tools:
         if shutil.which(tool) is None:
             sys.exit(f"FAIL {tool} is not on PATH")
     lean = work / "lean"

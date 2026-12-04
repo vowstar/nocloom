@@ -37,7 +37,8 @@ A build with `NOCLOOM_BUILD_TESTS` also needs these tools.
 
 Tests with the `formal` label also need SymbiYosys (`sby`) with the Z3 solver,
 slang, and Lean 4.24.0 with `lake`. They also need CaDiCaL 2.1, which the Lean
-release includes. rIC3 1.5.2 is optional.
+release includes. The direct AXI4 port proofs require ABC (`yosys-abc` or
+`abc` on `PATH`). rIC3 1.5.2 is optional.
 
 CMake finds CaDiCaL and rIC3 and prints their versions. It does not check the
 other formal tools. The tests fail without the tools they need. The `quick`

@@ -489,6 +489,21 @@ add_test(NAME formal_tools
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/formal_tools.py
     --cadical ${NOCLOOM_CADICAL} ${nocloom_ric3_check})
 set_tests_properties(formal_tools PROPERTIES TIMEOUT 30 LABELS "formal;focused;ci")
+foreach(width IN ITEMS 32 64)
+  add_test(NAME rtl_proof_${width}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_rtl_proof.py
+      --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/rtl_proof_${width}
+      --width ${width} --cadical ${NOCLOOM_CADICAL})
+  set_tests_properties(rtl_proof_${width} PROPERTIES TIMEOUT 5400 LABELS "formal;release"
+    PROCESSORS 2 ENVIRONMENT "LEAN_NUM_THREADS=2")
+  nocloom_test_memory(6144 rtl_proof_${width})
+endforeach()
+add_test(NAME rtl_proof_ar_fault
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_rtl_proof_control.py
+    --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/rtl_proof_ar_fault)
+set_tests_properties(rtl_proof_ar_fault PROPERTIES TIMEOUT 600 LABELS "formal;release"
+  PROCESSORS 2 ENVIRONMENT "LEAN_NUM_THREADS=2")
+nocloom_test_memory(2048 rtl_proof_ar_fault)
 add_test(NAME read_refinement
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_read_refinement.py
     --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/read_refinement)

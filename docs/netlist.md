@@ -59,7 +59,10 @@ finds `cadical` and `rIC3` on the path, and prints their versions. Test
 and CaDiCaL is 2.1. Lean 4.24 rejects the LRAT proofs of CaDiCaL 3.0. The Lean
 release includes CaDiCaL 2.1. `formal_tools` runs in tier `ci`.
 
-No test invokes rIC3 as a solver. The `formal_tools` version check requires
+Tests `rtl_proof_32`, `rtl_proof_64` and `rtl_proof_ar_fault` need ABC
+(`yosys-abc` or `abc` on `PATH`).
+
+The `formal_tools` version check requires
 1.5.2 when CMake finds rIC3 or `NOCLOOM_RIC3` names it. A test that needs a
 missing tool fails.
 
