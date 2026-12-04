@@ -1664,6 +1664,7 @@ std::vector<Component> target_capacity_formal(const Params &p) {
   q.axi3 = axi3;
   q.max_outstanding = capacity;
   q.compact_rows = compact;
+  q.monitor_capacity = compact;
   q.separate = separate;
   q.interleave = interleave;
   q.response_direct = response_direct;
@@ -1671,6 +1672,10 @@ std::vector<Component> target_capacity_formal(const Params &p) {
   q.fused_merge = fused_merge;
   q.start_address = fused_merge;
   q.read_cursor_bits = cursor_bits;
+  if (param(p, "response_user", "0") == "1") {
+    q.response_user_bits = 4;
+    q.response_user_port_bits = 4;
+  }
   q.source_bits = 1;
   q.id_sources = {0};
   q.pooled_id_bits = pooled_id_bits;
@@ -1684,10 +1689,11 @@ std::vector<Component> target_capacity_formal(const Params &p) {
   }
   auto h = take(lower_axi4_outlet(q), "target_capacity_formal");
   for (const auto &[name, id] : h.bindings) {
-    auto signal = "nl_probe_" + name;
+    const auto alias = name.starts_with("sva/") ? name.substr(4) : name;
+    auto signal = "nl_probe_" + alias;
     std::ranges::replace(signal, '.', '_');
     const auto width = h.ir.values.at(id.index).width;
-    h.ir.ports.push_back({signal, false, width, "probe", name});
+    h.ir.ports.push_back({signal, false, width, "probe", alias});
     h.ir.drivers.push_back({PortId{h.ir.ports.size() - 1}, id});
   }
   return {{"dut", std::move(h.ir), std::move(h.bindings)}};

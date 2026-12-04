@@ -16,11 +16,23 @@ int main(int argc, char **argv) {
   p.data_bits = 32;
   p.windows = {{{0x0, 0x10000}, 16, 4096, 4}};
   if (argc == 3) {
-    if (std::string(argv[2]) != "multi")
+    const std::string mode = argv[2];
+    if (mode == "multi") {
+      p.max_outstanding = 4;
+      p.tag_bits = 6;
+      p.split_narrow = true;
+    } else if (mode == "wrap" || mode == "wrap_split") {
+      p.write = false;
+      p.id_bits = p.tag_bits = 1;
+      p.max_outstanding = 2;
+      p.response_user_bits = 2;
+      auto &w = p.windows.front();
+      w.max_bytes = mode == "wrap" ? 4096 : 32;
+      w.wrap_container_limit = 16;
+      w.align_wrap = w.replay_wrap_at_source = true;
+    } else {
       return 2;
-    p.max_outstanding = 4;
-    p.tag_bits = 6;
-    p.split_narrow = true;
+    }
   }
   auto splitter = lower_axi4_packetizer(p);
   if (!splitter) {

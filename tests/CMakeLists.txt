@@ -2177,6 +2177,16 @@ set_tests_properties(target_capacity_wrap_mix PROPERTIES
   LABELS "rtl;axi4;focused"
   ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
 nocloom_test_memory(1536 target_capacity_wrap_mix)
+add_test(NAME target_capacity_formal_bind
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/formal/bind_target_capacity.py
+    --fixture $<TARGET_FILE:nocloom_verif_fixture>
+    --packetizer-fixture $<TARGET_FILE:nocloom_axi4_packetizer_fixture>
+    --out-dir ${CMAKE_CURRENT_BINARY_DIR}/target_capacity_formal_bind
+    --check-matrix)
+set_tests_properties(target_capacity_formal_bind PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 180 PROCESSORS 1
+  LABELS "quick;formal;axi4;focused;ci")
+nocloom_test_memory(512 target_capacity_formal_bind)
 # Unified verification environment; see tests/verif/CMakeLists.txt.
 add_subdirectory(verif)
 # The resource specification for the memory reservations above.
