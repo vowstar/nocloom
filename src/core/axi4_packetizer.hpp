@@ -73,6 +73,9 @@ struct Axi4PacketWindow {
   // the source AxADDR; each returned word answers the source beats it holds, a start word answered
   // twice when the burst wraps back into it.
   bool align_wrap = false;
+  // Merge multi-word narrow WRAP writes into target-word WRAP (shifting an unaligned start word
+  // to the final beat), matching target-side upsize merge when a same-width target skips upsize.
+  bool align_wrap_write = false;
   // The target's multi-word read interleave granule in bytes, a power of two (else zero): a read
   // starting inside such a block ends its packet at the block's top, and a WRAP read over more than
   // a block starting inside one is cut.

@@ -2,6 +2,7 @@
 #include "capability.hpp"
 #include "diagnostic.hpp"
 #include "link_parity.hpp"
+#include "piece_count.hpp"
 #include "shareable.hpp"
 #include <algorithm>
 #include <array>
@@ -1224,6 +1225,32 @@ std::pair<unsigned, unsigned> compact_address_bits(const NetworkPlan &plan, unsi
   return {read_bits, write_bits};
 }
 
+// Whether a same-width AXI4 target in per-target width mode can skip axi4_upsize while
+// preserving narrow INCR packing, aligned WRAP reads, K concurrent aligned WRAPs, and shifted
+// multi-word WRAP writes on every reaching source.
+static bool same_width_skips_upsize(const NetworkPlan &plan, unsigned target) {
+  const auto &t = plan.targets[target];
+  if (t.protocol != Protocol::Axi4 || t.axi3 || t.read_side_effects || plan.exclusive ||
+      moves_groups(plan, t) || (t.axi5 && t.axi5->mte != Axi5Tagging::None) ||
+      t.atomic != AtomicAccess::None || t.translation_target || interleave_words(t) > 1)
+    return false;
+  if (std::ranges::any_of(t.pipes,
+                          [](const EndpointPipe &e) { return e.name.ends_with("/pipe/dispatch"); }))
+    return false;
+  const auto dst_w = endpoint_word(plan, t.name);
+  const auto sources = reaching_sources(plan, t.name);
+  if (sources.empty())
+    return false;
+  return std::ranges::all_of(sources, [&](unsigned si) {
+    const auto &s = plan.sources[si];
+    return endpoint_word(plan, s.name) == dst_w && s.protocol == Protocol::Axi4 && !s.ahb &&
+           !s.axi3 && !s.clamp && !s.split_narrow && s.external_protocol != Protocol::Wishbone &&
+           s.external_protocol != Protocol::TlUl && s.external_protocol != Protocol::TlUh &&
+           !moves_groups(plan, s) && (!s.axi5 || s.axi5->mte == Axi5Tagging::None) && !s.atomics() &&
+           !s.translation_target;
+  });
+}
+
 bool wrap_aligned(const NetworkPlan &plan, unsigned source, unsigned target) {
   const auto &s = plan.sources[source];
   const auto &t = plan.targets[target];
@@ -1266,7 +1293,7 @@ static void wishbone_packet_limits(const NetworkPlan &plan, Axi4PacketizerProfil
 
 static Axi4PacketWindow packet_window_policy(Axi4PacketizerProfile &profile, Axi4PacketWindow w,
                                              const TargetPlan &target, bool partial, bool aligned,
-                                             std::uint64_t pack) {
+                                             bool align_write, std::uint64_t pack) {
   profile.exclusive_can_cut =
       profile.exclusive_can_cut || (target.exclusive.mode != ExclusiveAccess::None &&
                                     (w.max_bytes < 128 || w.boundary_bytes < 128));
@@ -1274,6 +1301,7 @@ static Axi4PacketWindow packet_window_policy(Axi4PacketizerProfile &profile, Axi
   w.partial = partial;
   w.refused = target.read_only;
   w.align_wrap = aligned;
+  w.align_wrap_write = align_write;
   w.read_granule = interleave_words(target) > 1 ? *target.read_interleave_size : 0U;
   w.read_pack_bytes = read_packing_bytes(target, pack);
   w.read_pack_aligned = target.protocol == Protocol::AhbLite;
@@ -1322,6 +1350,9 @@ static void packet_windows(const NetworkPlan &plan, unsigned index,
         profile.decompose_wrap_bursts || (kept < reach && largest > kept);
     const auto pack = std::min<std::uint64_t>(profile.data_bits / 8, defaults.bytes);
     const bool aligned = wrap_aligned(plan, index, pair.target);
+    const bool align_write = plan.per_target && !target.upsize && !compact_axi_target(target) &&
+                             !target.read_only && !source.read_only &&
+                             same_width_skips_upsize(plan, pair.target);
     if (source.translation_target && target.name == *source.translation_target) {
       // Untranslated requests to a translation target use protocol/pair limits (no physical
       // sub-page mapping boundaries apply to virtual addresses).
@@ -1348,7 +1379,7 @@ static void packet_windows(const NetworkPlan &plan, unsigned index,
                                                          pack,
                                                          plan.flow_group(pair.target, 0),
                                                          std::nullopt},
-                                                        target, false, aligned, pack);
+                                                        target, false, aligned, false, pack);
       if (axi5_request_ports(source.axi5).mmu_valid)
         profile.translation_valid_bit = plan.burst_user_bits - plan.axi5_attributes.bits() +
                                         plan.axi5_attributes.mmu_valid_offset();
@@ -1377,11 +1408,11 @@ static void packet_windows(const NetworkPlan &plan, unsigned index,
             profile.decompose_wrap_bursts || (cut && (sub ? largest : source_wrap) > wrap);
         across = across || (edge && largest > wrap);
         (holds ? outer : profile.windows)
-            .push_back(
-                packet_window_policy(profile,
-                                     {window, own.max_bytes, own.boundary_bytes, own.bytes, wrap,
-                                      pack, plan.flow_group(pair.target, x.flow), std::nullopt},
-                                     target, reaching != all_flows(source), aligned, pack));
+            .push_back(packet_window_policy(
+                profile,
+                {window, own.max_bytes, own.boundary_bytes, own.bytes, wrap, pack,
+                 plan.flow_group(pair.target, x.flow), std::nullopt},
+                target, reaching != all_flows(source), aligned, align_write, pack));
       };
       std::uint64_t held = 0;
       for (const auto &[block, boundary] : x.boundaries) {
@@ -1413,6 +1444,7 @@ static void packet_windows(const NetworkPlan &plan, unsigned index,
     miss.exact = false;
     miss.refused = false;
     miss.align_wrap = false;
+    miss.align_wrap_write = false;
     miss.ordered_wrap = false;
     miss.read_granule = 0;
     if (source.default_target)
@@ -1524,19 +1556,65 @@ Axi4UpsizeProfile upsize_profile(const NetworkPlan &plan, unsigned index) {
   return profile;
 }
 
-// In per-endpoint width mode every reached AXI4 target, and every AHB target wider than a source it
-// serves, merges narrow bursts into target words, whatever their AxCACHE. On a network as wide as
-// its targets, a target merges them from a narrower source whose longest packet holds more source
-// words than the target's longest burst (2^len beats at an AXI4 target, 16 at an AHB target).
+// A route changes width if any link inserts a serializer or deserializer, including
+// the stages around an explicit link word between two equal-width nodes.
+static std::set<std::string> targets_with_adapted_routes(const NetworkPlan &plan) {
+  std::set<std::string> links, targets;
+  for (const auto &link : plan.links)
+    if (std::ranges::any_of(link.stages,
+                            [](const StagePlan &s) { return s.kind == StageKind::Adapter; }))
+      links.insert(link.name);
+  if (links.empty())
+    return targets;
+  for (const auto *graph : plan.exchange.graphs()) {
+    const auto scope = graph->scope();
+    for (const auto &route : graph->routes) {
+      const auto &target = graph->graph.response ? route.entry : route.exit;
+      if (targets.contains(target))
+        continue;
+      const auto uses_adapter = [&](const auto &from, const auto &to) {
+        return links.contains(scope + from + ">" + to);
+      };
+      const auto &nodes = route.nodes;
+      if (uses_adapter(route.entry, nodes.front()) || uses_adapter(nodes.back(), route.exit) ||
+          std::ranges::adjacent_find(nodes, uses_adapter) != nodes.end())
+        targets.insert(target);
+    }
+  }
+  return targets;
+}
+
+// In per-endpoint width mode every reached AXI4 target that does not qualify for same-width
+// source-side WRAP alignment, and every AHB target wider than a source it serves, merges narrow
+// bursts into target words, whatever their AxCACHE. On a network as wide as its targets, a target
+// merges them from a narrower source whose longest packet holds more source words than the
+// target's longest burst (2^len beats at an AXI4 target, 16 at an AHB target).
 std::set<std::string> upsize_targets(const NetworkPlan &plan) {
   std::set<std::string> out;
   if (plan.per_target) {
-    for (const auto &route : plan.exchange.request.routes) {
-      const auto &tp = plan.target(route.exit);
-      const bool narrower = endpoint_word(plan, route.entry) < endpoint_word(plan, route.exit);
-      if ((tp.protocol == Protocol::Axi4 && (!compact_axi_target(tp) || narrower)) ||
-          (tp.protocol == Protocol::AhbLite && narrower))
-        out.insert(route.exit);
+    const auto adapted = targets_with_adapted_routes(plan);
+    for (unsigned ti = 0; ti < plan.targets.size(); ++ti) {
+      const auto &tp = plan.targets[ti];
+      if (tp.protocol != Protocol::Axi4 && tp.protocol != Protocol::AhbLite)
+        continue;
+      const auto sources = reaching_sources(plan, tp.name);
+      if (sources.empty())
+        continue;
+      if (tp.protocol == Protocol::Axi4 && !compact_axi_target(tp)) {
+        // A packed burst holds a packetizer context through its last source beat.
+        const bool needs_target_contexts = std::ranges::any_of(sources, [&](unsigned si) {
+          return plan.sources[si].engine_slots > piece_count::kInFlight;
+        });
+        if (needs_target_contexts || adapted.contains(tp.name) ||
+            !same_width_skips_upsize(plan, ti))
+          out.insert(tp.name);
+      } else {
+        const auto word = endpoint_word(plan, tp.name);
+        if (std::ranges::any_of(sources, [&](unsigned si) {
+              return endpoint_word(plan, plan.sources[si].name) < word;
+            }))
+          out.insert(tp.name);
+      }
     }
     return out;
   }

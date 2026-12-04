@@ -47,8 +47,12 @@ AxCACHE. A wider AXI target can merge them again. Packing reduces the number
 of transfers. It can change the address, size, length or burst type beyond the
 rules for non-modifiable transactions in AMBA AXI and ACE IHI 0022E, section A4.3.
 Use this profile only with targets that accept those transformations. Without
-a target width merger, the target receives the INCR descriptor from the
-initiator's packetizer.
+a target merger, the target receives the INCR descriptor from the initiator's
+packetizer.
+
+In per-endpoint width mode, a slot-table target keeps its merger when a
+request or response route contains a width adapter. It also keeps the merger
+when a reaching source has more than four engine slots.
 
 `narrow_bursts: merge_modifiable` sends each eligible non-modifiable narrow INCR
 beat as a separate packet. It also changes the transaction shape. See

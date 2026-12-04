@@ -2038,7 +2038,7 @@ output: {backend: verilog, language: verilog_2001}
     for (const auto &entry : m_fused["network"]["storage"])
       CHECK(entry["resource"].get<std::string>().find("upsize") == std::string::npos);
   }
-  // K <= 16 non-split keeps legacy per_target merge planning and map contracts unchanged.
+  // A same-width legacy target can use source-side packing and report no outlet merge contexts.
   {
     auto d16 = funnel();
     d16.initiators.resize(1);
@@ -2051,13 +2051,24 @@ output: {backend: verilog, language: verilog_2001}
     const auto g16 = generate(d16);
     REQUIRE(g16);
     const auto map16 = map_of(g16.value());
-    CHECK(map16["definition"]["contract"]["endpoint_widths"].contains("narrow_to_wide"));
-    CHECK(map16["definition"]["contract"]["target_outstanding"].contains("merge_contexts"));
+    CHECK_FALSE(map16["definition"]["contract"]["endpoint_widths"].contains("narrow_to_wide"));
+    CHECK_FALSE(map16["definition"]["contract"]["target_outstanding"].contains("merge_contexts"));
     CHECK(map16["definition"]["contract"]["target_outstanding"]["local_completion"] ==
           "window_decode_misses_answer_DECERR_writes_before_any_later_write_of_the_same_"
           "target_ID_reads_after_earlier_issued_reads_are_received_and_earlier_"
           "local_reads_complete");
     CHECK_FALSE(map16["definition"]["contract"]["target_outstanding"].contains("split"));
+
+    d16.transport->transport_word_bytes = 8;
+    const auto narrow = build_network_plan(d16);
+    REQUIRE(narrow);
+    CHECK(narrow.value().targets.front().upsize.has_value());
+
+    d16.transport->transport_word_bytes = 32;
+    d16.initiators[0].max_outstanding = 16;
+    const auto concurrent = build_network_plan(d16);
+    REQUIRE(concurrent);
+    CHECK(concurrent.value().targets.front().upsize.has_value());
   }
 }
 

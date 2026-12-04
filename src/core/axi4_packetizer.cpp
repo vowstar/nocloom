@@ -46,6 +46,9 @@ struct PacketizerLowering {
         align_any(std::ranges::any_of(p.windows, [](const auto &w) { return w.align_wrap; }) ||
                   (p.fallback && p.fallback->align_wrap) ||
                   (p.translation_window && p.translation_window->align_wrap)),
+        align_write_any(
+            p.write &&
+            std::ranges::any_of(p.windows, [](const auto &w) { return w.align_wrap_write; })),
         groups(std::max(p.translation_window ? p.translation_window->group + 1 : 0U,
                         std::accumulate(p.windows.begin(), p.windows.end(),
                                         p.fallback ? p.fallback->group + 1 : 0U,
@@ -122,6 +125,7 @@ struct PacketizerLowering {
   const bool ordered_wrap_any;
   const bool granule_any; // a window with a read granule (Axi4PacketWindow::read_granule)
   const bool align_any;   // a window whose target aligns WRAP reads (Axi4PacketWindow::align_wrap)
+  const bool align_write_any; // a window aligning multi-word narrow WRAP writes
   const unsigned groups, gb;
   const ValueId unlimited;
   const unsigned contexts;
@@ -585,6 +589,23 @@ struct PacketizerLowering {
                              [&](const Axi4PacketWindow &w) { return w.align_wrap ? one : zero; },
                              [](const Axi4PacketWindow &w) { return w.align_wrap; }));
   }
+  // Multi-word narrow WRAP writes on a same-width target that skipped upsize merge into full
+  // target-word WRAP bursts, shifting an unaligned start word to the final beat.
+  ValueId wrap_packs_write(const Fields &f, ValueId cut, const Key &at) {
+    if (!align_write_any)
+      return zero;
+    auto packs = l.both(l.both(l.eq(f.at("burst"), 2), l.inv(l.either(folds(f, at, false), cut))),
+                        l.below(f.at("size"), pack_of(at, false)));
+    if (p.exclusive)
+      packs = l.both(packs, l.inv(f.at("lock")));
+    if (p.atomic)
+      packs = l.both(packs, l.eq(f.at("atomic"), 0));
+    return l.both(packs,
+                  per_window(
+                      at, zero,
+                      [&](const Axi4PacketWindow &w) { return w.align_wrap_write ? one : zero; },
+                      [](const Axi4PacketWindow &w) { return w.align_wrap_write; }));
+  }
   // The packing word (log2 bytes) of the window holding the burst's start:
   // the narrower of the source and target words.
   ValueId pack_of(const Key &at, bool read = false) {
@@ -719,19 +740,23 @@ struct PacketizerLowering {
     auto packs = packs_of(f, cut, at, read);
     if (read && align_any)
       packs = l.either(packs, wrap_packs(f, cut, at));
+    if (!read && align_write_any)
+      packs = l.either(packs, wrap_packs_write(f, cut, at));
     return l.either(packet.split, l.both(packs, l.inv(l.eq(f.at("length"), 0))));
   }
 
   // The plan of the beat on the up face from request fields v: the packet a beginning beat starts,
   // its packing, and the beat's end.
   struct WritePlan {
-    ValueId cut{}, fold{}, pack{}, start{}, beat_end{}, page{}, fold_size{}, exact{};
+    ValueId cut{}, fold{}, pack{}, wrap_pack{}, wrap_shift{}, wrap_start_word{},
+        wrap_shifted_start{}, start{}, beat_end{}, page{}, fold_size{}, exact{};
     Container box{};
     Packet packet{};
     Packed packed{};
     auto refs() {
-      return with_parts({&cut, &fold, &pack, &start, &beat_end, &page, &fold_size, &exact}, box,
-                        packet, packed);
+      return with_parts({&cut, &fold, &pack, &wrap_pack, &wrap_shift, &wrap_start_word,
+                         &wrap_shifted_start, &start, &beat_end, &page, &fold_size, &exact},
+                        box, packet, packed);
     }
   };
   // A plan's own fields, then those of its container, packet and packed packet (Logic::choose).
@@ -758,13 +783,29 @@ struct PacketizerLowering {
         l.pick(opening, remaining, l.plus(l.zext(v.at("length"), lb + 1), l.num(lb + 1, 1)));
     w.cut = cut_of(v, start_key, false);
     w.fold = folds(v, start_key, false);
+    w.wrap_pack = wrap_packs_write(v, w.cut, start_key);
     w.pack = packs_of(v, w.cut, start_key, false);
     w.box = top_of(w.start, container_of(v));
     const auto atomic = p.atomic ? std::optional{l.inv(l.eq(v.at("atomic"), 0))} : std::nullopt;
     w.packet = packet_of(w.start, beat_key.at(w.start), v.at("size"), v.at("burst"), v.at("cache"),
                          rem, p.exclusive ? std::optional{v.at("lock")} : std::nullopt,
                          write_lock_hint, w.cut, w.box, w.exact, false, atomic);
-    w.packed = packed_of(v, w.start, w.packet, w.fold, start_key, w.fold);
+    w.packed = packed_of(v, w.start, w.packet, w.fold, start_key,
+                         align_write_any ? l.either(w.fold, w.wrap_pack) : w.fold);
+    if (align_write_any) {
+      const auto sw = floor_to(widen(w.start), word_size);
+      const auto unaligned = l.inv(l.eq(l.b.slice(w.start, 0, lw), 0));
+      const auto after = l.plus(sw, l.num(wide, bytes));
+      const auto shifted =
+          l.pick(unaligned, l.either(w.box.base, l.both(container_of(v), after)), sw);
+      w.wrap_shift = l.both(w.wrap_pack, unaligned);
+      w.wrap_start_word = narrow_address(sw);
+      w.wrap_shifted_start = narrow_address(shifted);
+    } else {
+      w.wrap_shift = zero;
+      w.wrap_start_word = w.start;
+      w.wrap_shifted_start = w.start;
+    }
     w.fold_size = folded_size(container_of(v));
     // The beat's end as a page offset, and its page.
     w.beat_end = l.inc(l.zext(
@@ -944,7 +985,10 @@ struct PacketizerLowering {
     ValueId data, be, error, first;
     std::optional<ValueId> groups, granules;
   };
-  WriteWord collect_write_word(ValueId begins);
+  WriteWord collect_write_word(ValueId begins, ValueId skip_word = ValueId{});
+  ValueId in_wrap_start_word(const WritePlan &plan, ValueId rejected);
+  WriteWord collect_wrap_write_word(const WritePlan &plan, ValueId begins, ValueId in_start_word,
+                                   ValueId fills_now);
   void write_request();
   void write_response();
   void read_request();
@@ -995,7 +1039,8 @@ struct PacketizerLowering {
   void read_packet();
 };
 
-PacketizerLowering::WriteWord PacketizerLowering::collect_write_word(ValueId begins) {
+PacketizerLowering::WriteWord PacketizerLowering::collect_write_word(ValueId begins,
+                                                                     ValueId skip_word) {
   auto open = l.state("w.open", 1), opened_first = l.state("w.open_first", 1);
   auto acc_data = p.reuse_w_pipe ? *w_data_fb : l.state("w.word_data", p.data_bits);
   auto acc_be = p.reuse_w_pipe ? *w_be_fb : l.state("w.word_be", bytes);
@@ -1007,8 +1052,9 @@ PacketizerLowering::WriteWord PacketizerLowering::collect_write_word(ValueId beg
   const auto word_be = l.either(l.pick(open, acc_be, l.num(bytes, 0)), wi.at("be"));
   const auto word_err = l.either(l.both(open, acc_err), wi.at("error"));
   const auto word_first = l.either(begins, l.both(open, opened_first));
-  const auto keep = l.both(load, l.inv(l.either(fills, dropped)));
-  l.b.update(open, l.pick(load, keep, open));
+  const auto word_load = skip_word.index != 0 ? l.both(load, l.inv(skip_word)) : load;
+  const auto keep = l.both(word_load, l.inv(l.either(fills, dropped)));
+  l.b.update(open, l.pick(word_load, keep, open));
   l.b.update(opened_first, l.pick(keep, word_first, opened_first));
   l.b.update(acc_err, l.pick(keep, word_err, acc_err));
   if (p.reuse_w_pipe) {
@@ -1070,6 +1116,42 @@ PacketizerLowering::WriteWord PacketizerLowering::collect_write_word(ValueId beg
   return {word_data, word_be, word_err, word_first, word_groups, word_granules};
 }
 
+ValueId PacketizerLowering::in_wrap_start_word(const WritePlan &plan, ValueId rejected) {
+  const auto word = narrow_address(floor_to(widen(wi.at("address")), word_size));
+  return l.every(std::array{plan.wrap_shift, l.inv(rejected), l.same(word, plan.wrap_start_word)});
+}
+
+PacketizerLowering::WriteWord
+PacketizerLowering::collect_wrap_write_word(const WritePlan &plan, ValueId begins,
+                                           ValueId in_start_word, ValueId fills_now) {
+  if (!align_write_any)
+    return collect_write_word(begins);
+  auto word = collect_write_word(begins, in_start_word);
+  const auto hold_data = l.state("w.hold_data", p.data_bits);
+  const auto hold_be = l.state("w.hold_be", bytes);
+  const auto hold_err = l.state("w.hold_error", 1);
+  const auto w_sent = l.state("w.sent", 1);
+  const auto lanes = strobe_lanes(l.b, wi.at("be"), bytes);
+  const auto kept_hdata = l.pick(begins, l.num(p.data_bits, 0), hold_data);
+  const auto kept_hbe = l.pick(begins, l.num(bytes, 0), hold_be);
+  const auto hold_now_data =
+      l.either(l.both(kept_hdata, l.b.unary(Op::BitNot, lanes, p.data_bits)),
+               l.both(wi.at("data"), lanes));
+  const auto hold_now_be = l.either(kept_hbe, wi.at("be"));
+  const auto hold_now_err = l.either(l.both(l.inv(begins), hold_err), wi.at("error"));
+  const auto save_hold = l.every(std::array{load, in_start_word, l.inv(packet_last)});
+  l.b.update(hold_data, l.pick(save_hold, hold_now_data, hold_data));
+  l.b.update(hold_be, l.pick(save_hold, hold_now_be, hold_be));
+  l.b.update(hold_err, l.pick(save_hold, hold_now_err, hold_err));
+  l.b.update(w_sent, l.pick(l.both(load, begins), fills_now, l.pick(fills, one, w_sent)));
+  const auto emit_hold = l.both(in_start_word, packet_last);
+  word.data = l.pick(emit_hold, hold_now_data, word.data);
+  word.be = l.pick(emit_hold, hold_now_be, word.be);
+  word.error = l.pick(emit_hold, hold_now_err, word.error);
+  word.first = l.pick(plan.wrap_shift, l.inv(l.both(l.inv(begins), w_sent)), word.first);
+  return word;
+}
+
 void PacketizerLowering::write_request() {
   // ---------------- write: a beat or packed word leaves in the cycle it is offered and the up
   // face waits for the down face's ready; packets follow each other without waiting for their B
@@ -1083,12 +1165,15 @@ void PacketizerLowering::write_request() {
     const auto beat_key = Key{wi.at("address"), wi.at("error"), std::nullopt, w_untrans};
     const auto begins = wi.at("first");
     const auto plan = plan_write(wi, start_key, beat_key, zero, l.num(lb + 1, 0));
-    const auto wfold = plan.fold, wpack = plan.pack;
+    const auto wfold = plan.fold;
+    const auto wpack = align_write_any ? l.either(plan.pack, plan.wrap_pack) : plan.pack;
     const auto packet = plan.packet;
     const auto packed = plan.packed;
     const auto beat_length = l.pick(wpack, packed.length, packet.length);
     const auto beat_size = l.pick(wpack, packed.size, wi.at("size"));
-    const auto beat_start = packed.start;
+    const auto beat_start = align_write_any
+                                ? l.pick(plan.wrap_pack, plan.wrap_shifted_start, packed.start)
+                                : packed.start;
     const auto beat_end = plan.beat_end;
     packet_last = wi.at("last");
     const auto wgap = misses ? wi.at("error") : zero;
@@ -1104,19 +1189,23 @@ void PacketizerLowering::write_request() {
         l.either(packet_last, wgap),
         l.both(l.inv(wfold), l.eq(l.both(beat_end, l.b.slice(low_mask(word_size), 0, 13)), 0)));
     dropped = zero;
-    const auto fills_now = l.either(l.inv(wpack), word_done);
+    const auto w_in_start = align_write_any ? in_wrap_start_word(plan, wgap) : zero;
+    const auto to_hold = align_write_any ? l.both(w_in_start, l.inv(packet_last)) : zero;
+    const auto word_emits = align_write_any ? l.both(word_done, l.inv(to_hold)) : word_done;
+    const auto fills_now = l.either(l.inv(wpack), word_emits);
     const auto ready = io.active(l.either(l.inv(fills_now), down_ready));
     load = l.bind("w.load", l.both(wi.at("valid"), ready));
     fills = l.both(load, fills_now);
     const auto [word_data, word_be, word_err, word_first, word_groups, word_granules] =
-        collect_write_word(begins);
+        collect_wrap_write_word(plan, begins, w_in_start, fills_now);
     Fields wn = wi;
     wn.erase("valid");
     wn["length"] = beat_length;
     wn["start_address"] = beat_start;
     wn["first"] = word_first;
     wn["last"] = packet_last;
-    wn["burst"] = l.pick(wpack, l.num(2, 1), wi.at("burst"));
+    const auto wpack_incr = align_write_any ? l.both(wpack, l.inv(plan.wrap_pack)) : wpack;
+    wn["burst"] = l.pick(wpack_incr, l.num(2, 1), wi.at("burst"));
     wn["size"] = beat_size;
     wn["count"] = count_of(beat_size);
     wn["data"] = l.pick(wpack, word_data, wi.at("data"));
@@ -1126,11 +1215,14 @@ void PacketizerLowering::write_request() {
       wn["granules"] = l.pick(wpack, *word_granules, wi.at("granules"));
     wn["be"] = l.pick(wpack, word_be, wi.at("be"));
     wn["error"] = l.pick(wpack, word_err, wi.at("error"));
-    wn["address"] = l.pick(wpack,
-                           narrow_address(l.pick(l.same(beat_size, word_size),
-                                                 floor_to(widen(wi.at("address")), word_size),
-                                                 floor_to(widen(beat_start), beat_size))),
-                           wi.at("address"));
+    const auto packed_addr =
+        narrow_address(l.pick(l.same(beat_size, word_size), floor_to(widen(wi.at("address")), word_size),
+                              floor_to(widen(beat_start), beat_size)));
+    wn["address"] =
+        l.pick(wpack, align_write_any
+                          ? l.pick(l.both(w_in_start, packet_last), plan.wrap_start_word, packed_addr)
+                          : packed_addr,
+               wi.at("address"));
     if (misses) {
       for (auto [name, value] : {std::pair{"length", l.num(lb, 0)},
                                  {"be", l.num(bytes, 0)},
@@ -1220,14 +1312,17 @@ void PacketizerLowering::write_request() {
   const auto plan = write_outcomes(start_key, beat_key, opening, remaining);
   const auto start = plan.start;
   const auto wcut = l.bind("w.cut", plan.cut);
-  const auto wfold = plan.fold, wpack = plan.pack;
+  const auto wfold = plan.fold;
+  const auto wpack = align_write_any ? l.either(plan.pack, plan.wrap_pack) : plan.pack;
   const auto packet = plan.packet;
   const auto packed = plan.packed;
   // The packet of the beat: its end and its descriptor.
   const auto length_now = l.pick(wpack, packed.length, packet.length);
   const auto psize_now = l.pick(wpack, packed.size, wi.at("size"));
-  // Only a folded WRAP, always packed, moves its start: the packed start needs no packing decision.
-  const auto pstart_now = packed.start;
+  // Only a folded WRAP or shifted multi-word WRAP moves its start.
+  const auto pstart_now = align_write_any
+                              ? l.pick(plan.wrap_pack, plan.wrap_shifted_start, packed.start)
+                              : packed.start;
   const auto beat_length = l.pick(begins, length_now, plen);
   const auto beat_size = l.pick(begins, psize_now, psize);
   const auto beat_start = l.pick(begins, pstart_now, pstart);
@@ -1252,10 +1347,14 @@ void PacketizerLowering::write_request() {
   const auto word_done =
       l.either(l.either(packet_last, wrefuse),
                l.both(l.inv(wfold), l.eq(l.both(beat_end, l.b.slice(low_mask(wword), 0, 13)), 0)));
+  const auto w_in_start = align_write_any ? in_wrap_start_word(plan, wrefuse) : zero;
+  const auto emit_hold = align_write_any ? l.both(w_in_start, packet_last) : zero;
+  const auto to_hold = align_write_any ? l.both(w_in_start, l.inv(packet_last)) : zero;
   // The beat fills its word (or needs none): it leaves now, so the up face waits for the down
   // face's ready; a beat that only adds to the open word is taken at once.
   counted = miss_counts(begins, wrefuse, offer);
-  const auto fills_now = l.both(l.either(l.inv(wpack), word_done), l.inv(dropped));
+  const auto word_emits = align_write_any ? l.both(word_done, l.inv(to_hold)) : word_done;
+  const auto fills_now = l.both(l.either(l.inv(wpack), word_emits), l.inv(dropped));
   // A block ending inside the first beat leaves without taking the beat.
   const auto partial = exact_any ? l.both(begins, packet.partial) : zero;
   auto ready = l.both(offer, l.either(l.inv(fills_now), down_ready));
@@ -1271,30 +1370,32 @@ void PacketizerLowering::write_request() {
   l.b.update(psize, l.pick(starting, psize_now, psize));
   l.b.update(pstart, l.pick(starting, pstart_now, pstart));
   l.b.update(remaining, l.pick(load, l.minus(rem, l.num(lb + 1, 1)), remaining));
-  const auto [word_data, word_be, word_err, word_first, word_groups, word_granules] =
-      collect_write_word(begins);
+  const auto [emit_data, emit_be, emit_err, emit_first, word_groups, word_granules] =
+      collect_wrap_write_word(plan, begins, w_in_start, fills_now);
   // The beat or word leaving now.
   Fields wn = wi;
   wn.erase("valid");
   wn["length"] = refusals ? l.pick(wrefused, l.num(lb, 0), beat_length) : beat_length;
   wn["start_address"] = beat_start;
-  wn["first"] = word_first;
+  wn["first"] = emit_first;
   wn["last"] = (misses || refusals) && !p.miss_drop ? l.either(packet_last, wrefuse) : packet_last;
-  wn["burst"] = l.pick(l.either(wcut, wpack), l.num(2, 1), wi.at("burst"));
+  const auto wpack_incr = align_write_any ? l.both(wpack, l.inv(plan.wrap_pack)) : wpack;
+  wn["burst"] = l.pick(l.either(wcut, wpack_incr), l.num(2, 1), wi.at("burst"));
   wn["size"] = beat_size;
   wn["count"] = count_of(beat_size);
-  wn["data"] = l.pick(wpack, word_data, wi.at("data"));
+  wn["data"] = l.pick(wpack, emit_data, wi.at("data"));
   if (word_groups)
     wn["data_user"] = l.pick(wpack, *word_groups, wi.at("data_user"));
   if (word_granules)
     wn["granules"] = l.pick(wpack, *word_granules, wi.at("granules"));
-  wn["be"] = l.pick(wpack, word_be, wi.at("be"));
-  wn["error"] = l.pick(wpack, word_err, wi.at("error"));
+  wn["be"] = l.pick(wpack, emit_be, wi.at("be"));
+  wn["error"] = l.pick(wpack, emit_err, wi.at("error"));
   // A packing word sits at its word; one narrower word at its covering size's container.
-  wn["address"] = l.pick(
-      wpack,
+  const auto packed_addr =
       narrow_address(l.pick(l.same(beat_size, wword), floor_to(widen(wi.at("address")), wword),
-                            floor_to(widen(beat_start), beat_size))),
+                            floor_to(widen(beat_start), beat_size)));
+  wn["address"] = l.pick(
+      wpack, align_write_any ? l.pick(emit_hold, plan.wrap_start_word, packed_addr) : packed_addr,
       wi.at("address"));
   if (misses) {
     for (auto [name, value] : {std::pair{"length", l.num(lb, 0)},

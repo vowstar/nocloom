@@ -2900,7 +2900,14 @@ Status plan_composition(NetworkPlan &plan) {
       target.id_bits = width;
     }
   }
-  // Targets wider than a source they serve merge its narrow beats.
+  const unsigned ep_word = plan.burst_data_bits / 8;
+  plan.laddered =
+      plan.laddered ||
+      std::ranges::any_of(plan.nodes, [&](const NodePlan &n) { return n.word_bytes != ep_word; }) ||
+      std::ranges::any_of(plan.links,
+                          [&](const LinkPlan &l) { return l.word.value_or(ep_word) != ep_word; });
+  plan_links(plan);
+  // A slot-table target keeps its merger when a reaching route changes word width.
   for (const auto &target : upsize_targets(plan)) {
     const auto index = plan.target_index(target);
     if (compact_axi_target(plan.targets[index])) {
@@ -2911,13 +2918,6 @@ Status plan_composition(NetworkPlan &plan) {
     require(bits.first && bits.second, "Every upsize merge has state");
     plan.targets[index].upsize = bits;
   }
-  const unsigned ep_word = plan.burst_data_bits / 8;
-  plan.laddered =
-      plan.laddered ||
-      std::ranges::any_of(plan.nodes, [&](const NodePlan &n) { return n.word_bytes != ep_word; }) ||
-      std::ranges::any_of(plan.links,
-                          [&](const LinkPlan &l) { return l.word.value_or(ep_word) != ep_word; });
-  plan_links(plan);
   plan.response_runs = std::ranges::any_of(plan.links, [](const LinkPlan &link) {
     return link.response && std::ranges::any_of(link.stages, [](const StagePlan &s) {
              return s.kind == StageKind::Adapter && !s.serializer;

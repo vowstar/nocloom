@@ -394,11 +394,6 @@ private:
 
   // Whether targets merge narrow bursts into their words (upsize_targets).
   bool merging() const {
-    const bool any_compact = std::ranges::any_of(p.targets, compact_axi_target);
-    if (!any_compact)
-      return p.per_target || std::ranges::any_of(p.targets, [](const TargetPlan &t) {
-               return t.upsize.has_value();
-             });
     return std::ranges::any_of(
         p.targets, [](const TargetPlan &t) { return t.upsize.has_value() || t.fused_merge; });
   }

@@ -872,9 +872,9 @@ void UpsizeLowering::reads_by_key() {
   }
   for (unsigned k = 0; k < reads; ++k) {
     Fields held_fields;
-    for (const auto &[name, value] : ri)
-      if (name != "valid" && name != "granules")
-        held_fields[name] = l.state_like("r.context" + std::to_string(k) + "." + name, value);
+    for (const auto *name : {"id", "source", "tag", "start_address", "length", "size", "burst"})
+      if (ri.contains(name))
+        held_fields[name] = l.state_like("r.context" + std::to_string(k) + "." + name, ri.at(name));
     queue.push_back(held_fields);
   }
   auto lowest_free = l.num(slot_bits, 0);
