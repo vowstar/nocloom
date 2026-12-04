@@ -2,6 +2,7 @@
 #include "../public_artifacts.hpp"
 #include "core/capability.hpp"
 #include "core/exchange_composition.hpp"
+#include "core/ir_cone.hpp"
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <iostream>
@@ -1245,5 +1246,48 @@ TEST_CASE("The divider uses enough bits for its ratio", "[exchange-clocking]") {
     REQUIRE(verify_axi4_exchange_composition(h));
     --state.reset->value;
     CHECK_FALSE(verify_axi4_exchange_composition(h));
+  }
+}
+
+TEST_CASE("Outlet clock gate rest cone tracks pool occupancy for single and dual gates",
+          "[exchange-clocking]") {
+  for (const bool single_gate : {false, true}) {
+    CAPTURE(single_gate);
+    nocloom::Definition d;
+    d.name = "outlet_pool_gate";
+    d.address_width = 32;
+    d.clock_gating = true;
+    d.reset_ports = {{"reset_n"}};
+    d.test_ports = {{"test"}};
+    d.clock_domains = {{"main", "clk", "reset_n", "test"}};
+    nocloom::Initiator src{"s0", "main"};
+    src.protocol = nocloom::Protocol::Axi4;
+    src.data_width = 32;
+    src.id_width = 3;
+    src.len_width = 8;
+    src.max_outstanding = 4;
+    d.initiators = {src};
+    nocloom::Target dst{"t0", "main", {{0, 0x4000}}};
+    dst.protocol = nocloom::Protocol::Axi4;
+    dst.data_width = 32;
+    dst.id_width = 3;
+    dst.len_width = 8;
+    dst.max_outstanding = 4;
+    dst.attributes = nocloom::TargetAttributes::amba();
+    if (single_gate)
+      dst.clock_gating = nocloom::EndpointClockGates{.single_gate = true};
+    d.targets = {dst};
+    d.connectivity = nocloom::Connectivity{.all = true};
+    const auto h = lowered(d);
+    const auto idle =
+        h.bindings.at(single_gate ? "gate/target/t0.idle" : "gate/target/t0/protocol.idle").index;
+    const auto pool_state =
+        h.ir.values.at(h.bindings.at("burst_service/t0/pool.count").index).state.index;
+    const auto slot0_state =
+        h.ir.values.at(h.bindings.at("burst_service/t0/w.slot0.valid").index).state.index;
+    CHECK(evaluate_cone(h.ir, idle, {}) == 1U);
+    CHECK(evaluate_cone(h.ir, idle, {{pool_state, 1}}) == 0U);
+    CHECK(evaluate_cone(h.ir, idle, {{pool_state, 4}}) == 0U);
+    CHECK(evaluate_cone(h.ir, idle, {{slot0_state, 1}}) == 1U);
   }
 }
