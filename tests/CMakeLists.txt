@@ -336,6 +336,38 @@ add_test(NAME stripe_header COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE
   --compiler ${CMAKE_CXX_COMPILER} --c-compiler ${NOCLOOM_C_COMPILER})
 set_tests_properties(stripe_header PROPERTIES TIMEOUT 120
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} LABELS "integration;quick;ci" PROCESSORS 1)
+foreach(shape RANGE 0 6)
+  add_test(NAME stripe_boundaries_${shape}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/stripe_boundaries.py
+      $<TARGET_FILE:nocloom_cli> ${shape})
+  set_tests_properties(stripe_boundaries_${shape} PROPERTIES TIMEOUT 300 LABELS "rtl;focused;ci")
+endforeach()
+foreach(combo IN ITEMS slot_direct multiflow errlog protocols excl_def_rej)
+  add_test(NAME stripe_combinations_${combo}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/stripe_combinations.py
+      $<TARGET_FILE:nocloom_cli> ${combo})
+  set_tests_properties(stripe_combinations_${combo} PROPERTIES TIMEOUT 300 LABELS "rtl;focused;ci")
+endforeach()
+foreach(shadow_group IN ITEMS basic protocols multiflow rejections unified)
+  add_test(NAME shadowed_mappings_${shadow_group}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/shadowed_mappings.py
+      --cli $<TARGET_FILE:nocloom_cli> --group ${shadow_group}
+      --work ${CMAKE_CURRENT_BINARY_DIR}/shadowed_mappings_${shadow_group})
+  if(shadow_group STREQUAL "rejections")
+    set_tests_properties(shadowed_mappings_${shadow_group} PROPERTIES TIMEOUT 180 LABELS "integration;quick;ci")
+  else()
+    set_tests_properties(shadowed_mappings_${shadow_group} PROPERTIES TIMEOUT 480 LABELS "rtl;focused;ci")
+  endif()
+endforeach()
+foreach(stripe_case IN ITEMS axi4 axi4_48b axi4_rows axi3_wide lite partial_pages)
+  add_test(NAME stripe_${stripe_case}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/stripe_bench.py
+      --case ${stripe_case} --cli $<TARGET_FILE:nocloom_cli>
+      --c-compiler ${NOCLOOM_C_COMPILER}
+      --work ${CMAKE_CURRENT_BINARY_DIR}/stripe_${stripe_case})
+  set_tests_properties(stripe_${stripe_case} PROPERTIES TIMEOUT 300
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} LABELS "rtl;focused;ci" PROCESSORS 1)
+endforeach()
 add_test(NAME c_header_transactions COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run.py
   --case c_header_transactions --cli $<TARGET_FILE:nocloom_cli> --source ${PROJECT_SOURCE_DIR}
   --build ${PROJECT_BINARY_DIR} --work ${CMAKE_CURRENT_BINARY_DIR}/c_header
@@ -964,6 +996,12 @@ if(NOCLOOM_TOOL_yosys)
       --cli $<TARGET_FILE:nocloom_cli> --yosys ${NOCLOOM_TOOL_yosys}
       --work ${CMAKE_CURRENT_BINARY_DIR}/cdc_path_coverage --jobs 2)
   set_tests_properties(cdc_path_coverage PROPERTIES TIMEOUT 60 LABELS "structure;ci" PROCESSORS 2)
+  add_test(NAME stripe_yosys
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/stripe_bench.py
+      --case yosys --cli $<TARGET_FILE:nocloom_cli> --yosys ${NOCLOOM_TOOL_yosys}
+      --work ${CMAKE_CURRENT_BINARY_DIR}/stripe_yosys)
+  set_tests_properties(stripe_yosys PROPERTIES TIMEOUT 180
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} LABELS "structure;ci" PROCESSORS 1)
   # The area table of docs/read-write-paths.md, synthesized again (read_write_area.py).
   add_test(NAME read_write_area
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/read_write_area.py
