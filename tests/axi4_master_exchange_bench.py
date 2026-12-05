@@ -137,7 +137,7 @@ function [@BEM@:0] strobes;
   for(lane=0;lane<@BYTES@;lane=lane+1)
    if(lane>=low && lane<high) strobes[lane]=1;
   if(lite(owner) && phase==17) strobes=0;
-  if(lite(owner) && phase==18) strobes=strobes & @BYTES@'h55;
+  if(lite(owner) && phase==18) strobes=strobes & {(@BYTES@/2){2'b01}}; // every other lane
   if(lite(owner) && phase==19) strobes=1; // below the addressed byte
  end
 endfunction
