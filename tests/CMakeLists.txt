@@ -621,6 +621,11 @@ foreach(tool IN ITEMS scale margins)
       --case ${tool} --work ${CMAKE_CURRENT_BINARY_DIR}/formal_tool_${tool})
   set_tests_properties(formal_tool_${tool} PROPERTIES TIMEOUT 60 LABELS "quick;focused;ci")
 endforeach()
+# Address stripe formulas checked byte by byte on small regions, apart from the Lean model.
+add_test(NAME stripe_model
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/stripe_model.py)
+set_tests_properties(stripe_model PROPERTIES TIMEOUT 60 LABELS "quick;focused;ci"
+  ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
 # The RTL hang fault of the liveness test is a cycle of the dependency graph.
 add_test(NAME hang_controls
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/hang_controls_test.py
