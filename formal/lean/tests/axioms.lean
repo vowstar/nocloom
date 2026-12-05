@@ -96,3 +96,17 @@ import GenericNoC
 #print axioms DependencyExclusions.bound_input_unique
 #print axioms DependencyExclusions.coherent_read_cannot_switch
 #print axioms DependencyExclusions.no_closed_wait_of_paths
+#print axioms Stripe.member_lt
+#print axioms Stripe.offset_lt
+#print axioms Stripe.inverse_left
+#print axioms Stripe.inverse_right
+#print axioms Stripe.inverse_lt
+#print axioms Stripe.unique_owner
+#print axioms Stripe.bits_equal
+#print axioms Stripe.member_global
+#print axioms Stripe.offset_global
+#print axioms Stripe.inverse_bitvec
+#print axioms Stripe.cut_points
+#print axioms Stripe.same_stripe
+#print axioms Stripe.whole_line
+#print axioms Stripe.split_line

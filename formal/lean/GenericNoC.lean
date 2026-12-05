@@ -29,3 +29,4 @@ import GenericNoC.DependencyExclusions
 import GenericNoC.MeshRank
 import GenericNoC.LoadReport
 import GenericNoC.TargetOrder
+import GenericNoC.Stripe
