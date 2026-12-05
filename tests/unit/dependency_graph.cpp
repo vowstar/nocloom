@@ -970,9 +970,67 @@ TEST_CASE("The exported cut decision is the release cone of the hardware on ever
     INFO((wrong.empty() ? std::string() : wrong.front()));
     CHECK(wrong.empty());
   }
+  // Striped region network: packet splitting across stripe members matches its release cone.
+  {
+    const auto stripe_plan = plan_of(
+        "{schema_version: 10, name: stripe_cone, address_width: 32,"
+        " arbitration: {policy: round_robin}, reset_ports: [{name: reset_n}],"
+        " clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n, gated: false}],"
+        " initiators: [{name: s0, clock_domain: main, protocol: axi4, data_width: 64,"
+        "   max_outstanding: 4, id_width: 4, len_width: 8},"
+        "   {name: s1, clock_domain: main, protocol: axi4, data_width: 32,"
+        "   max_outstanding: 2, id_width: 4, len_width: 8}],"
+        " targets: [{name: m0, clock_domain: main, protocol: axi4, data_width: 64,"
+        "   attributes: amba, max_outstanding: 4, id_width: 6, len_width: 8},"
+        "   {name: m1, clock_domain: main, protocol: axi4, data_width: 64,"
+        "   attributes: amba, max_outstanding: 4, id_width: 6, len_width: 8},"
+        "   {name: m2, clock_domain: main, protocol: axi4, data_width: 64,"
+        "   attributes: amba, max_outstanding: 4, id_width: 6, len_width: 8},"
+        "   {name: m3, clock_domain: main, protocol: axi4, data_width: 64,"
+        "   attributes: amba, max_outstanding: 4, id_width: 6, len_width: 8}],"
+        " address_stripes: [{name: dram, base: '0x80000000', size: '0x4000', stripe_bytes: 64,"
+        "   members: [{target: m0}, {target: m1}, {target: m2}, {target: m3}]}],"
+        " connectivity: all, output: {backend: verilog, language: verilog_2001}}");
+    REQUIRE(stripe_plan.dependency.model.present);
+    const auto stripe_hw = lower_axi4_exchange_composition(stripe_plan);
+    REQUIRE(stripe_hw);
+    const auto wrong = cut_mismatches(stripe_hw.value(), stripe_plan.dependency.model, &total);
+    INFO((wrong.empty() ? std::string() : wrong.front()));
+    CHECK(wrong.empty());
+  }
   CHECK(total.compared > 100);
   CHECK(total.released > 0);
   CHECK(total.held > 0);
+}
+
+TEST_CASE("A striped network dependency graph is acyclic and matches its release cone",
+          "[dependency][stripe]") {
+  auto plan = plan_of(
+      "{schema_version: 10, name: stripe_dep, address_width: 32,"
+      " arbitration: {policy: round_robin}, reset_ports: [{name: reset_n}],"
+      " clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n, gated: false}],"
+      " initiators: [{name: s0, clock_domain: main, protocol: axi4, data_width: 64,"
+      "   max_outstanding: 4, id_width: 4, len_width: 8}],"
+      " targets: [{name: m0, clock_domain: main, protocol: axi4, data_width: 64,"
+      "   attributes: amba, max_outstanding: 4, id_width: 6, len_width: 8},"
+      "   {name: m1, clock_domain: main, protocol: axi4, data_width: 64,"
+      "   attributes: amba, max_outstanding: 4, id_width: 6, len_width: 8},"
+      "   {name: m2, clock_domain: main, protocol: axi4, data_width: 64,"
+      "   attributes: amba, max_outstanding: 4, id_width: 6, len_width: 8},"
+      "   {name: m3, clock_domain: main, protocol: axi4, data_width: 64,"
+      "   attributes: amba, max_outstanding: 4, id_width: 6, len_width: 8}],"
+      " address_stripes: [{name: dram, base: '0x80000000', size: '0x4000', stripe_bytes: 64,"
+      "   members: [{target: m0}, {target: m1}, {target: m2}, {target: m3}]}],"
+      " connectivity: all, output: {backend: verilog, language: verilog_2001}}");
+  const auto report = check_dependency_graph(plan.dependency);
+  CHECK(report.findings.empty());
+  CHECK(report.cycle_sets == 0);
+  REQUIRE(plan.dependency.model.present);
+  const auto hardware = lower_axi4_exchange_composition(plan);
+  REQUIRE(hardware);
+  const auto wrong = cut_mismatches(hardware.value(), plan.dependency.model);
+  INFO((wrong.empty() ? std::string() : wrong.front()));
+  CHECK(wrong.empty());
 }
 
 TEST_CASE("A forged or missing cut decision differs from the release cone", "[dependency]") {

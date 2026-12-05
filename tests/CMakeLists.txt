@@ -670,6 +670,14 @@ add_test(NAME stripe_model
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/stripe_model.py)
 set_tests_properties(stripe_model PROPERTIES TIMEOUT 60 LABELS "quick;focused;ci"
   ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
+# Lean bv_decide translation validation of generated striped RTL (32-bit and 48-bit).
+add_test(NAME stripe_formal_lean
+  COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/formal/lean/tools/prove_stripe_rtl.py
+    --cli $<TARGET_FILE:nocloom_cli>
+    --work ${CMAKE_CURRENT_BINARY_DIR}/stripe_formal_lean)
+set_tests_properties(stripe_formal_lean PROPERTIES TIMEOUT 600 PROCESSORS 1
+  LABELS "formal;release")
+nocloom_test_memory(2048 stripe_formal_lean)
 # The RTL hang fault of the liveness test is a cycle of the dependency graph.
 add_test(NAME hang_controls
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/hang_controls_test.py
@@ -1324,6 +1332,13 @@ add_test(NAME axi4_packetizer_multi
     --work ${CMAKE_CURRENT_BINARY_DIR}/axi4_packetizer_multi)
 set_tests_properties(axi4_packetizer_multi PROPERTIES TIMEOUT 900 LABELS "rtl;axi4;focused"
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+add_test(NAME stripe_formal_sby
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/stripe_formal.py
+    --fixture $<TARGET_FILE:nocloom_axi4_packetizer_fixture>
+    --work ${CMAKE_CURRENT_BINARY_DIR}/stripe_formal_sby)
+set_tests_properties(stripe_formal_sby PROPERTIES TIMEOUT 600 PROCESSORS 1
+  LABELS "formal;focused" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+nocloom_test_memory(1536 stripe_formal_sby)
 
 add_test(NAME ahb_outlet_structure COMMAND nocloom_unit "[ahb-outlet]")
 set_tests_properties(ahb_outlet_structure PROPERTIES TIMEOUT 60 LABELS "unit;quick")
