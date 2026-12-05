@@ -184,7 +184,7 @@ integer s_i, i, lane;
 reg [39:0] read_q[0:2][0:3][0:127];
 integer read_head[0:2][0:3], read_tail[0:2][0:3], read_beat[0:2][0:3];
 reg [39:0] expected_read;
-reg [3:0] read_lanes;
+reg [7:0] read_lanes;
 initial for (integer s=0; s<3; s=s+1)
   for (integer id=0; id<4; id=id+1) begin
     read_head[s][id]=0; read_tail[s][id]=0; read_beat[s][id]=0;

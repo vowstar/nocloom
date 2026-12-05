@@ -43,6 +43,8 @@
     end
   end
   // The target writes exactly the lanes in WSTRB, including malformed masks.
+  // Bytes above the 4 KiB it models are dropped by an explicit bound: some
+  // simulators wrap an out-of-range array index instead of ignoring the write.
   always @(posedge clk) begin
     if(!reset_n) begin
       t_awready<=0; t_wready<=0; t_arready<=0; t_bvalid<=0; t_rvalid<=0;
@@ -61,7 +63,7 @@
         address=(write_address+(write_beat<<write_size)) & ~3;
         seen_strobe[w_count]=t_wstrb; w_count=w_count+1;
         for(lane=0;lane<4;lane=lane+1)
-          if(t_wstrb[lane]) memory[address+lane]=t_wdata[lane*8+:8];
+          if(t_wstrb[lane] && address+lane<4096) memory[address+lane]=t_wdata[lane*8+:8];
         write_beat=write_beat+1;
         if(t_wlast) begin
           writing=0; t_wready<=0;
