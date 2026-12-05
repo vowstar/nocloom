@@ -18,10 +18,12 @@ The component names its elements after the definition:
 | --- | --- |
 | Bus interface | The endpoint name, or `<target>_<flow>` for each port set of an APB, AHB or AXI4-Lite target with several flows |
 | Address space | `<target>_space`, or `<target>_<flow>_space` for a port set |
-| Memory map | `<initiator>_map` for an initiator with a selected target window, and `<initiator>_map_<state>` for each remap with a selected conditional window |
+| Memory map (`memoryMap`) | `<initiator>_map` for an initiator with a selected target window |
+| Memory remap (`memoryRemap`) | `<initiator>_map_<state>` for each remap with a selected conditional window. It sits inside `<initiator>_map` |
 | Remap state | The selectors of the condition in name order, joined by `_and_`, each with `not_` when it is `false` |
 
-Two elements of one kind with the same name give `NCL_IPXACT_NAME`. Examples
+Two elements of one kind with the same name give `NCL_IPXACT_NAME`. Memory maps
+and memory remaps count as one kind. Examples
 are an initiator and a target of the same name, or a selector `high_and_rom`
 next to a condition on `high` and `rom`. TileLink and Wishbone endpoints have no
 bus interface. The check applies only when the IP-XACT component is requested.
