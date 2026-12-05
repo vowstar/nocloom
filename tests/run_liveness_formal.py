@@ -258,6 +258,7 @@ def target_env(j, ports, k, ordered=False):
     length_bits = min(8, ports.get(n + 'arlen', 1))
     entries = max(k, 1)
     rows = range(entries)
+    lock_decl = f'reg locked{j} = 0;\n' if ordered else ''
     text = f"""
 // Target {j}: at most {entries} open reads; words of any open read that is the oldest of its ID.
 (* anyseq *) wire want_ar{j}, want_aw{j}, want_w_t{j}, want_rv{j}, want_bv{j};
@@ -280,7 +281,8 @@ initial for (ix{j} = 0; ix{j} < {entries}; ix{j} = ix{j} + 1) begin left{j}[ix{j
 wire room{j} = ~&open{j};
 reg [{max(1, entries - 1).bit_length() - 1}:0] free{j};
 always @* begin free{j} = 0; for (ix{j} = {entries - 1}; ix{j} >= 0; ix{j} = ix{j} - 1) if (!open{j}[ix{j}]) free{j} = ix{j}; end
-// A row may answer when no older open row has its ID (AXI keeps one ID in order).
+wire r_done{j} = rv{j} && {n}rready;
+{lock_decl}// A row may answer when no older open row has its ID (AXI keeps one ID in order).
 reg [{entries - 1}:0] may{j};
 always @* begin
   may{j} = open{j};
@@ -300,9 +302,6 @@ always @* begin
 always @* assume (pick{j} < {entries});
 // F4: a row passed over {PICKS} times goes next. The strong form takes one request at a time.
 wire pick_ok{j} = may{j}[pick{j}];
-"""
-    for row in rows:
-        text += f"""always @* if (reset_n && new_pick{j}) assume (!(may{j}[{row}] && passed{j}[{row}] >= {PICKS}) || pick{j} == {row});
 """
     text += f"""`ifdef F4_STRONG
 assign {n}arready = open{j} == 0 && b_n{j} == 0 && aw_n{j} == 0 && !bv{j} && (want_ar{j} || ar_wait{j} == {P});
@@ -331,7 +330,6 @@ assign {n}bvalid = bv{j};
 wire switched{j} = rv{j} && open{j}[cur{j}] && |(open{j} & ~({entries}'d1 << cur{j}));
 assign {n}bresp = 2'd0;
 wire ar_take{j} = {n}arvalid && {n}arready;
-wire r_done{j} = rv{j} && {n}rready;
 `ifdef NO_F4
 wire new_pick{j} = (!rv{j} || r_done{j}) && want_rv{j};
 `elsif X2_BROKEN
@@ -340,6 +338,11 @@ wire new_pick{j} = (!rv{j} || r_done{j}) && {"(aw_n0 == 0 && b_n0 == 0 && !bv0) 
 `else
 wire new_pick{j} = (!rv{j} || r_done{j}) && (want_rv{j} || {forced});
 `endif
+"""
+    for row in rows:
+        text += f"""always @* if (reset_n && new_pick{j}) assume (!(may{j}[{row}] && passed{j}[{row}] >= {PICKS}) || pick{j} == {row});
+"""
+    text += f"""
 always @* if (reset_n && new_pick{j} && |may{j}) assume (pick_ok{j});
 always @(posedge clk_main) begin
   if (!reset_n) begin
@@ -379,8 +382,7 @@ always @(posedge clk_main) begin
 end
 """
     if ordered:
-        text += f"""reg locked{j} = 0;
-always @(posedge clk_main) begin
+        text += f"""always @(posedge clk_main) begin
   if (!reset_n) locked{j} <= 0;
   else if (r_done{j}) locked{j} <= !{n}rlast;
 end
@@ -388,19 +390,19 @@ end
     return text
 
 
-def quiet_counter(bound, history=False):
+def quiet_counter(bound, history=False, name="quiet", idle="pending == 0"):
     """Keep every first failure. Values after it need no further counting."""
     if history and 0 < bound < 256:
-        return (f"reg [{bound - 1}:0] quiet = 0;\n"
-                "always @(posedge clk_main) quiet <= (!reset_n || any_fire || pending == 0) ? 0 : "
-                f"((quiet << 1) | 1'b1);\n", f"!quiet[{bound - 1}]")
-    bits = min(8, max(1, bound.bit_length()))
-    return (f"reg [{bits - 1}:0] quiet = 0;\n"
-            f"always @(posedge clk_main) quiet <= (!reset_n || any_fire || pending == 0) ? 0 : "
-            f"(quiet < {bound} ? quiet + 1 : quiet);\n", f"quiet < {bound}")
+        return (f"reg [{bound - 1}:0] {name} = 0;\n"
+                f"always @(posedge clk_main) {name} <= (!reset_n || any_fire || {idle}) ? 0 : "
+                f"(({name} << 1) | 1'b1);\n", f"!{name}[{bound - 1}]")
+    bits = max(1, bound.bit_length())
+    return (f"reg [{bits - 1}:0] {name} = 0;\n"
+            f"always @(posedge clk_main) {name} <= (!reset_n || any_fire || {idle}) ? 0 : "
+            f"({name} < {bound} ? {name} + 1 : {name});\n", f"{name} < {bound}")
 
 
-def monitor(ports, sources, bound, history=False):
+def monitor(ports, sources, bound, history=False, per_source=False):
     """While anything is outstanding some handshake happens within bound cycles. Fairness makes the
     environment act within a few cycles and no path through the network is longer, so only a state
     waiting on itself stays silent. Sources issue a bounded number of requests of known length, so
@@ -417,12 +419,94 @@ always @(posedge clk_main) if (reset_n)
   out{i} <= out{i} + ({n}arvalid && {n}arready) + {accept_w} - ({n}rvalid && {n}rready && {n}rlast) - {answer_b};
 assign pending[{i}] = out{i} != 0;
 """
-    counter, predicate = quiet_counter(bound, history)
-    text += counter + f"always @* if (reset_n) PROGRESS: assert ({predicate});\n"
+    if per_source:
+        # The pending bits stay constant throughout a handshake-free interval.
+        for i in range(len(sources)):
+            counter, predicate = quiet_counter(bound, True, f'quiet_s{i}', f'!pending[{i}]')
+            text += counter + f"always @* if (reset_n) PROGRESS_S{i}: assert ({predicate});\n"
+    else:
+        counter, predicate = quiet_counter(bound, history)
+        text += counter + f"always @* if (reset_n) PROGRESS: assert ({predicate});\n"
     return text
 
 
-def harness(shape_, mapping, bound, covers, cover_group=None):
+def read_obligations(rule, ports, targets):
+    """Ordered target behavior (X4) and single-burst outlet issue (X5)."""
+    blocks = []
+    for j in range(targets):
+        bus = f'nl_t_t{j}_'
+        if rule == 'X4':
+            width = ports[bus + 'rid']
+            blocks.append(f"""
+reg burst{j} = 0;
+reg [{width - 1}:0] burst_id{j} = 0;
+always @(posedge clk_main) begin
+  if (!reset_n) burst{j} <= 0;
+  else if (r_done{j}) begin
+    burst{j} <= !{bus}rlast;
+    burst_id{j} <= {bus}rid;
+  end
+end
+always @* if (reset_n && burst{j} && {bus}rvalid)
+  X4_COHERENT_RID_T{j}: assert ({bus}rid == burst_id{j});
+""")
+            # Exercise a non-final transfer with a competing RID in the other row.
+            witness = f"burst{j} && {bus}rvalid && (&open{j}) && rid{j}[0] != rid{j}[1]"
+        else:
+            assert rule == 'X5'
+            blocks.append(f"""
+always @* if (reset_n && |open{j})
+  X5_ONE_OPEN_T{j}: assert (!ar_take{j});
+""")
+            witness = f"(|open{j}) && {bus}rvalid && {bus}arready"
+        blocks.append(f"""(* keep *) wire witness{j} = reset_n && {witness};
+always @* {rule}_ACTIVE_T{j}: cover (witness{j});
+""")
+    return ''.join(blocks)
+
+
+def read_binding_obligations(manifest, sources):
+    """Check the issuing ID table upstream of the two width converters."""
+    blocks = []
+    for i in range(sources):
+        def value(key):
+            return 'nl_internal_v' + str(manifest['signals'][f'source/s{i}/rr.{key}'])
+
+        count, owner, push, dest = (value(key) for key in ('i0.count', 'i0.dest', 'push', 'dest'))
+        blocks.append(f"""
+always @(posedge clk_main) if (reset_n) begin
+  X1_S{i}_ISSUE: assert (!({push} && |{count}) || {dest} == {owner});
+  X1_S{i}_LOCK: assert (!$past(reset_n && (|{count})) || {owner} == $past({owner}));
+  X1_S{i}_BUSY_T0: cover ({push} && (|{count}) && {owner} == 0);
+  X1_S{i}_BUSY_T1: cover ({push} && (|{count}) && {owner} == 1);
+end
+""")
+    return ''.join(blocks)
+
+
+def one_target_obligations(mapping, shape_):
+    """A single-ID reader cannot have open bus reads at both L7 targets."""
+    assert shape_['name'] == 'L7_single_answer'
+    layout = mapping['definition']['target_ids']['ports']
+    blocks = []
+    for i in range(len(shape_['sources'])):
+        busy = []
+        for j, target in enumerate(shape_['targets']):
+            port = layout[f't{j}']
+            assert port['fields'] == [dict(name='source_index', lsb=0, width=port['width'])]
+            ids = [k for k, row in enumerate(port['sources']) if row['source'] == f's{i}']
+            assert len(ids) == 1
+            terms = [f"(open{j}[{k}] && rid{j}[{k}] == {port['width']}'d{ids[0]})"
+                     for k in range(target['k'])]
+            busy.append(f't{j}_open_s{i}')
+            blocks.append(f"wire {busy[-1]} = {' || '.join(terms)};")
+        assert len(busy) == 2
+        blocks.append(f"always @* if (reset_n) X1_S{i}_ONE_TARGET: assert (!({busy[0]} && {busy[1]}));")
+    return '\n'.join(blocks) + '\n'
+
+
+def harness(shape_, mapping, bound, covers, cover_group=None, local_reads=None,
+            per_source=False):
     ports = {p['name']: p['width'] for p in mapping['ports']}
     sources, targets = shape_['sources'], shape_['targets']
     bases = [0x1000 * j for j in range(len(targets))]
@@ -446,8 +530,13 @@ wire reset_n = started;
         text += source_env(i, ports, bases, f"3'd{(s['w'] // 8).bit_length() - 1}", shape_['wrap'],
                            shape_['reads'], shape_['length'], shape_['slow'], shape_['write_beats'])
     for j, t in enumerate(targets):
-        text += target_env(j, ports, t['k'], t.get('ordered', False))
-    text += monitor(ports, sources, bound, shape_['history'])
+        # Give the X5 responder room to accept a second AR if the DUT offers it.
+        entries = 2 if local_reads == 'X5' else t['k']
+        text += target_env(j, ports, entries, t.get('ordered', False))
+    if local_reads:
+        text += read_obligations(local_reads, ports, len(targets))
+    else:
+        text += monitor(ports, sources, bound, shape_['history'], per_source)
     if covers:
         def cover(label, predicate):
             if cover_group is None or label == cover_group or label.startswith(cover_group + '_'):
@@ -554,18 +643,111 @@ end
 """
 
 
+def generate_network(cli, work, shape_, manifest=False):
+    gen = work / 'gen'
+    (work / 'in.yaml').write_text(json.dumps(shape_['config']))
+    subprocess.run([cli, 'generate', work / 'in.yaml', '--out-dir', gen,
+                    *(['--verify-manifest'] if manifest else [])], check=True,
+                   stdout=subprocess.DEVNULL)
+    mapping = json.loads(next(gen.glob('*.map.json')).read_text())
+    rtl = (gen / (mapping['module'] + '.v')).read_text()
+    return gen, mapping, rtl
+
+
+def outlet_cutpoints(manifest, targets):
+    """Disconnect the incoming request and outgoing response ready at each tested outlet."""
+    channels = {ch['name']: ch for ch in manifest['channels']}
+    values = set()
+    for j in range(targets):
+        req = channels[f'link/req/req_node0>t{j}/out']
+        rsp = channels[f'link/rsp/t{j}>rsp_node0/in']
+        values.update((req['valid'], rsp['ready']))
+        values.update(f['value'] for f in req['fields'] if f['value'] is not None)
+    return [f"{manifest['module']}/nl_internal_v{v}" for v in sorted(values)]
+
+
+def check_local_reads(args):
+    rule = args.local_reads
+    shape_ = SHAPES[{'X4': 'L11_ordered_reads', 'X5': 'L3_one_burst'}[rule]]
+    gen, mapping, rtl = generate_network(args.cli, args.work, shape_, manifest=rule == 'X5')
+    top = harness(shape_, mapping, args.bound, False, local_reads=rule)
+    (args.work / 'top.sv').write_text(top)
+    cells = [p for p in sorted(gen.glob('*.v')) if p.stem != mapping['module']]
+    (args.work / 'design.v').write_text(rtl + ''.join(p.read_text() for p in cells))
+    targets = len(shape_['targets'])
+    cuts = []
+    if rule == 'X5':
+        manifest = json.loads((gen / (mapping['module'] + '.verify_manifest.json')).read_text())
+        cuts = outlet_cutpoints(manifest, targets)
+    return prove_local_reads(args.work, args.yosys, targets, cuts, args.limit)
+
+
+def prove_local_reads(work, yosys, targets, cuts, limit):
+    deadline = time.monotonic() + limit
+    # Newer frontends represent immediate assertions as $check until lowering.
+    help_text = subprocess.check_output([yosys, '-Q', '-T', '-p', 'help chformal'], text=True, timeout=limit)
+    lower = 'chformal -lower' if '-lower' in help_text else ''
+    prepare = f"""prep -top nl_live -flatten
+{lower}
+chformal -cover -remove
+memory_map
+opt -full
+async2sync
+dffunmap
+opt_clean -purge
+select -assert-count {targets} t:$assert
+"""
+    # Every concrete trace is still possible with arbitrary values on these wires.
+    # Reachability below reloads the connected design and all its assumptions.
+    cut = ''
+    if cuts:
+        wires = ' '.join(cuts)
+        cut = f'select -assert-count {len(cuts)} {wires}\ncutpoint {wires}\n'
+    script = f"""read_verilog -formal design.v
+read_verilog -formal -sv top.sv
+hierarchy -top nl_live
+proc
+design -save concrete
+{cut}{prepare}chformal -assume -remove
+setattr -unset keep
+opt_clean -purge
+techmap
+opt -fast
+dffunmap
+setundef -undriven -anyseq
+aigmap
+opt_clean
+write_aiger -zinit safety.aig
+design -load concrete
+{prepare}"""
+    # Keep the fairness assumptions for each witness. Safety above allows arbitrary stalls.
+    for j in range(targets):
+        script += f'sat -set-assumes -seq 8 -prove-skip 7 -falsify -prove witness{j} 0\n'
+    (work / 'local.ys').write_text(script)
+    subprocess.run([yosys, '-Q', '-T', '-l', 'local.log', '-s', 'local.ys'],
+                   cwd=work, stdout=subprocess.DEVNULL, check=True, timeout=deadline - time.monotonic())
+    abc = next((path for name in ('yosys-abc', 'berkeley-abc', 'abc')
+                if (path := shutil.which(name))), None)
+    if abc is None:
+        raise RuntimeError('ABC is required for the local read proofs')
+    result = subprocess.run([abc, '-c', 'read_aiger safety.aig; strash; orpos; dc2; pdr'],
+                            cwd=work, capture_output=True, text=True, check=True, timeout=deadline - time.monotonic())
+    (work / 'proof.log').write_text(result.stdout + result.stderr)
+    if not re.search(r'^Property proved\.', result.stdout, re.M):
+        raise RuntimeError(f'Local read proof did not close. See {work / "proof.log"}')
+    return 0
+
+
 def run_case(case, args):
     name, shape_name, fault, defines, mode, depth, want = case
     depth = depth or args.depth
     shape_ = SHAPES[shape_name]
     work = args.work / name
     work.mkdir(parents=True)
-    gen = work / 'gen'
-    (work / 'in.yaml').write_text(json.dumps(shape_['config']))
-    subprocess.run([args.cli, 'generate', work / 'in.yaml', '--out-dir', gen], check=True,
-                   stdout=subprocess.DEVNULL)
-    mapping = json.loads(next(gen.glob('*.map.json')).read_text())
-    rtl = (gen / (mapping['module'] + '.v')).read_text()
+    one_target = getattr(args, 'one_target', False)
+    if one_target and name != 'L7_held_prove':
+        raise ValueError('--one-target requires L7_held_prove')
+    gen, mapping, rtl = generate_network(args.cli, work, shape_, manifest=one_target)
     if fault == 'no_upgrade':
         control = mapping['network']['formal']['sources']['s0']['marker_valid']
         wire = 'nl_internal_v' + control.removeprefix('value/')
@@ -583,6 +765,10 @@ def run_case(case, args):
         rtl = turn_stops_pieces(rtl, mapping)
     elif fault is True:
         rtl = release_at_last_only(rtl, mapping)
+    if one_target:
+        manifest = json.loads((gen / (mapping['module'] + '.verify_manifest.json')).read_text())
+        assert rtl.count('endmodule') == 1
+        rtl = rtl.replace('endmodule', read_binding_obligations(manifest, len(shape_['sources'])) + 'endmodule')
     if getattr(args, 'local_gate', False):
         assert shape_name == 'L4_gated_merge' and rtl.count('endmodule') == 1
         rtl = rtl.replace('endmodule', gate_obligations(mapping, rtl) + 'endmodule')
@@ -608,7 +794,10 @@ def run_case(case, args):
     if name.startswith('L2_covers_'):
         group = 'C_' + name.removeprefix('L2_covers_')
         assert group in FAIR_COVERS
-    top = harness(shape_, mapping, args.bound, mode == 'cover' and shape_name != 'L8_upgrade', group)
+    top = harness(shape_, mapping, args.bound, mode == 'cover' and shape_name != 'L8_upgrade', group,
+                  per_source=getattr(args, 'per_source', False))
+    if one_target:
+        top = top.replace('endmodule', one_target_obligations(mapping, shape_) + 'endmodule')
     expected_unreached = set(re.findall(r'\b(C_F\w+): cover', top)) if strong else set()
     assert not strong or expected_unreached, 'strong fairness cover did not bind'
     if shape_name == 'L8_upgrade' and mode == 'cover':
@@ -777,6 +966,9 @@ def selftest(args):
     """Check cover result binding, prove-mode sby generation and exclusion proof records."""
     from unittest.mock import patch
 
+    for history in (False, True):
+        counter, predicate = quiet_counter(256, history, 'quiet_s0', '!pending[0]')
+        assert 'reg [8:0] quiet_s0' in counter and predicate == 'quiet_s0 < 256'
     real_run = subprocess.run
     controls = [c for c in CASES if c[0].startswith('F') and c[0].endswith('_kills_cover')]
     assert len(controls) == 4
@@ -868,6 +1060,16 @@ def selftest(args):
     x7_rtl = (root / 'x7-bind' / 'X7_broken' / 'design.v').read_text(encoding='utf-8')
     for obligation in ('ENABLE', 'BUS_WAKE', 'RELOAD', 'COUNTDOWN', 'WAKE_REACHED'):
         assert x7_rtl.count(f'X7_{obligation}:') == 1
+    # The held-grant experiment keeps both target ID decoders and both source monitors.
+    opts = argparse.Namespace(cli=args.cli.resolve(), work=root / 'per-source', bound=10, depth=24,
+                              engine='abc', limit=1200, per_source=True, one_target=True)
+    with patch.object(subprocess, 'run', side_effect=run_x7):
+        run_case(case_map['L7_held_prove'], opts)
+    split = (opts.work / 'L7_held_prove/top.sv').read_text()
+    for i in range(2):
+        assert split.count(f'PROGRESS_S{i}: assert') == split.count(f'X1_S{i}_ONE_TARGET: assert') == 1
+        assert f'any_fire || !pending[{i}]' in split
+    assert 'PROGRESS: assert' not in split
     for eng, gating_shape, want_engine in (('abc', 'L1_plain', 'abc pdr -l'),
                                            ('z3', 'L1_plain', 'smtbmc z3'),
                                            ('abc', 'L4_gated_merge', 'smtbmc z3')):
@@ -938,6 +1140,13 @@ def main():
     ap.add_argument('--work', type=Path, required=True)
     ap.add_argument('--only', default='')
     ap.add_argument('--self-test', action='store_true')
+    ap.add_argument('--one-target', action='store_true',
+                    help='Check the source ID bindings and target-side ownership on L7 with held grants')
+    ap.add_argument('--per-source', action='store_true',
+                    help='Check one quiet-window progress assertion per initiator')
+    ap.add_argument('--local-reads', choices=('X4', 'X5'),
+                    help='Prove the target read invariant and reach its antecedent on each port')
+    ap.add_argument('--yosys', default='yosys')
     ap.add_argument('--local-gate', action='store_true',
                     help='Check the merged-read target clock gate in an L4 case')
     ap.add_argument('--bound', type=int, default=10)
@@ -951,6 +1160,15 @@ def main():
     ap.add_argument('--write-shapes', type=Path,
                     help='Write the definition of every shape into this directory and stop')
     args = ap.parse_args()
+    if args.bound < 1 or args.limit < 1 or args.depth < 1:
+        ap.error('--bound, --limit and --depth must be positive')
+    if args.local_reads and (args.engine != 'abc' or args.bound != 10 or args.depth != 24):
+        ap.error('--local-reads uses ABC PDR and a fixed eight-step reachability check')
+    if args.local_reads and (args.only or args.prove or args.expect_fail or args.per_source
+                             or args.local_gate or args.one_target or args.self_test or args.write_shapes):
+        ap.error('--local-reads is a separate proof and witness check')
+    if args.one_target and not args.only:
+        args.only = '^L7_held_prove$'
     if args.local_gate and not args.only:
         args.only = '^L4_depth12_weak_prove$'
     args.cli = args.cli.resolve()
@@ -964,6 +1182,9 @@ def main():
     if args.self_test:
         return selftest(args)
     args.work = args.work / f'run-{time.time_ns()}'
+    if args.local_reads:
+        args.work.mkdir()
+        return check_local_reads(args)
     if not args.only or re.search(args.only, 'L1_prove'):
         check_quiet_counters(args.work / 'counter_contracts')
     rows = []

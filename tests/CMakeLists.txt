@@ -934,6 +934,14 @@ foreach(tool IN ITEMS iverilog yosys verilator)
   endif()
 endforeach()
 if(NOCLOOM_TOOL_yosys)
+  foreach(rule IN ITEMS X4 X5)
+    add_test(NAME liveness_formal_local_${rule}
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_liveness_formal.py
+        --cli $<TARGET_FILE:nocloom_cli> --yosys ${NOCLOOM_TOOL_yosys}
+        --work ${CMAKE_CURRENT_BINARY_DIR}/liveness_formal_local_${rule} --local-reads ${rule})
+    set_tests_properties(liveness_formal_local_${rule} PROPERTIES TIMEOUT 180 LABELS "formal;liveness;ci")
+    nocloom_test_memory(2816 liveness_formal_local_${rule})
+  endforeach()
   add_test(NAME cdc_path_coverage
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/cdc_path_coverage.py
       --cli $<TARGET_FILE:nocloom_cli> --yosys ${NOCLOOM_TOOL_yosys}

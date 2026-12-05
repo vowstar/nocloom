@@ -90,8 +90,8 @@ The held-grant cases install the fault in an internal fixture after planning.
 | `X1` | Response contention at an initiator's final output | At most one target answers the source at a time | Bounded BMC with grants held across reads (`L7_held_prove`, `L7s_held_prove`, depth 24) | `L6_hang` stalls: two targets answer one ID |
 | `X2` | Cross-direction contention inside a target | Private read and write guards use their own state. Shared pool and merge waits stay in the graph | Bounded BMC (`L2_read_write`, `L2s_read_write`, depth 24) | `X2_one_way` adds a read-after-write wait at the target. The resulting network still makes progress |
 | `X3` | Cross-direction contention inside a source | Private response guards use their own state. Shared return stages stay in the graph | Bounded BMC (`L2_read_write`, `L2s_read_write`, depth 24) | `X3_one_way` stalls when the source holds reads behind open writes and the network keeps a write response behind a read |
-| `X4` | Interleaved target queue order | Full AXI outlet with multiple outstanding contexts and ordered reads | `L11_ordered_reads` checks two ordered targets to depth 24 | `L2_hang` stalls with interleaved reads and grants held across reads |
-| `X5` | Interleaved target queue order | Full AXI outlet with a single outstanding context | Bounded BMC (`L3_one_burst`, depth 24). Some runs of this shape need more than 24 cycles to finish | `L2_hang` stalls with grants held across reads |
+| `X4` | Interleaved target queue order | Full AXI outlet with multiple outstanding contexts and ordered reads | `L11_ordered_reads` checks progress to depth 24. `liveness_formal_local_X4` checks RID continuity on both target buses | `L2_hang` stalls with interleaved reads and grants held across reads |
+| `X5` | Interleaved target queue order | Full AXI outlet with a single outstanding context | Bounded BMC (`L3_one_burst`, depth 24). Some runs of this shape need more than 24 cycles to finish. `liveness_formal_local_X5` checks single-burst issue on both target buses | `L2_hang` stalls with grants held across reads |
 | `X6` | Interleaved target queue order | Other outlets with ordered reads. Multi-context TileLink outlets can interleave and qualify for `M4` when a grant is held | Bounded BMC for the separate AXI4-Lite shape (`L10_joined_write`, depth 24) | `L1_hang` contrasts an interleaving AXI4 target with grants held across reads |
 | `X7` | Clock gate wake-up stall | Active traffic keeps gated zones awake | Bounded BMC (`L4_gated_merge`, depth 12) | `X7_broken` stalls: a gate loses its wake-up |
 
@@ -140,6 +140,19 @@ networks. They look for write state or inputs in the guard cone. Shared stages
 and pools have their own waits. The `--local-gate` option with
 `--only '^L4_depth12_weak_prove$'` adds enable, bus-wake and countdown assertions
 to the generated target `t0` protocol gate.
+
+The local X4 and X5 tests require an unbounded safety proof and a witness on
+each target. X4 checks the ordered target model while two different RIDs are
+open. X5 gives the responder room for two reads and checks that the
+single-context outlet never issues a second AR before the first RLAST
+transfer. Its safety proof allows arbitrary requests and response backpressure
+at the network side of each outlet. Both tests reach their witnesses on the
+connected network under the fairness assumptions F1 to F4.
+
+The liveness driver accepts `--per-source` to check the handshake bound for
+each pending initiator. Every handshake still counts as activity. With
+`--one-target`, the L7 held-grant case also checks each source ID table at
+issue and checks which targets have open reads from each source.
 
 The rank and rule checks depend on applying these premises to the hardware.
 Progress assumes eventual endpoint service and running clocks. Arbitration or
