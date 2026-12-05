@@ -1820,14 +1820,49 @@ TEST_CASE("Every coverage matrix definition is accepted, acyclic and ranked", "[
       CHECK(e.group == 0U);
       CHECK(plan.dependency.nodes[e.from].rank < plan.dependency.nodes[e.to].rank);
     }
-    if (stem == "mesh_xy_all") {
-      const auto count_kind = [&](std::string_view kind) {
-        return std::ranges::count(plan.dependency.nodes, kind, &DependencyNode::kind);
-      };
-      CHECK(count_kind("occupancy.pipe") == 96);
-      CHECK(count_kind("occupancy.adapter") == 96);
-      CHECK(count_kind("occupancy.crossing") == 128);
+    if (!stem.starts_with("mesh_"))
+      continue;
+    REQUIRE(plan.sources.size() == 16);
+    REQUIRE(plan.targets.size() == 16);
+    CHECK(plan.pairs.size() == 256);
+    CHECK(std::ranges::all_of(plan.sources, [](const auto &s) {
+      return s.protocol == Protocol::Axi4 && s.outstanding == 2;
+    }));
+    CHECK(std::ranges::all_of(plan.targets, [](const auto &t) {
+      return t.protocol == Protocol::Axi4 && t.outstanding == 2;
+    }));
+    const bool combined = stem == "mesh_xy_all";
+    const auto count_kind = [&](std::string_view kind) {
+      return std::ranges::count(plan.dependency.nodes, kind, &DependencyNode::kind);
+    };
+    CHECK((count_kind("occupancy.pipe") > 0) == (combined || stem == "mesh_xy_pipe"));
+    CHECK((count_kind("occupancy.adapter") > 0) == (combined || stem == "mesh_xy_width"));
+    CHECK((count_kind("occupancy.crossing") > 0) == (combined || stem == "mesh_xy_cdc"));
+    CHECK(std::ranges::all_of(plan.cuts, [](const ClockCut &cut) {
+      return std::holds_alternative<AsyncClockCut>(cut.options);
+    }));
+    std::set<unsigned> words;
+    for (const auto &link : plan.links)
+      words.insert(link.crossing_bytes());
+    const std::set<unsigned> mixed_words{4, 8};
+    CHECK(words == ((combined || stem == "mesh_xy_width") ? mixed_words : std::set<unsigned>{4}));
+    const auto limited =
+        std::ranges::find_if(plan.pairs, [](const PairPlan &p) { return p.max_bytes != 0; });
+    if (combined || stem == "mesh_xy_packet") {
+      REQUIRE(limited != plan.pairs.end());
+      CHECK(limited->max_bytes == 16);
+      CHECK(plan.sources[limited->source].name == "s00");
+      CHECK(plan.targets[limited->target].name == "t11");
+    } else {
+      CHECK(limited == plan.pairs.end());
     }
+    const auto &request = plan.exchange.request.routes;
+    const auto route = std::ranges::find_if(
+        request, [](const SwitchRoute &r) { return r.entry == "s00" && r.exit == "t11"; });
+    REQUIRE(route != request.end());
+    REQUIRE(route->nodes.size() == 3);
+    CHECK(plan.node(route->nodes[1]).name ==
+          ((stem == "mesh_yx_4x4" || stem == "mesh_mixed_turns_4x4") ? "n01" : "n10"));
   }
 }
 

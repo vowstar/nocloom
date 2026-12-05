@@ -1062,6 +1062,29 @@ if(TARGET nocloom_mesh_example)
   endforeach()
 endif()
 
+nocloom_verif_case(NAME dependency_matrix_transactions LAYER rtl TIER focused TIMEOUT 600
+  FEATURES topology axi4 cdc MEMORY_MB 4096 PROCESSORS 4
+  CONTRACTS AXI.ROUTE.LOCAL_OFFSET AXI.W.UNSTROBED_ZERO
+  COMMAND ${NLV_RUN} --case ${NLV_CASES}/dependency_matrix.py --cli $<TARGET_FILE:nocloom_cli>)
+set_property(TEST dependency_matrix_transactions APPEND PROPERTY LABELS ci)
+foreach(mesh IN ITEMS mesh_yx_4x4 mesh_mixed_turns_4x4)
+  nocloom_verif_case(NAME dependency_${mesh}_transactions LAYER rtl TIER focused TIMEOUT 600
+    FEATURES topology axi4 MEMORY_MB 4096 PROCESSORS 4
+    CONTRACTS AXI.ROUTE.LOCAL_OFFSET AXI.W.UNSTROBED_ZERO
+    COMMAND ${NLV_RUN} --case ${NLV_CASES}/dependency_matrix.py --param mesh=${mesh}
+      --cli $<TARGET_FILE:nocloom_cli>)
+  set_property(TEST dependency_${mesh}_transactions APPEND PROPERTY LABELS ci)
+endforeach()
+
+foreach(mode IN ITEMS write_only separate_upsize)
+  nocloom_verif_case(NAME dependency_${mode}_transactions LAYER rtl TIER focused TIMEOUT 120
+    FEATURES axi4 MEMORY_MB 512
+    CONTRACTS AXI.ROUTE.LOCAL_OFFSET AXI.W.UNSTROBED_ZERO
+    COMMAND ${NLV_RUN} --case ${NLV_CASES}/dependency_width_access.py --param mode=${mode}
+      --cli $<TARGET_FILE:nocloom_cli>)
+  set_property(TEST dependency_${mode}_transactions APPEND PROPERTY LABELS ci)
+endforeach()
+
 # The link load report against the transfers counted at every link position: each start address
 # of each flow issued once. A gaps case runs a target that pauses read data and fails one beat.
 foreach(variant IN ITEMS "single;examples;12;" "shared;examples;16;" "clocks;examples;12;"
