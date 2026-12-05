@@ -237,7 +237,7 @@ NocLoom checks wait cycles at four scopes. See
 | --- | --- | --- |
 | Route link cycles in one graph | Rejects | `NCL_SWITCH_ROUTE_CYCLE`, [route cycle report](#route-cycle-report) |
 | Declared waits of external components with routes | Rejects | `NCL_COMPONENT_WAIT_CYCLE`, [rejected cycles](external-components.md#rejected-cycles) |
-| Hardware wait graph | Reports | [Dependency graph](outputs.md#dependency-graph) |
+| Hardware wait graph | Rejects | `NCL_DEPENDENCY_CYCLE`, [dependency checks](dependency-checks.md) |
 | Planned resource obligations (including clock crossings) | Rejects (internal check) | `NCL_RESOURCE_CYCLE`, [diagnostics](diagnostics.md#diagnostics) |
 
 ## Related topics

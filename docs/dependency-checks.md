@@ -10,12 +10,12 @@ coverage matrix, and what an acyclic graph means.
 | --- | --- | --- | --- |
 | Route link cycles | Link waits inside one request or response graph | Rejects | `NCL_SWITCH_ROUTE_CYCLE`, [route cycle report](network.md#route-cycle-report) |
 | Declared component waits | Endpoint wait view with `external_components` and routes | Rejects | `NCL_COMPONENT_WAIT_CYCLE`, [external components](external-components.md#rejected-cycles) |
-| Hardware wait graph | Generated arbiters, stages, pools, merges and adapters (`M1` to `M18`, `E0`) | Reports | [Dependency graph](outputs.md#dependency-graph) |
+| Hardware wait graph | Generated arbiters, stages, pools, merges and adapters (`M1` to `M18`) | Rejects | `NCL_DEPENDENCY_CYCLE`, [dependency graph](outputs.md#dependency-graph) |
 | Planned resource obligations | Clock crossing and internal resource obligations | Rejects | `NCL_RESOURCE_CYCLE`, [diagnostics](diagnostics.md#diagnostics) |
 
 The dependency file splits into two disjoint views with no crossing edges.
 The endpoint view holds `endpoint.*` nodes and endpoint rules. The hardware
-wait graph holds resource nodes, environment nodes and `M` or `E` rules.
+wait graph holds resource nodes and environment nodes connected by `M` rules.
 
 ## Coverage matrix
 
@@ -59,7 +59,7 @@ pass. The items below fall outside the hardware wait contract.
 
 | Item | Reason |
 | --- | --- |
-| Separate and mixed read/write path exclusions | `X1` to `X3` and `X6` use bounded checks of shapes with separate paths. `X4`, `X5` and `X7` have none |
+| Separate and mixed read/write path exclusions | `X1` to `X3` and `X6` use bounded checks of shapes with separate paths. `X4`, `X5` and `X7` use shared-path shapes |
 | Join of one undivided stream | A link divided at a shared switch and joined with no stage between carries one stream. So does an undivided link into a target that joins both directions. The graph has no wait of one path for the join grant of the other, because the packets of one stream do not interleave. No liveness shape checks this |
 | The unit turn of an initiator with separate paths | A request that takes a unit waits for the turn. A later word of its packet does not. `L10_joined_write` checks this to depth 24 with one initiator and one AXI4-Lite target |
 | Unbounded exclusion checks (`X1` to `X7`) | Public SymbiYosys `prove` mode does not converge on the eight exclusion shapes. Every exclusion shape stays bounded in public checks |
@@ -82,7 +82,7 @@ fault. The controls of `X1`, `X4`, `X5` and `X6` reuse held-grant hang cases.
 | `X1` | Response contention at an initiator's final output | At most one target answers the source at a time | Bounded BMC with grants held across reads (`L7_held_prove`, `L7s_held_prove`, depth 24) | `L6_hang` stalls: two targets answer one ID |
 | `X2` | Cross-direction contention inside a target | Target handles both reads and writes without blocking one behind the other | Bounded BMC (`L2_read_write`, `L2s_read_write`, depth 24) | `X2_one_way` keeps progress when a target holds reads behind its open writes. No network wait leads from a write back to a read |
 | `X3` | Cross-direction contention inside a source | Source separates read and write return progress | Bounded BMC (`L2_read_write`, `L2s_read_write`, depth 24) | `X3_one_way` stalls: the source holds reads behind its open writes, and the network keeps a write response behind a read |
-| `X4` | Interleaved target queue order | Multi-outstanding AXI target without read interleaving | None. No liveness shape applies `X4` | `L2_hang` stalls with grants held across reads |
+| `X4` | Interleaved target queue order | Multi-outstanding AXI target without read interleaving | `L11_ordered_reads` checks two ordered targets to depth 24 | `L2_hang` stalls with grants held across reads |
 | `X5` | Interleaved target queue order | Single-outstanding AXI target | Bounded BMC (`L3_one_burst`, depth 24) | `L2_hang` stalls with grants held across reads |
 | `X6` | Interleaved target queue order | Non-AXI target with ordered single-stream read responses | Bounded BMC (`L10_joined_write`, depth 24) | `L1_hang` stalls with grants held across reads |
 | `X7` | Clock gate wake-up stall | Active traffic keeps gated zones awake | Bounded BMC (`L4_gated_merge`, depth 12) | `X7_broken` stalls: a gate loses its wake-up |
@@ -97,8 +97,10 @@ Ranks in `nocloom_<name>.dependency.json` rise along every edge when
 `result.status` is `no_cycle`. No closed chain of modeled waits can form inside
 that graph.
 
-A cycle in `result.findings` names a possible closed wait. It does not show
-that a traffic pattern reaches that state. Acyclicity does not establish
+`NCL_DEPENDENCY_CYCLE` points to `network.dependency` and describes a possible
+closed wait. The notes name the resources, rules and ways to break
+the cycle. At most 64 cycle sets receive these notes. The diagnostic does not
+establish that traffic can reach the wait. Acyclicity does not establish
 transaction completion when `completion.applies` is false or when an external
 endpoint violates `F1` to `F6`. It also does not cover wake-up or burst
 counting faults outside the graph.

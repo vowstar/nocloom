@@ -194,8 +194,6 @@ std::string fnv1a64(std::string_view text);
 // subject to limits, and undeclared view cycles produce NCL_INTERNAL_PLAN.
 Status endpoint_view_gate(const DependencyGraph &graph, const EndpointViewReport &report,
                           const ValidationOptions &limits = {});
-// The one rollout switch: a report that fails planning once rejecting is on.
-Status dependency_gate(const DependencyGraph &graph, const DependencyReport &report,
-                       bool rejecting);
-inline constexpr bool dependency_rejects = false;
+// Rejects a hardware wait cycle after the separate endpoint view has passed its check.
+Status dependency_gate(const DependencyGraph &graph, const DependencyReport &report);
 } // namespace nocloom::detail

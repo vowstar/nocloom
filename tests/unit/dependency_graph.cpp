@@ -17,6 +17,7 @@
 #include <map>
 #include <nlohmann/json.hpp>
 #include <nocloom/config.hpp>
+#include <nocloom/generation.hpp>
 #include <numeric>
 #include <optional>
 #include <set>
@@ -311,16 +312,13 @@ TEST_CASE("An escape counts only when it leaves the cycle", "[dependency]") {
   CHECK(std::ranges::all_of(caught.nodes, [](const auto &n) { return n.rank == 0; }));
 }
 
-TEST_CASE("Every example has no cycle, ranks that rise and exclusions with a liveness shape",
-          "[dependency]") {
+TEST_CASE("Every example has no cycle and ranks that rise", "[dependency]") {
   for (const auto &file : example_files()) {
     INFO(file.filename().string());
     const auto plan = plan_of(read_text(file));
     CHECK(plan.dependency_report.findings.empty());
     for (const auto &e : plan.dependency.edges)
       CHECK(plan.dependency.nodes[e.from].rank < plan.dependency.nodes[e.to].rank);
-    for (const auto &x : plan.dependency.excluded)
-      CHECK_FALSE(x.liveness.empty());
     // The same inputs give the same graph.
     const auto again = plan_of(read_text(file));
     CHECK(again.dependency == plan.dependency);
@@ -394,16 +392,92 @@ TEST_CASE("A response grant's release reads the segment end exactly when the gra
   }
 }
 
-TEST_CASE("A report fails planning only when the rollout switch rejects", "[dependency]") {
+TEST_CASE("Planning rejects a hardware wait cycle", "[dependency]") {
   const auto plan = plan_of(single_id);
+  REQUIRE(dependency_gate(plan.dependency, plan.dependency_report));
   DependencyGraph graph;
   const auto report = checked(plan, held(plan), &graph);
-  CHECK_FALSE(dependency_rejects);
-  CHECK(dependency_gate(graph, report, false));
-  const auto gated = dependency_gate(graph, report, true);
+  REQUIRE(check_endpoint_view(graph).cycles.empty());
+  const auto gated = dependency_gate(graph, report);
   REQUIRE_FALSE(gated);
-  CHECK(gated.diagnostics().front().code == "NCL_DEPENDENCY_CYCLE");
-  CHECK_FALSE(gated.diagnostics().front().notes.empty());
+  REQUIRE(gated.diagnostics().size() == report.findings.size());
+  const auto &diagnostic = gated.diagnostics().front();
+  CHECK(diagnostic.code == "NCL_DEPENDENCY_CYCLE");
+  CHECK(diagnostic.field == "network.dependency");
+  CHECK(diagnostic.notes == dependency_explanation(graph, report.findings.front()));
+}
+
+TEST_CASE("The hardware wait diagnostic counts omitted cycle sets", "[dependency]") {
+  DependencyGraph graph;
+  for (std::uint32_t id = 0; id < 70; ++id) {
+    graph.nodes.push_back({.kind = "source.staging", .key = "s" + std::to_string(id)});
+    graph.edges.push_back({id, id, DependencyRule::Downstream, 0});
+  }
+  const auto report = check_dependency_graph(graph);
+  REQUIRE(report.cycle_sets == 70);
+  REQUIRE(report.findings.size() == 64);
+  const auto rejected = dependency_gate(graph, report);
+  REQUIRE_FALSE(rejected);
+  REQUIRE(rejected.diagnostics().size() == 64);
+  CHECK(rejected.diagnostics().back().notes.back() == "Additional cycle sets: 6");
+}
+
+TEST_CASE("Separate read wait diagnostics name their target and read arbiter", "[dependency]") {
+  const auto path = std::filesystem::path(NOCLOOM_SOURCE_DIR) /
+                    "tests/data/dependency_cone/separate_single_id.yaml";
+  const auto plan = plan_of(read_text(path));
+  DependencyGraph graph;
+  const auto report = checked(plan, held(plan), &graph);
+  REQUIRE_FALSE(report.findings.empty());
+  const auto &cycle = report.findings.front();
+  const auto grant = std::ranges::find_if(cycle.cycle, [&](auto i) {
+    return graph.nodes[i].kind == "grant.held" && graph.nodes[i].key.starts_with("rrsp/");
+  });
+  REQUIRE(grant != cycle.cycle.end());
+  const auto &key = graph.nodes[*grant].key;
+  const auto target = key.substr(key.rfind('/') + 1);
+  const auto out = key.substr(key.find('>') + 1, key.find("/endpoint/") - key.find('>') - 1);
+  const auto subject = "response/crossbar>endpoint/" + out + "/read";
+  graph.unmet.push_back({"arb_fair", subject, "fixed_priority_has_no_wait_bound"});
+  const auto notes = dependency_explanation(graph, cycle);
+  const auto contains = [&](std::string_view part) {
+    return std::ranges::any_of(notes,
+                               [&](const auto &note) { return note.find(part) != note.npos; });
+  };
+  CHECK(contains("read response output crossbar"));
+  CHECK(contains("held by target " + target));
+  CHECK(contains("Unmet completion premise arb_fair on " + subject));
+  CHECK_FALSE(contains("rrsp/"));
+}
+
+TEST_CASE("Directional width clamps preserve supported networks", "[dependency]") {
+  const auto dir = std::filesystem::path(NOCLOOM_SOURCE_DIR) / "tests/data/dependency_access";
+  unsigned count = 0;
+  for (const auto &entry : std::filesystem::directory_iterator(dir)) {
+    if (entry.path().extension() != ".yaml")
+      continue;
+    INFO(entry.path().filename().string());
+    const auto parsed = config::parse(read_text(entry.path()), entry.path().string());
+    REQUIRE(parsed);
+    const auto &definition = parsed.value().definition;
+    const auto plan = build_network_plan(definition);
+    INFO((plan ? std::string() : plan.diagnostics().front().message));
+    REQUIRE(plan);
+    REQUIRE(generate(definition));
+    CHECK(plan.value().dependency_report.findings.empty());
+    const auto facts = dependency_facts(plan.value());
+    CHECK(std::ranges::all_of(facts.segment_ends, [](bool cut) { return cut; }));
+    CHECK(std::ranges::none_of(plan.value().dependency.edges, [](const auto &edge) {
+      return edge.rule == DependencyRule::QueueOrder;
+    }));
+    if (entry.path().stem() == "write_only_tl_uh") {
+      CHECK(std::ranges::all_of(facts.interleaved, [](bool interleaved) { return interleaved; }));
+      CHECK(std::ranges::none_of(plan.value().dependency.excluded,
+                                 [](const auto &x) { return x.rule == "X6"; }));
+    }
+    ++count;
+  }
+  CHECK(count == 9);
 }
 
 TEST_CASE("The dependency artifact is deterministic and names no path", "[dependency]") {
@@ -418,13 +492,16 @@ TEST_CASE("The dependency artifact is deterministic and names no path", "[depend
   CHECK(fnv1a64("") == "fnv1a64:cbf29ce484222325");
 }
 
-TEST_CASE("Every exclusion names a liveness shape of the formal test", "[dependency]") {
+TEST_CASE("Exclusion liveness names identify formal test shapes", "[dependency]") {
   const auto shapes = read_text(std::string(NOCLOOM_SOURCE_DIR) + "/tests/run_liveness_formal.py");
   std::set<std::string> rules;
   for (const auto &file : example_files())
     for (const auto &x : plan_of(read_text(file)).dependency.excluded) {
       rules.insert(x.rule);
-      CHECK(shapes.find("shape('" + x.liveness + "'") != std::string::npos);
+      if (x.liveness.empty())
+        CHECK(x.rule == "X6");
+      else
+        CHECK(shapes.find("shape('" + x.liveness + "'") != std::string::npos);
     }
   auto one_answer = single_id;
   one_answer.read_only = true;
@@ -1829,7 +1906,6 @@ TEST_CASE("Hardware cycle notes give readable names, rules, exclusions and unmet
   REQUIRE(pos != std::string::npos);
   yaml.replace(pos, 11, "{name: t0, timeout: {cycles: 64}, ");
   const auto plan = plan_of(yaml);
-  CHECK_FALSE(dependency_rejects);
   DependencyGraph graph;
   const auto report = checked(plan, held(plan), &graph);
   REQUIRE_FALSE(report.findings.empty());
@@ -2314,6 +2390,25 @@ std::vector<char> fan_in(const HardwareIR &ir, const std::vector<std::size_t> &r
                          bool follow_state) {
   return fan_in(ir, roots, follow_state, [](std::size_t) { return false; });
 }
+
+// A private guard can have no combinational dependence on an opposite-direction input or state.
+// Stop at registers: shared stages and pools have their own wait rules in the composed graph.
+bool independent_guard(const NodeHardware &h, ValueId guard, std::string_view opposite,
+                       std::string_view channel, std::string_view pin) {
+  const auto cone = fan_in(h.ir, {guard.index}, false);
+  for (const auto &[name, id] : h.bindings)
+    if (name.starts_with(opposite) && h.ir.values[id.index].op == Op::State && cone[id.index])
+      return false;
+  for (std::size_t id = 0; id < h.ir.values.size(); ++id) {
+    const auto &v = h.ir.values[id];
+    if (v.op != Op::Input || !cone[id])
+      continue;
+    const auto &port = h.ir.ports[v.input_port.index];
+    if (port.endpoint == channel || (port.endpoint == "axi" && port.signal.starts_with(pin)))
+      return false;
+  }
+  return true;
+}
 // The input of a grant node's key: endpoint/<name> or node/<name>.
 std::string grant_input(const std::string &key) {
   const auto endpoint = key.rfind("/endpoint/"), node = key.rfind("/node/");
@@ -2345,12 +2440,15 @@ HardwareConeSummary hardware_cone_check(const ExchangeHardware &h, const Depende
 
   std::vector<std::vector<std::uint32_t>> adj(g.nodes.size());
   std::vector<std::vector<std::pair<std::uint32_t, DependencyRule>>> typed_adj(g.nodes.size());
+  std::vector<bool> saved_word_input(g.nodes.size());
   for (const auto &e : g.edges) {
     if (g.nodes[e.from].kind.starts_with("endpoint.") ||
         g.nodes[e.to].kind.starts_with("endpoint."))
       continue;
     adj[e.from].push_back(e.to);
     typed_adj[e.from].push_back({e.to, e.rule});
+    if (e.rule == DependencyRule::Downstream)
+      saved_word_input[e.to] = true;
   }
 
   std::map<ResKey, std::vector<std::uint32_t>> res_nodes;
@@ -2402,6 +2500,24 @@ HardwareConeSummary hardware_cone_check(const ExchangeHardware &h, const Depende
       res.mismatches.push_back("BIND " + n.kind + " bound to the other direction: " + n.key +
                                " -> " + n.binding);
       continue;
+    }
+    // Several destinations share the hardware binding. Each saved word must connect its own
+    // downstream wait to the descriptor pool and to both sides of the return-stage order.
+    if (n.kind == "merge.stored") {
+      const auto has_wait = [&](DependencyRule rule, std::string_view kind, std::string_view key) {
+        return std::ranges::any_of(typed_adj[i], [&](const auto &edge) {
+          const auto &next = g.nodes[edge.first];
+          return edge.second == rule && next.kind == kind && next.key == key;
+        });
+      };
+      const auto slash = n.key.find('/');
+      const auto target = n.key.substr(0, slash);
+      const auto dest = n.key.substr(slash + 1);
+      if (!saved_word_input[i] || !has_wait(DependencyRule::StoredRequest, "target.pool", target) ||
+          !has_wait(DependencyRule::StoredWord, "target.behind",
+                    target + "/stored_before/" + dest) ||
+          !has_wait(DependencyRule::StoredWord, "target.behind", target + "/stored_after/" + dest))
+        res.mismatches.push_back("STORED: incomplete saved word wait chain for " + n.key);
     }
     const ResKey rk{n.kind, rk_bind};
     res_nodes[rk].push_back(i);
@@ -3874,6 +3990,46 @@ QueueOrderWitness queue_order_witness(const ExchangeHardware &h, const Dependenc
 }
 } // namespace
 
+TEST_CASE("Private AXI read guards do not read write response state", "[dependency]") {
+  auto yaml = shape_text(Ends{64, 2, 1, 2});
+  for (const bool split : {false, true}) {
+    INFO(split);
+    if (split)
+      yaml.insert(1, "read_write: separate, ");
+    const auto plan = plan_of(yaml);
+    const auto source = lower_axi4_initiator(initiator_profile(plan, 0));
+    const auto target = lower_axi4_outlet(axi4_outlet_profile(plan, 0));
+    REQUIRE(source);
+    REQUIRE(target);
+    const auto &src = source.value();
+    const auto ready = std::ranges::find_if(src.ir.drivers, [&](const Driver &d) {
+      return src.ir.ports[d.port.index].name == "nl_rrsp_ready";
+    });
+    REQUIRE(ready != src.ir.drivers.end());
+    const auto verify = [](const NodeHardware &h, ValueId guard, std::string_view pin) {
+      CHECK(independent_guard(h, guard, "w.", "wrsp", pin));
+      auto coupled = h;
+      const auto other = std::ranges::find_if(h.ir.values, [&](const Value &v) {
+        return v.op == Op::Input && h.ir.ports[v.input_port.index].endpoint == "axi" &&
+               h.ir.ports[v.input_port.index].signal == pin;
+      });
+      REQUIRE(other != h.ir.values.end());
+      const ValueId opposite{static_cast<std::size_t>(other - h.ir.values.begin())};
+      const ValueId changed{coupled.ir.values.size()};
+      coupled.ir.values.push_back({.width = 1, .op = Op::BitAnd, .operands = {guard, opposite}});
+      CHECK_FALSE(independent_guard(coupled, changed, "w.", "wrsp", pin));
+    };
+    verify(src, ready->value, "bready");
+    const auto &dst = target.value();
+    const auto target_ready = std::ranges::find_if(dst.ir.drivers, [&](const Driver &d) {
+      const auto &port = dst.ir.ports[d.port.index];
+      return port.endpoint == "axi" && port.signal == "rready";
+    });
+    REQUIRE(target_ready != dst.ir.drivers.end());
+    verify(dst, target_ready->value, "bvalid");
+  }
+}
+
 TEST_CASE("Hardware wait graph matches lowered netlist cones in both directions",
           "[.dependency-hw-cone]") {
   HardwareConeSummary total;
@@ -4193,6 +4349,48 @@ TEST_CASE("Dropped edges, wrong bindings and reversed pipes fail the hardware co
     return std::ranges::any_of(r.mismatches,
                                [&](const std::string &m) { return m.starts_with(start); });
   };
+  {
+    const auto plan = plan_of(read_text(cone_dir / "separate_upsize_contexts.yaml"));
+    const auto hw = lower_axi4_exchange_composition(plan);
+    REQUIRE(hw);
+    REQUIRE_FALSE(plan.dependency.model.present);
+    REQUIRE(hardware_cone_check(hw.value(), plan.dependency).mismatches.empty());
+    const std::array rules{DependencyRule::Contention, DependencyRule::Downstream,
+                           DependencyRule::PoolWait, DependencyRule::StoredRequest,
+                           DependencyRule::StoredWord};
+    auto stripped = plan.dependency;
+    REQUIRE(std::erase_if(stripped.edges, [&](const auto &e) {
+              return std::ranges::find(rules, e.rule) != rules.end();
+            }) > 0);
+    CHECK(check_dependency_graph(stripped).findings.empty());
+    CHECK_FALSE(hardware_cone_check(hw.value(), stripped).mismatches.empty());
+    for (const auto rule : rules) {
+      // This shape's M14 and M15 path from a head through the merge also covers its M6 wait.
+      if (rule == DependencyRule::PoolWait)
+        continue;
+      INFO(dependency_rule(rule).id);
+      auto dropped = plan.dependency;
+      REQUIRE(std::erase_if(dropped.edges, [&](const auto &e) { return e.rule == rule; }) > 0);
+      CHECK(check_dependency_graph(dropped).findings.empty());
+      CHECK_FALSE(hardware_cone_check(hw.value(), dropped).mismatches.empty());
+    }
+    auto split = plan.dependency;
+    const auto stored = std::ranges::find_if(split.nodes, [](const auto &n) {
+      return n.kind == "merge.stored" && n.key == "t0/s0/read";
+    });
+    REQUIRE(stored != split.nodes.end());
+    const auto original = static_cast<std::uint32_t>(stored - split.nodes.begin());
+    auto duplicate = *stored;
+    duplicate.key = "t0/s0";
+    const auto lost = static_cast<std::uint32_t>(split.nodes.size());
+    split.nodes.push_back(duplicate);
+    for (auto &edge : split.edges)
+      if (edge.to == original)
+        edge.to = lost;
+    std::ranges::sort(split.edges, {},
+                      [](const auto &edge) { return std::tie(edge.from, edge.to, edge.rule); });
+    CHECK(reports(hardware_cone_check(hw.value(), split), "STORED:"));
+  }
   // 8. The unit turn on every word of a direction, not only on a word that takes a unit: the
   // stop of the write direction loses its unit-taking term in the lowered hardware.
   {

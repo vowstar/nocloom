@@ -99,8 +99,9 @@ hardware wait graph (resource nodes and `M` or `E` rules, see
 
 [Cycles through declared waits](external-components.md#rejected-cycles) of
 [external components](external-components.md) fail validation and generation
-with `NCL_COMPONENT_WAIT_CYCLE`. Cycles in the hardware wait graph appear in the
-file and CLI output without failing generation.
+with `NCL_COMPONENT_WAIT_CYCLE`. Covered hardware wait cycles fail with
+`NCL_DEPENDENCY_CYCLE` during planning. The diagnostic lists the waits before
+`generate` writes the dependency file or any other artifact.
 
 `completion.applies` is true when the file has a transport model and the
 generator finds none of the exclusions below. `unmet` lists each recorded
@@ -182,13 +183,13 @@ An edge points from a blocker to what it can block. The file has
 | `fingerprints` | FNV-1a 64 hashes of RTL and map definition |
 | `model` | Numbered transport tables, or null with the reason in `model_omitted`: more than 4096 endpoint pairs, or a plan shape the model cannot state |
 | `completion` | Whether the Lean completion theorems are stated: `applies`, `theorems` and the `unmet` clauses |
-| `result` | Cycle status, cycles, rules and suggested changes |
+| `result` | `status`, `cycle_sets` and `findings`. Planning rejects every cycle, so a written file has `no_cycle`, 0 and no findings |
 
-Edges and cycles name each rule by its ID in `rules`. Endpoint-level rules are
+Edges name each rule by its ID in `rules`. Endpoint-level rules are
 `request_path`, `response_path`, `response_blocks_accept` and `external_wait`,
 which marks a wait that an external component declares. Hardware rules start
 with `M` or `E`.
 
-Acyclic edges increase rank. Cycles indicate possible waits without proving
-reachability. The model excludes checks for omitted waits, missing clock wakes
-and incorrect burst counting, so acyclicity does not establish system progress.
+Ranks increase along every edge. The model excludes checks for omitted waits,
+missing clock wakes and incorrect burst counting, so acyclicity does not
+establish system progress.

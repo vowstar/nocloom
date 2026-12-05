@@ -72,6 +72,10 @@ def shape(name, sources, targets, topology=None, gating=False, wrap=0, reads=REA
         c['len_width'] = s.get('len', 4)
         if 'qos' in s:
             c['qos'] = s['qos']
+    for c, t in zip(cfg['targets'], targets):
+        if t.get('ordered'):
+            c['read_interleaving_disabled'] = True
+            c['len_width'] = 8
     return dict(name=name, config=cfg, sources=sources, targets=targets, gating=gating, wrap=wrap,
                 reads=reads, length=length, slow=slow, history=history, write_beats=write_beats)
 
@@ -109,6 +113,7 @@ SHAPES = {s['name']: s for s in [
     # beats holds the target's join while a read head waits for the source's unit turn.
     shape('L10_joined_write', [S()], [T(protocol='axi4_lite')], read_write='separate',
           write_beats=2),
+    shape('L11_ordered_reads', [S(len=8), S(len=8)], [T(ordered=True), T(ordered=True)], length=4),
     # Four beats make two words of a 64-bit target: one word per read has nothing to alternate with.
     shape('L9_merged_reads', [S(), S()], [T(w=64), T(w=64)], length=4),
     shape('L8_upgrade', [S(o=2, qos=dict(shaper=dict(bytes_per_1024_cycles=4096, burst_bytes=16),
@@ -238,7 +243,7 @@ end
     return text
 
 
-def target_env(j, ports, k):
+def target_env(j, ports, k, ordered=False):
     n = f'nl_t_t{j}_'
     idw = ports[n + 'arid'] if n + 'arid' in ports else 0
     data = ports[n + 'rdata']
@@ -286,8 +291,11 @@ always @* begin
           born{j}[{row}] < born{j}[ix{j}]) may{j}[ix{j}] = 1'b0;
 """
     forced = f"(rv_wait{j} == {Q})"
+    ordered_rows = f"""  if ((locked{j} || r_done{j}) && !(r_done{j} && {n}rlast))
+    may{j} = {entries}'d1 << cur{j};
+""" if ordered else ''
     text += f"""    end
-end
+{ordered_rows}end
 always @* assume (pick{j} < {entries});
 // F4: a row passed over {PICKS} times goes next. The strong form takes one request at a time.
 wire pick_ok{j} = may{j}[pick{j}];
@@ -369,6 +377,13 @@ always @(posedge clk_main) begin
   end
 end
 """
+    if ordered:
+        text += f"""reg locked{j} = 0;
+always @(posedge clk_main) begin
+  if (!reset_n) locked{j} <= 0;
+  else if (r_done{j}) locked{j} <= !{n}rlast;
+end
+"""
     return text
 
 
@@ -430,7 +445,7 @@ wire reset_n = started;
         text += source_env(i, ports, bases, f"3'd{(s['w'] // 8).bit_length() - 1}", shape_['wrap'],
                            shape_['reads'], shape_['length'], shape_['slow'], shape_['write_beats'])
     for j, t in enumerate(targets):
-        text += target_env(j, ports, t['k'])
+        text += target_env(j, ports, t['k'], t.get('ordered', False))
     text += monitor(ports, sources, bound, shape_['history'])
     if covers:
         def cover(label, predicate):
@@ -517,6 +532,34 @@ def turn_stops_pieces(rtl, mapping):
     return rtl
 
 
+def gate_obligations(mapping):
+    """SVA for the protocol gate on the merged-read target of L4."""
+    gate = next(g for g in mapping['network']['clock_gates']
+                if g.get('target') == 't0' and g.get('zone') == 'protocol')
+    enable, idle, wake, remaining = (gate[k].replace('value/', 'nl_internal_v')
+                                    for k in ('enable', 'idle', 'wake', 'remaining'))
+    return f"""
+reg x7_reload, x7_tick;
+reg [1:0] x7_previous;
+always @(posedge clk_main) begin
+  if (!reset_n) begin
+    x7_reload <= 0;
+    x7_tick <= 0;
+    x7_previous <= 0;
+  end else begin
+    X7_ENABLE: assert ((!{wake} && {remaining} == 0) || {enable});
+    X7_BUS_WAKE: assert ((!nl_t_t0_rvalid && !nl_t_t0_bvalid) || {enable});
+    if (x7_reload) begin X7_RELOAD: assert ({remaining} == 2); end
+    if (x7_tick) begin X7_COUNTDOWN: assert ({remaining} == x7_previous - 2'd1); end
+    X7_WAKE_REACHED: cover ({remaining} == 0 && nl_t_t0_rvalid);
+    x7_reload <= {enable} && (!{idle} || {wake});
+    x7_tick <= {remaining} != 0 && {idle} && !{wake};
+    x7_previous <= {remaining};
+  end
+end
+"""
+
+
 def run_case(case, args):
     name, shape_name, fault, defines, mode, depth, want = case
     depth = depth or args.depth
@@ -546,6 +589,9 @@ def run_case(case, args):
         rtl = turn_stops_pieces(rtl, mapping)
     elif fault is True:
         rtl = release_at_last_only(rtl, mapping)
+    if getattr(args, 'local_gate', False):
+        assert shape_name == 'L4_gated_merge' and rtl.count('endmodule') == 1
+        rtl = rtl.replace('endmodule', gate_obligations(mapping) + 'endmodule')
     if shape_name == 'L8_upgrade' and mode == 'cover':
         anchors = mapping['network']['formal']['sources']['s0']
         value = lambda key: 'nl_internal_v' + anchors[key].removeprefix('value/')
@@ -671,6 +717,7 @@ CASES = [
     # keeps the unit turn. With the turn on every word the two wait for each other.
     ('L10_prove', 'L10_joined_write', False, [], 'bmc', D, PASS),
     ('L10_piece_turn_hang', 'L10_joined_write', 'piece_turn', [], 'bmc', D, CEX),
+    ('L11_prove', 'L11_ordered_reads', False, [], 'bmc', D, PASS),
     # A needed assumption: without it the same RTL stalls for ever under the environment.
     ('F1_needed', 'L1_plain', False, ['NO_F1'], 'bmc', D, CEX),
     ('F2_needed', 'L1_plain', False, ['NO_F2'], 'bmc', D, CEX),
@@ -721,8 +768,8 @@ EXCLUSION_PROOFS = [
          public_mode='bmc', depth=24, bound=10, unbounded_public=False),
     dict(rule='X3', paths='separate', shape='L2s_read_write', case='L2s_prove',
          public_mode='bmc', depth=24, bound=10, unbounded_public=False),
-    dict(rule='X4', paths='shared', shape=None, case=None,
-         public_mode='none', depth=0, bound=0, unbounded_public=False),
+    dict(rule='X4', paths='shared', shape='L11_ordered_reads', case='L11_prove',
+         public_mode='bmc', depth=24, bound=10, unbounded_public=False),
     dict(rule='X5', paths='shared', shape='L3_one_burst', case='L3_prove',
          public_mode='bmc', depth=24, bound=10, unbounded_public=False),
     dict(rule='X6', paths='separate', shape='L10_joined_write', case='L10_prove',
@@ -894,6 +941,8 @@ def main():
     ap.add_argument('--work', type=Path, required=True)
     ap.add_argument('--only', default='')
     ap.add_argument('--self-test', action='store_true')
+    ap.add_argument('--local-gate', action='store_true',
+                    help='Check the merged-read target clock gate in an L4 case')
     ap.add_argument('--bound', type=int, default=10)
     ap.add_argument('--depth', type=int, default=24)
     ap.add_argument('--limit', type=int, default=1200)

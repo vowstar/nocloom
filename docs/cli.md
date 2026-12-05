@@ -42,9 +42,9 @@ syntax error. A cycle limit of 0, or from 1025 to 4294967295, is rejected with
 
 A cycle through a declared wait fails validation and generation with
 `NCL_COMPONENT_WAIT_CYCLE` and notes that list the
-[waits of the cycle](external-components.md#rejected-cycles). After generation,
-`Dependency cycle reported in <file>` names a dependency file that has a cycle
-in the [hardware wait graph](outputs.md#dependency-graph).
+[waits of the cycle](external-components.md#rejected-cycles). A covered
+[hardware wait cycle](dependency-checks.md) fails with `NCL_DEPENDENCY_CYCLE`.
+Both failures return exit code 1 before `generate` writes any output.
 
 `loads <definition> --traffic <file> --out-dir <dir>` writes the
 [link load report](link-loads.md) of a traffic matrix as JSON and CSV. It

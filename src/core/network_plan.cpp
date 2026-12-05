@@ -1929,8 +1929,7 @@ Result<NetworkPlan> build_network_plan(const Definition &d, const InternalNetwor
     plan.endpoint_view_report = check_endpoint_view(plan.dependency);
     if (status = endpoint_view_gate(plan.dependency, plan.endpoint_view_report, limits); !status)
       return Result<NetworkPlan>::failure(status.diagnostics());
-    if (status = dependency_gate(plan.dependency, plan.dependency_report, dependency_rejects);
-        !status)
+    if (status = dependency_gate(plan.dependency, plan.dependency_report); !status)
       return Result<NetworkPlan>::failure(status.diagnostics());
   } catch (const std::exception &e) {
     return Result<NetworkPlan>::failure(error("NCL_INTERNAL_PLAN", "plan", e.what()));

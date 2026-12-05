@@ -263,12 +263,6 @@ int run(int argc, char **argv) {
   if (!written)
     return report(written.diagnostics());
   std::cout << "Generated " << written.value().written_paths.size() << " files\n";
-  // Reported, not rejected: hardware findings of the dependency graph
-  // (docs/outputs.md#dependency-graph).
-  for (const auto &artifact : artifacts.value())
-    if (artifact.path.ends_with(".dependency.json") &&
-        artifact.text.find("\"status\": \"cycle\"") != std::string::npos)
-      std::cout << "Dependency cycle reported in " << artifact.path << "\n";
   // The path report lists the limits its plan does not meet (docs/path-report.md).
   for (const auto &artifact : artifacts.value())
     if (artifact.path.ends_with(".path_report.json")) {

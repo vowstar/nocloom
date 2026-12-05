@@ -371,6 +371,17 @@ set_tests_properties(dependency_hardware_cone PROPERTIES WORKING_DIRECTORY ${CMA
 add_test(NAME dependency_hardware_cone_matrix COMMAND nocloom_unit "[.dependency-hw-cone-matrix]")
 set_tests_properties(dependency_hardware_cone_matrix PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/unit
   TIMEOUT 600 LABELS "unit;focused;release")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  # Interpose a hardware fact only for this consumer of the normal public APIs.
+  add_executable(nocloom_dependency_rejection dependency_rejection.cpp)
+  target_link_libraries(nocloom_dependency_rejection PRIVATE nocloom_io Catch2::Catch2WithMain)
+  target_include_directories(nocloom_dependency_rejection PRIVATE ${PROJECT_SOURCE_DIR}/src)
+  target_compile_definitions(nocloom_dependency_rejection PRIVATE NOCLOOM_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+  target_link_options(nocloom_dependency_rejection PRIVATE
+    "LINKER:--wrap=_ZN7nocloom6detail16dependency_factsERKNS0_11NetworkPlanE")
+  add_test(NAME dependency_rejection COMMAND nocloom_dependency_rejection)
+  set_tests_properties(dependency_rejection PROPERTIES TIMEOUT 30 LABELS "unit;quick;ci")
+endif()
 add_test(NAME dependency_declarations
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_dependency_declarations.py
     --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/dependency_declarations)
@@ -379,7 +390,7 @@ set_tests_properties(dependency_declarations PROPERTIES TIMEOUT 300 LABELS "form
 # The slowest proofs and the hang controls run one network per entry.
 foreach(part IN ITEMS "prove_l1;^L1_prove$" "prove_l2;^L2_prove$" "prove_l2s;^L2s_prove$"
     "prove_l3;^L3_prove$" "prove_b;^(L[4568].*|L7)_prove$" "prove_l7s;^L7s_prove$"
-    "prove_l9;^L9_prove$" "prove_l10;^L10_prove$" "held_l7;^L7s?_held_prove$"
+    "prove_l9;^L9_prove$" "prove_l10;^L10_prove$" "prove_l11;^L11_prove$" "held_l7;^L7s?_held_prove$"
     "hang_l1;^L1_hang$" "hang_l2;^L2_hang$" "hang_l2s;^L2s_hang$" "hang_l6;^L6_hang$"
     "hang_l6_multi_hop;^L6_multi_hop_hang$" "hang_l9;^L9_hang$"
     "hang_l10;^L10_piece_turn_hang$" "needed;_needed$" "covers;cover"

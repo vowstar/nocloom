@@ -118,6 +118,7 @@ See [protocols](protocols.md), [transactions](transactions.md),
 | `NCL_ROUTE_REFERENCE`, `NCL_ROUTE_DUPLICATE`, `NCL_ROUTE_PATH` | Invalid route endpoint, repeated flow pair or invalid path |
 | `NCL_SWITCH_ROUTE_MISSING`, `NCL_SWITCH_ROUTE_AMBIGUOUS` | Inferred route absent or not unique |
 | `NCL_SWITCH_ROUTE_CYCLE`, `NCL_SWITCH_UNUSED_OBJECT` | Routes that form a [cycle of waits](network.md#route-cycle-report), or an unused node or link |
+| `NCL_DEPENDENCY_CYCLE` | A covered [hardware wait cycle](dependency-checks.md), at `network.dependency`. Notes give the waits, rules and ways to break the cycle |
 | `NCL_UNSUPPORTED_ARBITRATION` | Unknown arbitration policy |
 | `NCL_ARBITRATION_OUTPUT` | Unknown, repeated or single-candidate output override |
 | `NCL_ARBITRATION_PRIORITY` | Invalid priority permutation or priority on another policy |

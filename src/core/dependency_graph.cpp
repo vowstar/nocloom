@@ -768,10 +768,13 @@ private:
            (pass.way != "/write" || !plan.exchange.split_endpoint(pass.entry, false));
   }
   // The words a target answers: each exit, with its direction on separate paths.
+  std::string target_destination(const Pass &pass) const {
+    return pass.exit + endpoint_way(pass.entry, false, pass.way);
+  }
   std::vector<std::string> distinct_exits(const std::vector<const Pass *> &held) const {
     std::set<std::string> exits;
     for (const auto *h : held)
-      exits.insert(h->exit + endpoint_way(h->entry, false, h->way));
+      exits.insert(target_destination(*h));
     return {exits.begin(), exits.end()};
   }
   void queue_order(const TargetPlan &t, const std::vector<const Pass *> &held) {
@@ -1121,11 +1124,7 @@ private:
         edge(after[k + 1], head, DependencyRule::StoredWord);
     }
     for (const auto *pass : first)
-      stored_waits(*pass,
-                   node("merge.stored",
-                        t.name + "/" + pass->exit +
-                            (plan.exchange.mixed ? endpoint_way(t.name, false, pass->way) : ""),
-                        component, service + "/merge/stored"));
+      stored_waits(*pass, index.at({"merge.stored", t.name + "/" + target_destination(*pass)}));
   }
   void stored_waits(const Pass &pass, std::uint32_t stored) {
     const auto other = index.find({"grant.other", pass.key + "/endpoint/" + pass.entry});
@@ -1225,12 +1224,16 @@ private:
     for (unsigned i = 0; i < plan.targets.size(); ++i) {
       const auto &t = plan.targets[i];
       const auto subject = "target/" + t.name;
-      if (t.protocol != Protocol::Axi4)
-        excluded.push_back({"X6", subject, 0, shape("L1_plain")});
-      else if (t.outstanding == 1)
+      if (t.protocol != Protocol::Axi4) {
+        if (!facts.interleaved[i])
+          excluded.push_back({"X6", subject, 0,
+                              t.external_protocol == Protocol::Axi4Lite && plan.exchange.separate()
+                                  ? "L10_joined_write"
+                                  : ""});
+      } else if (t.outstanding == 1)
         excluded.push_back({"X5", subject, 0, shape("L3_one_burst")});
       else if (!facts.interleaved[i])
-        excluded.push_back({"X4", subject, 0, shape("L8_merged_contexts")});
+        excluded.push_back({"X4", subject, 0, shape("L11_ordered_reads")});
       if (!t.read_only && !t.write_only)
         excluded.push_back({"X2", subject, 0, shape("L2_read_write", "L2s_read_write")});
     }
@@ -1834,8 +1837,9 @@ DependencyFacts dependency_facts(const NetworkPlan &plan) {
   facts.reassembles = reassembling_sources(plan, facts.interleaved);
   for (unsigned si = 0; si < plan.sources.size(); ++si) {
     const auto &s = plan.sources[si];
-    facts.segment_ends.push_back(!s.clamp || s.outstanding <= 1 || s.outstanding_ids <= 1 ||
-                                 facts.reassembles[si]);
+    // The clamp can retain a read grant while gathering a word. A write response is one beat.
+    facts.segment_ends.push_back(!s.clamp || s.write_only || s.outstanding <= 1 ||
+                                 s.outstanding_ids <= 1 || facts.reassembles[si]);
   }
   return facts;
 }
@@ -2044,13 +2048,13 @@ std::string scope_label(std::string_view scope) {
     return "request";
   if (scope == "rsp/")
     return "response";
-  if (scope == "req_write/")
+  if (scope == "wreq/")
     return "write request";
-  if (scope == "req_read/")
+  if (scope == "rreq/")
     return "read request";
-  if (scope == "rsp_write/")
+  if (scope == "wrsp/")
     return "write response";
-  if (scope == "rsp_read/")
+  if (scope == "rrsp/")
     return "read response";
   return std::string(scope);
 }
@@ -2125,8 +2129,7 @@ std::string format_stage_key(const DependencyGraph &g, std::string_view key) {
   if (scope_end == std::string_view::npos)
     return std::string(key);
   const auto scope = rest.substr(0, scope_end + 1);
-  if (scope != "req/" && scope != "rsp/" && scope != "req_write/" && scope != "req_read/" &&
-      scope != "rsp_write/" && scope != "rsp_read/")
+  if (!graph_scoped(scope))
     return std::string(key);
   const auto after_scope = rest.substr(scope_end + 1);
   const auto tail_slash = after_scope.find('/');
@@ -2148,7 +2151,7 @@ std::string hardware_node_name(const DependencyGraph &g, std::uint32_t id) {
   const std::string_view k = n.kind, key = n.key;
   if (k == "grant.held" || k == "output.wire") {
     const auto [out_key, holder] = split_grant_key(key);
-    const bool response = out_key.starts_with("rsp");
+    const bool response = response_scope(out_key);
     if (k == "grant.held")
       return "grant of " + format_scoped_hop(g, out_key, "output") + " held by " +
              format_holder(g, holder, response);
@@ -2280,8 +2283,9 @@ std::string arbiter_subject_of(const DependencyGraph &g, const DependencyNode &n
   const std::string to = to_it != g.node_labels.end() && to_it->first == to_raw
                              ? "node/" + to_it->second
                              : "endpoint/" + std::string(to_raw);
-  const bool read_lane = mixed_read || scope == "req_read/" || scope == "rsp_read/";
-  return std::string(scope.starts_with("rsp") ? "response/" : "request/") + from + ">" + to +
+  const bool response = response_scope(scope);
+  const bool read_lane = mixed_read || scope == graph_scope(response, Carried::Reads);
+  return std::string(response ? "response/" : "request/") + from + ">" + to +
          (read_lane ? "/read" : "");
 }
 } // namespace
@@ -2629,9 +2633,8 @@ Status endpoint_view_gate(const DependencyGraph &graph, const EndpointViewReport
   return Status::failure(std::move(out));
 }
 
-Status dependency_gate(const DependencyGraph &graph, const DependencyReport &report,
-                       bool rejecting) {
-  if (!rejecting || report.findings.empty())
+Status dependency_gate(const DependencyGraph &graph, const DependencyReport &report) {
+  if (report.findings.empty())
     return Status::success({});
   std::vector<Diagnostic> out;
   for (const auto &finding : report.findings) {
@@ -2640,6 +2643,9 @@ Status dependency_gate(const DependencyGraph &graph, const DependencyReport &rep
     diagnostic.notes = dependency_explanation(graph, finding);
     out.push_back(std::move(diagnostic));
   }
+  if (report.cycle_sets > report.findings.size())
+    out.back().notes.push_back("Additional cycle sets: " +
+                               std::to_string(report.cycle_sets - report.findings.size()));
   return Status::failure(std::move(out));
 }
 } // namespace nocloom::detail
