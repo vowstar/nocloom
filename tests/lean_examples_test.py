@@ -81,8 +81,9 @@ def main():
         wanted = {f'Generated.{instance}.{t}' for t in theorems}
         unwanted = {f'Generated.{instance}.{t}' for t in absent}
         native = 'native_decide' in lean.read_text(encoding='utf-8')
-        model = json.loads(artifact.read_text(encoding='utf-8'))['model'] is not None
-        bad = checks.check_axioms(name, result.stdout, checks.NATIVE if native else ())
+        graph = json.loads(artifact.read_text(encoding='utf-8'))
+        model = graph['model'] is not None
+        bad = checks.instance_axioms(name, result.stdout, graph)
         good = (result.returncode == 0 and 'sorry' not in result.stdout and not wanted - listed
                 and not unwanted & listed and not bad and model == ('structural_ok' in theorems))
         scope = ('completes' if 'completes' in theorems

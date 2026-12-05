@@ -93,3 +93,6 @@ import GenericNoC
 #print axioms TargetOrder.retireOrder_preserves_inv
 #print axioms TargetOrder.freeDelayed_preserves_inv
 #print axioms TargetOrder.non_interleave_global_fifo
+#print axioms DependencyExclusions.bound_input_unique
+#print axioms DependencyExclusions.coherent_read_cannot_switch
+#print axioms DependencyExclusions.no_closed_wait_of_paths

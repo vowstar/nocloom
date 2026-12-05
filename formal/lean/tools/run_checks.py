@@ -8,6 +8,7 @@ failure, not a skip.  With --work the sources are copied to DIR and everything
 runs there, so the source tree stays clean; CTest uses this.  Otherwise it
 writes only under .lake/build/checks.
 """
+import json
 import os
 import pathlib
 import re
@@ -93,9 +94,10 @@ CASES = [
 
 # Theorems every instance with a model has to end up with, and those of an instance
 # whose completion scope withdraws the completion theorems.
-BASE_THEOREMS = ("certificate", "acyclic", "endpoint_view_closed", "endpoint_view_acyclic")
-MODEL_THEOREMS = BASE_THEOREMS + ("structural_ok", "completes", "delivered")
-WITHDRAWN_THEOREMS = BASE_THEOREMS + ("structural_ok", "completion_withdrawn")
+BASE_THEOREMS = ("certificate", "acyclic", "no_closed_wait", "endpoint_view_closed", "endpoint_view_acyclic")
+MODEL_CHECKS = ("caps_ok", "wf_ok", "hops_ok", "heads_ok", "covered_ok", "structural_ok")
+MODEL_THEOREMS = BASE_THEOREMS + MODEL_CHECKS + ("completes", "delivered")
+WITHDRAWN_THEOREMS = BASE_THEOREMS + MODEL_CHECKS + ("completion_withdrawn",)
 COMPLETION = ("completes", "delivered")
 # The theorems of an instance whose artifact lists waits of external components.
 DECLARED_THEOREMS = ("declared_in_table", "declared_ranked", "declared_no_return")
@@ -107,9 +109,10 @@ def expected_theorems(source, graph_only=False):
     declared = DECLARED_THEOREMS if "\ndef declared : " in text else ()
     if graph_only or "def config : Config" not in text:
         return BASE_THEOREMS + declared, COMPLETION
+    index = ("index_ok",) if "\ntheorem index_ok " in text else ()
     if "theorem completion_withdrawn" in text:
-        return WITHDRAWN_THEOREMS + declared, COMPLETION
-    return MODEL_THEOREMS + declared, ()
+        return WITHDRAWN_THEOREMS + declared + index, COMPLETION
+    return MODEL_THEOREMS + declared + index, ()
 
 
 def copy_sources(work):
@@ -163,6 +166,21 @@ def check_axioms(where, text, extra=frozenset()):
     bad = []
     for theorem, names in axioms_of(text):
         unknown = names - ALLOWED - set(extra)
+        if unknown:
+            bad.append("%s: %s uses %s" % (where, theorem, sorted(unknown)))
+    return bad
+
+
+def instance_axioms(where, text, graph, kernel=False):
+    from gen_instance import KERNEL_LIMIT, edge_pairs
+
+    small = len(edge_pairs(graph)) <= KERNEL_LIMIT
+    bad = []
+    for theorem, names in axioms_of(text):
+        name = theorem.rsplit(".", 1)[-1]
+        pure = (small or name in ("caps_ok", "completion_withdrawn")
+                or (kernel and name in BASE_THEOREMS))
+        unknown = names - ALLOWED - (set() if pure else NATIVE)
         if unknown:
             bad.append("%s: %s uses %s" % (where, theorem, sorted(unknown)))
     return bad
@@ -255,7 +273,25 @@ def main(argv):
                     and not unwanted & names)
             if name == "Withdrawn":
                 good = good and theorems == WITHDRAWN_THEOREMS
-            failures += check_axioms(name, result.stdout, () if name.startswith("Kernel") else NATIVE)
+            graph_data = json.loads((ROOT / "tests/data" / (graph + ".json")).read_text())
+            failures += instance_axioms(name, result.stdout, graph_data,
+                                        kernel=name.startswith("Kernel"))
+            if name == "PerWord":
+                mutant = WORK / "SmallNativeMutant.lean"
+                original = out.read_text(encoding="utf-8")
+                modified = original.replace("by decide +kernel", "by native_decide", 1)
+                if original == modified:
+                    failures.append("small graph axiom control did not bind")
+                mutant.write_text(modified, encoding="utf-8")
+                trial = run(["lake", "env", "lean", str(mutant)])
+                from gen_instance import KERNEL_LIMIT
+                padded = dict(graph_data, edges=graph_data["edges"] +
+                              graph_data["edges"][:1] * KERNEL_LIMIT)
+                rejected = instance_axioms(name, trial.stdout, padded)
+                if trial.returncode or not any(".certificate uses" in row for row in rejected):
+                    failures.append("small graph axiom control escaped\n" + trial.stdout[:1000])
+                else:
+                    print("PASS small graph axiom control")
         else:
             line = first_error_line(out, result.stdout)
             good = result.returncode != 0 and line is not None and line.startswith("theorem %s" % expected)

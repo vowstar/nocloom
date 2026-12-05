@@ -22,8 +22,9 @@ Known hang RTL: a fault removes the segment end from every response grant, which
 outputs waiting for each other, in the crossed single-ID shapes too.
 
 Weak by depth, as their names say: L4 (clock gates, 12 cycles) and L8 (three targets, 18 cycles) stop
-before most traffic can finish. L4 does not cover merged-read clock wake loss: that class of hang
-relies on the bench negative control in tests/verif/cases/merged_tail_gating.py.
+before most traffic can finish. At the default depth 24, L3 stops before some runs can finish.
+L4 does not cover merged-read clock wake loss: that class of hang relies on the bench negative
+control in tests/verif/cases/merged_tail_gating.py.
 """
 import argparse
 import json
@@ -532,30 +533,23 @@ def turn_stops_pieces(rtl, mapping):
     return rtl
 
 
-def gate_obligations(mapping):
+def gate_obligations(mapping, rtl):
     """SVA for the protocol gate on the merged-read target of L4."""
     gate = next(g for g in mapping['network']['clock_gates']
                 if g.get('target') == 't0' and g.get('zone') == 'protocol')
     enable, idle, wake, remaining = (gate[k].replace('value/', 'nl_internal_v')
                                     for k in ('enable', 'idle', 'wake', 'remaining'))
+    drivers = re.findall(rf'^\s+{remaining} <= (nl_internal_v\d+);$', rtl, flags=re.M)
+    assert len(drivers) == 1, 'gate countdown state driver did not bind'
+    next_remaining = drivers[0]
     return f"""
-reg x7_reload, x7_tick;
-reg [1:0] x7_previous;
-always @(posedge clk_main) begin
-  if (!reset_n) begin
-    x7_reload <= 0;
-    x7_tick <= 0;
-    x7_previous <= 0;
-  end else begin
-    X7_ENABLE: assert ((!{wake} && {remaining} == 0) || {enable});
-    X7_BUS_WAKE: assert ((!nl_t_t0_rvalid && !nl_t_t0_bvalid) || {enable});
-    if (x7_reload) begin X7_RELOAD: assert ({remaining} == 2); end
-    if (x7_tick) begin X7_COUNTDOWN: assert ({remaining} == x7_previous - 2'd1); end
-    X7_WAKE_REACHED: cover ({remaining} == 0 && nl_t_t0_rvalid);
-    x7_reload <= {enable} && (!{idle} || {wake});
-    x7_tick <= {remaining} != 0 && {idle} && !{wake};
-    x7_previous <= {remaining};
-  end
+always @(posedge clk_main) if (reset_n) begin
+  X7_ENABLE: assert ((!{wake} && {remaining} == 0) || {enable});
+  X7_BUS_WAKE: assert ((!nl_t_t0_rvalid && !nl_t_t0_bvalid) || {enable});
+  X7_RELOAD: assert (({idle} && !{wake}) || {next_remaining} == 2'd2);
+  X7_COUNTDOWN: assert (!{idle} || {wake} ||
+    {next_remaining} == ({remaining} == 0 ? 2'd0 : {remaining} - 2'd1));
+  X7_WAKE_REACHED: cover ({remaining} == 0 && {wake});
 end
 """
 
@@ -591,7 +585,7 @@ def run_case(case, args):
         rtl = release_at_last_only(rtl, mapping)
     if getattr(args, 'local_gate', False):
         assert shape_name == 'L4_gated_merge' and rtl.count('endmodule') == 1
-        rtl = rtl.replace('endmodule', gate_obligations(mapping) + 'endmodule')
+        rtl = rtl.replace('endmodule', gate_obligations(mapping, rtl) + 'endmodule')
     if shape_name == 'L8_upgrade' and mode == 'cover':
         anchors = mapping['network']['formal']['sources']['s0']
         value = lambda key: 'nl_internal_v' + anchors[key].removeprefix('value/')
@@ -682,7 +676,7 @@ def run_case(case, args):
                 mode=mode, depth=depth, limit=args.limit)
 
 
-D = 0  # --depth: the bound and the slowest fair path before a hang shows
+D = 0  # use --depth, which bounds the check and is not the longest run of every shape
 PASS, CEX = 'pass', 'fail'
 FAIR_COVERS = ('C_F1_0', 'C_F1_1', 'C_F2_0', 'C_F3', 'C_F4')
 CASES = [
@@ -863,7 +857,7 @@ def selftest(args):
         return subprocess.CompletedProcess(command, 2, stdout='FAIL\n', stderr='')
 
     opts_x7 = argparse.Namespace(cli=args.cli.resolve(), work=root / 'x7-bind',
-                                 bound=10, depth=24, engine='abc', limit=1200)
+                                 bound=10, depth=24, engine='abc', limit=1200, local_gate=True)
     with patch.object(subprocess, 'run', side_effect=run_x7):
         row_x7 = run_case(case_map['X7_broken'], opts_x7)
     assert row_x7['got'] == 'fail', row_x7
@@ -871,6 +865,9 @@ def selftest(args):
     assert 'if (open0[ix0]) begin' in x7_top and '(* anyseq *) wire [0:0] pick0;\n' in x7_top
     assert 'always @(negedge clk_main) want_r0 <= want_r0_any;' in x7_top
     assert 'pick0_any' not in x7_top and 'ar_t0_new_any' not in x7_top
+    x7_rtl = (root / 'x7-bind' / 'X7_broken' / 'design.v').read_text(encoding='utf-8')
+    for obligation in ('ENABLE', 'BUS_WAKE', 'RELOAD', 'COUNTDOWN', 'WAKE_REACHED'):
+        assert x7_rtl.count(f'X7_{obligation}:') == 1
     for eng, gating_shape, want_engine in (('abc', 'L1_plain', 'abc pdr -l'),
                                            ('z3', 'L1_plain', 'smtbmc z3'),
                                            ('abc', 'L4_gated_merge', 'smtbmc z3')):
@@ -954,6 +951,8 @@ def main():
     ap.add_argument('--write-shapes', type=Path,
                     help='Write the definition of every shape into this directory and stop')
     args = ap.parse_args()
+    if args.local_gate and not args.only:
+        args.only = '^L4_depth12_weak_prove$'
     args.cli = args.cli.resolve()
     args.work = args.work.resolve()
     args.work.mkdir(parents=True, exist_ok=True)

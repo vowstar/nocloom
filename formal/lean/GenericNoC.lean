@@ -25,6 +25,7 @@ import GenericNoC.WormholeLive
 
 import GenericNoC.Arbitration
 import GenericNoC.ComponentBuffer
+import GenericNoC.DependencyExclusions
 import GenericNoC.MeshRank
 import GenericNoC.LoadReport
 import GenericNoC.TargetOrder

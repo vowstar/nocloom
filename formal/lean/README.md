@@ -4,11 +4,11 @@ This directory holds a Lean model of the NocLoom transport and theorems about
 that model. It checks dependency ranks to exclude wait cycles, checks that
 generated Verilog matches its netlist and proves port properties on AXI4 fixtures.
 
-For dependency files above 3000 distinct edges, `native_decide` trusts the Lean
-compiler as well as the kernel. Per-design checks run as Lean programs or by
-`native_decide` or `Lean.ofReduceBool`, which the kernel does not check.
-`lean-toolchain` pins Lean. See [Fair and generated
-Verilog](#fair-and-generated-verilog) for run assumptions.
+For dependency files above 3000 distinct edges, the default rank and rule
+checks use `native_decide`. The kernel checks their consequences and trusts
+the compiler's Boolean results. See [Trust and instances](#trust-and-instances)
+and [Fair and generated Verilog](#fair-and-generated-verilog) for the proof
+and run premises. `lean-toolchain` pins Lean.
 
 ## What is checked
 
@@ -20,7 +20,7 @@ Verilog](#fair-and-generated-verilog) for run assumptions.
 | A dependency file whose ranks rise along every edge has no wait cycle, and its model table passes the rule check | `nocloom_<name>.dependency.json` | `tools/gen_instance.py` and `lake env lean`, tests `dependency_certificate_lean` and `formal_lean_examples` | Every example and the 15 liveness shapes. A file without a model table gets rank and endpoint-view checks |
 | A dependency file sets `completion.applies` to false for four conditions of generated logic that break `Fair`. A declared wait of an [external component](../../docs/external-components.md) that removes an endpoint assumption also sets it to false. With a model table, the Lean file then states `completion_withdrawn` and not `completes` | The `completion` field of the dependency file | The `[dependency]` and `[external-components]` cases of tests `unit_*`, test `dependency_certificate_import` | The generator decides the field from the network plan and the declarations. Lean does not check it |
 | Each `cross` slot can cross in the hardware. A `bound` source has one direction and no ID. The response release equals its release cone. On the cone test networks, each ready-cone wait has a hardware graph path. Each graph edge has a netlist witness | The netlist that the generator prints as Verilog | Tests `dependency_release_cone`, `dependency_hardware_cone`, `dependency_hardware_cone_matrix` and the `[dependency]` cases of tests `unit_*` | `dependency_release_cone` skips staged routes and `scale_*` examples. The cone tests read the examples, accepted separate-path examples, the liveness shapes and `tests/data/dependency_cone`. They also read the 10 matrix networks and `scale_*` examples up to 64 by 64 endpoints. They leave out four named dependences, listed in `tests/unit/dependency_graph.cpp`. `M4` has its witness on two shapes with grants held across reads |
-| While a request is open, some handshake occurs within 10 cycles | Generated Verilog of 15 network shapes with AXI4 initiators | Tests `liveness_formal_*` with SymbiYosys | A bounded check to depth 24 by default. `L2s_read_write`, `L7s_single_answer` and `L10_joined_write` have separate read and write paths, and `L10_joined_write` has the one target that is not AXI4, an AXI4-Lite target. A case name gives another depth, and L4 and L8_merged_contexts stop before most traffic ends. On L1 and L2, F1 to F4 are each needed, keep the states they must allow, and lose them in a stronger form. Data is not checked |
+| While a request is open, some handshake occurs within 10 cycles | Generated Verilog of 15 network shapes with AXI4 initiators | Tests `liveness_formal_*` with SymbiYosys | A bounded check to depth 24 by default. `L2s_read_write`, `L7s_single_answer` and `L10_joined_write` have separate read and write paths, and `L10_joined_write` has the one target that is not AXI4, an AXI4-Lite target. A case name gives another depth, and L4 and L8_merged_contexts stop before most traffic ends. At depth 24, L3_one_burst stops before some runs can finish. On L1 and L2, F1 to F4 are each needed, keep the states they must allow, and lose them in a stronger form. Data is not checked |
 | A known hang is detected | The `holding` release policy of `GenericNoC/Instances/TwoTargets.lean`, which keeps a grant across segments, the same fault in generated Verilog, and its graph form | `GenericNoC/Instances/TwoTargets.lean`, `GenericNoC/Instances/MultiHop.lean`, tests `liveness_formal_hang_*`, `liveness_formal_exclusions` and `hang_controls` | One fault on six shapes, where it stalls, and its graph form is a cycle. On `L7_single_answer` and `L7s_single_answer` one target answers a source at a time: the fault keeps progress and the graph has no cycle. Only `X3_one_way` and `X7_broken` stall without that fault, and `X2_one_way` keeps progress. `X1`, `X4`, `X5` and `X6` reuse held-grant hang cases, see [dependency checks](../../docs/dependency-checks.md#exclusions-and-premises). This does not describe every hang |
 | Each declared wait is an edge of the checked table. No chain of waits leads from the waiting channel of a declared wait back to the channel that it waits for | The waits in `external_components` of a dependency file | `declared_in_table`, `declared_ranked` and `declared_no_return` of the generated file, by `Wormhole.Import.no_return`, tests `dependency_certificate_lean` and `formal_lean_examples` | Lean takes the declaration as given |
 | No edge crosses between the endpoint-level view and the hardware wait graph, so table ranks certify the endpoint-level view. Non-external endpoint-level view edges match the lowered netlist ready cones in both directions | Endpoint-level view of a dependency file and the lowered netlist | `endpoint_view_closed` (with `EdgeTable.Kernel.viewChunkOk_sound`, `EdgeTable.Kernel.viewAllClosed_sound` and `Wormhole.Import.checkViewClosed_sound`) and `endpoint_view_acyclic` by `Wormhole.Import.endpointView_acyclic`, tests `formal_lean`, `dependency_certificate_lean`, `formal_lean_examples` and `dependency_view_cone` | Lean checks run on every example and the 15 liveness shapes. `dependency_view_cone` checks every example, 6 model shapes and 5 additional shapes including links with pipes, width adapters and crossings |
@@ -45,7 +45,7 @@ Verilog](#fair-and-generated-verilog) for run assumptions.
 | A network with unmet clauses in its `completion` field completes its transactions | No completion theorem is stated. The statement does not hold for every run | None. See [output files](../../docs/outputs.md#dependency-graph) for the settings that remove each unmet clause |
 | The four conditions of the `completion` field are all the ways generated logic breaks `Fair` | Each clause has a reason in the table below, not a proof | A proof of each clause for the arbiters, targets and clocks of generated Verilog |
 | An external component keeps its declared waits and has no other wait | The declaration is an input. Nothing compares it with the component | A model of the component and a proof that it refines the declaration |
-| A network without a model table completes its transactions | No model table, so no rule check and no theorem | A model that states more than 4096 endpoint pairs, several outputs for one destination, and bound sources with several paths |
+| A network without a model table completes its transactions | Lean checks its ranks and takes wait coverage as a premise | A model that states more than 4096 endpoint pairs, several outputs for one destination, and bound sources with several paths |
 | Slot capacities and context counts equal the storage of generated Verilog | A rule derives them from the network plan. They are not compared with the Verilog | A comparison with the storage of generated Verilog |
 | Every generated network completes its accepted requests under endpoint assumptions | `rtlSpec` proves bounded response on the two direct fixtures under its premises. Test `transaction_completion` proves its cycle assertions on two direct designs with SymbiYosys under endpoint assumptions. Bounded checks only for the exclusion shapes with solver checks. SymbiYosys `prove` does not converge on the eight exclusion shapes | Unbounded proofs for the other shapes, including the exclusions |
 | Data correctness and timing bounds for all generated networks | `rtlSpec` checks the stated payloads and bounds on the direct fixtures. Transaction simulation checks data on the configurations in the [test suites](../../tests/SUITES.md) | A port proof for the other configurations and traffic patterns |
@@ -177,27 +177,27 @@ and `stall_map` carry a legal circuit run and a circuit stall to the model.
 
 ## Trust and instances
 
-`GenericNoC/` contains no `sorry` or `axiom`. Library theorems use `propext`,
-`Classical.choice` and `Quot.sound`.
+The kernel library permits `propext`, `Classical.choice` and `Quot.sound`.
 
-| Edge-table size and option | Certificate | Rule coverage |
-| --- | --- | --- |
-| Up to 3000 edges | Kernel chunks | Kernel |
-| Larger, default | `native_decide` | `native_decide` |
-| Larger, `--kernel` | Kernel chunks | `native_decide` |
-
-In the kernel, edges, ranks and node keys are numbers of 32-bit fields, read
-with big-number arithmetic. The file checks one theorem at a time.
+| Theorem | Up to 3000 distinct edge pairs | Larger, default | Larger, `--kernel` |
+| --- | --- | --- | --- |
+| `certificate`, `acyclic`, `no_closed_wait`, `endpoint_view_acyclic` | Kernel rank chunks | `native_decide` rank check | Kernel rank chunks |
+| `endpoint_view_closed` | Kernel view chunks | `native_decide` view check | Kernel view chunks |
+| `declared_in_table`, `declared_ranked` | Kernel | `native_decide` | `native_decide` |
+| `declared_no_return` | Kernel | Inherits `declared_ranked` | Inherits `declared_ranked` |
+| `index_ok` | Absent. The index comes from kernel chunks | `native_decide` | `native_decide` |
+| `wf_ok`, `hops_ok`, `heads_ok`, `covered_ok` | Kernel | `native_decide` | `native_decide` |
+| `structural_ok`, `completes`, `delivered` | Kernel | Inherit the compiled checks | Inherit the compiled model checks |
+| `caps_ok`, `completion_withdrawn` | Kernel | Kernel | Kernel |
 
 `native_decide` adds trust in `Lean.ofReduceBool` and `Lean.trustCompiler`.
-Contention pairs grow cubically without helper nodes. With `contention` rows,
-`Wormhole.row_paths` derives pairs from checked helper edges.
-`tools/gen_instance.py` converts a `nocloom.dependency` artifact to Lean. With a
-`model` table in the artifact or a `--model` file, it also checks the transport
-rules. Without a model, or with `--graph-only`, it checks graph acyclicity only.
+The axiom check uses the distinct edge count and `--kernel` option.
 
-Use the CLI output `nocloom_<name>.dependency.json` as `GRAPH.json`, see
-[output files](../../docs/outputs.md). From this directory, run:
+`tools/gen_instance.py` supplies the hardware tables. Without a model table,
+`no_closed_wait` takes rule coverage as a premise.
+See [Combining the local checks](../../docs/dependency-checks.md#combining-the-local-checks).
+
+Use the CLI output `nocloom_<name>.dependency.json` as `GRAPH.json`.
 
 ```sh
 python3 tools/gen_instance.py GRAPH.json Network OUT.lean

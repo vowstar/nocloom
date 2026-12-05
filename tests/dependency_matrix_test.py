@@ -107,7 +107,7 @@ def main():
         wanted = {f'Generated.{instance}.{t}' for t in theorems}
         unwanted = {f'Generated.{instance}.{t}' for t in absent}
         native = 'native_decide' in lean.read_text(encoding='utf-8')
-        bad = checks.check_axioms(name, result.stdout, checks.NATIVE if native else ())
+        bad = checks.instance_axioms(name, result.stdout, data)
         good = (result.returncode == 0 and 'sorry' not in result.stdout and not wanted - listed
                 and not unwanted & listed and not bad and 'structural_ok' in theorems)
         print(f'{"PASS" if good else "FAIL"} {name}: {"native_decide" if native else "kernel"}, '
