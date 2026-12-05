@@ -594,9 +594,13 @@ TEST_CASE("The map gives internal failure classes and the response at each AXI p
   CHECK(mixed["internal_failure_encoding"] == plain["internal_failure_encoding"]);
   CHECK(mixed["axi_initiator_failure_responses"]["cpu0"]["target_decerr"] == "SLVERR");
   CHECK(mixed["axi_initiator_failure_responses"]["cpu1"]["target_decerr"] == "DECERR");
+  const std::string note = "_SLVERR_at_slverr_only_initiators";
+  CHECK(plain["unmapped"] == "ordinary_miss_DECERR_no_target_access_read_data_zero");
+  CHECK(mixed["unmapped"] == plain["unmapped"].get<std::string>() + note);
   d.initiators[1].slverr_only = true;
   const auto folded = map_of();
   CHECK(folded["internal_failure_encoding"] == plain["internal_failure_encoding"]);
+  CHECK(folded["unmapped"] == mixed["unmapped"]);
   for (const auto &source : folded["axi_initiator_failure_responses"])
     for (const auto &code : source)
       CHECK(code == "SLVERR");
@@ -604,6 +608,7 @@ TEST_CASE("The map gives internal failure classes and the response at each AXI p
   const auto compact = map_of();
   CHECK(compact["internal_failure_encoding"]["format"] == "compact");
   CHECK(compact["axi_initiator_failure_responses"] == folded["axi_initiator_failure_responses"]);
+  CHECK(compact["unmapped"] == "ordinary_miss_SLVERR_no_target_access_read_data_zero");
   d.initiators[1].slverr_only.reset();
   const auto refused = nocloom::generate(d);
   REQUIRE_FALSE(refused);

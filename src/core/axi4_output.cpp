@@ -2122,10 +2122,31 @@ private:
       }
     }
   }
+  // Shared decode-miss rules name the network class. An AXI initiator with slverr_only
+  // answers that class with SLVERR at its port (see axi_initiator_failure_responses).
+  void slverr_only_notes() {
+    if (!any(p.sources, [](const auto &s) {
+          return s.slverr_only && axi_response_protocol(s.external_protocol);
+        }))
+      return;
+    static constexpr std::string_view note = "_SLVERR_at_slverr_only_initiators";
+    auto mark = [&](Json &value) {
+      if (value.is_string())
+        value = value.get<std::string>() + std::string(note);
+    };
+    if (auto at = contract().find("unmapped"); at != contract().end())
+      mark(*at);
+    for (const auto *group : {"ahb_targets", "apb_targets", "dedicated_dialects"})
+      if (auto at = contract().find(group); at != contract().end() && at->contains("address"))
+        if (auto rule = (*at)["address"].find("subpage_remainder"); rule != (*at)["address"].end())
+          mark(*rule);
+  }
   // The shared contract uses the encoding of the selected internal response format.
   void error_encoding() {
-    if (p.failure_classes)
+    if (p.failure_classes) {
+      slverr_only_notes();
       return;
+    }
     // These records describe failure responses. Endpoint and port names elsewhere are literal.
     for (const auto *key : {"unmapped", "connectivity", "ahb_targets", "apb_targets",
                             "dedicated_dialects", "fixed_bursts", "ordering", "target_outstanding"})
