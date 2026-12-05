@@ -38,6 +38,27 @@ SYNCHRONIZER = re.compile(
     r"\.reset_n\((\w+)\), \.d\((\w+)(?:\[\d+\])?\), \.q\((\w+)(?:\[\d+\])?\)\);\n", re.M)
 
 
+# $random(seed) as IEEE 1364-2005 17.9.3 defines it (rtl_dist_uniform over the whole integer
+# range), written out so that every simulator draws the same stimulus from a seed: Verilator's
+# $random(seed) follows a different sequence.
+RANDOM = """function [31:0] nl_random_next(input [31:0] seed);
+  nl_random_next = (seed == 0 ? 32'd259341593 : seed) * 32'd69069 + 32'd1;
+endfunction
+function integer nl_random_value(input [31:0] seed);
+  real c;
+  begin
+    c = $bitstoreal({1'b0, 11'h3ff, seed[31:9], 29'd0});
+    c = c + c * 0.00000011920928955078125;
+    c = 4294967296.0 * (c - 1.0) + -2147483648.0;
+    if (c >= 2147483648.0) nl_random_value = 32'h80000000 + $rtoi(c - 2147483648.0);
+    else if (c >= 0) nl_random_value = $rtoi(c);
+    else if (c - 1.0 < -2147483648.0) nl_random_value = 32'h80000000;
+    else nl_random_value = $rtoi(c - 1.0);
+  end
+endfunction
+"""
+
+
 def inline_synchronizers(rtl, cells):
     """The module with each chain of synchronizer cell instances (one per bit) flattened into its
     stages, as the behavioral cell model in cells describes them: the first stage is register
@@ -90,7 +111,10 @@ def instrument(rtl, meta):
             "  begin",
             f"    nl_meta_v{x}=now;",
             f"    if (tb.meta_on && ($realtime-nl_meta_at_v{x}) < tb.meta_window)",
-            f"      nl_meta_v{x}=now ^ ($random(nl_meta_seed_v{x}) & (nl_meta_new_v{x} ^ nl_meta_old_v{x}));",
+            "    begin",
+            f"      nl_meta_seed_v{x}=nl_random_next(nl_meta_seed_v{x});",
+            f"      nl_meta_v{x}=now ^ (nl_random_value(nl_meta_seed_v{x}) & (nl_meta_new_v{x} ^ nl_meta_old_v{x}));",
+            "    end",
             "  end",
             "endfunction",
             f"always @(posedge nl_internal_v{clock}) if (tb.meta_on && nl_reset_n_0 && nl_reset_n_1 && ($realtime-nl_meta_at_v{x}) < tb.meta_window && (nl_meta_new_v{x} ^ nl_meta_old_v{x}) != 0) tb.meta_events = tb.meta_events + 1;",
@@ -98,7 +122,7 @@ def instrument(rtl, meta):
     marker = "endmodule\n`default_nettype wire\n"
     if not rtl.endswith(marker):
         raise AssertionError("unexpected module tail")
-    return rtl[: -len(marker)] + "\n".join(extra) + "\n" + marker
+    return rtl[: -len(marker)] + RANDOM + "\n".join(extra) + "\n" + marker
 
 
 def write_bench(work, meta):
@@ -137,7 +161,8 @@ def write_bench(work, meta):
     lines += [
         f"{meta['module']} dut(" + ",".join(connections) + ");",
         'task fail(input string name); begin $display("ASSERT_FAIL:ASYNC_FIFO.%0s gen=%0d tx=%0d rx=%0d t=%0t",name,gen,tx,rx,$realtime); $fatal(1); end endtask',
-    ] + [f"function integer pick_{n}(input integer range); begin pick_{n}=$random(rs_{n}); if(pick_{n}<0) pick_{n}=-pick_{n}; pick_{n}=pick_{n}%range; end endfunction"
+        RANDOM,
+    ] + [f"function integer pick_{n}(input integer range); begin rs_{n}=nl_random_next(rs_{n}); pick_{n}=nl_random_value(rs_{n}); if(pick_{n}<0) pick_{n}=-pick_{n}; pick_{n}=pick_{n}%range; end endfunction"
          for n in ("a", "b", "tx", "rx", "ctl")] + [
         "function [31:0] value0(input integer sequence_, input integer epoch);",
         "  value0=sequence_*32'h9E3779B1 ^ epoch*32'h85EBCA6B ^ 32'h01234567; endfunction",

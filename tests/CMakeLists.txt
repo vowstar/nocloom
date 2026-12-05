@@ -1044,6 +1044,8 @@ function(nocloom_fifo_simulation name case timeout tier)
     LABELS "rtl;cdc;async_fifo;${tier}"
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endfunction()
+add_test(NAME async_fifo_random COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/async_fifo_random.py)
+set_tests_properties(async_fifo_random PROPERTIES TIMEOUT 120 LABELS "rtl;cdc;ci")
 nocloom_fifo_simulation(ratios ratios 1800 release)
 nocloom_fifo_simulation(throughput throughput 1800 release)
 nocloom_fifo_simulation(ratio_controls ratio_controls 420 ci --ratio-shape offset --ratio-shape oneside)
