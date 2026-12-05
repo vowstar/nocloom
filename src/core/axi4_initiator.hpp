@@ -4,6 +4,7 @@
 #include "id_class.hpp"
 #include "message.hpp"
 #include "nocloom/definition.hpp"
+#include <numeric>
 
 namespace nocloom::detail {
 // Full AXI4 initiator (ingress) endpoint: accepts AXI4 bursts on an AW/W/B/AR/R initiator port and
@@ -127,6 +128,16 @@ struct AtomicWindow {
   // big-endian arithmetic operation completes locally with SLVERR.
   bool tilelink_operations = false;
   bool operator==(const AtomicWindow &) const = default;
+};
+// One striped region's destination mapping in the initiator tracker: member h takes destination
+// index base_dest + h.
+struct StripeDestination {
+  AddressWindow window;
+  unsigned stripe_bits = 0;
+  unsigned members = 0;
+  unsigned base_dest = 0;
+  bool hidden = false;
+  bool operator==(const StripeDestination &) const = default;
 };
 struct Axi4InitiatorProfile {
   std::string name;
@@ -262,6 +273,14 @@ struct Axi4InitiatorProfile {
   // The request routing windows in target order: the destination of an admitted burst is the target
   // whose window holds its start address.
   std::vector<AddressWindow> destinations{};
+  // Striped regions decoded by address[stripe_bits + log2(members) - 1 : stripe_bits].
+  std::vector<StripeDestination> stripe_destinations{};
+  unsigned destination_count() const {
+    return std::accumulate(
+        stripe_destinations.begin(), stripe_destinations.end(),
+        static_cast<unsigned>(destinations.size()),
+        [](unsigned sum, const StripeDestination &s) { return sum + s.members; });
+  }
   // Destination index of a network miss: the miss_window's target, or without admission windows
   // the target a miss reaches with its own address.
   std::optional<unsigned> miss_destination = std::nullopt;

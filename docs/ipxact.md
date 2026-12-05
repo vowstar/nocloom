@@ -10,7 +10,9 @@ set and bundle lists.
 to `nocloom`. Empty version uses `1.0`.
 
 IP-XACT remap states reject conflicting input values or a `false` selector other
-than one comparison of a one-bit input (`NCL_ADDRESS_CONDITION`).
+than one comparison of a one-bit input (`NCL_ADDRESS_CONDITION`). Definitions
+with [striped regions](address-stripes.md) fail IP-XACT validation, generation
+and `add_ipxact` with `NCL_IPXACT_STRIPE` before writing any files.
 
 The component names its elements after the definition:
 

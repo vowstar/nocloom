@@ -132,16 +132,19 @@ std::optional<Diagnostic> profile_outstanding_error(const BurstOutletProfile &p,
                  "Expected 1..256 packets in flight for AXI4-Lite, 1 otherwise");
   // Flows are port sets, each reached by a mapping.
   if (p.flows == 0 || p.flows > 32 ||
-      std::ranges::any_of(p.mappings, [&](const AddressMapping &m) { return m.flow >= p.flows; }))
+      std::ranges::any_of(p.mappings, [&](const AddressMapping &m) { return m.flow >= p.flows; }) ||
+      std::ranges::any_of(p.stripes, [&](const mapping_decode::StripeMemberMapping &s) {
+        return s.flow >= p.flows;
+      }))
     return error(outlet_profile_code(kind), "flows", "Expected 1..32 flows and mappings of them");
   return std::nullopt;
 }
 std::optional<Diagnostic> profile_window_error(const BurstOutletProfile &p, Protocol kind) {
   const unsigned bits = p.transport_address_bits ? p.transport_address_bits : 32;
   const unsigned lanes = p.data_bits / 8;
-  if ((p.mappings.empty() && p.address_bits < bits) ||
-      !mapping_decode::valid(p.mappings, bits, p.address_bits, std::max(4U, lanes)) ||
-      !mapping_decode::holds(p.arrival, p.mappings, bits))
+  if (((p.mappings.empty() && p.stripes.empty()) && p.address_bits < bits) ||
+      !mapping_decode::valid(p.mappings, p.stripes, bits, p.address_bits, std::max(4U, lanes)) ||
+      !mapping_decode::holds(p.arrival, p.mappings, p.stripes, bits))
     return error(pick_kind(kind, "NCL_APB_BURST_OUTLET_WINDOW", "NCL_AXI_LITE_OUTLET_WINDOW",
                            "NCL_AHB_OUTLET_WINDOW"),
                  "mappings",
@@ -1276,7 +1279,7 @@ struct LiteOutlet {
   }
   // The flow of the mapping holding a global address.
   ValueId flow_of(ValueId address) {
-    return mapping_decode::flow(l, address, o.bits, p.mappings,
+    return mapping_decode::flow(l, address, o.bits, p.mappings, p.stripes,
                                 static_cast<unsigned>(std::bit_width(p.flows - 1)));
   }
   ValueId active(ValueId v) { return o.active(v); }

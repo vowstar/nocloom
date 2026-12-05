@@ -90,6 +90,12 @@ struct Axi4PacketWindow {
   bool ordered_wrap = false;
   // Return the start word's low lanes from its source context after the final target word.
   bool replay_wrap_at_source = false;
+  // Striped region member group decode: log2(stripe_bytes) and per-member flow groups (2..256,
+  // power of two); empty for ordinary windows.
+  unsigned stripe_bits = 0;
+  std::vector<unsigned> stripe_groups{};
+  // Page offsets where a routed miss must give way to a reachable mapping.
+  std::vector<unsigned> miss_stops{};
 };
 // The packet tail rule of a window, one rule for the packetizer and the link load report. An INCR
 // packet that starts at page offset `o` ends at the packet limit from its aligned start or at the
@@ -106,8 +112,13 @@ typename A::Value packet_end_from(A &a, typename A::Value o, std::uint64_t unit,
 }
 template <class A>
 typename A::Value window_packet_end(A &a, const Axi4PacketWindow &w, typename A::Value o) {
-  return a.lesser(packet_end_from(a, o, w.align_bytes, w.max_bytes),
-                  packet_end_from(a, o, w.boundary_bytes, w.boundary_bytes));
+  auto end = a.lesser(packet_end_from(a, o, w.align_bytes, w.max_bytes),
+                      packet_end_from(a, o, w.boundary_bytes, w.boundary_bytes));
+  for (const auto stop : w.miss_stops) {
+    const auto edge = a.num(stop);
+    end = a.lesser(end, a.pick(a.below(o, edge), edge, a.top()));
+  }
+  return end;
 }
 template <class A>
 typename A::Value read_block_end(A &a, const Axi4PacketWindow &w, typename A::Value o) {

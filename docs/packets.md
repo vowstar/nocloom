@@ -48,10 +48,12 @@ beat and can transfer up to one target data word. A TL-UH target's
 AXI4 initiator with a 4-byte TL-UH target maximum has a 16-byte packet limit.
 The target can split that packet into four 4-byte messages.
 
-A packet keeps its selected target and route. A burst can cross mapping
-boundaries and send later packets to another target. Before a packet changes
-target, it waits for all earlier packets of that burst to complete. For the same
-target, later packets need not wait for earlier responses when capacity and the
+A packet keeps its selected target and route. A burst can cross mapping or
+[striped region](address-stripes.md) stripe boundaries and send later packets
+to another target. Striped regions cap the packet boundary at `stripe_bytes`.
+Before a packet changes target or stripe member, it waits for all earlier
+packets of that burst to complete. For the same target flow and stripe member,
+later packets need not wait for earlier responses when capacity and the
 [split-packet limit](#split-packet-limit) permit. A write still returns one B,
 and a read retains its original beat count and last beat.
 

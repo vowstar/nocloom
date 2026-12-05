@@ -21,10 +21,43 @@ bool local_decode_miss(const NetworkPlan &plan, unsigned source);
 // Reached mappings with global bases and target indices in name order.
 std::optional<DecodeEntry> select_default_mapping(std::span<const DecodeEntry> mappings,
                                                   unsigned address_bits);
+struct AutoDefaultChoice {
+  unsigned target = 0;
+  std::size_t entry = 0;
+  bool stripe = false;
+  bool operator==(const AutoDefaultChoice &) const = default;
+};
+// One aligned block of an ordinary mapping that retains at least one unshadowed byte, carrying the
+// lowest unshadowed global address inside that block for narrow-initiator range checks.
+struct LiveBlock {
+  DecodeEntry entry{};
+  std::uint64_t live_base = 0;
+};
+void append_live_blocks(std::vector<LiveBlock> &out, const AddressWindow &mapping_window,
+                        std::span<const AddressWindow> live_routes, std::uint64_t plane_offset,
+                        unsigned target, unsigned mapping);
+// Unified automatic default selection for one source: smallest aligned block with an unshadowed
+// byte below source_address_bits, else smallest first stripe below source_address_bits, else
+// full-width fallback in the same order.
+std::optional<AutoDefaultChoice> select_auto_default(std::span<const LiveBlock> ordinary_candidates,
+                                                     std::span<const DecodeEntry> stripe_candidates,
+                                                     unsigned source_address_bits);
+// Unified miss and default-target plan for one source: local completion or routed target, flow,
+// window and error-log steering block.
+SourceMissPlan plan_source_miss(const NetworkPlan &plan, unsigned source);
+// First stripe window of one member: [base + index * stripe_bytes, base + (index + 1) *
+// stripe_bytes).
+inline AddressWindow stripe_first_window(std::uint64_t base, std::uint64_t stripe_bytes,
+                                         unsigned member_index) {
+  return {base + std::uint64_t{member_index} * stripe_bytes, stripe_bytes};
+}
 // The route classes of a source (bit k for route class k) whose request routes reach one flow of a
 // target.
 std::uint64_t reaching_flows(const NetworkPlan &plan, const std::string &source,
                              const std::string &target, unsigned target_path);
+// The route classes of a source whose request routes reach a striped region.
+std::uint64_t stripe_reaches(const NetworkPlan &plan, const std::string &source,
+                             const StripePlan &stripe);
 // Every route class of a source.
 std::uint64_t all_flows(const SourcePlan &source);
 void build_route_index(NetworkPlan &plan);

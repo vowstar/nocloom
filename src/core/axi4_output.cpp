@@ -1048,20 +1048,27 @@ private:
     if (definition.contains("local_decode_misses")) {
       auto &rules = contract()["connectivity"];
       auto &miss = rules["unconnected_pair_or_address_outside_routing_windows"];
-      if (any(p.route_index.misses, [](const auto &route) { return route.has_value(); }))
+      if (any(p.route_index.miss_plans,
+              [](const SourceMissPlan &mp) { return mp.route.has_value(); }))
         rules["target_fallback"] = miss;
       miss = "DECERR_at_the_initiators_listed_in_local_decode_misses_without_a_network_request";
     }
-    if (any(p.targets, [](const auto &t) {
-          return any(t.mappings, [](const MappingPlan &m) {
-            return m.window.size % 4096 || m.routes != std::vector{m.window};
-          });
-        })) {
+    const bool cut_mapping = any(p.targets, [](const auto &t) {
+      return any(t.mappings, [](const MappingPlan &m) {
+        return m.window.size % 4096 || m.routes != std::vector{m.window};
+      });
+    });
+    const bool cut_stripe =
+        any(p.stripes, [](const StripePlan &s) { return !s.cut_pages().empty(); });
+    if (cut_mapping || cut_stripe) {
       auto &c = contract()["connectivity"];
       c.erase("sub_page_remainder");
       c["routing_window"] = "target_window_less_the_smaller_mappings_overlapping_it";
-      c["cut_page"] = "packets_cut_at_every_mapping_edge_one_outside_the_mappings_an_error_"
-                      "request_to_the_default_target_DECERR_without_access";
+      c["cut_page"] =
+          cut_stripe ? "packets_cut_at_every_mapping_and_stripe_edge_one_outside_the_mappings_and_"
+                       "stripes_an_error_request_to_the_default_target_DECERR_without_access"
+                     : "packets_cut_at_every_mapping_edge_one_outside_the_mappings_an_error_"
+                       "request_to_the_default_target_DECERR_without_access";
     }
     if (any(p.sources, &SourcePlan::atomics)) {
       auto &rules = contract()["connectivity"];
@@ -1079,8 +1086,11 @@ private:
             "ordinary_requests_enter_outlet_for_decode_failure_atomic_gap_is_refused_locally";
       if (rules.contains("cut_page"))
         rules["cut_page"] =
-            "ordinary_packets_cut_at_mapping_edges_routed_gap_uses_default_target_no_bus_access_"
-            "atomic_gap_in_partially_mapped_page_local_target_failure";
+            cut_stripe ? "ordinary_packets_cut_at_mapping_and_stripe_edges_routed_gap_uses_default_"
+                         "target_no_bus_access_atomic_gap_in_partially_mapped_page_local_target_"
+                         "failure"
+                       : "ordinary_packets_cut_at_mapping_edges_routed_gap_uses_default_target_no_"
+                         "bus_access_atomic_gap_in_partially_mapped_page_local_target_failure";
       rules["ordinary_miss_scope"] =
           "fallback_and_named_default_rules_apply_to_requests_needing_a_target_response";
       if (rules.contains("named_default_target"))
@@ -1628,6 +1638,21 @@ private:
     for (auto protocol : {Protocol::Apb3, Protocol::Apb2, Protocol::Axi4Lite})
       if (extended(protocol))
         dialects["address"] = address_contract();
+    if (any(p.targets,
+            [](const auto &t) { return t.protocol == Protocol::Axi4Lite && !t.stripes.empty(); })) {
+      auto &address = dialects["address"];
+      const bool ordinary = any(p.targets, [](const auto &t) {
+        return (t.protocol == Protocol::Axi4Lite || t.protocol == Protocol::Apb2 ||
+                t.protocol == Protocol::Apb3) &&
+               !t.mappings.empty();
+      });
+      if (ordinary)
+        address = {{"ordinary_mappings", address_contract()}};
+      else
+        address = Json::object();
+      address["stripes"] = {{"decode", "member_local_base_plus_compact_stripe_offset"},
+                            {"window", "base_and_size_aligned_to_one_full_member_round"}};
+    }
     dialects["fixed"] = fixed_reject;
     contract()["dedicated_dialects"] = dialects;
     const auto previous = contract().value("attributes", std::string{});
@@ -2136,10 +2161,17 @@ private:
     };
     if (auto at = contract().find("unmapped"); at != contract().end())
       mark(*at);
+    // A dedicated dialect with stripes keeps its ordinary mappings one level down.
+    auto mark_remainder = [&](Json &address) {
+      if (auto rule = address.find("subpage_remainder"); rule != address.end())
+        mark(*rule);
+      if (auto ordinary = address.find("ordinary_mappings"); ordinary != address.end())
+        if (auto rule = ordinary->find("subpage_remainder"); rule != ordinary->end())
+          mark(*rule);
+    };
     for (const auto *group : {"ahb_targets", "apb_targets", "dedicated_dialects"})
       if (auto at = contract().find(group); at != contract().end() && at->contains("address"))
-        if (auto rule = (*at)["address"].find("subpage_remainder"); rule != (*at)["address"].end())
-          mark(*rule);
+        mark_remainder((*at)["address"]);
   }
   // The shared contract uses the encoding of the selected internal response format.
   void error_encoding() {

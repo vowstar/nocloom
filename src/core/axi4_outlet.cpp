@@ -299,9 +299,10 @@ struct EngineLowering {
       return zero;
     if (untranslated && !dynamic_translation())
       return zero;
-    const auto m = l.inv(p.mappings.front().size == address_space
-                             ? one
-                             : mapping_decode::any(l, address, address_bits, p.mappings));
+    const auto m =
+        l.inv(p.stripes.empty() && p.mappings.front().size == address_space
+                  ? one
+                  : mapping_decode::any(l, address, address_bits, p.mappings, p.stripes));
     return untranslated ? l.both(l.inv(*untranslated), m) : m;
   }
   Fields request(const std::string &face) {
@@ -395,6 +396,8 @@ struct EngineLowering {
   }
   // Decode flow from address prefixes. The last mapping supplies the default flow.
   ValueId field_flow(ValueId address) {
+    if (!p.stripes.empty())
+      return mapping_decode::flow(l, address, address_bits, p.mappings, p.stripes, flow_bits);
     const auto fallback = p.mappings.back().flow;
     auto flow = l.b.constant(flow_bits, fallback);
     for (const auto &mapping : p.mappings)
@@ -415,7 +418,8 @@ struct EngineLowering {
         if (!p.id_route->target_paths.empty()) {
           auto number = l.b.constant(width, fold_slices(p.id_route->target_paths.front(), width));
           for (unsigned g = 1; g < p.id_route->target_paths.size(); ++g) {
-            auto flow = mapping_decode::flow(l, address, address_bits, p.mappings, flow_bits);
+            auto flow =
+                mapping_decode::flow(l, address, address_bits, p.mappings, p.stripes, flow_bits);
             if (untranslated)
               flow = dynamic_translation() ? l.pick(*untranslated, l.b.constant(flow_bits, 0), flow)
                                            : l.b.constant(flow_bits, 0);
@@ -442,9 +446,9 @@ struct EngineLowering {
     }
     if (!flow_bits)
       return sequence.value_or(zero);
-    auto flow = p.id_route || !width
-                    ? mapping_decode::flow(l, address, address_bits, p.mappings, flow_bits)
-                    : field_flow(address);
+    auto flow = p.id_route || !width ? mapping_decode::flow(l, address, address_bits, p.mappings,
+                                                            p.stripes, flow_bits)
+                                     : field_flow(address);
     if (untranslated)
       flow = dynamic_translation() ? l.pick(*untranslated, l.b.constant(flow_bits, 0), flow)
                                    : l.b.constant(flow_bits, 0);
@@ -501,8 +505,8 @@ struct EngineLowering {
     return l.inv(known);
   }
   ValueId localized(ValueId address) {
-    return p.mappings.empty() ? address
-                              : mapping_decode::local(l, address, address_bits, p.mappings);
+    return !windowed ? address
+                     : mapping_decode::local(l, address, address_bits, p.mappings, p.stripes);
   }
   Axi5Attributes axi5_used() const { return axi5_target_fields(p); }
   // IHI 0033C, table 3-7: Device (HPROT[3] low) is System, otherwise
@@ -792,9 +796,10 @@ struct EngineLowering {
       if (field == "address" && windowed) {
         if (const auto tr = untranslated_desc(d)) {
           if (dynamic_translation())
-            value = l.pick(*tr, value, mapping_decode::local(l, value, address_bits, p.mappings));
+            value = l.pick(*tr, value,
+                           mapping_decode::local(l, value, address_bits, p.mappings, p.stripes));
         } else {
-          value = mapping_decode::local(l, value, address_bits, p.mappings);
+          value = mapping_decode::local(l, value, address_bits, p.mappings, p.stripes);
         }
       }
       if (atomic_native && prefix == "aw") {
@@ -869,10 +874,9 @@ struct EngineLowering {
     // AxREGION from the mapping that holds the packet: a packet never crosses a mapping edge.
     if (p.region_port) {
       auto region =
-          p.mappings.empty()
-              ? l.num(4, 0)
-              : mapping_decode::region(l, d.at(p.start_address ? "start_address" : "address"),
-                                       address_bits, p.mappings);
+          !windowed ? l.num(4, 0)
+                    : mapping_decode::region(l, d.at(p.start_address ? "start_address" : "address"),
+                                             address_bits, p.mappings, p.stripes);
       if (const auto tr = untranslated_desc(d))
         region = dynamic_translation() ? l.pick(*tr, l.num(4, 0), region) : l.num(4, 0);
       out("axi", prefix + "region", freeze("region", region));
@@ -1422,7 +1426,7 @@ EngineLowering::EngineLowering(const Axi4OutletProfile &p, unsigned address_bits
       zero(l.bind("c.zero", l.bit(0))), one(l.bind("c.one", l.bit(1))),
       failed(timeout ? l.state("timeout.failed", 1) : zero),
       report_only(timeout && !p.timeout_error_on_expiry), write_timer(timeout && !p.read_only),
-      silent(report_only ? failed : zero), windowed(!p.mappings.empty()),
+      silent(report_only ? failed : zero), windowed(!p.mappings.empty() || !p.stripes.empty()),
       profile{p.id_bits, p.packet_len_bits, p.start_address, address_bits}, pool_bits(count_bits),
       ahead_bits(std::max(1U, index_bits)), pool(l.state("pool.count", pool_bits)),
       cap(l.b.constant(pool_bits, depth)), pool_free(l.below(pool, cap)),
@@ -4177,10 +4181,13 @@ Result<NodeHardware> lower_engine(const Axi4OutletProfile &p, unsigned address_b
 
 // Flows: 1..32, mappings of them, and their number in the ID bits.
 static bool valid_flows(const Axi4OutletProfile &p) {
-  return p.flows && p.flows <= 32 && (p.flows == 1 || !p.mappings.empty()) &&
+  return p.flows && p.flows <= 32 && (p.flows == 1 || !p.mappings.empty() || !p.stripes.empty()) &&
          axi4_outlet_id_bits(p) >= static_cast<unsigned>(std::bit_width(p.flows - 1)) &&
          std::ranges::none_of(p.mappings,
-                              [&](const AddressMapping &m) { return m.flow >= p.flows; });
+                              [&](const AddressMapping &m) { return m.flow >= p.flows; }) &&
+         std::ranges::none_of(p.stripes, [&](const mapping_decode::StripeMemberMapping &s) {
+           return s.flow >= p.flows;
+         });
 }
 Result<NodeHardware> lower_axi4_outlet(const Axi4OutletProfile &p) {
   if (!valid_name(p.name) ||
@@ -4220,9 +4227,10 @@ Result<NodeHardware> lower_axi4_outlet(const Axi4OutletProfile &p) {
           {}}});
   const auto address_bits =
       p.transport_address_bits ? p.transport_address_bits : std::max(32U, p.address_bits);
-  if ((p.mappings.empty() && p.address_bits < address_bits) ||
-      !mapping_decode::valid(p.mappings, address_bits, p.address_bits, p.data_bits / 8) ||
-      !mapping_decode::holds(p.arrival, p.mappings, address_bits))
+  if (((p.mappings.empty() && p.stripes.empty()) && p.address_bits < address_bits) ||
+      !mapping_decode::valid(p.mappings, p.stripes, address_bits, p.address_bits,
+                             p.data_bits / 8) ||
+      !mapping_decode::holds(p.arrival, p.mappings, p.stripes, address_bits))
     return Result<NodeHardware>::failure(error(
         "NCL_AXI4_OUTLET_WINDOW", "mappings",
         "Outlet mappings must be disjoint whole 4 KiB pages or sub-pages of at least one word in "

@@ -7,6 +7,7 @@
 #include "byte_groups.hpp"
 #include "diagnostic.hpp"
 #include "logic.hpp"
+#include "mapping_decode.hpp"
 #include "network_plan.hpp"
 #include "piece_count.hpp"
 #include "shareable.hpp"
@@ -948,10 +949,10 @@ std::pair<ValueId, ValueId> destination(logic::Logic &l, const Axi4InitiatorProf
                                         const Descriptor &d, const Admission &a,
                                         unsigned transport_address_bits,
                                         const std::string &prefix) {
-  const auto targets = static_cast<unsigned>(p.destinations.size());
+  const auto targets = p.destination_count();
   const unsigned width = std::max(1U, static_cast<unsigned>(std::bit_width(targets)));
   std::vector<unsigned> compared;
-  for (unsigned k = 0; k < targets; ++k)
+  for (unsigned k = 0; k < p.destinations.size(); ++k)
     if (const auto &w = p.destinations[k];
         std::ranges::find(p.hidden_destinations, k) == p.hidden_destinations.end() &&
         (!p.admitted_windows || std::ranges::any_of(*p.admitted_windows, [&](const auto &x) {
@@ -959,7 +960,7 @@ std::pair<ValueId, ValueId> destination(logic::Logic &l, const Axi4InitiatorProf
         })))
       compared.push_back(k);
   unsigned fallback = p.miss_destination ? *p.miss_destination : targets;
-  if (p.admitted_windows && !compared.empty() && !p.crossing) {
+  if (p.admitted_windows && !compared.empty() && !p.crossing && p.stripe_destinations.empty()) {
     fallback = compared.back();
     compared.pop_back();
   }
@@ -973,7 +974,22 @@ std::pair<ValueId, ValueId> destination(logic::Logic &l, const Axi4InitiatorProf
           l.both(l.inv(l.below(wide, l.num(w, x.base))), l.below(wide, l.num(w, x.base + x.size))));
       values.push_back(l.b.constant(width, k));
     }
-    return l.first_hit(hits, values, l.b.constant(width, fallback));
+    auto out = l.first_hit(hits, values, l.b.constant(width, fallback));
+    for (const auto &sd : p.stripe_destinations) {
+      if (sd.hidden)
+        continue;
+      std::vector<unsigned> table(sd.members);
+      std::iota(table.begin(), table.end(), sd.base_dest);
+      const auto dest = mapping_decode::member_table(l.b, address, sd.stripe_bits, table, width);
+      if (sd.window.size == (std::uint64_t{1} << transport_address_bits)) {
+        out = dest;
+      } else {
+        const auto hit = mapping_decode::stripe_hit(l.b, address, transport_address_bits, sd.window,
+                                                    sd.stripe_bits, sd.members);
+        out = l.b.select(hit, dest, out);
+      }
+    }
+    return out;
   };
   // A miss sent as an error request goes to the miss window's target.
   auto other = l.b.constant(width, targets);
@@ -1012,7 +1028,7 @@ std::pair<ValueId, ValueId> bound_destination(logic::Logic &l, const Axi4Initiat
                                               const std::pair<ValueId, ValueId> &dest) {
   if (!p.late_id_binding)
     return dest;
-  const auto targets = static_cast<unsigned>(p.destinations.size());
+  const auto targets = p.destination_count();
   const auto local = l.eq(dest.first, targets);
   const auto width = l.width(dest.first);
   const auto kind = l.b.select(local, l.b.constant(width, targets), l.b.constant(width, 0));
@@ -1307,16 +1323,32 @@ void initiator_capacity_errors(const Axi4InitiatorProfile &profile,
     errors.push_back(initiator_error("NCL_AXI4_INITIATOR_DIRECTION", "read",
                                      "Write-only initiators are unsupported; only read-write "
                                      "and read-only sockets are provided"));
+  const auto total_dests = profile.destination_count();
+  const unsigned ab = profile.transport_address_bits ? profile.transport_address_bits
+                                                     : std::max(32U, profile.address_bits);
+  const bool bad_stripe_dest =
+      std::ranges::any_of(profile.stripe_destinations, [&](const StripeDestination &sd) {
+        if (sd.members < 2 || sd.members > max_destinations || !std::has_single_bit(sd.members) ||
+            sd.base_dest > total_dests || sd.members > total_dests - sd.base_dest)
+          return true;
+        const unsigned shift = sd.stripe_bits + static_cast<unsigned>(std::countr_zero(sd.members));
+        if (shift > ab)
+          return true;
+        const auto stride = std::uint64_t{1} << shift;
+        const auto limit = std::uint64_t{1} << ab;
+        return !sd.window.size || sd.window.base >= limit ||
+               sd.window.size > limit - sd.window.base || sd.window.base % stride ||
+               sd.window.size % stride;
+      });
   if (profile.max_outstanding == 0 || profile.max_outstanding > 64)
     errors.push_back(initiator_error("NCL_AXI4_INITIATOR_CAPACITY", "max_outstanding",
                                      "The outstanding capacity must be 1 to 64"));
-  else if ((profile.miss_window && !profile.admitted_windows) ||
+  else if ((profile.miss_window && !profile.admitted_windows) || bad_stripe_dest ||
            (profile.max_outstanding > 1 &&
-            (profile.destinations.empty() || profile.destinations.size() > max_destinations ||
+            (total_dests == 0 || total_dests > max_destinations ||
              profile.miss_destination.has_value() !=
                  (!profile.admitted_windows || profile.miss_window) ||
-             (profile.miss_destination &&
-              *profile.miss_destination >= profile.destinations.size()))))
+             (profile.miss_destination && *profile.miss_destination >= total_dests))))
     errors.push_back(initiator_error(
         "NCL_AXI4_INITIATOR_CAPACITY", "max_outstanding",
         "A miss window needs admission windows; multiple outstanding bursts need 1..256 "
@@ -1393,7 +1425,7 @@ struct InitiatorLowering {
         one(l.bit(1)), zero(l.bit(0)),
         burst{p.id_bits, p.packet_bits(), p.start_address, transport_address_bits},
         multi(p.max_outstanding > 1), held(!p.lite && !p.apb && !p.ahb && p.port_pipes),
-        dest_bits(std::max(1U, static_cast<unsigned>(std::bit_width(p.destinations.size())))),
+        dest_bits(std::max(1U, static_cast<unsigned>(std::bit_width(p.destination_count())))),
         // An AXI4-Lite face carries no AXI ID: all its transactions share one ordering key per
         // direction. A full face binds every ID it can have in flight.
         id_entries(p.bound_ids
@@ -2680,11 +2712,12 @@ void InitiatorLowering::write_issue_setup() {
     slot_fields.emplace_back("persist", 1);
   const bool slot_direct = !p.crossing && !p.lite && !p.axi5_ports.atomic && p.id_bits > 0 &&
                            id_entries >= p.max_outstanding;
-  const bool single_dest =
-      (p.destinations.size() == 1 && p.hidden_destinations.empty()) || p.late_id_binding;
+  const auto total_dests = p.destination_count();
+  const bool single_dest = (total_dests == 1 && p.hidden_destinations.empty()) || p.late_id_binding;
   const unsigned net_dest_bits =
-      single_dest ? 0U
-                  : std::max(1U, static_cast<unsigned>(std::bit_width(p.destinations.size() - 1)));
+      single_dest
+          ? 0U
+          : std::max(1U, static_cast<unsigned>(std::bit_width(total_dests ? total_dests - 1 : 0U)));
   w_track = multi ? open_tracker(l, "wr", p.max_outstanding, id_entries, p.id_bits, dest_bits,
                                  slot_fields, false, slot_direct, single_dest, net_dest_bits)
                   : Tracker{};
@@ -3414,11 +3447,12 @@ void InitiatorLowering::read_issue_setup() {
     slot_fields.emplace_back("is_atomic", 1);
   const bool slot_direct = !p.crossing && !p.lite && !p.axi5_ports.atomic && p.id_bits > 0 &&
                            id_entries >= p.max_outstanding;
-  const bool single_dest =
-      (p.destinations.size() == 1 && p.hidden_destinations.empty()) || p.late_id_binding;
+  const auto total_dests = p.destination_count();
+  const bool single_dest = (total_dests == 1 && p.hidden_destinations.empty()) || p.late_id_binding;
   const unsigned net_dest_bits =
-      single_dest ? 0U
-                  : std::max(1U, static_cast<unsigned>(std::bit_width(p.destinations.size() - 1)));
+      single_dest
+          ? 0U
+          : std::max(1U, static_cast<unsigned>(std::bit_width(total_dests ? total_dests - 1 : 0U)));
   r_track = multi
                 ? open_tracker(l, "rr", p.max_outstanding, id_entries, p.id_bits, dest_bits,
                                slot_fields, sends_atomic(), slot_direct, single_dest, net_dest_bits)

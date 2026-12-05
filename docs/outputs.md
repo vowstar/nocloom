@@ -140,6 +140,8 @@ observation order keep their stated meaning.
 
 ## Address table format
 
+Address tables list ordinary target mappings.
+
 JSON records format, generator, module, global width and initiators in name
 order. Each initiator lists its default target and reached windows in base
 order. The default target name is empty when the initiator answers its misses

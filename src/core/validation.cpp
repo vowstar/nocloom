@@ -15,6 +15,7 @@
 #include <bit>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <set>
 #include <tuple>
 
@@ -188,8 +189,15 @@ template <typename Reject> void check_connected_mappings(const Definition &d, Re
                          const std::string &field) {
     const auto bits = i.address_width.value_or(d.address_width);
     for (unsigned g = 0; g < std::max(1U, t.flows); ++g)
-      if (flow.value_or(g) == g && std::ranges::none_of(t.mappings, [&](const AddressMapping &m) {
-            return m.flow == g && m.base >> bits == 0;
+      if (flow.value_or(g) == g &&
+          std::ranges::none_of(
+              t.mappings,
+              [&](const AddressMapping &m) { return m.flow == g && m.base >> bits == 0; }) &&
+          std::ranges::none_of(d.address_stripes, [&](const AddressStripe &s) {
+            return s.base >> bits == 0 &&
+                   std::ranges::any_of(s.members, [&](const StripeMember &m) {
+                     return m.target == t.name && m.flow == g;
+                   });
           })) {
         reject("NCL_CONNECTIVITY_REFERENCE", field,
                "Initiator " + i.name + " connects flow " + std::to_string(g) + " of target " +
@@ -2370,7 +2378,11 @@ void check_target_place(Checks &c, const Target &t, const std::string &field,
   if (c.clocked ? !c.domains.contains(t.clock_domain)
                 : t.clock_domain != c.d.targets.front().clock_domain)
     c("NCL_DOMAIN_REFERENCE", field + ".clock_domain", "Unknown clock domain");
-  if (t.mappings.empty())
+  const bool in_stripe = std::ranges::any_of(c.d.address_stripes, [&](const AddressStripe &s) {
+    return std::ranges::any_of(s.members,
+                               [&](const StripeMember &m) { return m.target == t.name; });
+  });
+  if (t.mappings.empty() && !in_stripe)
     c("NCL_ADDRESS_RANGE", field + ".mappings", "A target needs at least one mapping");
   else
     for (std::size_t m = 0; m < t.mappings.size(); ++m)
@@ -2384,8 +2396,9 @@ bool interleave_size_target(const Target &t) {
          t.user.empty() && !t.read_side_effects.value_or(false) && t.mappings.size() == 1;
 }
 bool interleave_size_network(const Definition &d, const Target &t) {
-  return !d.topology && !d.transport && d.clock_domains.size() == 1 && d.initiators.size() <= 2 &&
-         d.targets.size() <= 2 && std::ranges::all_of(d.targets, [&](const Target &other) {
+  return !d.topology && !d.transport && d.address_stripes.empty() && d.clock_domains.size() == 1 &&
+         d.initiators.size() <= 2 && d.targets.size() <= 2 &&
+         std::ranges::all_of(d.targets, [&](const Target &other) {
            return other.protocol == t.protocol && other.data_width == t.data_width &&
                   other.max_outstanding == t.max_outstanding && other.access == t.access;
          });
@@ -2502,9 +2515,292 @@ void check_target_paths(Checks &c, const Target &t, const std::string &field) {
         t.name + " has flows 0 to " + std::to_string(t.flows - 1));
     else
       reached[t.mappings[m].flow] = true;
+  for (const auto &s : c.d.address_stripes)
+    for (const auto &member : s.members)
+      if (member.target == t.name && member.flow < t.flows)
+        reached[member.flow] = true;
   if (const auto lost = std::ranges::find(reached, false); lost != reached.end())
     c("NCL_TARGET_PATH", field + ".flows",
       "Flow " + std::to_string(lost - reached.begin()) + " of " + t.name + " has no mapping");
+}
+// Striped address regions: power-of-two member count (2..256) and stripe size (up to 2^30, at
+// least each reaching pair's alignment word), aligned base and size within address_width and
+// reaching initiators, uniform supported member targets and reaching initiators (AXI4, AXI3 or
+// AXI4-Lite), all-or-none route-class connectivity, no global overlap with mappings or regions,
+// and optional cache-line and no-alias verification.
+void check_address_stripes(Checks &c) {
+  const auto &d = c.d;
+  if (d.address_stripes.empty())
+    return;
+  constexpr std::uint64_t max_stripe_bytes = std::uint64_t{1} << 30;
+  const auto limit = std::uint64_t{1} << d.address_width;
+  const auto stripe_protocol = [](std::optional<Protocol> p) {
+    const auto proto = p.value_or(Protocol::Axi4);
+    return proto == Protocol::Axi4 || proto == Protocol::Axi3 || proto == Protocol::Axi4Lite;
+  };
+  const auto find_target = [&](const std::string &name) -> const Target * {
+    const auto it = std::ranges::find(d.targets, name, &Target::name);
+    return it == d.targets.end() ? nullptr : &*it;
+  };
+  const auto conn_field_for = [&](const std::string &init_name, unsigned flow,
+                                  const AddressStripe &s) {
+    std::string field = "connectivity." + init_name;
+    if (!d.connectivity || d.connectivity->all)
+      return field;
+    unsigned pos = 0;
+    for (const auto &pair : d.connectivity->pairs) {
+      if (pair.source != init_name)
+        continue;
+      const bool flow_match = !pair.source_path || *pair.source_path == flow;
+      const bool member_match = std::ranges::any_of(s.members, [&](const StripeMember &m) {
+        return m.target == pair.target && (!pair.target_path || *pair.target_path == m.flow);
+      });
+      if (flow_match && member_match)
+        return "connectivity." + init_name + "[" + std::to_string(pos) + "]";
+      ++pos;
+    }
+    return field;
+  };
+  std::set<std::string> region_names;
+  for (std::size_t i = 0; i < d.address_stripes.size(); ++i) {
+    const auto &s = d.address_stripes[i];
+    const auto field = "address_stripes[" + std::to_string(i) + "]";
+    c.name(s.name, field + ".name");
+    if (!region_names.insert(s.name).second)
+      c("NCL_NAME_COLLISION", field + ".name", "Duplicate address stripe region name");
+    const std::size_t n = s.members.size();
+    const bool n_ok = n >= 2 && n <= 256 && std::has_single_bit(n);
+    if (!n_ok)
+      c("NCL_STRIPE_SHAPE", field + ".members",
+        "A striped region requires a power-of-two member count from 2 to 256");
+    const bool g_ok = s.stripe_bytes > 0 && std::has_single_bit(s.stripe_bytes) &&
+                      s.stripe_bytes <= max_stripe_bytes;
+    if (!g_ok)
+      c("NCL_STRIPE_SHAPE", field + ".stripe_bytes",
+        "stripe_bytes must be a power of two from 1 to 2^30");
+    bool members_ok = true;
+    std::set<std::pair<std::string, unsigned>> seen_members;
+    const Target *first_target = nullptr;
+    for (std::size_t j = 0; j < s.members.size(); ++j) {
+      const auto &m = s.members[j];
+      const auto mp = field + ".members[" + std::to_string(j) + "]";
+      const Target *t = find_target(m.target);
+      if (!t || t->log_registers) {
+        c("NCL_STRIPE_SHAPE", mp + ".target", "Unknown or register-window target " + m.target);
+        members_ok = false;
+        continue;
+      }
+      if (m.flow >= std::max(1U, t->flows)) {
+        c("NCL_STRIPE_SHAPE", mp + ".flow",
+          t->name + " has flows 0 to " + std::to_string(std::max(1U, t->flows) - 1));
+        members_ok = false;
+      }
+      if (!seen_members.emplace(m.target, m.flow).second) {
+        c("NCL_STRIPE_SHAPE", mp,
+          "Target " + m.target + " flow " + std::to_string(m.flow) + " is repeated in region " +
+              s.name);
+        members_ok = false;
+      }
+      if (t->protocol == Protocol::Axi5 || t->protocol == Protocol::Ace5Lite) {
+        c("NCL_STRIPE_SHAPE", mp + ".target",
+          "AXI5 and ACE5-Lite targets are not supported as stripe region members");
+        members_ok = false;
+      } else if (!stripe_protocol(t->protocol)) {
+        c("NCL_STRIPE_SHAPE", mp + ".target",
+          "Stripe region members must use axi4, axi3 or axi4_lite");
+        members_ok = false;
+      } else if (!first_target) {
+        first_target = t;
+      } else {
+        if (t->protocol.value_or(Protocol::Axi4) !=
+            first_target->protocol.value_or(Protocol::Axi4)) {
+          c("NCL_STRIPE_SHAPE", mp + ".target",
+            "All members of a striped region must use the same protocol");
+          members_ok = false;
+        }
+        if (t->data_width.value_or(c.network_bits) !=
+            first_target->data_width.value_or(c.network_bits)) {
+          c("NCL_STRIPE_SHAPE", mp + ".target",
+            "All members of a striped region must have the same data width");
+          members_ok = false;
+        }
+        if (t->access.value_or(Access::ReadWrite) !=
+            first_target->access.value_or(Access::ReadWrite)) {
+          c("NCL_STRIPE_SHAPE", mp + ".target",
+            "All members of a striped region must have the same access direction");
+          members_ok = false;
+        }
+        if (t->exclusive.value_or(ExclusiveAccess::None) !=
+            first_target->exclusive.value_or(ExclusiveAccess::None)) {
+          c("NCL_STRIPE_SHAPE", mp + ".target",
+            "All members of a striped region must use the same exclusive mode");
+          members_ok = false;
+        }
+        if (t->read_side_effects.value_or(false) !=
+            first_target->read_side_effects.value_or(false)) {
+          c("NCL_STRIPE_SHAPE", mp + ".target",
+            "All members of a striped region must agree on read_side_effects");
+          members_ok = false;
+        }
+      }
+    }
+    bool span_ok = false;
+    if (n_ok && g_ok) {
+      const std::uint64_t stride = s.stripe_bytes * n;
+      const bool base_ok = s.base % stride == 0 && s.base < limit;
+      if (!base_ok)
+        c("NCL_STRIPE_SHAPE", field + ".base",
+          "Region base must be aligned to stripe_bytes * members and fit address_width");
+      const bool size_ok =
+          s.size > 0 && s.size % stride == 0 && (!base_ok || s.size <= limit - s.base);
+      if (!size_ok)
+        c("NCL_STRIPE_SHAPE", field + ".size",
+          "Region size must be a positive multiple of stripe_bytes * members within address_width");
+      span_ok = base_ok && size_ok;
+      const std::uint64_t member_size = size_ok ? s.size / n : 0;
+      for (std::size_t j = 0; j < s.members.size(); ++j) {
+        const auto &m = s.members[j];
+        const auto mp = field + ".members[" + std::to_string(j) + "].local_address";
+        const Target *t = find_target(m.target);
+        if (!t)
+          continue;
+        if (m.local_address % s.stripe_bytes != 0) {
+          c("NCL_STRIPE_SHAPE", mp, "Member local_address must be aligned to stripe_bytes");
+          continue;
+        }
+        const unsigned tbits = t->address_width.value_or(d.address_width);
+        if (size_ok && tbits >= 2 && tbits <= d.address_width) {
+          const auto tlimit = std::uint64_t{1} << tbits;
+          if (m.local_address >= tlimit || member_size > tlimit - m.local_address)
+            c("NCL_STRIPE_SHAPE", mp,
+              "Member local interval exceeds target " + t->name + " address_width");
+        }
+      }
+    }
+    if (members_ok && !s.members.empty()) {
+      bool any_reaches = false;
+      std::uint64_t required_align =
+          first_target ? first_target->data_width.value_or(c.network_bits) / 8 : 0;
+      for (std::size_t si = 0; si < d.initiators.size(); ++si) {
+        const auto &init = d.initiators[si];
+        const unsigned classes =
+            std::max<unsigned>(1U, static_cast<unsigned>(init.route_classes.size()));
+        bool init_reaches = false;
+        for (unsigned f = 0; f < classes; ++f) {
+          const auto count =
+              static_cast<std::size_t>(std::ranges::count_if(s.members, [&](const StripeMember &m) {
+                return connects(d, init.name, f, m.target, m.flow);
+              }));
+          if (count > 0 && count < s.members.size())
+            c("NCL_STRIPE_CONNECTIVITY", conn_field_for(init.name, f, s),
+              "Route class " + std::to_string(f) + " of initiator " + init.name +
+                  " reaches some members of striped region " + s.name + " but not all");
+          else if (count == s.members.size()) {
+            init_reaches = true;
+            any_reaches = true;
+          }
+        }
+        if (!init_reaches)
+          continue;
+        if (!stripe_protocol(init.protocol))
+          c("NCL_STRIPE_SHAPE", "initiators[" + std::to_string(si) + "].protocol",
+            "Initiators reaching striped regions must use axi4, axi3 or axi4_lite");
+        required_align =
+            std::max<std::uint64_t>(required_align, source_engine_width(init, c.source_bits) / 8);
+        const unsigned ibits = init.address_width.value_or(d.address_width);
+        if (span_ok && ibits >= 1 && ibits <= d.address_width) {
+          const auto ilimit = std::uint64_t{1} << ibits;
+          if (s.base >= ilimit || s.size > ilimit - s.base)
+            c("NCL_STRIPE_SHAPE", s.base >= ilimit ? field + ".base" : field + ".size",
+              "Striped region " + s.name + " exceeds the address limit of reaching initiator " +
+                  init.name);
+        }
+      }
+      if (!any_reaches)
+        c("NCL_CONNECTIVITY_UNUSED_TARGET", field,
+          "No initiator route class reaches striped region " + s.name);
+      if (g_ok && required_align > 0 && s.stripe_bytes < required_align)
+        c("NCL_STRIPE_SHAPE", field + ".stripe_bytes",
+          "stripe_bytes (" + std::to_string(s.stripe_bytes) + ") is below the " +
+              std::to_string(required_align) + "-byte alignment word");
+    }
+    if (span_ok) {
+      bool mapping_overlap = false;
+      for (const auto &t : d.targets)
+        for (const auto &m : t.mappings)
+          if (!mapping_overlap && m.size > 0 && m.base < limit && m.size <= limit - m.base &&
+              s.base < m.base + m.size && m.base < s.base + s.size) {
+            c("NCL_ADDRESS_OVERLAP", field,
+              "Striped region " + s.name + " overlaps a mapping of target " + t.name);
+            mapping_overlap = true;
+          }
+      for (std::size_t j = 0; j < i; ++j) {
+        const auto &o = d.address_stripes[j];
+        if (o.size > 0 && o.base < limit && o.size <= limit - o.base && s.base < o.base + o.size &&
+            o.base < s.base + s.size) {
+          c("NCL_ADDRESS_OVERLAP", field,
+            "Striped region " + s.name + " overlaps striped region " + o.name);
+          break;
+        }
+      }
+    }
+    if (s.line_bytes) {
+      const auto line = *s.line_bytes;
+      if (line == 0 || !std::has_single_bit(line) || (g_ok && s.stripe_bytes % line != 0) ||
+          s.base % line != 0) {
+        c("NCL_STRIPE_LINE", field + ".line_bytes",
+          "line_bytes must be a power of two dividing stripe_bytes and region base");
+      } else if (span_ok && members_ok) {
+        const std::uint64_t member_size = s.size / n;
+        bool aliased = false;
+        for (const auto &m : s.members) {
+          if (aliased)
+            break;
+          const Target *t = find_target(m.target);
+          if (!t)
+            continue;
+          const unsigned tbits = t->address_width.value_or(d.address_width);
+          if (tbits < 2 || tbits > d.address_width)
+            continue;
+          const auto tlimit = std::uint64_t{1} << tbits;
+          if (m.local_address >= tlimit || member_size > tlimit - m.local_address)
+            continue;
+          const auto lo = m.local_address;
+          const auto hi = lo + member_size;
+          const auto local_overlaps = [&](std::uint64_t ob, std::uint64_t os) {
+            return os > 0 && ob < tlimit && os <= tlimit - ob && lo < ob + os && ob < hi;
+          };
+          if (std::ranges::any_of(t->mappings, [&](const AddressMapping &om) {
+                return om.flow == m.flow && local_overlaps(om.local_address, om.size);
+              })) {
+            c("NCL_STRIPE_LINE", field + ".line_bytes",
+              "Member " + m.target +
+                  " local interval aliases a mapping; line_bytes forbids aliases");
+            aliased = true;
+            break;
+          }
+          for (std::size_t k = 0; !aliased && k < d.address_stripes.size(); ++k) {
+            if (k == i)
+              continue;
+            const auto &other = d.address_stripes[k];
+            const std::size_t on = other.members.size();
+            if (on < 2 || !std::has_single_bit(on) || other.size == 0 || other.size % on != 0)
+              continue;
+            const auto osize = other.size / on;
+            if (std::ranges::any_of(other.members, [&](const StripeMember &om) {
+                  return om.target == m.target && om.flow == m.flow &&
+                         local_overlaps(om.local_address, osize);
+                })) {
+              c("NCL_STRIPE_LINE", field + ".line_bytes",
+                "Member " + m.target + " local interval aliases striped region " + other.name +
+                    "; line_bytes forbids aliases");
+              aliased = true;
+            }
+          }
+        }
+      }
+    }
+  }
 }
 // Overlapping mappings: the smaller decodes, so blocks of one size never overlap, an initiator
 // reaching a mapping reaches every smaller one inside it, and what the smaller ones leave of an
@@ -2525,6 +2821,7 @@ void check_targets(Checks &c) {
     check_target_id_policy(c, t, field);
     check_read_interleave(c, t, field);
   }
+  check_address_stripes(c);
   if (!c.errors.empty())
     return;
   const auto layout = layout_mappings(c.d);
@@ -2549,11 +2846,67 @@ void check_targets(Checks &c) {
         c("NCL_ADDRESS_RANGE", at({i, m}),
           "Smaller mappings must leave whole target data words of an AHB, AXI4-Lite or full AXI "
           "target mapping");
+  if (c.errors.empty()) {
+    const auto flow_has_route = [&](unsigned ti, unsigned g) {
+      const auto &t = c.d.targets[ti];
+      for (unsigned m = 0; m < t.mappings.size(); ++m)
+        if (t.mappings[m].flow == g && !layout.mappings[ti][m].first.empty())
+          return true;
+      return std::ranges::any_of(c.d.address_stripes, [&](const AddressStripe &stripe) {
+        return std::ranges::any_of(stripe.members, [&](const StripeMember &sm) {
+          return sm.target == t.name && sm.flow == g;
+        });
+      });
+    };
+    const bool observes_miss_address = std::ranges::any_of(
+        c.d.error_logging.logs, [](const ErrorLog &log) { return !log.watch_parity; });
+    for (std::size_t si = 0; si < c.d.initiators.size(); ++si) {
+      const auto &s = c.d.initiators[si];
+      const auto sflows = std::max<unsigned>(1, s.route_classes.size());
+      const auto reaches_live = [&](unsigned ti) {
+        const auto &t = c.d.targets[ti];
+        for (unsigned g = 0; g < std::max(1U, t.flows); ++g)
+          if (flow_has_route(ti, g))
+            for (unsigned f = 0; f < sflows; ++f)
+              if (connects(c.d, s.name, f, t.name, g))
+                return true;
+        return false;
+      };
+      if (s.default_target) {
+        const auto it = std::ranges::find(c.d.targets, *s.default_target, &Target::name);
+        if (it != c.d.targets.end()) {
+          const auto ti = static_cast<unsigned>(it - c.d.targets.begin());
+          if (!reaches_live(ti))
+            c("NCL_CONNECTIVITY_REFERENCE", "initiators[" + std::to_string(si) + "].default_target",
+              "Default target " + it->name + " has no unshadowed routing window reachable from " +
+                  s.name);
+        }
+        continue;
+      }
+      const auto [capacity, _] = capacity_at(c.d, s, "initiators[" + std::to_string(si) + "]");
+      const bool needs_miss_route = capacity != 1 || s.protocol == Protocol::TlUh ||
+                                    s.qos.shaper.has_value() || observes_miss_address ||
+                                    !c.d.address_selectors.empty();
+      const auto reaches_any_live = [&]() {
+        for (unsigned ti = 0; ti < c.d.targets.size(); ++ti)
+          if (reaches_live(ti))
+            return true;
+        return false;
+      };
+      if (needs_miss_route && !reaches_any_live())
+        c("NCL_CONNECTIVITY_REFERENCE", "connectivity",
+          "Initiator " + s.name +
+              " needs a target miss path but reaches no unshadowed routing window");
+    }
+  }
   // A source with several bursts in flight records each burst's destination routing window.
   std::size_t windows = 0;
   for (const auto &target : layout.mappings)
     for (const auto &[routes, _] : target)
       windows += routes.size();
+  windows = std::accumulate(
+      c.d.address_stripes.begin(), c.d.address_stripes.end(), windows,
+      [](std::size_t sum, const AddressStripe &stripe) { return sum + stripe.members.size(); });
   for (std::set<std::string> fields; const auto &s : c.d.initiators)
     if (const auto [n, field] =
             capacity_at(c.d, s, "initiators[" + std::to_string(&s - c.d.initiators.data()) + "]");

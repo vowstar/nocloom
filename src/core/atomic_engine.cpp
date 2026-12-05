@@ -776,9 +776,10 @@ Result<NodeHardware> lower_atomic_engine(const NodeHardware &outlet, const Axi4O
   if (dn_resp_flow || dn_w_resp_flow || dn_r_resp_flow) {
     const unsigned flow_w = l.width(
         dn_resp_flow ? *dn_resp_flow : (dn_w_resp_flow ? *dn_w_resp_flow : *dn_r_resp_flow));
-    const auto eng_flow = p.mappings.empty()
-                              ? l.num(flow_w, 0)
-                              : mapping_decode::flow(l, base_reg, addr_bits, p.mappings, flow_w);
+    const auto eng_flow =
+        p.mappings.empty() && p.stripes.empty()
+            ? l.num(flow_w, 0)
+            : mapping_decode::flow(l, base_reg, addr_bits, p.mappings, p.stripes, flow_w);
     if (dn_resp_flow)
       l.b.output("nl_hint_response_flow",
                  l.pick(l.either(eng_b_offer, eng_r_offer), eng_flow, *dn_resp_flow), "hint",

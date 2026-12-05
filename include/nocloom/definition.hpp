@@ -212,6 +212,28 @@ struct AddressMapping {
   AddressWindow window() const { return {base, size}; }
   bool operator==(const AddressMapping &) const = default;
 };
+// One member of a striped address region: a target flow and its starting local byte address.
+struct StripeMember {
+  std::string target;
+  unsigned flow = 0;
+  std::uint64_t local_address = 0;
+  bool operator==(const StripeMember &) const = default;
+};
+// A global interval [base, base + size) split into G = stripe_bytes stripes dealt round robin
+// to N = members.size() target flows. N and G are powers of two; base and size are multiples of
+// G * N; every member sees the compact local interval [local_address, local_address + size / N).
+struct AddressStripe {
+  std::string name;
+  std::uint64_t base = 0;
+  std::uint64_t size = 0;
+  std::uint64_t stripe_bytes = 0;
+  std::vector<StripeMember> members = {};
+  // Optional cache-line size check (no hardware): power of two dividing stripe_bytes and base,
+  // and no member local interval may alias another mapping or stripe member on that target flow.
+  std::optional<std::uint64_t> line_bytes = std::nullopt;
+  AddressWindow window() const { return {base, size}; }
+  bool operator==(const AddressStripe &) const = default;
+};
 // An address input port, 1 to 32 bits wide; the name is the port name as written. Every source
 // whose address decode depends on it is in clock_domain, which samples it.
 struct AddressInput {
@@ -672,8 +694,9 @@ struct TargetCapacitySplit {
 struct Target {
   std::string name;
   std::string clock_domain;
-  // At least one mapping. Where global intervals overlap the smaller aligned block decodes
-  // (docs/address-map.md#target-mappings); local intervals of one target may overlap.
+  // At least one mapping unless the target is a member of an address stripe region. Where global
+  // intervals overlap the smaller aligned block decodes (docs/address-map.md#target-mappings);
+  // local intervals of one target may overlap.
   std::vector<AddressMapping> mappings;
   // Local address port; every mapping's local interval must fit.
   std::optional<unsigned> address_width = std::nullopt;
@@ -1286,6 +1309,8 @@ struct Definition {
   std::optional<LinkTiming> link_timing = std::nullopt;
   // Waits of components outside the network; no effect on the hardware.
   std::vector<ExternalComponent> external_components = {};
+  // Striped address regions spread round robin across memory targets.
+  std::vector<AddressStripe> address_stripes = {};
   // Field by field, in order: equal definitions generate the same bytes.
   bool operator==(const Definition &) const = default;
 };

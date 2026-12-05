@@ -701,6 +701,10 @@ Status prepare_component(const Definition &definition, Map &map) {
 } // namespace
 
 Status detail::process_ipxact(const Definition &definition, const Json &json, OutputFiles *output) {
+  if (!definition.address_stripes.empty())
+    return Status::failure(
+        detail::error("NCL_IPXACT_STRIPE", "address_stripes[0]",
+                      "IP-XACT export does not support striped address regions"));
   auto map = read_map(json);
   if (!map || map->module != "nocloom_" + definition.name)
     return Status::failure(failure(
@@ -720,6 +724,10 @@ Status detail::process_ipxact(const Definition &definition, const Json &json, Ou
 
 Result<ArtifactSet> add_ipxact(const Definition &definition, const ArtifactSet &artifacts,
                                const IpxactOptions &options) {
+  if (!definition.address_stripes.empty())
+    return Result<ArtifactSet>::failure(
+        detail::error("NCL_IPXACT_STRIPE", "address_stripes[0]",
+                      "IP-XACT export does not support striped address regions"));
   for (const auto &[field, value] :
        {std::pair{"ipxact.vendor", &options.vendor}, std::pair{"ipxact.library", &options.library}})
     if (!portable(*value))

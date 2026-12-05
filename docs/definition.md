@@ -9,7 +9,7 @@ Use YAML or C++ `nocloom::Definition`. Both use the same validator.
 | Schema | `schema_version: 10` is required |
 | Names | Names start with a letter and contain only letters, digits and underscores, with at most 128 characters. Names cannot start with `nl_` or `nocloom_` or be a Verilog-2001 keyword. Keywords are case-sensitive. Names within one kind are unique |
 | Generated names | The network module is `nocloom_<name>` in `nocloom_<name>.v`. A name that gives the module of a generated cell file, such as `clock_gate`, is rejected (`NCL_NAME_OUTPUT_COLLISION`). Names that differ only in letter case give distinct modules and files, see [letter case in file names](cli.md#letter-case-in-file-names) |
-| Required endpoint fields | `name`, `clock_domain`, `protocol`, `data_width`. Targets also need `mappings`. [Full AXI](protocols.md), AXI4-Lite, APB5, APB4, AHB-Lite and AHB5 targets also need `attributes` |
+| Required endpoint fields | `name`, `clock_domain`, `protocol`, `data_width`. Targets also need `mappings`, unless they belong to a region in `address_stripes`. [Full AXI](protocols.md), AXI4-Lite, APB5, APB4, AHB-Lite and AHB5 targets also need `attributes` |
 | Unknown fields | The YAML parser rejects unknown fields with `NCL_SCHEMA_UNKNOWN_FIELD` |
 | Duplicate YAML keys | The YAML parser rejects duplicate keys |
 | Integers | Unquoted decimal integers without leading zeros, such as `64`. Other forms produce `NCL_SCHEMA_TYPE` |
@@ -41,6 +41,7 @@ Use YAML or C++ `nocloom::Definition`. Both use the same validator.
 | `cells` | Gate and synchronizer cell bindings | Behavioral wrappers |
 | `address_inputs` | Address selection input ports | Empty |
 | `address_selectors` | Conditions over address inputs | Empty |
+| `address_stripes` | [Striped address regions](address-stripes.md) | Empty |
 | `initiators` | Request endpoints | 1 to 256 |
 | `targets` | Response endpoints | 1 to 256 |
 | `connectivity` | Allowed endpoint pairs | Required |
@@ -165,6 +166,7 @@ group of the other kind.
 | Initiator | `Initiator` |
 | Target | `Target`, `TargetCapacitySplit` |
 | Mapping | `AddressMapping` |
+| Striped region | `AddressStripe`, `StripeMember` |
 | Clock domain | `ClockDomain` |
 | Crossing | `ClockCrossing` |
 | Connectivity | `Connectivity`, `ConnectivityEntry` |

@@ -256,7 +256,61 @@ std::optional<Finding> subpage_route_classes(const RuleView &v) {
                     ". Route classes sharing a 4 KiB page must all reach each reached non-default "
                     "target window in that page when max_outstanding exceeds 1"};
         }
+      for (const auto &s : plan.stripes) {
+        const auto pages = s.cut_pages();
+        if (std::ranges::find(pages, r.base / 4096) == pages.end())
+          continue;
+        if (const auto extra = stripe_reaches(plan, source.name, s) & ~mask)
+          return Finding{
+              "connectivity." + source.name,
+              "Initiator " + source.name + " " + flow_name(std::countr_zero(extra)) +
+                  " reaches stripe region " + s.name + " but does not reach " +
+                  window_name(target, m, r) + ", reached by " + flow_name(std::countr_zero(mask)) +
+                  ". Route classes sharing a 4 KiB page must all reach each reached non-default "
+                  "target window in that page when max_outstanding exceeds 1"};
+      }
     }
+  }
+  for (const auto &s : plan.stripes) {
+    const auto pages = s.cut_pages();
+    if (pages.empty())
+      continue;
+    if (std::ranges::none_of(s.members, [&](const auto &m) { return m.target == pair.target; }))
+      continue;
+    const auto mask = stripe_reaches(plan, source.name, s);
+    if (!mask || mask == all_flows(source))
+      continue;
+    for (const auto &other : plan.stripes) {
+      const auto extra = stripe_reaches(plan, source.name, other) & ~mask;
+      if (!extra)
+        continue;
+      const auto other_pages = other.cut_pages();
+      if (std::ranges::any_of(pages, [&](auto p) {
+            return std::ranges::find(other_pages, p) != other_pages.end();
+          }))
+        return Finding{"connectivity." + source.name, "Initiator " + source.name + " " +
+                                                          flow_name(std::countr_zero(extra)) +
+                                                          " reaches stripe region " + other.name +
+                                                          " but does not reach stripe region " +
+                                                          s.name + " in the same 4 KiB page"};
+    }
+    for (const auto &other : plan.targets)
+      for (const auto &n : other.mappings) {
+        const auto extra = reaching_flows(plan, source.name, other.name, n.flow) & ~mask;
+        if (!extra)
+          continue;
+        const auto same_page = std::ranges::find_if(n.routes, [&](const AddressWindow &w) {
+          return w.size % 4096 && std::ranges::find(pages, w.base / 4096) != pages.end();
+        });
+        if (same_page != n.routes.end())
+          return Finding{
+              "connectivity." + source.name,
+              "Initiator " + source.name + " " + flow_name(std::countr_zero(extra)) + " reaches " +
+                  window_name(other, n, *same_page) + " but does not reach stripe region " +
+                  s.name + ", reached by " + flow_name(std::countr_zero(mask)) +
+                  ". Route classes sharing a 4 KiB page must all reach each reached non-default "
+                  "target window in that page when max_outstanding exceeds 1"};
+      }
   }
   return std::nullopt;
 }

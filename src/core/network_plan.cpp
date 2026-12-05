@@ -434,6 +434,10 @@ void plan_routes(NetworkPlan &plan) {
     for (const auto &m : t.mappings)
       for (const auto &r : m.routes | std::views::filter(sub))
         owners[r.base / 4096].insert({&t, m.flow});
+  for (const auto &s : plan.stripes)
+    for (const auto page : s.cut_pages())
+      for (const auto &m : s.members)
+        owners[page].insert({&plan.targets[m.target], m.flow});
   for (auto &t : plan.targets)
     for (auto &m : t.mappings)
       m.shared = std::ranges::any_of(m.routes | std::views::filter(sub), [&](const auto &r) {
@@ -844,6 +848,27 @@ void plan_target(NetworkPlan &plan, const Definition &d, const TransportOptions 
     endpoint_pipe(x.pipes, stem + "b", {PipeSlice::Backward});
   target_exclusive(x, d, t, options);
 }
+void plan_stripes(NetworkPlan &plan, const Definition &d) {
+  for (const auto &s : d.address_stripes) {
+    StripePlan sp{s.name, {s.base, s.size}, s.stripe_bytes, s.line_bytes, {}, 0};
+    sp.members.reserve(s.members.size());
+    for (unsigned h = 0; h < s.members.size(); ++h) {
+      const auto &m = s.members[h];
+      sp.members.push_back({plan.target_index(m.target), m.flow, m.local_address, h});
+    }
+    plan.stripes.push_back(std::move(sp));
+  }
+  std::ranges::sort(plan.stripes, {}, [](const StripePlan &s) { return s.window.base; });
+  unsigned next_dest = static_cast<unsigned>(plan.windows().size());
+  for (auto &sp : plan.stripes) {
+    sp.destination_base = next_dest;
+    next_dest += static_cast<unsigned>(sp.members.size());
+    const auto count = static_cast<unsigned>(sp.members.size());
+    for (const auto &m : sp.members)
+      plan.targets[m.target].stripes.push_back(
+          {sp.window, sp.stripe_bytes, count, m.index, m.local_base, m.flow});
+  }
+}
 void plan_endpoints(NetworkPlan &plan, const Definition &d) {
   const auto options = d.transport.value_or(TransportOptions{});
   const auto layout = layout_mappings(d);
@@ -863,6 +888,7 @@ void plan_endpoints(NetworkPlan &plan, const Definition &d) {
       if (const auto it = std::ranges::find(plan.targets, *s.translation_target, &TargetPlan::name);
           it != plan.targets.end())
         it->translation_target = true;
+  plan_stripes(plan, d);
   plan_axi5_attributes(plan);
   plan.extended_result = has_translation_fault_path(d);
   plan.extended_read_ok = std::ranges::any_of(plan.targets, [](const TargetPlan &t) {

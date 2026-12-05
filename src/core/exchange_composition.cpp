@@ -14,6 +14,7 @@
 #include "ir_cone.hpp"
 #include "link_parity.hpp"
 #include "link_pipeline.hpp"
+#include "mapping_decode.hpp"
 #include "network_plan_profiles.hpp"
 #include "piece_count.hpp"
 #include "qos_budget.hpp"
@@ -4881,8 +4882,30 @@ private:
                              [&](const AddressWindow &r) { return std::pair{r, m.flow}; });
     std::ranges::sort(rows, {}, [](const auto &x) { return x.first.base; });
     const auto bits = b.ir.values.at(address.index).width, width = tp.flow_bits();
-    auto flow = b.constant(width, rows.back().second);
-    for (auto k = rows.size() - 1; k-- > 0;) {
+    if (tp.stripes.empty()) {
+      auto flow = b.constant(width, rows.back().second);
+      for (auto k = rows.size() - 1; k-- > 0;) {
+        const auto &[w, f] = rows[k];
+        const auto offset = b.binary(Op::Subtract, address, b.constant(bits, w.base));
+        flow = b.select(b.binary(Op::UnsignedLess, offset, b.constant(bits, w.size)),
+                        b.constant(width, f), flow);
+      }
+      return flow;
+    }
+    auto flow = b.constant(width, tp.stripes.back().flow);
+    for (auto k = tp.stripes.size() - 1; k-- > 0;) {
+      const auto &ts = tp.stripes[k];
+      const unsigned g = static_cast<unsigned>(std::countr_zero(ts.stripe_bytes));
+      const unsigned m_bits = static_cast<unsigned>(std::countr_zero(ts.members));
+      const auto member = c.eq(b.slice(address, g, m_bits), ts.member_index);
+      const auto hit =
+          bits < 64 && ts.window.size == (std::uint64_t{1} << bits)
+              ? member
+              : c.and_(mapping_decode::stripe_hit(b, address, bits, ts.window, g, ts.members),
+                       member);
+      flow = b.select(hit, b.constant(width, ts.flow), flow);
+    }
+    for (auto k = rows.size(); k-- > 0;) {
       const auto &[w, f] = rows[k];
       const auto offset = b.binary(Op::Subtract, address, b.constant(bits, w.base));
       flow = b.select(b.binary(Op::UnsignedLess, offset, b.constant(bits, w.size)),
@@ -5035,8 +5058,29 @@ private:
     std::vector<ValueId> bits;
     std::ranges::transform(roots->second, std::back_inserter(bits),
                            [&](int root) { return decide(decided, root); });
-    return std::accumulate(std::next(bits.begin()), bits.end(), bits.front(),
-                           [&](ValueId low, ValueId bit) { return b.concat(bit, low); });
+    auto result = std::accumulate(std::next(bits.begin()), bits.end(), bits.front(),
+                                  [&](ValueId low, ValueId bit) { return b.concat(bit, low); });
+    if (plan.stripes.empty())
+      return result;
+    const auto &source = plan.sources[si].name;
+    for (const auto &stripe : plan.stripes) {
+      if (!stripe_reaches(plan, source, stripe))
+        continue;
+      const unsigned g = static_cast<unsigned>(std::countr_zero(stripe.stripe_bytes));
+      std::vector<unsigned> table;
+      table.reserve(stripe.members.size());
+      std::ranges::transform(stripe.members, std::back_inserter(table),
+                             [&](const auto &m) { return plan.flow_group(m.target, m.flow); });
+      const auto dest = mapping_decode::member_table(b, address, g, table, plan.target_bits);
+      if (stripe.window.size == (std::uint64_t{1} << width)) {
+        result = dest;
+      } else {
+        const auto hit = mapping_decode::stripe_hit(b, address, width, stripe.window, g,
+                                                    static_cast<unsigned>(stripe.members.size()));
+        result = b.select(hit, dest, result);
+      }
+    }
+    return result;
   }
   // The destinations a switch input carries that leave by this output: the selection of one
   // candidate. A response route is the source slot (2i writes, 2i + 1 reads), a request route the

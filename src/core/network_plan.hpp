@@ -60,6 +60,48 @@ struct DecodeEntry {
   unsigned target = 0, mapping = 0;
   bool operator==(const DecodeEntry &) const = default;
 };
+// One member of a planned striped address region.
+struct StripeMemberPlan {
+  unsigned target = 0;
+  unsigned flow = 0;
+  std::uint64_t local_base = 0;
+  unsigned index = 0;
+  bool operator==(const StripeMemberPlan &) const = default;
+};
+// One planned striped address region, in base order.
+struct StripePlan {
+  std::string name;
+  AddressWindow window;
+  std::uint64_t stripe_bytes = 0;
+  std::optional<std::uint64_t> line_bytes = std::nullopt;
+  std::vector<StripeMemberPlan> members;
+  unsigned destination_base = 0;
+  AddressWindow admitted_pages() const {
+    const auto first = window.base & ~std::uint64_t{4095};
+    const auto end = (window.base + window.size + 4095) & ~std::uint64_t{4095};
+    return {first, end - first};
+  }
+  std::vector<std::uint64_t> cut_pages() const {
+    std::vector<std::uint64_t> pages;
+    const auto end = window.base + window.size;
+    if (window.base % 4096)
+      pages.push_back(window.base / 4096);
+    if (end % 4096 && (pages.empty() || pages.front() != end / 4096))
+      pages.push_back(end / 4096);
+    return pages;
+  }
+  bool operator==(const StripePlan &) const = default;
+};
+// One stripe membership attached to a target plan, in region base then member order.
+struct TargetStripePlan {
+  AddressWindow window;
+  std::uint64_t stripe_bytes = 0;
+  unsigned members = 0;
+  unsigned member_index = 0;
+  std::uint64_t local_base = 0;
+  unsigned flow = 0;
+  bool operator==(const TargetStripePlan &) const = default;
+};
 // The (write, read) state bits a converter adds to its burst engine.
 using StateBits = std::pair<unsigned, unsigned>;
 // A pipe inside an endpoint, in the endpoint's domain: its storage resource
@@ -176,7 +218,8 @@ struct TargetPlan {
   std::vector<unsigned> axqos_levels;
   unsigned hmaster_bits = 0, hprot_bits = 4;
   bool hnonsec = false;
-  std::vector<MappingPlan> mappings; // in base order
+  std::vector<MappingPlan> mappings;     // in base order
+  std::vector<TargetStripePlan> stripes; // in region base then member order
   // data_bits is the endpoint engine width (a narrow APB target keeps the network width) and
   // apb_bits a narrow APB target's physical width.
   unsigned local_bits = 32, data_bits = 32, apb_bits = 32, hresp_bits = 1, outstanding = 1;
@@ -238,13 +281,18 @@ struct PairPlan {
   std::string limit_field{};
   bool operator==(const PairPlan &) const = default;
 };
-// The route of a source's decode misses: the default target, the window a miss moves into (first
-// in base order of the miss mapping's target flow) and its flow pair (that target flow, the lowest
-// reaching route class). Miss mapping: the selected block's owner, or a named target's smallest.
+// The route of a source's decode misses: the default target, the window a miss moves into, its
+// flow pair (target flow, lowest reaching route class), the winning mapping or stripe entry, its
+// mode plane, and the error-log steering block and kept-bits mask.
 struct MissRoute {
   unsigned target = 0;
-  AddressWindow window;
+  AddressWindow window{};
   unsigned target_path = 0, source_path = 0;
+  std::size_t entry = 0;
+  bool stripe = false;
+  unsigned plane = 0;
+  std::uint64_t kept_base = 0;
+  std::uint64_t kept_bits = 0;
   bool operator==(const MissRoute &) const = default;
 };
 struct TargetReach {
@@ -308,12 +356,16 @@ struct TargetIdLayout {
   unsigned bits() const { return flow_bits + index_bits + id_bits; }
   bool operator==(const TargetIdLayout &) const = default;
 };
-// Derived once after route planning, indexed by source and target position. The implicit mapping
-// and miss route of a source are values, so subsequent profile and obligation queries share them.
+// Derived once after route planning, indexed by source position. Either misses complete locally
+// at the source (local = true, route = nullopt) or route to a target window (route set).
+struct SourceMissPlan {
+  bool local = false;
+  std::optional<MissRoute> route;
+  bool operator==(const SourceMissPlan &) const = default;
+};
 struct RouteIndex {
   std::vector<std::vector<TargetReach>> reaching;
-  std::vector<std::optional<std::pair<unsigned, std::size_t>>> implicit_misses;
-  std::vector<std::optional<MissRoute>> misses;
+  std::vector<SourceMissPlan> miss_plans;
   TargetIdNumbering target_ids;
   std::vector<TargetIdLayout> target_id_layouts; // by target
   bool operator==(const RouteIndex &) const = default;
@@ -590,6 +642,7 @@ struct NetworkPlan {
   bool observes_miss_address = false;
   std::vector<PairPlan> pairs;
   std::vector<DecodeEntry> decode;
+  std::vector<StripePlan> stripes;
   RouteIndex route_index;
   // Switches of both directions in identity order; the links of each direction (request first) in
   // graph order: entry attachments, switch edges, exit attachments.

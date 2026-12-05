@@ -1,12 +1,8 @@
 # Diagnostics
 
-A diagnostic contains a code, field path and message. It can also contain a
-source line and column, and notes.
-
-This page lists the codes that a definition, a command line or an input file
-can produce. Codes in the internal-check table below and unlisted codes, such
-as `NCL_INTERNAL_` codes, report a failed internal check of the generator.
-Report these as defects and include the definition.
+Each diagnostic gives a code, field path and message. It can also include a
+source location and notes. Report the internal checks below and unlisted codes
+such as `NCL_INTERNAL_` as defects. Include the definition.
 
 | Internal check | Condition |
 | --- | --- |
@@ -47,6 +43,7 @@ Report these as defects and include the definition.
 | `NCL_ADDRESS_TABLE_INPUT` | Artifact set has missing, duplicate or conflicting table inputs |
 | `NCL_IPXACT_INPUT` | Invalid IP-XACT vendor, library or version text, or an artifact set that is not from this definition |
 | `NCL_IPXACT_NAME` | Two IP-XACT elements of one kind have the same name, such as an initiator and a target of the same name |
+| `NCL_IPXACT_STRIPE` | IP-XACT output requested for a definition with `address_stripes` |
 
 See [definition](definition.md), [CLI](cli.md) and [output formats](outputs.md).
 The codes of the C++ tree helper are in
@@ -111,7 +108,7 @@ See [protocols](protocols.md), [transactions](transactions.md),
 | Code | Condition |
 | --- | --- |
 | `NCL_CONNECTIVITY_REQUIRED` | No explicit connectivity choice |
-| `NCL_CONNECTIVITY_REFERENCE` | Unknown or unreachable endpoint, out-of-range `source_path` or `target_path`, or no mapping within the initiator address limit |
+| `NCL_CONNECTIVITY_REFERENCE` | Unknown or unreachable endpoint, out-of-range `source_path` or `target_path`, or no mapping within the initiator address limit. Also reported when `default_target` or an initiator needing a target miss path reaches no unshadowed routing window |
 | `NCL_CONNECTIVITY_DUPLICATE`, `NCL_CONNECTIVITY_OVERLAP` | Repeated flow pair or overlapping shorthand initiator rows |
 | `NCL_CONNECTIVITY_UNUSED_SOURCE`, `NCL_CONNECTIVITY_UNUSED_TARGET` | Unused endpoint or mapping block |
 | `NCL_SOURCE_PATH`, `NCL_TARGET_PATH` | Invalid route class or target flow definitions or mapping flow selections, including unsupported [route class connectivity within a page](address-map.md#target-mappings) |
@@ -165,6 +162,9 @@ See [network](network.md), [arbitration](arbitration.md) and [pipes](pipes.md).
 | `NCL_MIRROR_RENAME`, `NCL_MIRROR_OVERRIDE` | Invalid suffix transformation or invalid mirrored link override |
 | `NCL_ADDRESS_WIDTH` | Global `address_width` outside 2 to 48 |
 | `NCL_ADDRESS_RANGE` | Invalid address string or mapping range, alignment or size. Includes `error_logging.registers.local_address` |
+| `NCL_STRIPE_SHAPE` | Invalid striped region member count, stripe size, alignment, range, member or reaching initiator protocol, data width, access, exclusive mode, read side effects or `when` condition |
+| `NCL_STRIPE_CONNECTIVITY` | A route class reaches some members of a striped region but not all |
+| `NCL_STRIPE_LINE` | Invalid `line_bytes`, stripe size or base not a multiple of `line_bytes`, or a member local interval aliases another mapping or region |
 
 See [address maps](address-map.md) and [definition shorthand](definition.md).
 

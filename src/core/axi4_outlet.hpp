@@ -4,6 +4,7 @@
 
 #include "component.hpp"
 #include "exclusive.hpp"
+#include "mapping_decode.hpp"
 #include <nocloom/definition.hpp>
 #include <optional>
 
@@ -246,6 +247,7 @@ struct Axi4OutletProfile {
   bool atomic = false;
   unsigned pair_tag_bits = 0;
   AtomicAccess atomic_target = AtomicAccess::None;
+  std::vector<mapping_decode::StripeMemberMapping> stripes{};
 };
 // AXI ID width at the target port: port_id_bits, else id_bits plus the source
 // index bits when more than one burst is in flight, plus the flow bits.

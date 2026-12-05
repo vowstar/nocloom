@@ -341,7 +341,7 @@ CompactOutletLowering::CompactOutletLowering(const Axi4OutletProfile &p, unsigne
                       : p.read_cursor_bits),
       w_addr_bits(p.write_address_bits), ilv(p.interleave),
       direct(p.interleave && p.response_direct), report_only(timeout && !p.timeout_error_on_expiry),
-      write_timer(timeout && !p.read_only), windowed(!p.mappings.empty()),
+      write_timer(timeout && !p.read_only), windowed(!p.mappings.empty() || !p.stripes.empty()),
       share_resp(ilv && !p.separate), axi_len_bits(p.axi_len_bits.value_or(p.packet_len_bits)),
       zero(l.bind("c.zero", l.bit(0))), one(l.bind("c.one", l.bit(1))),
       const_r_src(const_src ? l.num(p.source_bits, 2 * p.id_sources[0] + 1) : zero),
@@ -437,6 +437,8 @@ ValueId CompactOutletLowering::owner_flags(ValueId user) {
 }
 
 ValueId CompactOutletLowering::field_flow(ValueId address) {
+  if (!p.stripes.empty())
+    return mapping_decode::flow(l, address, address_bits, p.mappings, p.stripes, flow_bits);
   const auto fallback = p.mappings.back().flow;
   auto flow = l.num(flow_bits, fallback);
   for (const auto &mapping : p.mappings)
@@ -451,7 +453,7 @@ ValueId CompactOutletLowering::decode_flow(ValueId address) {
     return zero;
   const auto width = target_id_bits - flow_bits;
   return p.id_route || !width
-             ? mapping_decode::flow(l, address, address_bits, p.mappings, flow_bits)
+             ? mapping_decode::flow(l, address, address_bits, p.mappings, p.stripes, flow_bits)
              : field_flow(address);
 }
 
@@ -467,9 +469,9 @@ ValueId CompactOutletLowering::target_id(ValueId source, std::optional<ValueId> 
       auto folded = fold_id(source, id, direction, width);
       if (!p.id_route->target_paths.empty()) {
         auto number = l.num(width, fold_slices(p.id_route->target_paths.front(), width));
-        const auto flow =
-            flow_bits ? mapping_decode::flow(l, address, address_bits, p.mappings, flow_bits)
-                      : zero;
+        const auto flow = flow_bits ? mapping_decode::flow(l, address, address_bits, p.mappings,
+                                                           p.stripes, flow_bits)
+                                    : zero;
         for (unsigned g = 1; g < p.id_route->target_paths.size(); ++g)
           number = l.pick(l.eq(flow, g),
                           l.num(width, fold_slices(p.id_route->target_paths[g], width)), number);
@@ -531,9 +533,9 @@ ValueId CompactOutletLowering::miss(ValueId address) {
   if (!windowed)
     return zero;
   const std::uint64_t space = std::uint64_t{1} << address_bits;
-  return l.inv(p.mappings.front().size == space
+  return l.inv(p.stripes.empty() && p.mappings.front().size == space
                    ? one
-                   : mapping_decode::any(l, address, address_bits, p.mappings));
+                   : mapping_decode::any(l, address, address_bits, p.mappings, p.stripes));
 }
 
 ValueId CompactOutletLowering::unknown_source(ValueId source, unsigned direction) {
@@ -544,7 +546,8 @@ ValueId CompactOutletLowering::unknown_source(ValueId source, unsigned direction
 }
 
 ValueId CompactOutletLowering::localized(ValueId address) {
-  return p.mappings.empty() ? address : mapping_decode::local(l, address, address_bits, p.mappings);
+  return !windowed ? address
+                   : mapping_decode::local(l, address, address_bits, p.mappings, p.stripes);
 }
 
 ValueId CompactOutletLowering::owner_order(ValueId src_a, std::optional<ValueId> id_a,
@@ -2606,9 +2609,9 @@ void CompactOutletLowering::build() {
     l.b.update(aw_cache, l.pick(w_aw_port_load, c_val, aw_cache));
     l.b.update(aw_prot, l.pick(w_aw_port_load, p_val, aw_prot));
     if (p.region_port) {
-      const auto reg_v = p.mappings.empty()
-                             ? l.num(4, 0)
-                             : mapping_decode::region(l, raw_a, address_bits, p.mappings);
+      const auto reg_v =
+          !windowed ? l.num(4, 0)
+                    : mapping_decode::region(l, raw_a, address_bits, p.mappings, p.stripes);
       l.b.update(aw_region, l.pick(w_aw_port_load, reg_v, aw_region));
     }
     if (!p.axqos_levels.empty()) {
@@ -2814,9 +2817,9 @@ void CompactOutletLowering::build() {
     if (target_id_bits)
       l.b.update(ar_id, l.pick(take_r_native, r_req_key, ar_id));
     if (p.region_port) {
-      const auto reg_v = p.mappings.empty()
-                             ? l.num(4, 0)
-                             : mapping_decode::region(l, raw_ra, address_bits, p.mappings);
+      const auto reg_v =
+          !windowed ? l.num(4, 0)
+                    : mapping_decode::region(l, raw_ra, address_bits, p.mappings, p.stripes);
       l.b.update(ar_region, l.pick(take_r_native, reg_v, ar_region));
     }
     if (!p.axqos_levels.empty()) {

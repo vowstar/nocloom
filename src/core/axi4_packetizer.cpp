@@ -4,6 +4,7 @@
 #include "byte_groups.hpp"
 #include "diagnostic.hpp"
 #include "logic.hpp"
+#include "mapping_decode.hpp"
 #include "message.hpp"
 #include "piece_count.hpp"
 #include "strobe_lanes.hpp"
@@ -12,6 +13,7 @@
 #include <bit>
 #include <map>
 #include <numeric>
+#include <span>
 #include <tuple>
 
 namespace nocloom::detail {
@@ -51,12 +53,16 @@ struct PacketizerLowering {
             std::ranges::any_of(p.windows, [](const auto &w) { return w.align_wrap_write; })),
         source_wrap_replay(
             std::ranges::any_of(p.windows, [](const auto &w) { return w.replay_wrap_at_source; })),
-        groups(std::max(p.translation_window ? p.translation_window->group + 1 : 0U,
-                        std::accumulate(p.windows.begin(), p.windows.end(),
-                                        p.fallback ? p.fallback->group + 1 : 0U,
-                                        [](unsigned most, const auto &w) {
-                                          return std::max(most, w.group + 1);
-                                        }))),
+        groups(std::max(
+            p.translation_window ? p.translation_window->group + 1 : 0U,
+            std::accumulate(
+                p.windows.begin(), p.windows.end(), p.fallback ? p.fallback->group + 1 : 0U,
+                [](unsigned most, const auto &w) {
+                  most = std::max(most, w.group + 1);
+                  if (!w.stripe_groups.empty())
+                    most = std::max(most, *std::ranges::max_element(w.stripe_groups) + 1);
+                  return most;
+                }))),
         gb(std::bit_width(groups)), unlimited(l.num(wide, (std::uint64_t{1} << ab) * 2 - 1)),
         contexts(multi ? std::min(p.max_outstanding, piece_count::kInFlight) : 1),
         read_contexts(source_wrap_replay ? p.max_outstanding : contexts),
@@ -255,12 +261,53 @@ struct PacketizerLowering {
   }
   // The group of the window holding the key's address, one past the largest outside every window.
   ValueId group_of(const Key &at) {
-    return per_window(
-        at, l.num(gb, groups), [&](const Axi4PacketWindow &w) { return l.num(gb, w.group); },
-        [](const Axi4PacketWindow &w) { return w.group; });
+    if (std::ranges::none_of(p.windows,
+                             [](const Axi4PacketWindow &w) { return !w.stripe_groups.empty(); }))
+      return per_window(
+          at, l.num(gb, groups), [&](const Axi4PacketWindow &w) { return l.num(gb, w.group); },
+          [](const Axi4PacketWindow &w) { return w.group; });
+    const auto outside = l.num(gb, groups);
+    auto beyond = p.fallback ? l.num(gb, p.fallback->group) : outside;
+    if (p.fallback && at.error)
+      beyond = l.pick(*at.error, beyond, outside);
+    auto decode = [&](ValueId address) {
+      std::vector<AddressWindow> windows;
+      std::vector<unsigned> classes;
+      std::vector<ValueId> values;
+      std::map<std::pair<unsigned, std::size_t>, unsigned> seen;
+      for (std::size_t idx = 0; idx < p.windows.size(); ++idx) {
+        const auto &w = p.windows[idx];
+        windows.push_back(w.window);
+        if (w.stripe_groups.empty()) {
+          const auto [it, fresh] =
+              seen.try_emplace({0U, w.group}, static_cast<unsigned>(values.size()));
+          if (fresh)
+            values.push_back(l.num(gb, w.group));
+          classes.push_back(it->second);
+        } else {
+          classes.push_back(static_cast<unsigned>(values.size()));
+          values.push_back(
+              mapping_decode::member_table(l.b, address, w.stripe_bits, w.stripe_groups, gb));
+        }
+      }
+      std::vector<AddressWindow> whole;
+      std::vector<unsigned> kept;
+      for (std::size_t k = 0; k < p.windows.size(); ++k)
+        if (!p.windows[k].partial) {
+          whole.push_back(windows[k]);
+          kept.push_back(classes[k]);
+        }
+      const bool partial = at.error && whole.size() < windows.size();
+      const auto all = l.window_class(widen(address), windows, classes, values, beyond);
+      return partial ? l.pick(*at.error,
+                              l.window_class(widen(address), whole, kept, values, beyond), all)
+                     : all;
+    };
+    const auto now = decode(at.address);
+    return at.held ? l.pick(at.held->first, decode(at.held->second), now) : now;
   }
   static auto limit_key(const Axi4PacketWindow &w) {
-    return std::tuple{w.align_bytes, w.max_bytes, w.boundary_bytes};
+    return std::tuple{w.align_bytes, w.max_bytes, w.boundary_bytes, w.miss_stops};
   }
   static auto miss_key(const Axi4PacketWindow &w) {
     return w.miss ? std::tuple{true, w.miss->base, w.miss->size}
@@ -366,6 +413,7 @@ struct PacketizerLowering {
       ValueId plus(ValueId a, ValueId c) { return l.plus(a, c); }
       ValueId inc(ValueId a) { return l.inc(a); }
       ValueId lesser(ValueId a, ValueId c) { return l.lesser(a, c); }
+      ValueId below(ValueId a, ValueId c) { return l.below(a, c); }
       ValueId is_zero(ValueId a) { return l.eq(a, 0); }
       ValueId pick(ValueId c, ValueId t, ValueId f) { return l.pick(c, t, f); }
     } offsets{l, past_top};
@@ -401,6 +449,8 @@ struct PacketizerLowering {
         reaches(top), per_window(
                           at, reaches(past_top),
                           [&](const Axi4PacketWindow &w) {
+                            if (!w.miss_stops.empty())
+                              return reaches(window_packet_end(offsets, w, o));
                             return l.either(reaches(from(w.align_bytes, w.max_bytes)),
                                             reaches(from(w.boundary_bytes, w.boundary_bytes)));
                           },
@@ -2269,14 +2319,26 @@ Result<NodeHardware> lower_axi4_packetizer(const Axi4PacketizerProfile &p) {
       (p.max_outstanding > 1 && p.tag_bits < tag_need) || ab < 32 || ab > 48 ||
       !std::has_single_bit(p.data_bits) || p.data_bits < 32 || p.data_bits > 1024 ||
       (p.result_bits != 2 && p.result_bits != 3) ||
-      std::ranges::any_of(p.windows,
-                          [&](const auto &w) {
-                            return !w.window.size || !std::has_single_bit(w.boundary_bytes) ||
-                                   w.window.base % w.boundary_bytes ||
-                                   w.window.size % w.boundary_bytes ||
-                                   w.window.base + w.window.size > (std::uint64_t{1} << ab) ||
-                                   w.boundary_bytes > w.window.size || bad_limits(w, bytes);
-                          }) ||
+      std::ranges::any_of(
+          p.windows,
+          [&](const auto &w) {
+            const bool bad_stripe =
+                !w.stripe_groups.empty() &&
+                (w.stripe_groups.size() < 2 || w.stripe_groups.size() > 256 ||
+                 !std::has_single_bit(w.stripe_groups.size()) ||
+                 w.stripe_bits + std::countr_zero(w.stripe_groups.size()) > ab ||
+                 (std::uint64_t{1} << w.stripe_bits) < w.boundary_bytes ||
+                 w.window.base % (std::uint64_t{1}
+                                  << (w.stripe_bits + std::countr_zero(w.stripe_groups.size()))) !=
+                     0 ||
+                 w.window.size % (std::uint64_t{1}
+                                  << (w.stripe_bits + std::countr_zero(w.stripe_groups.size()))) !=
+                     0);
+            return !w.window.size || !std::has_single_bit(w.boundary_bytes) ||
+                   w.window.base % w.boundary_bytes || w.window.size % w.boundary_bytes ||
+                   w.window.base + w.window.size > (std::uint64_t{1} << ab) ||
+                   w.boundary_bytes > w.window.size || bad_limits(w, bytes) || bad_stripe;
+          }) ||
       (p.fallback &&
        (!p.source_miss || !p.fallback->miss || p.fallback->exact ||
         !std::has_single_bit(p.fallback->boundary_bytes) || bad_limits(*p.fallback, bytes))) ||

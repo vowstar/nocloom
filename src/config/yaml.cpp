@@ -667,6 +667,44 @@ void error_logging(Reader &r, const YAML::Node &node, Definition &d) {
   }
 }
 
+void address_stripes(Reader &r, const YAML::Node &list, Definition &d) {
+  const std::string at = "address_stripes";
+  r.sequence(list, at);
+  for (std::size_t i = 0; i < list.size(); ++i) {
+    const auto path = at + "[" + std::to_string(i) + "]";
+    const auto item = list[i];
+    r.note(path, item.Mark());
+    if (item.IsMap() && item["when"])
+      r.fail("NCL_STRIPE_SHAPE", path + ".when",
+             "Mode conditions are not supported on striped address regions", item["when"].Mark());
+    r.object(item, path, {"name", "base", "size", "stripe_bytes", "members", "line_bytes"});
+    auto &stripe = d.address_stripes.emplace_back();
+    stripe.name = r.string(r.field(item, "name", path + ".name"), path + ".name");
+    stripe.base = r.address(r.field(item, "base", path + ".base"), path + ".base");
+    stripe.size = r.address(r.field(item, "size", path + ".size"), path + ".size");
+    stripe.stripe_bytes = r.integer<std::uint64_t>(
+        r.field(item, "stripe_bytes", path + ".stripe_bytes"), path + ".stripe_bytes");
+    if (item["line_bytes"])
+      stripe.line_bytes = r.integer<std::uint64_t>(
+          r.field(item, "line_bytes", path + ".line_bytes"), path + ".line_bytes");
+    const auto members = r.field(item, "members", path + ".members");
+    r.sequence(members, path + ".members");
+    for (std::size_t j = 0; j < members.size(); ++j) {
+      const auto mp = path + ".members[" + std::to_string(j) + "]";
+      const auto m = members[j];
+      r.note(mp, m.Mark());
+      r.object(m, mp, {"target", "flow", "local_address"});
+      auto &member = stripe.members.emplace_back();
+      member.target = r.string(r.field(m, "target", mp + ".target"), mp + ".target");
+      if (m["flow"])
+        member.flow = r.integer(r.field(m, "flow", mp + ".flow"), mp + ".flow");
+      if (m["local_address"])
+        member.local_address =
+            r.address(r.field(m, "local_address", mp + ".local_address"), mp + ".local_address");
+    }
+  }
+}
+
 Result<ParsedDefinition> parse(std::string_view text, std::string_view source_label) {
   Reader r(text, source_label);
   try {
@@ -723,7 +761,8 @@ Result<ParsedDefinition> parse(std::string_view text, std::string_view source_la
                         "error_logging",
                         "link_timing",
                         "read_write",
-                        "external_components"});
+                        "external_components",
+                        "address_stripes"});
     detail::expand_templates(r, root);
     if (root["arbitration"]) {
       auto arbitration = r.field(root, "arbitration", "arbitration");
@@ -1422,32 +1461,34 @@ Result<ParsedDefinition> parse(std::string_view text, std::string_view source_la
         if (item["dispatch"])
           pipes.dispatch = r.boolean(item["dispatch"], at + ".dispatch");
       }
-      auto mappings = r.field(node, "mappings", path + ".mappings");
-      r.sequence(mappings, path + ".mappings");
-      for (std::size_t m = 0; m < mappings.size(); ++m) {
-        const auto at = path + ".mappings[" + std::to_string(m) + "]";
-        auto mapping = mappings[m];
-        r.object(mapping, at, {"base", "size", "local_address", "when", "flow", "region"});
-        auto &out = d.targets.back().mappings.emplace_back();
-        out.base = r.address(r.field(mapping, "base", at + ".base"), at + ".base");
-        out.size = r.address(r.field(mapping, "size", at + ".size"), at + ".size");
-        if (mapping["local_address"])
-          out.local_address = r.address(r.field(mapping, "local_address", at + ".local_address"),
-                                        at + ".local_address");
-        if (mapping["flow"])
-          out.flow = r.integer(r.field(mapping, "flow", at + ".flow"), at + ".flow");
-        if (mapping["region"])
-          out.region = r.integer(r.field(mapping, "region", at + ".region"), at + ".region");
-        if (mapping["when"]) {
-          // A mode condition: {flag: true | false, ...}.
-          const auto when = r.field(mapping, "when", at + ".when");
-          if (!when.IsMap() || when.size() == 0)
-            r.fail("NCL_SCHEMA_TYPE", at + ".when",
-                   "Expected a nonempty object of address selector values", when.Mark());
-          for (const auto &entry : when) {
-            const auto flag = entry.first.Scalar();
-            out.when[flag] =
-                r.boolean(r.field(when, flag, at + ".when." + flag), at + ".when." + flag);
+      if (node["mappings"] || !root["address_stripes"]) {
+        auto mappings = r.field(node, "mappings", path + ".mappings");
+        r.sequence(mappings, path + ".mappings");
+        for (std::size_t m = 0; m < mappings.size(); ++m) {
+          const auto at = path + ".mappings[" + std::to_string(m) + "]";
+          auto mapping = mappings[m];
+          r.object(mapping, at, {"base", "size", "local_address", "when", "flow", "region"});
+          auto &out = d.targets.back().mappings.emplace_back();
+          out.base = r.address(r.field(mapping, "base", at + ".base"), at + ".base");
+          out.size = r.address(r.field(mapping, "size", at + ".size"), at + ".size");
+          if (mapping["local_address"])
+            out.local_address = r.address(r.field(mapping, "local_address", at + ".local_address"),
+                                          at + ".local_address");
+          if (mapping["flow"])
+            out.flow = r.integer(r.field(mapping, "flow", at + ".flow"), at + ".flow");
+          if (mapping["region"])
+            out.region = r.integer(r.field(mapping, "region", at + ".region"), at + ".region");
+          if (mapping["when"]) {
+            // A mode condition: {flag: true | false, ...}.
+            const auto when = r.field(mapping, "when", at + ".when");
+            if (!when.IsMap() || when.size() == 0)
+              r.fail("NCL_SCHEMA_TYPE", at + ".when",
+                     "Expected a nonempty object of address selector values", when.Mark());
+            for (const auto &entry : when) {
+              const auto flag = entry.first.Scalar();
+              out.when[flag] =
+                  r.boolean(r.field(when, flag, at + ".when." + flag), at + ".when." + flag);
+            }
           }
         }
       }
@@ -1619,6 +1660,8 @@ Result<ParsedDefinition> parse(std::string_view text, std::string_view source_la
       link_timing(r, r.field(root, "link_timing", "link_timing"), d);
     if (root["external_components"])
       external_components(r, r.field(root, "external_components", "external_components"), d);
+    if (root["address_stripes"])
+      address_stripes(r, r.field(root, "address_stripes", "address_stripes"), d);
     auto output = r.field(root, "output", "output");
     r.object(output, "output", {"backend", "language", "register_reset"});
     for (auto [key, expected] :

@@ -125,6 +125,7 @@ burst tags) and `tilelink_uh_target.yaml` (TL-UH packet contexts).
 | Network data width | 32 or 64 bits (`transport.data_width`). The default is the narrowest endpoint data width, where APB counts as 32 bits and the maximum is 64 bits. Both network widths accept the endpoint widths above |
 | Link words and packet limits | A link word has 4, 8, 16 or 32 bytes. Each [pipe stage](docs/pipes.md#stage-lists) follows its side of the chain of width adapters. A connected pair with a full AXI initiator can cap its packets at a power of two of at least one [alignment word](docs/packets.md#bounded-packets) |
 | Address width | 2 to 48 bits. [Full AXI](docs/protocols.md), AHB and Wishbone initiators need at least 12 bits. [TileLink initiators](docs/tilelink.md) need enough bits to address their largest transfer. APB initiators use at most 32 bits. APB, AHB, Wishbone, TileLink and AXI4-Lite targets use at most 32 bits |
+| [Address stripes](docs/address-stripes.md) | AXI4, AXI3 or AXI4-Lite initiators reach 2 to 256 (a power of two) AXI4, AXI3 or AXI4-Lite target flows in equal power-of-two stripes. Each member gets a compact local interval, with stripe-boundary packet cuts and optional cache-line checks |
 | Clock domains | 1 to 64. More than one domain needs a `topology` whose switches name their clock domains. Clock domain crossings connect asynchronous clocks, or related clocks divided from one root |
 | Endpoint clock gating | One gate per zone, one shared gate, a transport gate only, a protocol gate only, or no endpoint gate. See [clock gates](docs/clocks-and-resets.md#clock-gates) |
 | AXI5 interface checks | [Odd parity](docs/axi5-interface-checks.md) on data or on all supported AXI5 and ACE5-Lite port signal groups |
@@ -168,7 +169,7 @@ field path, a message, the file line and column when known, and a [diagnostic co
 | [Definition](docs/definition.md) | Top-level fields, YAML shorthand, C++ types and value limits |
 | [Clocks and resets](docs/clocks-and-resets.md) | Domains, resets, gates, cells, [crossings](docs/clock-crossings.md) and CDC constraints |
 | [Network](docs/network.md) | Connectivity, graphs, routes, route classes, target flows, arbitration, pipes, [read and write paths](docs/read-write-paths.md) and [link parity](docs/link-parity.md). [External components](docs/external-components.md) declare waits outside the network |
-| [Address map](docs/address-map.md) | Mappings, address inputs, decode misses and error responses |
+| [Address map](docs/address-map.md) | Mappings, [address stripes](docs/address-stripes.md), address inputs, decode misses and error responses |
 | [Protocols](docs/protocols.md) | Initiator and target protocols, width conversion and packets |
 | [AXI5](docs/axi5.md) | Properties, [ACE5-Lite](docs/ace5-lite.md), [extended opcodes](docs/ace5-lite-opcodes.md), [untranslated transactions](docs/axi5-untranslated.md), [memory tagging](docs/axi5-mte.md), [atomic transactions](docs/axi5-atomic.md), [data side](docs/axi5-data.md) and [interface checks](docs/axi5-interface-checks.md) |
 | [TileLink](docs/tilelink.md) | Shared fields and integration, [TL-UL](docs/tilelink-ul.md), [TL-UH initiators](docs/tilelink-uh-initiators.md) and [TL-UH targets](docs/tilelink-uh-targets.md) |

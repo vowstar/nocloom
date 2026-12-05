@@ -88,7 +88,11 @@ struct OutletBase {
         max_size(static_cast<unsigned>(std::countr_zero(lanes))), wide_bus(word_bits != 32),
         space(std::uint64_t{1} << bits),
         subpage(std::ranges::any_of(p.mappings,
-                                    [](const AddressMapping &m) { return m.size % 4096 != 0; })),
+                                    [](const AddressMapping &m) { return m.size % 4096 != 0; }) ||
+                std::ranges::any_of(p.stripes,
+                                    [](const mapping_decode::StripeMemberMapping &s) {
+                                      return s.base % 4096 != 0 || s.size % 4096 != 0;
+                                    })),
         zero(l.bind("c.zero", l.bit(0))), one(l.bind("c.one", l.bit(1))), ok(l.b.constant(2, 0)),
         target_error(l.b.constant(2, 2)), timeout(p.timeout_cycles),
         report_only(timeout && !p.timeout_error_on_expiry),
@@ -258,14 +262,18 @@ struct OutletBase {
     return d;
   }
   void load(const Fields &d, const Fields &f, ValueId take) { load_fields(l, d, f, take); }
-  ValueId mapped(ValueId address) { return mapping_decode::any(l, address, bits, p.mappings); }
+  ValueId mapped(ValueId address) {
+    return mapping_decode::any(l, address, bits, p.mappings, p.stripes);
+  }
   // The local address of a global one, before the port narrows it.
   ValueId localized(ValueId address) {
-    return p.mappings.empty() ? address : mapping_decode::local(l, address, bits, p.mappings);
+    return p.mappings.empty() && p.stripes.empty()
+               ? address
+               : mapping_decode::local(l, address, bits, p.mappings, p.stripes);
   }
   // Its low kept bits alone.
   ValueId localized(ValueId address, unsigned kept) {
-    return mapping_decode::local(l, address, bits, p.mappings, kept);
+    return mapping_decode::local(l, address, bits, p.mappings, p.stripes, kept);
   }
   // The code of a read packet's beat at following: a sub-page window
   // re-decodes every later beat, so a WRAP burst that starts in the page
@@ -285,7 +293,7 @@ struct OutletBase {
                        bool denied) {
     // An error request is a decode miss the source sent here: DECERR without access.
     auto code = l.b.select(net_error, l.b.constant(2, 1), ok);
-    if (!p.mappings.empty() && p.mappings.front().size != space) {
+    if ((!p.stripes.empty()) || (!p.mappings.empty() && p.mappings.front().size != space)) {
       // Named first: IR creation order must not depend on argument evaluation.
       const auto hit = mapped(address);
       code = l.b.select(l.both(l.inv(hit), l.inv(net_error)), l.b.constant(2, 1), code);

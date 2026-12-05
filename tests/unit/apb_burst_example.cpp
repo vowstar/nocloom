@@ -617,6 +617,64 @@ TEST_CASE("The map gives internal failure classes and the response at each AXI p
         "AXI initiator cpu1 distinguishes DECERR from SLVERR");
 }
 
+TEST_CASE("slverr_only marks the sub-page remainder beside striped AXI4-Lite targets",
+          "[apb-burst-example]") {
+  for (const std::string sub : {"axi4_lite", "apb3"}) {
+    const auto parsed = nocloom::config::parse(R"(schema_version: 10
+name: slverr_lite_stripe
+address_width: 32
+reset_ports: [{name: reset_n}]
+test_ports: [{name: test}]
+clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n, test_port: test}]
+initiators:
+  - {name: cpu0, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, len_width: 4, slverr_only: true}
+targets:
+  - {name: sub, clock_domain: main, protocol: )" +
+                                               sub + R"(, data_width: 32, address_width: 32,)" +
+                                               (sub == "apb3" ? "" : " attributes: amba,") + R"(
+     mappings: [{base: '0x0', size: '0x200'}]}
+  - {name: lite0, clock_domain: main, protocol: axi4_lite, data_width: 32, address_width: 32, attributes: amba}
+  - {name: lite1, clock_domain: main, protocol: axi4_lite, data_width: 32, address_width: 32, attributes: amba}
+address_stripes:
+  - name: sreg
+    base: '0x80000000'
+    size: '0x2000'
+    stripe_bytes: 64
+    members: [{target: lite0, local_address: '0x0'}, {target: lite1, local_address: '0x0'}]
+connectivity: all
+output: {backend: verilog, language: verilog_2001}
+)");
+    REQUIRE(parsed);
+    const auto result = nocloom::generate(parsed.value().definition);
+    const auto first =
+        result.diagnostics().empty() ? std::string() : result.diagnostics().front().message;
+    CAPTURE(sub, first);
+    REQUIRE(result);
+    const auto note = std::string("_SLVERR_at_slverr_only_initiators");
+    // Every sub-page remainder and unmapped rule, at any depth, names the SLVERR answer.
+    std::function<void(const nlohmann::json &, unsigned &)> walk = [&](const auto &j,
+                                                                       unsigned &seen) {
+      if (!j.is_object() && !j.is_array())
+        return;
+      for (const auto &[key, value] : j.items()) {
+        if ((key == "subpage_remainder" || key == "unmapped") && value.is_string()) {
+          CHECK(value.template get<std::string>().ends_with(note));
+          seen += key == "subpage_remainder";
+        }
+        walk(value, seen);
+      }
+    };
+    for (const auto &a : result.value()) {
+      if (!a.path.ends_with(".map.json") && !a.path.ends_with(".bundle.json"))
+        continue;
+      CAPTURE(sub, a.path);
+      unsigned seen = 0;
+      walk(nlohmann::json::parse(a.text), seen);
+      CHECK(seen > 0);
+    }
+  }
+}
+
 TEST_CASE("Only AXI initiators may set slverr_only", "[apb-burst-example]") {
   auto d = public_apb();
   auto &source = d.initiators[1];

@@ -33,6 +33,7 @@ struct PageOffsets {
   static Value plus(Value a, Value b) { return a + b; }
   static Value inc(Value a) { return a + 1; }
   static Value lesser(Value a, Value b) { return std::min(a, b); }
+  static Value below(Value a, Value b) { return a < b; }
   static Value is_zero(Value a) { return a == 0 ? 1 : 0; }
   static Value pick(Value c, Value t, Value f) { return c != 0 ? t : f; }
 };
@@ -402,8 +403,27 @@ private:
   struct Start {
     std::uint64_t address = 0, count = 0;
   };
-  // The start addresses of the range by window and page offset. Starts that share both have the
-  // same packets, so one of them stands for all.
+  // Starts a page apart have the same packet cuts. Keep the member phase too when
+  // a stripe cycle spans pages. Count repeated cycles, even for a multi-GiB member.
+  static void add_starts(std::vector<Start> &starts, std::uint64_t start, std::uint64_t count,
+                         const Axi4PacketWindow *window) {
+    if (!window || window->stripe_groups.empty()) {
+      starts.push_back({start, count});
+      return;
+    }
+    const auto grain = std::uint64_t{1} << window->stripe_bits;
+    const auto period = std::max<std::uint64_t>(1, grain * window->stripe_groups.size() / page);
+    const auto run = std::max<std::uint64_t>(1, grain / page);
+    const auto limit = std::min(count, period);
+    for (std::uint64_t i = 0; i < limit;) {
+      const auto address = start + i * page;
+      const auto n = std::min(limit - i, run - address / page % run);
+      const auto tail = count % period;
+      starts.push_back({address, n * (count / period) + (tail > i ? std::min(n, tail - i) : 0)});
+      i += n;
+    }
+  }
+  // Group aligned starts within each interval of the window table.
   void expand_range(unsigned index, const TrafficFlow &flow, unsigned source, bool read,
                     std::uint64_t boundary, std::uint64_t start_alignment,
                     std::span<const Axi4PacketWindow> windows, const std::vector<Rational> &shares,
@@ -420,6 +440,9 @@ private:
       if (top - *low < bytes)
         break;
       const std::uint64_t last = std::min(*high - 1, top - bytes);
+      const auto window = std::ranges::find_if(windows, [&](const Axi4PacketWindow &w) {
+        return *low >= w.window.base && *low - w.window.base < w.window.size;
+      });
       for (std::uint64_t offset = 0; offset + bytes <= page; offset += start_alignment) {
         if (offset % boundary + bytes > boundary)
           continue;
@@ -431,7 +454,8 @@ private:
         // Only the last start of an offset can leave the window.
         const bool leaves = final_start + bytes > *high;
         if (count > (leaves ? 1U : 0U))
-          starts.push_back({start, leaves ? count - 1 : count});
+          add_starts(starts, start, leaves ? count - 1 : count,
+                     window == windows.end() ? nullptr : &*window);
         if (leaves)
           starts.push_back({final_start, 1});
         total += count;
@@ -455,7 +479,11 @@ private:
         if (w == windows.end() || w->miss || (!read && w->refused))
           stop("NCL_TRAFFIC_ADDRESS", at,
                "The address " + hex.str() + " decodes to no target that takes the access");
-        const auto [target, target_flow] = groups_.at(w->group);
+        const auto group =
+            w->stripe_groups.empty()
+                ? w->group
+                : w->stripe_groups[(address >> w->stripe_bits) % w->stripe_groups.size()];
+        const auto [target, target_flow] = groups_.at(group);
         const auto &t = plan_.targets[target];
         if (read && t.write_only)
           stop("NCL_TRAFFIC_ADDRESS", at,
@@ -473,7 +501,7 @@ private:
             stop("NCL_TRAFFIC_ADDRESS", at,
                  "The address " + hex.str() + " decodes to the target " + t.name +
                      ", which route class " + std::to_string(c) + " does not reach");
-          auto &v = variant(index, source, w->group, c, read);
+          auto &v = variant(index, source, group, c, read);
           taken[c].insert(static_cast<unsigned>(&v - m_.variants.data()));
           const Rational packets = share * shares[c];
           auto &slot = v.packets.try_emplace({static_cast<unsigned>(address % 128), size}, zero)

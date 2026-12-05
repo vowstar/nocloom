@@ -2,6 +2,7 @@
 #include "axi5_ports.hpp"
 #include "component.hpp"
 #include "exclusive.hpp"
+#include "mapping_decode.hpp"
 #include <nocloom/definition.hpp>
 #include <optional>
 
@@ -121,6 +122,7 @@ struct BurstOutletProfile {
   // Atomic transaction request fields (message.hpp point 22).
   bool atomic = false;
   unsigned pair_tag_bits = 0;
+  std::vector<mapping_decode::StripeMemberMapping> stripes{};
 };
 std::optional<Diagnostic> burst_outlet_error(const BurstOutletProfile &profile);
 using AhbOutletProfile = BurstOutletProfile;

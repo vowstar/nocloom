@@ -304,7 +304,14 @@ target_compile_options(nocloom_packet_lengths_fixture PRIVATE
 target_sources(nocloom_unit PRIVATE unit/switch_graph.cpp)
 target_sources(nocloom_unit PRIVATE unit/connectivity.cpp)
 target_sources(nocloom_unit PRIVATE unit/canonical.cpp unit/tilelink.cpp)
-target_sources(nocloom_unit PRIVATE unit/address_table.cpp unit/modes.cpp unit/routes.cpp unit/c_header.cpp)
+target_sources(nocloom_unit PRIVATE unit/address_table.cpp unit/modes.cpp unit/routes.cpp unit/c_header.cpp unit/stripe.cpp)
+add_test(NAME stripe_structure COMMAND nocloom_unit "[stripe]")
+set_tests_properties(stripe_structure PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/unit TIMEOUT 120
+  LABELS "unit;quick;ci" PROCESSORS 1)
+add_test(NAME stripe_reports COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/stripe_reports.py
+  $<TARGET_FILE:nocloom_cli> ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(stripe_reports PROPERTIES TIMEOUT 120 LABELS "focused;ci")
 add_test(NAME address_selector_windows COMMAND nocloom_unit "[windows]")
 set_tests_properties(address_selector_windows PROPERTIES
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/unit TIMEOUT 30 LABELS "unit;quick;ci")

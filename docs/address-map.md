@@ -1,8 +1,9 @@
 # Address map
 
-Each target declares one or more global address windows. A mapping contains
-`base`, `size`, optional `local_address`, optional `when` and optional `flow`.
-`local_address` and `flow` default to 0.
+Each target declares one or more global address windows, or belongs to a
+[striped region](address-stripes.md). A mapping contains `base`, `size`,
+optional `local_address`, optional `when` and optional `flow`. `local_address`
+and `flow` default to 0.
 
 ## Target mappings
 
@@ -24,12 +25,17 @@ There is no separate mapping count limit. YAML input still has the
 
 Initiator `address_width` limits global addresses. Target `address_width` limits
 local addresses. Each target flow that connectivity admits for an initiator must
-have a mapping base below that initiator's limit. Address tables clip windows to
-that limit. A routing window is the part of one mapping that one initiator
-decodes to its target.
+have a mapping or striped region base below that initiator's limit. Address
+tables clip windows to that limit. A routing window is the part of one mapping
+that one initiator decodes to its target.
 
 An address in a sub-page tail hole returns an error without accessing a
 neighboring window.
+
+Top-level `address_stripes` declares [striped regions](address-stripes.md)
+instead of per-target mappings. A striped region spreads one global address
+range across several target flows in equal stripes. Each member target sees one
+compact local interval with no holes.
 
 Within one 4 KiB page, each [route class](network.md#endpoint-flows) of an
 initiator that reaches any sub-page routing window must reach all such windows
@@ -73,32 +79,25 @@ Keep address inputs stable during affected traffic. See
 A decode miss makes no target bus access. For a legal atomic access, a whole
 unmapped page completes at the source, even with a named default target. See
 [atomic decode rules](axi5-atomic.md#supported-classes-and-local-answers). For
-ordinary misses,
-set `default_target` to use a connected target's response path. See the
-[miss packet limit](packets.md#miss-packet-limit). That target takes the role
-of the default subordinate that AMBA AXI recommends for an access that does not
-decode (IHI 0022, Read and write response structure).
+ordinary misses, set `default_target` to use a connected target's response path.
+See the [miss packet limit](packets.md#miss-packet-limit). That target takes the
+role of the default subordinate that AMBA AXI recommends for an access that does
+not decode (IHI 0022, Read and write response structure).
 
 Local completion of an ordinary miss requires one outstanding transaction per
-direction and no
-`default_target`. All reachable routing windows must start and end on 4 KiB
-boundaries. Legal AXI bursts stay within one such page.
-Address selectors or a target-response log require a target response path.
-Parity-only logging does not force this path.
-Initiators with multiple outstanding transactions and TL-UH also use that path.
+direction and no `default_target`. All reachable routing windows must start and
+end on 4 KiB boundaries, because legal AXI bursts stay within one page. Address
+selectors, target-response logs, multiple outstanding bursts, TL-UH or
+`qos.shaper` require a target response path. Parity-only logging does not.
 
-Ordinary misses from initiators with `qos.shaper` use a target response path.
-The shaper charges
-the miss at request admission, or the bandwidth marker charges it at
-completion when `qos.marker` is set.
+With `qos.shaper`, the shaper charges the miss at request admission. When
+`qos.marker` is set, the bandwidth marker charges it at completion.
 
-If a miss needs a target and `default_target` is omitted, NocLoom selects the
-target of the smallest reached [aligned block](#overlap-and-packet-boundaries).
-A block counts only when it starts inside the initiator's address space and
-belongs to a mapping of a target flow that the initiator reaches. Equal block
-sizes select the lowest global block base, then the lowest target index (targets
-are indexed in name order). Target access attributes and burst boundaries do not
-affect this choice.
+Without `default_target`, a routed miss uses the
+[four-step order](#default-target-behavior) across connected targets. It checks
+[aligned blocks](#overlap-and-packet-boundaries) and address tables use the same
+rule. Validation fails with `NCL_CONNECTIVITY_REFERENCE` if no unshadowed window
+is reachable. Access attributes and burst boundaries do not affect this choice.
 
 Local misses use no network links and complete independently of target state.
 With `on_expiry: report`, TL-UH and multi-context TL-UL targets can still
@@ -110,9 +109,8 @@ answer later misses. Other expired targets discard them. See
 Each full AXI or AXI4-Lite initiator uses the responses below by default.
 With `slverr_only: true`, decode, target and translation failures return
 SLVERR. An eligible WriteDeferrable retains DEFER and UNSUPPORTED. OKAY and
-EXOKAY keep
-their protocol meanings. A failed exclusive write that completes with OKAY
-still returns OKAY.
+EXOKAY keep their protocol meanings. A failed exclusive write that completes
+with OKAY still returns OKAY.
 
 | Failure | Default AXI response |
 | --- | --- |
@@ -146,11 +144,10 @@ APB initiators report every failure as PSLVERR. AHB initiators report supported
 failures as the two-cycle ERROR response. See [protocols](protocols.md) for
 bufferable AHB writes. Wishbone uses ERR and TileLink uses denied or corrupt.
 
-Internal responses distinguish decode and target failures by default, even
-when every AXI initiator reports failures as SLVERR. A network can use compact
-responses only if every AXI initiator sets `slverr_only: true` and no
-target-response log
-records failure classes. Parity logs can still store their class.
+Internal responses distinguish decode and target failures by default, even when
+every AXI initiator reports SLVERR. Compact responses require `slverr_only: true`
+on every AXI initiator and no class capture in any target-response log. Parity
+logs can still record their class.
 
 In networks with AXI initiators that all report failures as SLVERR, the
 compact format tends to use fewer logic cells. Set
@@ -180,27 +177,38 @@ Mappings can end exactly at the address-space limit.
 
 ## Default-target behavior
 
-An explicit `default_target` must name a connected target. A miss routed to
-that target uses its selected routing window and makes no bus access. In
-normal operation a read returns the requested number of zero-data beats.
-A write consumes all W beats before returning B.
+An explicit `default_target` must name a connected target with a reachable
+unshadowed routing window, or validation fails with
+`NCL_CONNECTIVITY_REFERENCE`. A miss routed there uses its selected routing
+window without a bus access. Reads return the requested number of zero-data
+beats, and writes consume all W beats before returning B.
 
-The smallest reachable mapping whose base fits the initiator's address width
-selects the target flow, with ties resolved by global base and then condition.
-Compare conditions by sorted selector and value pairs, using name order,
-`false` before `true`, and the shorter list first if one is a prefix.
-On that flow, order mappings with routing windows by condition and then
-internal base, and use the first routing window of the first mapping.
+Both named and automatic routed misses choose a target flow in four steps:
+
+| Step | Candidate set | Tie order |
+| --- | --- | --- |
+| 1 | Reachable ordinary mappings with an unshadowed routing window below the initiator address limit | Smallest mapping size (live aligned block for automatic), global base, target name (automatic), condition |
+| 2 | Reachable striped region members below the initiator address limit | Smallest `stripe_bytes`, first-stripe base, target name (automatic) |
+| 3 | Reachable ordinary mappings with an unshadowed routing window across the full address width | Same as step 1 |
+| 4 | Reachable striped region members across the full address width | Same as step 2 |
+
+Conditions sort by selector name, `false` before `true`, shorter prefix first.
+A winning stripe uses its first stripe window. A winning ordinary mapping uses
+the first routing window on that flow in condition then internal base order.
+With target-response error logging, a source reaching one target flow keeps its
+full address. Other automatic misses steer to the winning aligned block, and
+named defaults steer to the smallest aligned block of the miss window (below
+the initiator limit first, then across the full width).
 
 Malformed burst shapes return SLVERR before decode. Width-conversion refusal
 follows decode, so an unmapped request still returns a decode error.
 
-An automatic default uses the smallest reached aligned block below the
-initiator's address limit. A named default derives miss cuts from the whole
-address space. Its boundary is the smaller of the protocol boundary and the
-natural alignment of unconditional reached mapping bases. Zero bases and bases
-at another mapping's end do not narrow it, because no unmapped address lies
-directly below them. Conditional mappings do not narrow it.
+An automatic default cuts misses by the selected mapping's limits. A named
+default derives miss cuts from the whole address space. Its boundary is the
+smaller of the protocol boundary and the natural alignment of unconditional
+reached mapping bases. Zero bases and bases at another mapping's end do not
+narrow it, because no unmapped address lies directly below them. Conditional
+mappings do not narrow it.
 
 The protocol boundary is 4 KiB for AXI, 1 KiB for AHB, or the local address
 space if smaller. APB and AXI4-Lite use the local address space.

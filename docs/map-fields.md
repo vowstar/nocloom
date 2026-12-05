@@ -166,8 +166,9 @@ Use `axi_initiator_failure_responses` for the code at an AXI port. Shared rules
 can describe a decode failure as DECERR inside the network even when every
 AXI port returns SLVERR. When an AXI initiator sets `slverr_only` and the
 network keeps the classified encoding, `unmapped` and each `subpage_remainder`
-end in `_SLVERR_at_slverr_only_initiators`. A log that records the class uses
-the internal encoding.
+end in `_SLVERR_at_slverr_only_initiators`. This includes the
+`subpage_remainder` under `ordinary_mappings` beside address stripes. A log
+that records the class uses the internal encoding.
 
 Ordinary decode misses from initiators with a shaper or marker use a target
 response path.

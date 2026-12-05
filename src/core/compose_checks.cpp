@@ -240,6 +240,9 @@ std::vector<unsigned> route_owners(const NetworkPlan &plan) {
   std::vector<unsigned> owner;
   for (unsigned i = 0; i < plan.targets.size(); ++i)
     owner.insert(owner.end(), plan.targets[i].routes().size(), i);
+  for (const auto &s : plan.stripes)
+    std::ranges::transform(s.members, std::back_inserter(owner),
+                           [](const StripeMemberPlan &m) { return m.target; });
   owner.push_back(static_cast<unsigned>(plan.targets.size()));
   return owner;
 }
@@ -356,18 +359,69 @@ std::vector<std::pair<AddressWindow, std::uint64_t>> reached_windows(const Netwo
       std::ranges::transform(plan.target(r.exit).routes(r.target_path), std::back_inserter(out),
                              [&](const AddressWindow &w) { return std::pair{w, flows}; });
     }
+  for (const auto &s : plan.stripes)
+    if (const auto flows = stripe_reaches(plan, sp.name, s))
+      out.emplace_back(s.window, flows);
   return out;
 }
-// Where a source's misses go: the default target when the switches take its miss window on the
-// miss route, the local destination (targets) without one.
+// Where a source's misses go: the default target when the switches take its miss window (and,
+// when an error log observes miss addresses, its kept-bits steering bounds) on the miss route,
+// the local destination (targets) without one.
 std::optional<unsigned> miss_destination(const NetworkPlan &plan, const SourcePlan &sp,
                                          Decisions &network) {
   const auto at = miss_route(plan, sp.name);
   if (!at)
     return static_cast<unsigned>(plan.targets.size());
-  if (network(at->window.base, std::uint64_t{1} << at->source_path) == at->target)
-    return at->target;
-  return std::nullopt;
+  const auto path = std::uint64_t{1} << at->source_path;
+  if (network(at->window.base, path) != at->target)
+    return std::nullopt;
+  if (plan.observes_miss_address) {
+    const auto mask =
+        sp.address_bits >= 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << sp.address_bits) - 1;
+    const auto lo = at->kept_base & ~at->kept_bits;
+    const auto hi = lo | (at->kept_bits & mask);
+    if (network(lo, path) != at->target || network(hi, path) != at->target)
+      return std::nullopt;
+  }
+  return at->target;
+}
+// Entry route-target self-check when no queued source exists and switch selection probes are
+// not bound: evaluate source/<name>/{write,read}.route_target directly on the lowered IR.
+bool miss_route_target_ok(const ExchangeHardware &h, ConeEvaluator &select, const SourcePlan &sp) {
+  const auto &plan = h.plan;
+  const auto at = miss_route(plan, sp.name);
+  if (!at)
+    return true;
+  if (!plan.target_bits)
+    return at->target == 0 && at->target_path == 0;
+  const std::uint64_t expected = plan.flow_group(at->target, at->target_path);
+  const auto check_addr = [&](std::uint64_t address) {
+    for (const bool read : {false, true}) {
+      if ((read && sp.write_only) || (!read && sp.read_only))
+        continue;
+      const auto prefix = "source/" + sp.name + (read ? "/read.route_" : "/write.route_");
+      const auto t = h.bindings.find(prefix + "target"), a = h.bindings.find(prefix + "address");
+      if (t == h.bindings.end() || a == h.bindings.end())
+        return false;
+      ConeEvaluator::Words pinned{{a->second.index, address}};
+      if (const auto mv = h.bindings.find(prefix + "mmu_valid"); mv != h.bindings.end())
+        pinned[mv->second.index] = 0;
+      if (select(t->second.index, {}, {}, pinned) != expected)
+        return false;
+    }
+    return true;
+  };
+  if (!check_addr(at->window.base))
+    return false;
+  if (plan.observes_miss_address) {
+    const auto mask =
+        sp.address_bits >= 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << sp.address_bits) - 1;
+    const auto lo = at->kept_base & ~at->kept_bits;
+    const auto hi = lo | (at->kept_bits & mask);
+    if (!check_addr(lo) || !check_addr(hi))
+      return false;
+  }
+  return true;
 }
 } // namespace
 
@@ -403,6 +457,27 @@ Status verify_network_decode(const ExchangeHardware &h) {
     if (w.base + w.size < limit)
       probes.insert(w.base + w.size);
   }
+  for (const auto &s : plan.stripes) {
+    const auto &w = s.window;
+    probes.insert(w.base);
+    probes.insert(w.base + w.size - 1);
+    if (w.base)
+      probes.insert(w.base - 1);
+    if (w.base + w.size < limit)
+      probes.insert(w.base + w.size);
+    const auto n = static_cast<unsigned>(s.members.size());
+    const auto stride = s.stripe_bytes * n;
+    std::set<unsigned> sample{0U, n / 2, n - 1};
+    for (unsigned m = 0; m < std::min(n, 8U); ++m)
+      sample.insert(m);
+    for (const auto m : sample) {
+      const auto start = w.base + std::uint64_t{m} * s.stripe_bytes;
+      probes.insert(start);
+      probes.insert(start + s.stripe_bytes - 1);
+      if (w.size >= 2 * stride)
+        probes.insert(start + stride);
+    }
+  }
   auto bound = [&](const std::string &key) -> std::optional<std::size_t> {
     const auto it = h.bindings.find(key);
     return it == h.bindings.end() ? std::nullopt : std::optional{it->second.index};
@@ -413,10 +488,26 @@ Status verify_network_decode(const ExchangeHardware &h) {
       return std::nullopt;
     return h.ir.values.at(*v).state.index;
   };
+  const bool any_queued =
+      std::ranges::any_of(plan.sources, [](const SourcePlan &s) { return s.outstanding > 1; });
   for (const auto &sp : plan.sources) {
     const auto &source = sp.name;
-    if (sp.outstanding < 2)
+    if (sp.outstanding < 2) {
+      const bool trans_always = sp.translation_target && !axi5_request_ports(sp.axi5).mmu_valid;
+      const bool one_dir_split = plan.exchange.read_request && (sp.read_only || sp.write_only);
+      if (!trans_always && !one_dir_split && miss_route(plan, source).has_value()) {
+        if (any_queued) {
+          Decisions network{h, select, sp};
+          if (!miss_destination(plan, sp, network))
+            return fail("Source " + source +
+                        ": the miss route window differs from the switches' selection");
+        } else if (!miss_route_target_ok(h, select, sp)) {
+          return fail("Source " + source +
+                      ": the miss route window differs from the switches' selection");
+        }
+      }
       continue;
+    }
     Decisions network{h, select, sp};
     const auto reached = reached_windows(plan, sp);
     // Flows differ in what they reach: the decode takes the flow of a pinned AxID.

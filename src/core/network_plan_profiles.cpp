@@ -57,27 +57,23 @@ std::uint64_t reaching_flows(const NetworkPlan &plan, const std::string &source,
   const auto &reached = plan.route_index.reaching[*si][*ti];
   return target_path < reached.flows.size() ? reached.flows[target_path] : 0;
 }
-namespace {
-// Global bases: a conditional mapping counts at its own address, not in its plane.
-std::pair<std::uint64_t, std::uint64_t> mapping_key(const NetworkPlan &plan, const MappingPlan &m) {
-  return {m.window.size, m.window.base - (std::uint64_t{m.plane} << plan.plane_shift)};
+std::uint64_t stripe_reaches(const NetworkPlan &plan, const std::string &source,
+                             const StripePlan &stripe) {
+  const auto &m = stripe.members.front();
+  return reaching_flows(plan, source, plan.targets[m.target].name, m.flow);
 }
-// The smallest mapping of a target that some route class of the source reaches, the lowest based
-// among
-// equal sizes.
-const MappingPlan *smallest_reached(const NetworkPlan &plan, const std::string &source,
-                                    unsigned target) {
-  const MappingPlan *best = nullptr;
-  const auto bits = plan.sources[*source_index(plan, source)].address_bits;
-  const auto key = [&](const MappingPlan &m) {
-    return std::tuple_cat(mapping_key(plan, m), std::tie(m.when));
-  };
-  for (const auto &m : plan.targets[target].mappings)
-    if (mapping_key(plan, m).second >> bits == 0 &&
-        reaching_flows(plan, source, plan.targets[target].name, m.flow) &&
-        (!best || key(m) < key(*best)))
-      best = &m;
-  return best;
+namespace {
+AddressWindow stripe_miss_window(const TargetStripePlan &ts) {
+  return stripe_first_window(ts.window.base, ts.stripe_bytes, ts.member_index);
+}
+// Number of distinct (target, target_flow) destinations a source reaches.
+unsigned reached_destination_count(const NetworkPlan &plan, unsigned si) {
+  return std::transform_reduce(plan.route_index.reaching[si].begin(),
+                               plan.route_index.reaching[si].end(), 0U, std::plus<>{},
+                               [](const auto &reached) {
+                                 return static_cast<unsigned>(std::ranges::count_if(
+                                     reached.flows, [](std::uint64_t mask) { return mask != 0; }));
+                               });
 }
 } // namespace
 // The boundary of a target's protocol: AXI min(4 KiB, local space), AHB min(1 KiB, local space),
@@ -113,31 +109,55 @@ std::optional<DecodeEntry> select_default_mapping(std::span<const DecodeEntry> m
       }
   return best ? std::optional{best->second} : std::nullopt;
 }
-static std::optional<std::pair<unsigned, std::size_t>> derive_implicit_miss(const NetworkPlan &plan,
-                                                                            unsigned index) {
-  std::vector<DecodeEntry> mappings;
-  for (const auto &pair : plan.pairs)
-    if (pair.source == index)
-      for (unsigned m = 0; m < plan.targets[pair.target].mappings.size(); ++m) {
-        const auto &t = plan.targets[pair.target];
-        const auto &mp = t.mappings[m];
-        auto window = mp.window;
-        window.base -= std::uint64_t{mp.plane} << plan.plane_shift;
-        if (reaching_flows(plan, plan.sources[index].name, t.name, mp.flow))
-          mappings.push_back({window, pair.target, m});
+void append_live_blocks(std::vector<LiveBlock> &out, const AddressWindow &mapping_window,
+                        std::span<const AddressWindow> live_routes, std::uint64_t plane_offset,
+                        unsigned target, unsigned mapping) {
+  if (live_routes.empty())
+    return;
+  const AddressWindow global{mapping_window.base - plane_offset, mapping_window.size};
+  for (const auto &b : aligned_blocks(global)) {
+    std::optional<std::uint64_t> live_lo;
+    const auto b_end = b.base + b.size;
+    for (const auto &r : live_routes) {
+      const auto r_base = r.base - plane_offset;
+      const auto r_end = r_base + r.size;
+      if (r_base < b_end && r_end > b.base) {
+        const auto lo = std::max(b.base, r_base);
+        live_lo = live_lo ? std::min(*live_lo, lo) : lo;
       }
-  // Equal physical blocks of one target retain their condition order for decode misses.
-  if (plan.plane_bits)
-    std::ranges::stable_sort(mappings, {}, [&](const DecodeEntry &entry) -> const auto & {
-      return plan.targets[entry.target].mappings[entry.mapping].when;
-    });
-  const auto best = select_default_mapping(mappings, plan.sources[index].address_bits);
-  return best ? std::optional{std::pair<unsigned, std::size_t>{best->target, best->mapping}}
-              : std::nullopt;
+    }
+    if (live_lo)
+      out.push_back({DecodeEntry{b, target, mapping}, *live_lo});
+  }
 }
-bool local_decode_miss(const NetworkPlan &plan, unsigned index) {
-  return plan.route_index.implicit_misses[index].has_value() &&
-         !plan.route_index.misses[index].has_value();
+static std::optional<DecodeEntry> select_live_default(std::span<const LiveBlock> blocks,
+                                                      unsigned address_bits) {
+  using Key = std::tuple<std::uint64_t, std::uint64_t, unsigned>;
+  std::optional<std::pair<Key, DecodeEntry>> best;
+  for (const auto &b : blocks)
+    if (address_bits >= 64 || b.live_base >> address_bits == 0) {
+      const Key key{b.entry.route.size, b.entry.route.base, b.entry.target};
+      if (!best || key < best->first)
+        best = {key, b.entry};
+    }
+  return best ? std::optional{best->second} : std::nullopt;
+}
+std::optional<AutoDefaultChoice> select_auto_default(std::span<const LiveBlock> ordinary_candidates,
+                                                     std::span<const DecodeEntry> stripe_candidates,
+                                                     unsigned source_address_bits) {
+  if (const auto best = select_live_default(ordinary_candidates, source_address_bits))
+    return AutoDefaultChoice{best->target, best->mapping, false};
+  if (!stripe_candidates.empty())
+    if (const auto best = select_default_mapping(stripe_candidates, source_address_bits))
+      return AutoDefaultChoice{best->target, best->mapping, true};
+  if (source_address_bits < 64) {
+    if (const auto best = select_live_default(ordinary_candidates, 64))
+      return AutoDefaultChoice{best->target, best->mapping, false};
+    if (!stripe_candidates.empty())
+      if (const auto best = select_default_mapping(stripe_candidates, 64))
+        return AutoDefaultChoice{best->target, best->mapping, true};
+  }
+  return std::nullopt;
 }
 
 // A whole burst can complete at its source when the admission window cannot hold a hole.
@@ -147,6 +167,11 @@ static bool can_answer_miss_locally(const NetworkPlan &plan, unsigned index) {
   // Shaped requests use the network packet admission and completion events for accounting.
   if (source.default_target || source.engine_slots != 1 || source.qos.shaper ||
       plan.observes_miss_address || !plan.address_selectors.empty())
+    return false;
+  if (std::ranges::any_of(plan.stripes, [&](const StripePlan &s) {
+        return stripe_reaches(plan, source.name, s) &&
+               (s.window.base % 4096 || s.window.size % 4096);
+      }))
     return false;
   return std::ranges::none_of(plan.targets, [&](const TargetPlan &target) {
     return std::ranges::any_of(target.mappings, [&](const MappingPlan &mapping) {
@@ -158,34 +183,163 @@ static bool can_answer_miss_locally(const NetworkPlan &plan, unsigned index) {
   });
 }
 
-// A miss uses the first routed block of its flow in condition and address order.
-static AddressWindow miss_window(const TargetPlan &target, unsigned flow) {
-  auto mapped = target.mappings | std::views::filter([&](const MappingPlan &m) {
-                  return (target.flows == 1 || m.flow == flow) && !m.routes.empty();
-                });
-  return std::ranges::min_element(
-             mapped, {}, [](const MappingPlan &m) { return std::tie(m.when, m.window.base); })
-      ->routes.front();
+// The error-log steering block and kept-bits mask for a routed miss. A source reaching only one
+// (target, flow) destination needs no address bits to steer it and keeps all of its address.
+// Otherwise choose the smallest naturally aligned power-of-two block inside the candidate live
+// windows (below source.address_bits first, then full-width fallback), preserving any mode plane
+// offset.
+static std::pair<std::uint64_t, std::uint64_t>
+miss_kept_block(const NetworkPlan &plan, unsigned si, std::span<const AddressWindow> windows,
+                unsigned plane) {
+  if (reached_destination_count(plan, si) == 1)
+    return {0, ~std::uint64_t{0}};
+  const std::uint64_t plane_offset = std::uint64_t{plane} << plan.plane_shift;
+  std::vector<AddressWindow> all;
+  for (const auto &w : windows)
+    std::ranges::copy(aligned_blocks({w.base - plane_offset, w.size}), std::back_inserter(all));
+  const unsigned bits = plan.sources[si].address_bits;
+  const auto pick_min = [](const std::vector<AddressWindow> &blocks) -> const AddressWindow * {
+    if (blocks.empty())
+      return nullptr;
+    return &*std::ranges::min_element(
+        blocks, {}, [](const AddressWindow &b) { return std::pair{b.size, b.base}; });
+  };
+  std::vector<AddressWindow> in_range;
+  std::ranges::copy_if(all, std::back_inserter(in_range), [bits](const AddressWindow &b) {
+    return bits >= 64 || b.base >> bits == 0;
+  });
+  const auto *best = !in_range.empty() ? pick_min(in_range) : pick_min(all);
+  if (!best)
+    return {windows.empty() ? 0 : windows.front().base, 0};
+  return {best->base + plane_offset, best->size - 1};
 }
 
-static std::optional<MissRoute> derive_miss_route(const NetworkPlan &plan, unsigned index) {
+SourceMissPlan plan_source_miss(const NetworkPlan &plan, unsigned index) {
   const auto &source = plan.sources[index];
-  std::optional<unsigned> target;
-  if (source.default_target)
-    target = plan.target_index(*source.default_target);
-  else if (const auto &at = plan.route_index.implicit_misses[index];
-           at && !can_answer_miss_locally(plan, index))
-    target = at->first;
-  if (!target)
-    return std::nullopt;
-  const auto &tp = plan.targets[*target];
-  const auto &implicit = plan.route_index.implicit_misses[index];
-  const auto flow = !source.default_target && implicit
-                        ? tp.mappings[implicit->second].flow
-                        : smallest_reached(plan, source.name, *target)->flow;
+  if (can_answer_miss_locally(plan, index))
+    return SourceMissPlan{.local = true, .route = std::nullopt};
+
+  std::optional<AutoDefaultChoice> chosen;
+  if (source.default_target) {
+    const unsigned ti = plan.target_index(*source.default_target);
+    const auto &tp = plan.targets[ti];
+    const auto named_ordinary = [&](unsigned max_bits) -> std::optional<std::size_t> {
+      std::optional<std::size_t> best;
+      const auto key = [&](const MappingPlan &m) {
+        return std::tuple_cat(
+            std::pair{m.window.size, m.window.base - (std::uint64_t{m.plane} << plan.plane_shift)},
+            std::tie(m.when));
+      };
+      for (std::size_t m = 0; m < tp.mappings.size(); ++m) {
+        const auto &mp = tp.mappings[m];
+        if (mp.routes.empty() || !reaching_flows(plan, source.name, tp.name, mp.flow))
+          continue;
+        const std::uint64_t plane_offset = std::uint64_t{mp.plane} << plan.plane_shift;
+        const bool in_range =
+            max_bits >= 64 || std::ranges::any_of(mp.routes, [&](const AddressWindow &r) {
+              return (r.base - plane_offset) >> max_bits == 0;
+            });
+        if (in_range && (!best || key(mp) < key(tp.mappings[*best])))
+          best = m;
+      }
+      return best;
+    };
+    const auto named_stripe = [&](unsigned max_bits) -> std::optional<std::size_t> {
+      std::vector<DecodeEntry> candidates;
+      for (unsigned s = 0; s < tp.stripes.size(); ++s)
+        if (reaching_flows(plan, source.name, tp.name, tp.stripes[s].flow))
+          candidates.push_back({stripe_miss_window(tp.stripes[s]), ti, s});
+      const auto best = select_default_mapping(candidates, max_bits);
+      return best ? std::optional<std::size_t>{best->mapping} : std::nullopt;
+    };
+    if (const auto m = named_ordinary(source.address_bits))
+      chosen = AutoDefaultChoice{ti, *m, false};
+    else if (const auto s = named_stripe(source.address_bits))
+      chosen = AutoDefaultChoice{ti, *s, true};
+    else if (source.address_bits < 64) {
+      if (const auto m = named_ordinary(64))
+        chosen = AutoDefaultChoice{ti, *m, false};
+      else if (const auto s = named_stripe(64))
+        chosen = AutoDefaultChoice{ti, *s, true};
+    }
+  } else {
+    std::vector<LiveBlock> ordinary;
+    for (const auto &pair : plan.pairs)
+      if (pair.source == index)
+        for (unsigned m = 0; m < plan.targets[pair.target].mappings.size(); ++m) {
+          const auto &t = plan.targets[pair.target];
+          const auto &mp = t.mappings[m];
+          if (mp.routes.empty() || !reaching_flows(plan, source.name, t.name, mp.flow))
+            continue;
+          append_live_blocks(ordinary, mp.window, mp.routes,
+                             std::uint64_t{mp.plane} << plan.plane_shift, pair.target, m);
+        }
+    // Equal physical blocks of one target retain their condition order for decode misses.
+    if (plan.plane_bits)
+      std::ranges::stable_sort(ordinary, {}, [&](const LiveBlock &b) -> const auto & {
+        return plan.targets[b.entry.target].mappings[b.entry.mapping].when;
+      });
+    std::vector<DecodeEntry> stripes;
+    if (!plan.stripes.empty()) {
+      for (const auto &pair : plan.pairs)
+        if (pair.source == index) {
+          const auto &t = plan.targets[pair.target];
+          for (unsigned s = 0; s < t.stripes.size(); ++s)
+            if (reaching_flows(plan, source.name, t.name, t.stripes[s].flow))
+              stripes.push_back({stripe_miss_window(t.stripes[s]), pair.target, s});
+        }
+    }
+    chosen = select_auto_default(ordinary, stripes, source.address_bits);
+  }
+  if (!chosen)
+    return SourceMissPlan{.local = false, .route = std::nullopt};
+
+  const auto &tp = plan.targets[chosen->target];
+  const unsigned flow =
+      chosen->stripe ? tp.stripes[chosen->entry].flow : tp.mappings[chosen->entry].flow;
   const auto flows = reaching_flows(plan, source.name, tp.name, flow);
-  return MissRoute{*target, miss_window(tp, flow), flow,
-                   static_cast<unsigned>(std::countr_zero(flows))};
+  if (!flows)
+    return SourceMissPlan{.local = false, .route = std::nullopt};
+
+  AddressWindow window{};
+  unsigned plane = 0;
+  std::pair<std::uint64_t, std::uint64_t> kept{};
+  if (chosen->stripe) {
+    window = stripe_miss_window(tp.stripes[chosen->entry]);
+    const std::array single{window};
+    kept = miss_kept_block(plan, index, single, 0);
+  } else {
+    auto mapped = tp.mappings | std::views::filter([&](const MappingPlan &m) {
+                    return (tp.flows == 1 || m.flow == flow) && !m.routes.empty();
+                  });
+    const auto it = std::ranges::min_element(
+        mapped, {}, [](const MappingPlan &m) { return std::tie(m.when, m.routes.front().base); });
+    if (it == mapped.end())
+      return SourceMissPlan{.local = false, .route = std::nullopt};
+    window = it->routes.front();
+    plane = it->plane;
+    if (!source.default_target) {
+      const auto &winner = tp.mappings[chosen->entry];
+      kept = miss_kept_block(plan, index, winner.routes, winner.plane);
+      if (kept.second != ~std::uint64_t{0} &&
+          ((window.base & kept.second) != 0 || kept.second >= window.size)) {
+        window = winner.routes.front();
+        plane = winner.plane;
+      }
+    } else {
+      const std::array single{window};
+      kept = miss_kept_block(plan, index, single, plane);
+    }
+  }
+  return SourceMissPlan{.local = false,
+                        .route =
+                            MissRoute{chosen->target, window, flow,
+                                      static_cast<unsigned>(std::countr_zero(flows)), chosen->entry,
+                                      chosen->stripe, plane, kept.first, kept.second}};
+}
+
+bool local_decode_miss(const NetworkPlan &plan, unsigned index) {
+  return plan.route_index.miss_plans[index].local;
 }
 // log2 of a count, rounded up: the bits of a number below it.
 static unsigned number_bits(std::uint64_t count) {
@@ -241,6 +395,28 @@ static std::vector<ObservedBlock> observed_blocks(const NetworkPlan &plan, unsig
                                    return ObservedBlock{block.base, block.size, idx};
                                  });
       }
+    }
+  }
+  std::set<unsigned> stripe_seen;
+  for (const auto &ts : plan.targets[ti].stripes) {
+    if (!plan.route_index.reaching[si][ti].flows[ts.flow])
+      continue;
+    auto declared = aligned_blocks(ts.window);
+    std::erase_if(declared, [&](const AddressWindow &b) {
+      return b.base >> plan.sources[si].address_bits != 0;
+    });
+    for (const auto idx : reachable) {
+      if (stripe_seen.contains(idx))
+        continue;
+      const auto &entry = entries[idx];
+      if (std::ranges::find(declared, entry) == declared.end())
+        continue;
+      stripe_seen.insert(idx);
+      const auto hi = std::min(entry.base + entry.size, space);
+      if (entry.base < hi)
+        std::ranges::transform(
+            aligned_blocks({entry.base, hi - entry.base}), std::back_inserter(blocks),
+            [&](const AddressWindow &block) { return ObservedBlock{block.base, block.size, idx}; });
     }
   }
   return blocks;
@@ -343,8 +519,7 @@ static std::uint32_t selector_bit(const NetworkPlan &plan, const std::string &na
 
 static AddressHoles address_gaps(const NetworkPlan &plan,
                                  const std::vector<const MappingPlan *> &mappings, unsigned bits,
-                                 WindowQuery query) {
-  std::vector<WindowBlock> blocks;
+                                 WindowQuery query, std::vector<WindowBlock> blocks = {}) {
   for (const auto *m : mappings) {
     std::uint32_t required = 0, excluded = 0;
     for (const auto &[flag, value] : m->when)
@@ -395,7 +570,12 @@ static TargetIdNumbering derive_target_ids(const NetworkPlan &plan) {
             continue;
           visible.insert(visible.end(), mappings.begin(), mappings.end());
         }
-        const auto holes = address_gaps(plan, visible, source.address_bits, WindowQuery::Presence);
+        std::vector<WindowBlock> stripes;
+        for (const auto &s : plan.stripes)
+          if ((stripe_reaches(plan, source.name, s) >> f) & 1U)
+            stripes.push_back({s.window, 0, 0});
+        const auto holes = address_gaps(plan, visible, source.address_bits, WindowQuery::Presence,
+                                        std::move(stripes));
         if (holes.count)
           source_holes = holes;
         if (source_holes.count && source_holes.exact)
@@ -407,19 +587,6 @@ static TargetIdNumbering derive_target_ids(const NetworkPlan &plan) {
   out.initiator_bits = number_bits(index_flows(out.source_paths, out.initiators));
   out.target_bits = number_bits(index_flows(out.target_paths, out.targets));
   return out;
-}
-// What a miss keeps of its address for an error log: a source of one target needs no address to
-// steer it and keeps all of it; another keeps the bits of the first block its walk finds, and
-// steers there.
-static Axi4InitiatorProfile::MissKept kept_of_miss(const NetworkPlan &plan, unsigned si) {
-  if (std::ranges::count_if(plan.route_index.reaching[si], &TargetReach::reached) == 1)
-    return {0, ~std::uint64_t{0}};
-  const auto at = plan.route_index.implicit_misses[si];
-  const auto &mapping = plan.targets[at->first].mappings[at->second];
-  auto blocks = source_blocks(plan, mapping, plan.sources[si].address_bits);
-  const auto &block = *std::ranges::min_element(
-      blocks, {}, [](const AddressWindow &b) { return std::pair{b.size, b.base}; });
-  return {block.base, block.size - 1};
 }
 // The routing windows of the target flows a source reaches.
 static std::vector<AddressWindow> reached_windows_of(const NetworkPlan &plan, unsigned si) {
@@ -540,6 +707,22 @@ Result<ErrorLogPlan> plan_error_log(const NetworkPlan &plan, const ErrorLogReque
                seen_blocks.insert({block.base, block.size}).second;
       });
     }
+    for (const auto &ts : plan.targets[ti].stripes) {
+      unsigned max_flow_bits = 0;
+      bool any_flow = false;
+      for (unsigned si = 0; si < plan.sources.size(); ++si)
+        if (plan.route_index.reaching[si][ti].flows[ts.flow]) {
+          any_flow = true;
+          max_flow_bits = std::max(max_flow_bits, plan.sources[si].address_bits);
+        }
+      if (!any_flow)
+        continue;
+      const auto own = aligned_blocks(ts.window);
+      std::ranges::copy_if(own, std::back_inserter(entries), [&](const AddressWindow &block) {
+        return (max_flow_bits >= 64 || block.base >> max_flow_bits == 0) &&
+               seen_blocks.insert({block.base, block.size}).second;
+      });
+    }
     for (unsigned si = 0; si < plan.sources.size(); ++si) {
       const auto &source = plan.sources[si];
       if (!plan.route_index.reaching[si][ti].reached)
@@ -556,18 +739,32 @@ Result<ErrorLogPlan> plan_error_log(const NetworkPlan &plan, const ErrorLogReque
                                              source.address_bits));
             });
       }
+      for (const auto &ts : plan.targets[ti].stripes) {
+        if (!plan.route_index.reaching[si][ti].flows[ts.flow])
+          continue;
+        auto blocks = aligned_blocks(ts.window);
+        std::erase_if(blocks,
+                      [&](const AddressWindow &b) { return b.base >> source.address_bits != 0; });
+        address_bits = std::accumulate(
+            blocks.begin(), blocks.end(), address_bits,
+            [&](unsigned bits, const AddressWindow &block) {
+              return std::max(bits, std::min(static_cast<unsigned>(std::countr_zero(block.size)),
+                                             source.address_bits));
+            });
+      }
       const auto miss = miss_route(plan, source.name);
-      if (miss && miss->target == ti) {
+      if (miss && miss->target == ti && miss->kept_bits == ~std::uint64_t{0}) {
         std::vector<const MappingPlan *> all;
-        unsigned reached = 0;
+        std::vector<WindowBlock> stripes;
         for (unsigned other = 0; other < plan.targets.size(); ++other)
-          if (plan.route_index.reaching[si][other].reached) {
-            ++reached;
+          if (plan.route_index.reaching[si][other].reached)
             for (const auto &m : plan.targets[other].mappings)
               if (plan.route_index.reaching[si][other].flows[m.flow])
                 all.push_back(&m);
-          }
-        if (reached == 1 && address_gaps(plan, all, source.address_bits, query).count) {
+        for (const auto &s : plan.stripes)
+          if (stripe_reaches(plan, source.name, s))
+            stripes.push_back({s.window, 0, 0});
+        if (address_gaps(plan, all, source.address_bits, query, std::move(stripes)).count) {
           address_bits = std::max(address_bits, source.address_bits);
           source_has_full_miss[si] = true;
         }
@@ -583,6 +780,11 @@ Result<ErrorLogPlan> plan_error_log(const NetworkPlan &plan, const ErrorLogReque
       if (plan.route_index.reaching[si][ti].flows[m.flow])
         for (const auto &block : source_blocks(plan, m, plan.sources[si].address_bits))
           visible.insert({block.base, block.size});
+    for (const auto &ts : plan.targets[ti].stripes)
+      if (plan.route_index.reaching[si][ti].flows[ts.flow])
+        for (const auto &block : aligned_blocks(ts.window))
+          if (block.base >> plan.sources[si].address_bits == 0)
+            visible.insert({block.base, block.size});
     std::vector<unsigned> indices;
     for (std::size_t idx = 0; idx < entries.size(); ++idx)
       if (visible.contains({entries[idx].base, entries[idx].size}))
@@ -621,10 +823,14 @@ Result<ErrorLogPlan> plan_error_log(const NetworkPlan &plan, const ErrorLogReque
     // A physical hit has already selected this target. Decode only the bits that vary across its
     // windows. A fixed translation path can deliver an address outside those windows.
     if (overlaps && !plan.targets[ti].translation_target) {
-      const auto bottom = mappings.front().window.base;
-      const auto top = std::ranges::max(mappings | std::views::transform([](const auto &m) {
-                                          return m.window.base + m.window.size - 1;
-                                        }));
+      auto bottom = mappings.front().window.base;
+      auto top = std::ranges::max(mappings | std::views::transform([](const auto &m) {
+                                    return m.window.base + m.window.size - 1;
+                                  }));
+      for (const auto &ts : plan.targets[ti].stripes) {
+        bottom = std::min(bottom, ts.window.base);
+        top = std::max(top, ts.window.base + ts.window.size - 1);
+      }
       seen.entry_address_bits = static_cast<unsigned>(std::bit_width(bottom ^ top));
     }
     for (unsigned si = 0; si < plan.sources.size(); ++si) {
@@ -639,8 +845,8 @@ Result<ErrorLogPlan> plan_error_log(const NetworkPlan &plan, const ErrorLogReque
       const auto reachable_indices = source_reachable_entries(si, ti, entries);
       row.blocks = observed_blocks(plan, si, ti, entries, reachable_indices, overlaps);
       out.reachable_entries[source.name][name] = reachable_indices;
-      if (miss_route(plan, source.name)) {
-        row.miss_mask = kept_of_miss(plan, si).bits;
+      if (const auto missed = miss_route(plan, source.name)) {
+        row.miss_mask = missed->kept_bits;
         if (source_has_full_miss[si]) {
           std::uint64_t miss_e = 0;
           for (const unsigned idx : reachable_indices) {
@@ -759,12 +965,9 @@ void build_route_index(NetworkPlan &plan) {
                                 return mask | std::uint64_t{1} << flow;
                               });
   }
-  index.implicit_misses.resize(plan.sources.size());
-  index.misses.resize(plan.sources.size());
+  index.miss_plans.resize(plan.sources.size());
   for (unsigned si = 0; si < plan.sources.size(); ++si)
-    index.implicit_misses[si] = derive_implicit_miss(plan, si);
-  for (unsigned si = 0; si < plan.sources.size(); ++si)
-    index.misses[si] = derive_miss_route(plan, si);
+    index.miss_plans[si] = plan_source_miss(plan, si);
   index.target_ids = derive_target_ids(plan);
   for (unsigned ti = 0; ti < plan.targets.size(); ++ti)
     index.target_id_layouts.push_back(derive_target_id_layout(plan, ti));
@@ -776,7 +979,7 @@ std::optional<unsigned> default_target(const NetworkPlan &plan, const std::strin
 }
 std::optional<MissRoute> miss_route(const NetworkPlan &plan, const std::string &source) {
   const auto index = source_index(plan, source);
-  return index ? plan.route_index.misses[*index] : std::nullopt;
+  return index ? plan.route_index.miss_plans[*index].route : std::nullopt;
 }
 // Indices of sources with a request route to this target, in ascending source order.
 std::vector<unsigned> reaching_sources(const NetworkPlan &plan, const std::string &target) {
@@ -845,6 +1048,29 @@ std::vector<ExclusiveWindow> exclusive_windows(const NetworkPlan &plan, const st
           w, static_cast<unsigned>(std::min<std::uint64_t>(base->max_bytes, w.size)),
           base->min_size, base->single_beat};
     });
+  }
+  for (const auto &stripe : plan.stripes) {
+    if (!stripe_reaches(plan, source, stripe))
+      continue;
+    if (plan.targets[stripe.members.front().target].exclusive.mode == ExclusiveAccess::None)
+      continue;
+    std::uint64_t limit = std::min<std::uint64_t>(128U, stripe.stripe_bytes);
+    for (const auto &m : stripe.members) {
+      const auto &t = plan.targets[m.target];
+      const unsigned word = endpoint_word(plan, t.name);
+      limit = std::min<std::uint64_t>(
+          limit, (std::uint64_t{1} << t.axi_len_bits.value_or(plan.packet_len_bits)) * word);
+      if (t.exclusive.mode == ExclusiveAccess::Target)
+        limit = std::min<std::uint64_t>(limit, std::uint64_t{16} * word);
+      for (const auto &pair : plan.pairs)
+        if (si && pair.source == *si && pair.target == m.target) {
+          if (pair.max_bytes)
+            limit = std::min(limit, pair.max_bytes);
+          if (pair.boundary_bytes)
+            limit = std::min(limit, pair.boundary_bytes);
+        }
+    }
+    out.push_back(ExclusiveWindow{stripe.window, static_cast<unsigned>(limit), 0U, false});
   }
   return out;
 }
@@ -994,6 +1220,21 @@ Axi4WidthClampProfile clamp_profile(const NetworkPlan &plan, unsigned index, boo
                      plan.axi5_attributes.mmu_valid_offset();
     profile.translation = tr;
   }
+  for (const auto &stripe : plan.stripes) {
+    const auto &t0 = plan.targets[stripe.members.front().target];
+    const auto width = std::min(
+        source_log, static_cast<unsigned>(std::bit_width(endpoint_word(plan, t0.name)) - 1));
+    profile.windows.emplace_back(stripe.window, width);
+    std::optional<unsigned> min_len;
+    for (const auto &m : stripe.members)
+      if (const auto len = plan.targets[m.target].axi_len_bits;
+          len && *len < profile.packet_len_bits)
+        min_len = min_len ? std::min(*min_len, *len) : *len;
+    if (min_len)
+      profile.piece_len_bits.emplace_back(stripe.window, *min_len);
+    if (fixed_reject && width < source_log)
+      profile.fixed_reject.push_back(stripe.window);
+  }
   // A wide read beat with a failed part returns zero data as a whole.
   profile.zero_failed_beats = true;
   profile.carry_groups = moves_groups(plan, source);
@@ -1046,7 +1287,8 @@ static PacketLimits target_packet_defaults(const NetworkPlan &plan, std::size_t 
                       t.external_protocol == Protocol::Wishbone || t.tilelink_packet_outlet()
                   ? endpoint_word(plan, t.name)
                   : 4;
-  out.boundary_bytes = std::min(protocol_boundary(t), std::uint64_t{1} << std::countr_zero(bounds));
+  const auto bound = bounds ? (std::uint64_t{1} << std::countr_zero(bounds)) : protocol_boundary(t);
+  out.boundary_bytes = std::min(protocol_boundary(t), bound);
   out.max_bytes = axi   ? std::min<std::uint64_t>(out.bytes << t.axi_len_bits.value(), 4096)
                   : ahb ? std::min<std::uint64_t>(16 * out.bytes, 1024)
                         : 128;
@@ -1127,6 +1369,9 @@ static std::pair<std::uint64_t, std::uint64_t> named_miss_limits(const NetworkPl
         if (!m.plane && m.window.base >> source.address_bits == 0 &&
             reaching_flows(plan, source.name, plan.targets[pair.target].name, m.flow))
           reached.push_back(m.window);
+  for (const auto &stripe : plan.stripes)
+    if (stripe.window.base >> source.address_bits == 0 && stripe_reaches(plan, source.name, stripe))
+      reached.push_back(stripe.window);
   std::set<std::uint64_t> ends;
   for (const auto &w : reached)
     ends.insert(w.base + w.size);
@@ -1310,12 +1555,29 @@ static Axi4PacketWindow packet_window_policy(Axi4PacketizerProfile &profile, Axi
       profile.decompose_wrap_bursts || interleave_words(target) > 1 || w.ordered_wrap;
   return w;
 }
+// Keep saved payload bounded by source capacity. Wide or deeply queued sources retain the
+// native WRAP shape, and the compact outlet never allocates storage for saved words.
+static bool replays_wrap_at_source(const NetworkPlan &plan, const Axi4PacketizerProfile &profile,
+                                   unsigned target_index) {
+  constexpr unsigned wrap_replay_bits = 256;
+  const auto &target = plan.targets[target_index];
+  return !target.logs_errors && compact_axi_target(target) && !target.upsize &&
+         !target.fused_merge && !target.write_only &&
+         profile.max_outstanding <= wrap_replay_bits / profile.data_bits && !profile.atomic &&
+         !profile.carry_groups && !profile.memory_tags &&
+         same_width_skips_upsize(plan, target_index);
+}
+static bool aligns_wrap_writes(const NetworkPlan &plan, const SourcePlan &source,
+                               unsigned target_index) {
+  const auto &target = plan.targets[target_index];
+  return plan.per_target && !target.upsize && !compact_axi_target(target) && !target.read_only &&
+         !source.read_only && same_width_skips_upsize(plan, target_index);
+}
 static void packet_windows(const NetworkPlan &plan, unsigned index,
                            Axi4PacketizerProfile &profile) {
   const auto &source = plan.sources[index];
   const auto source_wrap = source_wrap_limit(source), largest = wrap_container(source);
-  const auto &missed = plan.route_index.misses[index];
-  const auto &implicit = plan.route_index.implicit_misses[index];
+  const auto &missed = plan.route_index.miss_plans[index].route;
   bool across = false;
   Axi4PacketWindow miss{};
   std::vector<Axi4PacketWindow> outer;
@@ -1350,17 +1612,8 @@ static void packet_windows(const NetworkPlan &plan, unsigned index,
         profile.decompose_wrap_bursts || (kept < reach && largest > kept);
     const auto pack = std::min<std::uint64_t>(profile.data_bits / 8, defaults.bytes);
     const bool aligned = wrap_aligned(plan, index, pair.target);
-    // Keep saved payload bounded by source capacity. Wide or deeply queued sources retain the
-    // native WRAP shape, and the compact outlet never allocates storage for saved words.
-    constexpr unsigned wrap_replay_bits = 256;
-    const bool replay_at_source =
-        !target.logs_errors && compact_axi_target(target) && !target.upsize &&
-        !target.fused_merge && !target.write_only &&
-        profile.max_outstanding <= wrap_replay_bits / profile.data_bits && !profile.atomic &&
-        !profile.carry_groups && !profile.memory_tags && same_width_skips_upsize(plan, pair.target);
-    const bool align_write = plan.per_target && !target.upsize && !compact_axi_target(target) &&
-                             !target.read_only && !source.read_only &&
-                             same_width_skips_upsize(plan, pair.target);
+    const bool replay_at_source = replays_wrap_at_source(plan, profile, pair.target);
+    const bool align_write = aligns_wrap_writes(plan, source, pair.target);
     if (source.translation_target && target.name == *source.translation_target) {
       // Untranslated requests to a translation target use protocol/pair limits (no physical
       // sub-page mapping boundaries apply to virtual addresses).
@@ -1431,24 +1684,108 @@ static void packet_windows(const NetworkPlan &plan, unsigned index,
       if (held < x.window.size)
         add(x.window, 0);
       profile.serialize = profile.serialize || x.shared;
-      bool is_miss_mapping = missed && pair.target == missed->target &&
+      bool is_miss_mapping = missed && !missed->stripe && pair.target == missed->target &&
+                             !x.routes.empty() && x.flow == missed->target_path &&
                              (!miss.window.size || x.window.size < miss.window.size);
-      if (missed && !source.default_target && implicit)
-        is_miss_mapping = implicit->first == pair.target && implicit->second == m;
+      if (missed && !source.default_target)
+        is_miss_mapping = !missed->stripe && missed->target == pair.target && missed->entry == m;
       if (is_miss_mapping)
         miss = (holds ? outer : profile.windows).back();
       if (x.window.size % 4096)
         pages.emplace(x.window.base / 4096, plan.flow_group(pair.target, x.flow));
     }
   }
+  for (const auto &stripe : plan.stripes) {
+    const auto reaching = stripe_reaches(plan, source.name, stripe);
+    if (!reaching)
+      continue;
+    std::uint64_t min_max = ~std::uint64_t{0};
+    std::uint64_t min_boundary = stripe.stripe_bytes;
+    std::uint64_t align_bytes = 0, pack = 0, min_path = ~std::uint64_t{0}, min_granule = 0;
+    bool all_aligned = true, all_replay = true, all_align_write = true;
+    std::vector<unsigned> stripe_groups;
+    stripe_groups.reserve(stripe.members.size());
+    for (const auto &m : stripe.members) {
+      const auto pair_it = std::ranges::find_if(
+          plan.pairs, [&](const PairPlan &p) { return p.source == index && p.target == m.target; });
+      const auto &target = plan.targets[m.target];
+      const auto limits = pair_limits(plan, *pair_it),
+                 defaults = target_packet_defaults(plan, m.target);
+      const auto sources = wraps[m.target];
+      const auto upper = std::min(
+          {defaults.max_bytes, sources, target.axi_len_bits ? 16 * defaults.bytes : sources});
+      auto path = std::min(std::bit_floor(upper), limits.max_bytes);
+      path = path > defaults.bytes ? path : 0;
+      min_path = std::min(min_path, path);
+      min_max = std::min(min_max, limits.max_bytes);
+      auto member_boundary = protocol_boundary(target);
+      if (target.protocol == Protocol::Axi4 && target.axi5 &&
+          target.axi5->max_transaction_bytes < 4096)
+        member_boundary =
+            std::min<std::uint64_t>(member_boundary, target.axi5->max_transaction_bytes);
+      if (pair_it->boundary_bytes)
+        member_boundary = std::min(member_boundary, pair_it->boundary_bytes);
+      min_boundary = std::min(min_boundary, member_boundary);
+      align_bytes = limits.bytes;
+      pack = std::min<std::uint64_t>(profile.data_bits / 8, defaults.bytes);
+      all_aligned = all_aligned && wrap_aligned(plan, index, m.target);
+      all_replay = all_replay && replays_wrap_at_source(plan, profile, m.target);
+      all_align_write = all_align_write && aligns_wrap_writes(plan, source, m.target);
+      if (interleave_words(target) > 1) {
+        const auto g = *target.read_interleave_size;
+        min_granule = min_granule ? std::min<std::uint64_t>(min_granule, g) : g;
+      }
+      stripe_groups.push_back(plan.flow_group(m.target, m.flow));
+    }
+    const auto wrap =
+        !min_path || !source_wrap ? 1 : std::min({min_path, source_wrap, min_boundary});
+    const auto cut_pages = stripe.cut_pages();
+    const bool sub = !cut_pages.empty();
+    const bool cuts_stripe = stripe.stripe_bytes < 4096 || sub;
+    profile.decompose_wrap_bursts = profile.decompose_wrap_bursts || !min_path ||
+                                    source_wrap > min_path || (cuts_stripe && largest > wrap) ||
+                                    min_granule > 0;
+    across = across || (cuts_stripe && largest > wrap);
+    Axi4PacketWindow w{stripe.window, min_max, min_boundary,          align_bytes,
+                       wrap,          pack,    stripe_groups.front(), std::nullopt};
+    w.stripe_bits = static_cast<unsigned>(std::countr_zero(stripe.stripe_bytes));
+    w.stripe_groups = std::move(stripe_groups);
+    w = packet_window_policy(profile, std::move(w), plan.targets[stripe.members.front().target],
+                             reaching != all_flows(source), all_aligned || all_replay,
+                             all_align_write, pack);
+    w.replay_wrap_at_source = all_replay;
+    w.read_granule = min_granule;
+    profile.windows.push_back(std::move(w));
+    if (stripe.stripe_bytes < 4096)
+      profile.serialize = true;
+    for (const auto page : cut_pages)
+      pages.emplace(page, profile.windows.back().group);
+  }
   // A mapping holding others decodes after them, the smaller first.
   std::ranges::stable_sort(outer, {}, [](const auto &w) { return w.window.size; });
   std::ranges::copy(outer, std::back_inserter(profile.windows));
+  std::map<std::uint64_t, unsigned> miss_edges;
   // A decode miss is cut as at the implicit_miss mapping or, when the source names its default
   // target, by the limits of a window over the whole space, and answered by the default target.
   if (missed) {
-    if (!miss.window.size)
-      miss.group = plan.flow_group(missed->target, missed->target_path);
+    if (!miss.window.size) {
+      const auto pair_it = std::ranges::find_if(plan.pairs, [&](const PairPlan &p) {
+        return p.source == index && p.target == missed->target;
+      });
+      const auto limits = pair_limits(plan, *pair_it),
+                 defaults = target_packet_defaults(plan, missed->target);
+      const auto pack = std::min<std::uint64_t>(profile.data_bits / 8, defaults.bytes);
+      const auto boundary =
+          std::max(limits.bytes, std::min(limits.boundary_bytes, missed->window.size));
+      miss = {missed->window,
+              limits.max_bytes,
+              boundary,
+              limits.bytes,
+              1,
+              pack,
+              plan.flow_group(missed->target, missed->target_path),
+              std::nullopt};
+    }
     miss.miss = missed->window;
     miss.exact = false;
     miss.refused = false;
@@ -1460,11 +1797,35 @@ static void packet_windows(const NetworkPlan &plan, unsigned index,
     if (source.default_target)
       std::tie(miss.max_bytes, miss.boundary_bytes) =
           named_miss_limits(plan, index, missed->target);
-    // The rest of a cut page is a decode miss.
+    // A routed miss can start before the next mapped range in the same page. Keep the
+    // ordinary packet limits and stop at that entry even when the selected default has a
+    // larger mapping. A WRAP can enter a mapping in either direction.
+    std::map<std::uint64_t, std::set<unsigned>> entries;
+    if (std::ranges::any_of(plan.stripes, [&](const StripePlan &s) {
+          return stripe_reaches(plan, source.name, s) != 0;
+        })) {
+      auto record = [&](const AddressWindow &range) {
+        const auto end = range.base + range.size;
+        if (range.base % 4096) {
+          entries[range.base / 4096].insert(range.base % 4096);
+          miss_edges[range.base / 4096] |= range.base % 4096;
+        }
+        if (end % 4096)
+          miss_edges[end / 4096] |= end % 4096;
+      };
+      for (const auto &range : reached_windows_of(plan, index))
+        record(range);
+      for (const auto &stripe : plan.stripes)
+        if (stripe_reaches(plan, source.name, stripe))
+          record(stripe.window);
+    }
     for (const auto &[page, owner] : pages) {
       auto &w = profile.windows.emplace_back(miss);
       w.window = {page * 4096, 4096};
       w.boundary_bytes = std::min<std::uint64_t>(w.boundary_bytes, 4096);
+      for (const auto entry : entries[page])
+        if (entry % w.boundary_bytes)
+          w.miss_stops.push_back(entry);
       profile.serialize = profile.serialize || miss.group != owner;
     }
   }
@@ -1474,6 +1835,14 @@ static void packet_windows(const NetworkPlan &plan, unsigned index,
     for (auto &w : profile.windows)
       w.wrap_container_limit = std::min(largest, w.boundary_bytes);
     miss.wrap_container_limit = std::min(largest, miss.boundary_bytes);
+  }
+  for (auto &w : profile.windows) {
+    const auto it = miss_edges.find(w.window.base / 4096);
+    if (w.miss && it != miss_edges.end()) {
+      const auto boundary = std::uint64_t{1} << std::countr_zero(it->second);
+      w.wrap_container_limit = std::min(w.wrap_container_limit, boundary);
+      profile.decompose_wrap_bursts = profile.decompose_wrap_bursts || largest > boundary;
+    }
   }
   if (profile.source_miss)
     profile.fallback = miss;
@@ -1499,12 +1868,14 @@ Axi4PacketizerProfile packet_profile(const NetworkPlan &plan, unsigned index) {
   profile.pair_tag_bits = profile.max_outstanding > 1 ? plan.burst_pair_tag_bits : 0;
   // The source moves an admission miss into its miss window (initiator_profile) and hands its own
   // addresses over (address_hints).
-  if (const auto &missed = plan.route_index.misses[index];
+  if (const auto &missed = plan.route_index.miss_plans[index].route;
       missed && source.protocol != Protocol::Axi4Lite)
     profile.source_miss = missed->window;
-  if (plan.observes_miss_address)
-    profile.miss_kept_bits =
-        kept_of_miss(plan, index).bits & ((std::uint64_t{1} << source.address_bits) - 1);
+  if (plan.observes_miss_address) {
+    const auto &missed = plan.route_index.miss_plans[index].route;
+    const auto bits = missed ? missed->kept_bits : std::uint64_t{0};
+    profile.miss_kept_bits = bits & ((std::uint64_t{1} << source.address_bits) - 1);
+  }
   profile.record_bits = plan.burst_record_bits;
   profile.audit_bits = plan.burst_audit_bits;
   // A width clamp behind plans its pieces from the hints.
@@ -1902,6 +2273,26 @@ Axi4InitiatorProfile initiator_profile(const NetworkPlan &plan, unsigned index) 
           }
         }
       }
+  for (const auto &stripe : plan.stripes) {
+    const auto mask = stripe_reaches(plan, source, stripe);
+    if (!mask)
+      continue;
+    if (stripe.stripe_bytes < 4096 && !profile.lite)
+      profile.crossing = sp.outstanding > 1;
+    const auto page = stripe.admitted_pages();
+    if (page != stripe.window && !profile.lite) {
+      profile.crossing = sp.outstanding > 1;
+      if (const auto at = std::ranges::find(admitted, page); at == admitted.end()) {
+        admitted.push_back(page);
+        masks.push_back(mask);
+      } else {
+        masks[static_cast<std::size_t>(at - admitted.begin())] |= mask;
+      }
+    } else {
+      admitted.push_back(stripe.window);
+      masks.push_back(mask);
+    }
+  }
   if (std::ranges::any_of(masks, [&](std::uint64_t m) { return m != all_flows(sp); })) {
     profile.admitted_flows = masks;
     profile.flows = sp.id_ranges;
@@ -1911,13 +2302,24 @@ Axi4InitiatorProfile initiator_profile(const NetworkPlan &plan, unsigned index) 
   if (const auto missed = miss_route(plan, source)) {
     profile.miss_window = missed->window;
     if (plan.observes_miss_address)
-      profile.miss_kept = kept_of_miss(plan, *source_index(plan, source));
+      profile.miss_kept = Axi4InitiatorProfile::MissKept{missed->kept_base, missed->kept_bits};
     profile.record_bits = plan.burst_record_bits;
     profile.audit_bits = plan.burst_audit_bits;
     if (sp.outstanding > 1) {
       const auto routes = plan.windows();
-      profile.miss_destination =
-          static_cast<unsigned>(std::ranges::find(routes, *profile.miss_window) - routes.begin());
+      if (const auto it = std::ranges::find(routes, *profile.miss_window); it != routes.end()) {
+        profile.miss_destination = static_cast<unsigned>(it - routes.begin());
+      } else {
+        const auto sit = std::ranges::find_if(plan.stripes, [&](const StripePlan &s) {
+          return profile.miss_window->base >= s.window.base &&
+                 profile.miss_window->base - s.window.base < s.window.size;
+        });
+        if (sit != plan.stripes.end())
+          profile.miss_destination =
+              sit->destination_base +
+              static_cast<unsigned>((profile.miss_window->base - sit->window.base) /
+                                    sit->stripe_bytes);
+      }
     }
   }
   profile.exclusive = plan.exclusive;
@@ -1986,6 +2388,11 @@ Axi4InitiatorProfile initiator_profile(const NetworkPlan &plan, unsigned index) 
     for (unsigned k = 0; k < profile.destinations.size(); ++k)
       if (std::ranges::find(reached, profile.destinations[k]) == reached.end())
         profile.hidden_destinations.push_back(k);
+    for (const auto &stripe : plan.stripes)
+      profile.stripe_destinations.push_back(
+          {stripe.window, static_cast<unsigned>(std::countr_zero(stripe.stripe_bytes)),
+           static_cast<unsigned>(stripe.members.size()), stripe.destination_base,
+           stripe_reaches(plan, source, stripe) == 0});
   }
   if (sp.translation_target) {
     const auto &tt = plan.target(*sp.translation_target);
@@ -2044,6 +2451,16 @@ static std::vector<AddressMapping> outlet_mappings(const TargetPlan &tp) {
   std::ranges::sort(out, {}, &AddressMapping::base);
   return out;
 }
+static std::vector<mapping_decode::StripeMemberMapping> outlet_stripes(const TargetPlan &tp) {
+  std::vector<mapping_decode::StripeMemberMapping> out;
+  out.reserve(tp.stripes.size());
+  std::ranges::transform(tp.stripes, std::back_inserter(out), [](const TargetStripePlan &s) {
+    return mapping_decode::StripeMemberMapping{s.window.base, s.window.size, s.stripe_bytes,
+                                               s.local_base,  s.members,     s.member_index,
+                                               s.flow};
+  });
+  return out;
+}
 // The aligned block holding a target's routing windows widened to whole pages, with the page
 // above them when `above`; none when that reaches the top of the global address space.
 static AddressBlock page_block(const NetworkPlan &plan, const TargetPlan &tp, bool above) {
@@ -2051,6 +2468,10 @@ static AddressBlock page_block(const NetworkPlan &plan, const TargetPlan &tp, bo
   for (const auto &r : tp.routes()) {
     lo = std::min(lo, r.base / 4096 * 4096);
     hi = std::max(hi, (r.base + r.size + 4095) / 4096 * 4096 + (above ? 4096 : 0));
+  }
+  for (const auto &s : tp.stripes) {
+    lo = std::min(lo, s.window.base / 4096 * 4096);
+    hi = std::max(hi, (s.window.base + s.window.size + 4095) / 4096 * 4096 + (above ? 4096 : 0));
   }
   if (hi == 0 || hi > std::uint64_t{1} << plan.burst_address_bits)
     return {};
@@ -2178,6 +2599,7 @@ BurstOutletProfile outlet_profile(const NetworkPlan &plan, unsigned index) {
                                        plan.packet_len_bits, plan.source_bits, outlet_mappings(tp),
                                        tp.local_bits, plan.burst_address_bits},
                     plan, tp);
+  profile.stripes = outlet_stripes(tp);
   profile.wishbone = tp.external_protocol == Protocol::Wishbone;
   if (profile.wishbone)
     profile.data_bits = tp.data_bits;
@@ -2244,6 +2666,7 @@ Axi4OutletProfile axi4_outlet_profile(const NetworkPlan &plan, unsigned index) {
                                       plan.burst_id_bits, plan.packet_len_bits, plan.source_bits,
                                       true, outlet_mappings(tp)},
                     plan, tp);
+  profile.stripes = outlet_stripes(tp);
   profile.decode_flag = decode_flag(plan);
   profile.address_bits = tp.local_bits;
   profile.transport_address_bits = plan.burst_address_bits;
