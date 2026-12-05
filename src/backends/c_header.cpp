@@ -4,6 +4,7 @@
 #include "core/diagnostic.hpp"
 #include "core/register_bank.hpp"
 #include <algorithm>
+#include <bit>
 #include <charconv>
 #include <cstdint>
 #include <map>
@@ -62,6 +63,11 @@ struct Headers {
     const auto name = claim(raw, object);
     return output ? "#define " + name + " " + integer(value) + "\n" : std::string{};
   }
+  std::string fn_macro(const std::string &raw, const std::string &params, const std::string &body,
+                       const std::string &object) {
+    const auto name = claim(raw, object);
+    return output ? "#define " + name + "(" + params + ") (" + body + ")\n" : std::string{};
+  }
   void windows(const Json &table) {
     const auto module = table.at("module").get<std::string>();
     for (const auto &source : table.at("initiators")) {
@@ -73,6 +79,53 @@ struct Headers {
       auto text = begin(module + "_" + name + "_ADDRESS_H", path);
       std::map<std::string, unsigned> indices;
       for (const auto &window : source.at("windows")) {
+        if (window.value("kind", "") == "stripe") {
+          const auto region = window.at("name").get<std::string>();
+          const auto object = name + "/stripe/" + region;
+          const auto prefix = module + "_" + name + "_" + region;
+          const auto base_val = address(window.at("base"));
+          const auto size_val = address(window.at("size"));
+          const auto stripe_bytes = window.at("stripe_bytes").get<std::uint64_t>();
+          const auto members = window.at("members").size();
+          const auto g = static_cast<unsigned>(std::countr_zero(stripe_bytes));
+          const auto k = static_cast<unsigned>(std::countr_zero(members));
+          const auto shift = g + k;
+          const auto base_macro = identifier(prefix + "_BASE");
+          if (output)
+            text += "/* " + window.dump() + " */\n";
+          text += macro(prefix + "_BASE", base_val, object + "/base");
+          text += macro(prefix + "_SIZE", size_val, object + "/size");
+          text += macro(prefix + "_STRIPE_BYTES", stripe_bytes, object + "/stripe_bytes");
+          text += macro(prefix + "_MEMBERS", members, object + "/members");
+          const auto g_str = std::to_string(g) + "U";
+          const auto shift_str = std::to_string(shift) + "U";
+          const auto member_mask = integer(members - 1);
+          const auto stripe_mask = integer(stripe_bytes - 1);
+          text += fn_macro(prefix + "_MEMBER", "addr",
+                           "((((unsigned long long)(addr) - (unsigned long long)" + base_macro +
+                               ") >> " + g_str + ") & (unsigned long long)" + member_mask + ")",
+                           object + "/member");
+          if (output)
+            text += "/* LOCAL evaluates addr twice. GLOBAL evaluates offset twice. Pass stable "
+                    "values. */\n";
+          text += fn_macro(prefix + "_LOCAL", "addr",
+                           "(((((unsigned long long)(addr) - (unsigned long long)" + base_macro +
+                               ") >> " + shift_str + ") << " + g_str +
+                               ") | (((unsigned long long)(addr) - (unsigned long long)" +
+                               base_macro + ") & (unsigned long long)" + stripe_mask + "))",
+                           object + "/local");
+          text +=
+              fn_macro(prefix + "_GLOBAL", "member, offset",
+                       "(unsigned long long)" + base_macro +
+                           " + ((((unsigned long long)(offset) >> " + g_str + ") << " + shift_str +
+                           ") | (((unsigned long long)(member) & (unsigned long long)" +
+                           member_mask + ") << " + g_str +
+                           ") | ((unsigned long long)(offset) & (unsigned long long)" +
+                           stripe_mask + "))",
+                       object + "/global") +
+              "\n";
+          continue;
+        }
         const auto target = window.at("target").get<std::string>();
         const auto object = name + "/" + target + "/window/" + std::to_string(indices[target]++);
         const auto prefix =
@@ -199,6 +252,8 @@ struct Headers {
     for (const auto &source : table.at("initiators")) {
       std::map<std::string, unsigned> indices;
       for (const auto &window : source.at("windows")) {
+        if (window.value("kind", "") == "stripe")
+          continue;
         const auto endpoint = window.at("target").get<std::string>();
         const auto index = indices[endpoint]++;
         if (!definition.at("log_registers").contains(endpoint))

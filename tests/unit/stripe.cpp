@@ -7,6 +7,7 @@
 #include <nlohmann/json.hpp>
 #include <nocloom/config.hpp>
 #include <nocloom/generation.hpp>
+#include <nocloom/ipxact.hpp>
 #include <numeric>
 #include <string>
 #include <vector>
@@ -905,6 +906,204 @@ TEST_CASE("Striped region lowering, decode and local translation", "[stripe]") {
     // 1024x more stripes must not grow RTL size; only comparator literal bits may differ.
     const auto diff = s_bytes > l_bytes ? s_bytes - l_bytes : l_bytes - s_bytes;
     CHECK(diff < 512);
+  }
+}
+
+TEST_CASE("Striped regions in maps, address tables, C headers and IP-XACT", "[stripe]") {
+  SECTION("Map, address table and C header describe the region in O(N) space") {
+    auto d = base_striped();
+    d.initiators[0].max_outstanding = 4;
+    d.address_stripes[0].stripe_bytes = 256;
+    d.address_stripes[0].size = 0x1000000; // 16 MiB = 65536 stripes across 4 members
+    d.address_stripes[0].line_bytes = 64;
+    d.address_stripes[0].members[1].local_address = 0x1000;
+    d.targets[0].mappings = {{0x0, 0x1000, 0x10000000}}; // ordinary mapping, non-aliased
+    for (std::size_t i = 1; i < d.targets.size(); ++i)
+      d.targets[i].mappings.clear();
+
+    GenerationOptions opts;
+    opts.address_table = true;
+    opts.c_header = true;
+    const auto gen = generate(d, opts);
+    INFO(format_diags(gen.diagnostics()));
+    REQUIRE(gen);
+
+    const auto find_artifact = [&](std::string_view suffix) -> const Artifact & {
+      const auto it = std::ranges::find_if(
+          gen.value(), [&](const Artifact &a) { return a.path.ends_with(suffix); });
+      REQUIRE(it != gen.value().end());
+      return *it;
+    };
+
+    // 1. Map JSON: definition.stripes + definition.targets member rows without begin/end.
+    const auto map = nlohmann::json::parse(find_artifact(".map.json").text);
+    const auto &def = map.at("definition");
+    REQUIRE(def.contains("stripes"));
+    REQUIRE(def.at("stripes").size() == 1);
+    const auto &s = def.at("stripes").at(0);
+    CHECK(s.at("name") == "dram");
+    CHECK(s.at("begin") == std::to_string(0x80000000ULL));
+    CHECK(s.at("end") == std::to_string(0x81000000ULL));
+    CHECK(s.at("stripe_bytes") == 256);
+    CHECK(s.at("line_bytes") == 64);
+    REQUIRE(s.at("members").size() == 4);
+    CHECK(s.at("members").at(0).at("target") == "ddr0");
+    CHECK(s.at("members").at(1).at("local") == std::to_string(0x1000ULL));
+    CHECK(s.at("members").at(3).at("index") == 3);
+
+    unsigned ordinary_rows = 0, stripe_member_rows = 0;
+    for (const auto &row : def.at("targets")) {
+      if (row.contains("stripe")) {
+        ++stripe_member_rows;
+        CHECK(row.at("stripe") == "dram");
+        CHECK(!row.contains("begin"));
+        CHECK(!row.contains("end"));
+      } else {
+        ++ordinary_rows;
+      }
+    }
+    CHECK(ordinary_rows == 1);
+    CHECK(stripe_member_rows == 4);
+
+    // 2. Address table JSON & CSV: exactly one row for the striped region, never per stripe.
+    const auto tbl = nlohmann::json::parse(find_artifact(".address_table.json").text);
+    REQUIRE(tbl.at("initiators").size() == 1);
+    const auto &wins = tbl.at("initiators").at(0).at("windows");
+    REQUIRE(wins.size() == 2); // 1 ordinary window + 1 striped region
+    CHECK(wins.at(0).at("target") == "ddr0");
+    const auto &sw = wins.at(1);
+    CHECK(sw.at("kind") == "stripe");
+    CHECK(sw.at("name") == "dram");
+    CHECK(sw.at("base") == "0x80000000");
+    CHECK(sw.at("size") == "0x01000000");
+    CHECK(sw.at("stripe_bytes") == 256);
+    CHECK(sw.at("line_bytes") == 64);
+    REQUIRE(sw.at("members").size() == 4);
+    CHECK(sw.at("members").at(1).at("local_base") == "0x00001000");
+
+    const auto &csv = find_artifact(".address_table.csv").text;
+    CHECK(csv.find(",kind,stripe_bytes,members\n") != std::string::npos);
+    CHECK(csv.find(",stripe,256,ddr0@0x00000000 ddr1@0x00001000") != std::string::npos);
+
+    // 3. C header: all seven stripe macros present.
+    const auto &hdr = find_artifact(".cpu.addresses.h").text;
+    CHECK(hdr.find("#define NOCLOOM_STRIPED_CPU_DRAM_BASE (0x80000000U)") != std::string::npos);
+    CHECK(hdr.find("#define NOCLOOM_STRIPED_CPU_DRAM_SIZE (0x1000000U)") != std::string::npos);
+    CHECK(hdr.find("#define NOCLOOM_STRIPED_CPU_DRAM_STRIPE_BYTES (0x100U)") != std::string::npos);
+    CHECK(hdr.find("#define NOCLOOM_STRIPED_CPU_DRAM_MEMBERS (0x4U)") != std::string::npos);
+    CHECK(hdr.find("#define NOCLOOM_STRIPED_CPU_DRAM_MEMBER(addr)") != std::string::npos);
+    CHECK(hdr.find("#define NOCLOOM_STRIPED_CPU_DRAM_LOCAL(addr)") != std::string::npos);
+    CHECK(hdr.find("#define NOCLOOM_STRIPED_CPU_DRAM_GLOBAL(member, offset)") != std::string::npos);
+  }
+
+  SECTION("Error logging C headers and address tables coexist with striped regions") {
+    auto d = base_striped();
+    d.initiators[0].data_width = 32;
+    d.initiators[0].max_outstanding = 4;
+    d.initiators.push_back(make_initiator("cfg", Protocol::Apb4, 32));
+    for (auto &t : d.targets) {
+      t.data_width = 32;
+      t.mappings.clear();
+    }
+    d.address_stripes[0].stripe_bytes = 256;
+    d.address_stripes[0].size = 0x10000;
+    auto csr = make_target("csr", 0x100000, Protocol::Apb4, 32);
+    csr.mappings = {{0x100000, 0x10000, 0x1000}};
+    csr.log_registers = true;
+    d.targets.push_back(std::move(csr));
+    d.connectivity = Connectivity{
+        .all = false,
+        .pairs =
+            {{"cpu", "ddr0"}, {"cpu", "ddr1"}, {"cpu", "ddr2"}, {"cpu", "ddr3"}, {"cfg", "csr"}},
+    };
+    d.error_logging.logs = {
+        {"fault", {"ddr0", "ddr1", "ddr2", "ddr3"}, std::nullopt, false, {{.offset = 0x1000}}}};
+    GenerationOptions opts;
+    opts.address_table = true;
+    opts.c_header = true;
+    const auto gen = generate(d, opts);
+    INFO(format_diags(gen.diagnostics()));
+    REQUIRE(gen);
+    const auto has = [&](std::string_view suffix) {
+      return std::ranges::any_of(gen.value(),
+                                 [&](const Artifact &a) { return a.path.ends_with(suffix); });
+    };
+    CHECK(has(".error_logs.h"));
+    CHECK(has(".cpu.addresses.h"));
+    CHECK(has(".cfg.addresses.h"));
+    const auto cpu_hdr = std::ranges::find_if(
+        gen.value(), [](const Artifact &a) { return a.path.ends_with(".cpu.addresses.h"); });
+    REQUIRE(cpu_hdr != gen.value().end());
+    CHECK(cpu_hdr->text.find("NOCLOOM_STRIPED_CPU_DRAM_GLOBAL(member, offset)") !=
+          std::string::npos);
+    const auto cfg_hdr = std::ranges::find_if(
+        gen.value(), [](const Artifact &a) { return a.path.ends_with(".cfg.addresses.h"); });
+    REQUIRE(cfg_hdr != gen.value().end());
+    CHECK(cfg_hdr->text.find("NOCLOOM_STRIPED_CFG_CSR_WINDOW_0_BASE") != std::string::npos);
+  }
+
+  SECTION("IP-XACT rejects definitions with address_stripes before writing") {
+    auto d = base_striped();
+    for (auto &t : d.targets)
+      t.mappings.clear();
+
+    GenerationOptions opts;
+    opts.ipxact = true;
+    const auto v = validate(d, opts);
+    REQUIRE(!v);
+    CHECK(v.diagnostics().front().code == "NCL_IPXACT_STRIPE");
+    CHECK(v.diagnostics().front().field == "address_stripes[0]");
+
+    const auto g = generate(d, opts);
+    REQUIRE(!g);
+    CHECK(g.diagnostics().front().code == "NCL_IPXACT_STRIPE");
+    CHECK(g.diagnostics().front().field == "address_stripes[0]");
+
+    const auto plain = generate(d);
+    REQUIRE(plain);
+    const auto added = add_ipxact(d, plain.value());
+    REQUIRE(!added);
+    CHECK(added.diagnostics().front().code == "NCL_IPXACT_STRIPE");
+    CHECK(added.diagnostics().front().field == "address_stripes[0]");
+  }
+
+  SECTION("RTL, map, address table and C header sizes are independent of stripe count") {
+    auto make_region = [](std::uint64_t stripes) {
+      auto d = base_striped();
+      d.address_width = 36;
+      d.initiators[0].address_width = 36;
+      d.initiators[0].max_outstanding = 2;
+      for (auto &t : d.targets) {
+        t.address_width = 34;
+        t.mappings.clear();
+      }
+      d.address_stripes[0].base = 0x100000000ULL;
+      d.address_stripes[0].stripe_bytes = 256;
+      d.address_stripes[0].size = stripes * 256ULL;
+      return d;
+    };
+    GenerationOptions opts;
+    opts.address_table = true;
+    opts.c_header = true;
+    const auto small = generate(make_region(1ULL << 10), opts);
+    const auto large = generate(make_region(1ULL << 20), opts);
+    INFO(format_diags(small.diagnostics()));
+    INFO(format_diags(large.diagnostics()));
+    REQUIRE(small);
+    REQUIRE(large);
+    for (const std::string_view suffix :
+         {".v", ".map.json", ".address_table.json", ".address_table.csv", ".addresses.h"}) {
+      const auto sum_bytes = [&](const ArtifactSet &set) {
+        return std::accumulate(set.begin(), set.end(), std::size_t{0},
+                               [&](std::size_t acc, const Artifact &a) {
+                                 return acc + (a.path.ends_with(suffix) ? a.text.size() : 0);
+                               });
+      };
+      const auto sb = sum_bytes(small.value()), lb = sum_bytes(large.value());
+      REQUIRE(sb > 0);
+      const auto diff = sb > lb ? sb - lb : lb - sb;
+      CHECK(diff < 512);
+    }
   }
 }
 

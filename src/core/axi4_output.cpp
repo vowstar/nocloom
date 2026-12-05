@@ -1120,6 +1120,39 @@ private:
         row["flow"] = m->flow;
       return row;
     });
+    if (!p.stripes.empty()) {
+      auto stripes = Json::array();
+      for (const auto &s : p.stripes) {
+        auto members = Json::array();
+        for (const auto &m : s.members) {
+          const auto &t = p.targets[m.target];
+          members.push_back({{"target", t.name},
+                             {"flow", m.flow},
+                             {"local", decimal(m.local_base)},
+                             {"index", m.index}});
+          Json target_row{{"name", t.name}, {"stripe", s.name}, {"index", m.index}};
+          if (m.local_base)
+            target_row["local"] = decimal(m.local_base);
+          if (m.flow)
+            target_row["flow"] = m.flow;
+          definition["targets"].push_back(std::move(target_row));
+        }
+        Json entry{{"name", s.name},
+                   {"begin", decimal(s.window.base)},
+                   {"end", decimal(s.window.base + s.window.size)},
+                   {"stripe_bytes", s.stripe_bytes},
+                   {"members", std::move(members)}};
+        if (s.line_bytes)
+          entry["line_bytes"] = *s.line_bytes;
+        stripes.push_back(std::move(entry));
+      }
+      definition["stripes"] = std::move(stripes);
+      contract()["stripes"] = {
+          {"selection", "address_bits_above_stripe_bytes_select_member_round_robin"},
+          {"local_address", "member_local_base_plus_compact_stripe_offset"},
+          {"packets", "cut_at_stripe_bytes_serialized_across_member_changes"},
+          {"exclusive", "confined_to_one_stripe_crossing_answers_SLVERR_without_target_access"}};
+    }
     if (!any(p.sources, [&](const auto &s) { return s.address_bits != p.address_bits; }) &&
         !any(p.targets, [&](const auto &t) { return t.local_bits != p.address_bits; }))
       return;
@@ -2424,6 +2457,11 @@ private:
       for (const std::string dir : {"write", "read"})
         if (const auto at = h.bindings.find(prefix + dir + ".route_target"); at != h.bindings.end())
           admission[dir + "_route_target"] = value_ref(at->second);
+      if (!p.stripes.empty())
+        for (const std::string dir : {"write", "read"})
+          if (const auto at = h.bindings.find(prefix + dir + ".route_address");
+              at != h.bindings.end())
+            admission[dir + "_route_address"] = value_ref(at->second);
       // With conditional mappings, track the plane of each direction's burst in service.
       for (const auto *dir : {"wr", "rr"})
         if (const auto at = h.bindings.find(prefix + dir + ".plane_now"); at != h.bindings.end())

@@ -80,6 +80,31 @@ def coverage(cli, work):
             assert holes["cpu1"] == dict(exact=True, possible=True), holes
 
 
+def exclusive(cli, work):
+    cfg = network()
+    cfg["initiators"][1]["access"] = "read_only"
+    for target in cfg["targets"]:
+        target["exclusive"] = "network"
+    path = work / "exclusive.yaml"
+    path.write_text(json.dumps(cfg))
+    out = work / "exclusive"
+    subprocess.run([cli, "generate", path, "--address-table", "--c-header", "--out-dir", out],
+                   check=True)
+    table = json.loads(next(out.glob("*.address_table.json")).read_text())
+    with next(out.glob("*.address_table.csv")).open() as f:
+        csv_rows = list(csv.DictReader(line for line in f if not line.startswith("#")))
+    for source in table["initiators"]:
+        name = source["name"]
+        mode = {"cpu0": "network", "cpu1": "none"}[name]
+        row, = source["windows"]
+        assert row["exclusive"] == mode, row
+        entry, = [r for r in csv_rows if r["initiator"] == name]
+        assert entry["exclusive"] == mode, entry
+        header = next(out.glob(f"*.{name}.addresses.h")).read_text()
+        comment, = [line for line in header.splitlines() if line.startswith("/* {")]
+        assert json.loads(comment[3:-3]) == row
+
+
 def main():
     cli, parent = sys.argv[1:]
     work = Path(tempfile.mkdtemp(dir=parent))
@@ -91,6 +116,7 @@ def main():
     loads(cli, work, cfg, "large", 0x80001000, 0x40000000, [1, 1, 1, 1])
     loads(cli, work, cfg, "tail", 0x80001000, 0x5000, [1, 2, 2, 0])
     coverage(cli, work)
+    exclusive(cli, work)
 
 
 if __name__ == "__main__":

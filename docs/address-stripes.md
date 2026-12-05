@@ -108,7 +108,7 @@ port set per flow.
 | Unreached initiator | Does not decode the region. Accesses to the region are decode misses |
 | Global overlap | A region cannot overlap any target mapping or another region |
 | Nested blocks | The [smaller block first](address-map.md#overlap-and-packet-boundaries) rule does not apply to regions |
-| Local aliases | Another mapping or region can overlap a member's local interval on the same target flow unless `line_bytes` is set |
+| Local aliases | Another mapping or region can overlap a member's local interval on the same target flow unless `line_bytes` is set. An ordinary mapping has its own `local_base`. A stripe row gives `local_base` for each member |
 | Default target | A named [default target](address-map.md#default-target-behavior) uses the four-step order. It checks reachable unshadowed routing windows below the initiator limit, then reachable stripes below that limit, then full-width unshadowed routing windows, then full-width stripes. Stripe ties pick smallest `stripe_bytes` then lowest first-stripe base. A winning stripe uses its first stripe window |
 | Automatic default | Uses the same four-step order across connected targets. It picks a region member when no reachable unshadowed routing window fits the initiator limit (or across the full width if none fits). Ties pick smallest `stripe_bytes`, lowest first-stripe base, then target name |
 | Local miss completion | A region counts as one routing window for the [4 KiB rule](address-map.md#decode-misses). Local completion requires each reached region to start and end on 4 KiB boundaries |
@@ -138,6 +138,11 @@ no logic.
 
 ## Outputs and diagnostics
 
+Output size is independent of stripe count. A region adds one entry in map
+`definition.stripes` and stripe member rows in `definition.targets`. Each
+reaching initiator gets one region row in the
+[address table](outputs.md#address-table-format) and seven macros in its
+[C header](c-headers.md#striped-regions).
 [IP-XACT](ipxact.md) rejects definitions with striped regions.
 
 | Condition | Code | Field |

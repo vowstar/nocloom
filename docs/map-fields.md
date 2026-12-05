@@ -16,7 +16,8 @@ formats. Profile-specific JSON records appear only for that profile.
 | JSON path | Content |
 | --- | --- |
 | `definition.name`, `definition.address_width`, `definition.initiators` | Definition name, global address width and initiator names |
-| `definition.targets` | Target `name` and global bounds `begin` and `end` in bytes, excluding `end`. Optional `local`, `when` and `flow` give the local address, selection condition and target flow |
+| `definition.targets` | Target `name` and global bounds `begin` and `end` in bytes, excluding `end`. Optional `local`, `when` and `flow` give the local address, selection condition and target flow. A [striped region](address-stripes.md) member records `stripe` and `index` in place of `begin` and `end` |
+| `definition.stripes` | [Striped regions](address-stripes.md) with `name`, `begin`, `end`, `stripe_bytes`, optional `line_bytes` and `members` (`target`, `flow`, `local`, `index`) |
 | `definition.transport` | `data_width`, `id_bits`, `len_bits`, `max_outstanding`, `transport_word_bytes` and optional `id_table_entries` |
 | `definition.transport.packet_limits` | Per-pair packet size and boundary limits in bytes |
 | `definition.transport.narrow_bursts` | Initiators with `narrow_bursts: merge_modifiable` |
@@ -27,7 +28,7 @@ formats. Profile-specific JSON records appear only for that profile.
 | `network.read_write`, `network.request_nodes`, `network.response_nodes` | `shared` for shared read and write paths, `separate` or `mixed`, and the generated node names by graph |
 | `network.path_boundaries` | Each join or split of mixed paths, with its `kind`, the logical link name, side and clock domain |
 | `network.read_request_nodes`, `network.read_response_nodes`, `network.read_request_routes`, `network.read_response_routes` | With separate read and write paths, the node names and routes of the read graphs. The other node and route fields name the write graphs |
-| `network.admission` | Per-source read and write route matches, with target and address plane signals when present |
+| `network.admission` | Per-source read and write route matches, with target, route address and address plane signals when present |
 | `network.resources` | Resource name, role and payload width, with capacity, domain and pipe settings where recorded |
 | `network.storage` | Resource, payload and control signals, acquire and release signals, and clock where recorded. `axi4` and `axi3` targets with `max_outstanding` above 16 or `capacity_split` record their [row tables](target-capacity.md#storage) under `burst_service/<target>/read` and `burst_service/<target>/write`. Read-capable row tables also record their two shared response words |
 | `network.link_stages` | Each link with stage lists. It has `link`, the switch names `from` and `to`, and the position word widths `sender_words` and `receiver_words` in bytes. Its `stages` are in data flow order. See [stage lists](pipes.md#stage-lists) |
@@ -142,6 +143,7 @@ These names are relative to `definition.contract`.
 | `profile`, `routing`, `progress`, `capacity` | Exchange profile, route selection, progress and shared or split capacity |
 | `connectivity` | Admission, miss responses and untranslated routing. When `local_decode_misses` is present, the miss rule names the local path and `target_fallback` describes any target path. For misses sent to a target, a named default takes precedence over implicit selection. `translation_target` and `untranslated_address_map` record how untranslated requests route |
 | `transport_address`, `address_transform`, `start_address` | Restored addresses, target local address and burst start address |
+| `stripes` | Striped region address formulas, packet cuts, serialization and exclusive rules when `address_stripes` is present |
 | `burst_admission`, `attributes`, `omitted_attributes`, `target_attributes` | Burst limits and endpoint attribute handling. `omitted_attributes.AxQOS_present_on` and `AxREGION_present_on` list the physical ports in each group |
 | `unmapped`, `target_response`, `read_error`, `write_error`, `write_last_mismatch` | Error handling in the exchange |
 | `write_data_unstrobed_bytes`, `user_flags`, `data_user`, `response_user` | Inactive byte values and user sidebands |

@@ -331,6 +331,11 @@ add_test(NAME c_header_compile COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOU
   --definition-generator $<TARGET_FILE:nocloom_c_header_definition>)
 set_tests_properties(c_header_compile PROPERTIES TIMEOUT 120
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} LABELS "integration;quick" PROCESSORS 1)
+add_test(NAME stripe_header COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/stripe_header.py
+  --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/stripe_header
+  --compiler ${CMAKE_CXX_COMPILER} --c-compiler ${NOCLOOM_C_COMPILER})
+set_tests_properties(stripe_header PROPERTIES TIMEOUT 120
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} LABELS "integration;quick;ci" PROCESSORS 1)
 add_test(NAME c_header_transactions COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run.py
   --case c_header_transactions --cli $<TARGET_FILE:nocloom_cli> --source ${PROJECT_SOURCE_DIR}
   --build ${PROJECT_BINARY_DIR} --work ${CMAKE_CURRENT_BINARY_DIR}/c_header

@@ -140,8 +140,6 @@ observation order keep their stated meaning.
 
 ## Address table format
 
-Address tables list ordinary target mappings.
-
 JSON records format, generator, module, global width and initiators in name
 order. Each initiator lists its default target and reached windows in base
 order. The default target name is empty when the initiator answers its misses
@@ -163,6 +161,7 @@ limit.
 | `when` | Selection condition, with `&` between selectors and `!` for false |
 | `flow` | Target flow, when the network has target flows |
 | `source_paths` | Reaching route classes, space-separated in CSV or a list in JSON, when connectivity excludes flow pairs |
+| `kind`, `stripe_bytes`, `members` | Present when the network has [striped regions](address-stripes.md). Each region produces one row with `kind` set to `stripe`. JSON uses `name` in place of `target`, omits `local_base`, adds optional `line_bytes`, and lists `{target, flow, local_base, index}` member objects. CSV sets `kind` to `mapping` on ordinary rows, puts the region name in `target`, leaves `local_base` empty, and formats `members` as space-separated `<target>[:<flow>]@<local_base>` (omitting `:0`) |
 
 Selection conditions can share an address. Their windows follow one another at
 that base. `add_address_table` adds JSON and CSV and updates only the bundle

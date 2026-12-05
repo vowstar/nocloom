@@ -35,6 +35,33 @@ For a mapping with `base: "0x100000"`, `size: "0x10000"` and
 `local_address: "0x1000"`, `_BASE` is `(0x100000U)` and `_SIZE` is `(0x10000U)`.
 At offset `0x10`, software uses `0x100010` and the target receives `0x1010`.
 
+## Striped regions
+
+Each reached [striped region](address-stripes.md) adds one JSON comment and
+seven macros under `<TOP>_<INITIATOR>_<REGION>`:
+
+| Macro suffix | Meaning |
+| --- | --- |
+| `_BASE`, `_SIZE` | Global region base and byte size |
+| `_STRIPE_BYTES`, `_MEMBERS` | Stripe size in bytes and member count |
+| `_MEMBER(addr)` | Zero-based member index for global byte address `addr` |
+| `_LOCAL(addr)` | Compact member offset from 0 for global byte address `addr` (excludes `local_base`) |
+| `_GLOBAL(member, offset)` | Global byte address for member index `member` and compact member offset `offset` |
+
+To compute the target byte address on a member, add that member's `local_base`
+from the JSON comment to `_LOCAL(addr)`. Pass the compact offset without
+`local_base` to `_GLOBAL(member, offset)`. The three function-like macros cast
+intermediate arithmetic to `unsigned long long` so 48-bit addresses do not
+overflow. All seven names share the macro collision and reserved-name checks.
+
+`_LOCAL` evaluates its address twice. `_GLOBAL` evaluates its offset twice.
+Read a changing value once before passing it to a macro.
+
+```c
+unsigned long long addr = *address_register;
+unsigned long long offset = NOCLOOM_AXI4_STRIPES_CPU0_DRAM_LOCAL(addr);
+```
+
 ## Error log header
 
 | Macro | Value |

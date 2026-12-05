@@ -8,6 +8,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <iterator>
 #include <nlohmann/json.hpp>
+#include <nocloom/config.hpp>
 #include <nocloom/generation.hpp>
 #include <ranges>
 #include <string>
@@ -295,4 +296,343 @@ TEST_CASE("Address table access follows both write-only and read-only sides", "[
   CHECK(csv.find("s1,0x00010800,0x00000800,t1,0x00000000,none,none,true\n") != std::string::npos);
   CHECK(csv.find("s1,0x00000000,0x00010800,t0,0x00000000,read_only,none,false\n") !=
         std::string::npos);
+}
+
+TEST_CASE("Address table default_target matches planned miss routing across shadowing and stripes",
+          "[address-table]") {
+  const auto check_config = [](const char *yaml,
+                               const std::map<std::string, std::string> &expected) {
+    const auto parsed = config::parse(yaml, "addr_table_unified.yaml");
+    REQUIRE(parsed);
+    const auto &d = parsed.value().definition;
+    const auto plan = detail::build_network_plan(d);
+    REQUIRE(plan);
+    const auto table = with_table(d);
+    const auto json = nlohmann::json::parse(named(table, ".address_table.json").text);
+    const auto csv_text = named(table, ".address_table.csv").text;
+
+    std::vector<std::string> csv_lines;
+    std::size_t pos = 0;
+    while (pos < csv_text.size()) {
+      const auto end = csv_text.find('\n', pos);
+      const auto line =
+          csv_text.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
+      if (!line.empty() && line[0] != '#')
+        csv_lines.push_back(line);
+      if (end == std::string::npos)
+        break;
+      pos = end + 1;
+    }
+    REQUIRE(csv_lines.size() >= 1);
+    const auto split_csv = [](const std::string &line) {
+      std::vector<std::string> cols;
+      std::size_t start = 0;
+      while (true) {
+        const auto comma = line.find(',', start);
+        cols.push_back(
+            line.substr(start, comma == std::string::npos ? std::string::npos : comma - start));
+        if (comma == std::string::npos)
+          break;
+        start = comma + 1;
+      }
+      return cols;
+    };
+    const auto header = split_csv(csv_lines.front());
+    const auto def_col =
+        static_cast<std::size_t>(std::ranges::find(header, "default_target") - header.begin());
+    REQUIRE(def_col < header.size());
+
+    std::size_t csv_row = 1;
+    for (const auto &init : json.at("initiators")) {
+      const auto name = init.at("name").get<std::string>();
+      const auto actual = init.at("default_target").get<std::string>();
+      const auto planned_idx = detail::default_target(plan.value(), name);
+      const std::string planned = planned_idx ? plan.value().targets[*planned_idx].name : "";
+      INFO("initiator=" << name << " actual=" << actual << " planned=" << planned);
+      CHECK(actual == planned);
+      if (const auto it = expected.find(name); it != expected.end())
+        CHECK(actual == it->second);
+      for (const auto &w : init.at("windows")) {
+        bool want_flag = false;
+        if (w.value("kind", "mapping") == "stripe") {
+          for (const auto &m : w.at("members"))
+            if (m.at("target").get<std::string>() == actual)
+              want_flag = true;
+        } else {
+          want_flag = !actual.empty() && w.at("target").get<std::string>() == actual;
+        }
+        CHECK(w.at("default_target").get<bool>() == want_flag);
+        REQUIRE(csv_row < csv_lines.size());
+        const auto cols = split_csv(csv_lines[csv_row++]);
+        CHECK(cols.size() == header.size());
+        CHECK(cols.at(0) == name);
+        CHECK(cols.at(def_col) == (want_flag ? "true" : "false"));
+      }
+    }
+    CHECK(csv_row == csv_lines.size());
+  };
+
+  SECTION("Shadowed ordinary flow is skipped in favor of live target") {
+    check_config(R"(schema_version: 10
+name: at_shadow_live
+address_width: 32
+reset_ports: [{name: reset_n}]
+test_ports: [{name: test}]
+clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n, test_port: test}]
+initiators:
+  - {name: m0, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, len_width: 8,
+     max_outstanding: 4}
+  - {name: m1, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, len_width: 8}
+targets:
+  - {name: t0, clock_domain: main, protocol: axi4, data_width: 32, id_width: 4, len_width: 8,
+     attributes: amba, flows: 2, max_outstanding: 2,
+     mappings: [{base: '0x00000000', size: '0x00001000', flow: 0},
+                {base: '0x00000000', size: '0x00000800', flow: 1},
+                {base: '0x00000800', size: '0x00000800', flow: 1}]}
+  - {name: t1, clock_domain: main, protocol: axi4, data_width: 32, id_width: 4, len_width: 8,
+     attributes: amba, max_outstanding: 2,
+     mappings: [{base: '0x00004000', size: '0x00004000'}]}
+connectivity:
+  m0: [{target: t0, target_path: 0}, t1]
+  m1: [{target: t0, target_path: 1}]
+output: {backend: verilog, language: verilog_2001}
+)",
+                 {{"m0", "t1"}, {"m1", "t0"}});
+  }
+
+  SECTION("Shadowed ordinary flow is skipped in favor of live striped region") {
+    check_config(R"(schema_version: 10
+name: at_shadow_stripe
+address_width: 32
+reset_ports: [{name: reset_n}]
+test_ports: [{name: test}]
+clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n, test_port: test}]
+initiators:
+  - {name: m0, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, len_width: 8,
+     max_outstanding: 4}
+  - {name: m1, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, len_width: 8}
+targets:
+  - {name: t0, clock_domain: main, protocol: axi4, data_width: 32, id_width: 4, len_width: 8,
+     attributes: amba, flows: 2, max_outstanding: 2,
+     mappings: [{base: '0x00000000', size: '0x00001000', flow: 0},
+                {base: '0x00000000', size: '0x00000800', flow: 1},
+                {base: '0x00000800', size: '0x00000800', flow: 1}]}
+  - {name: ddr0, clock_domain: main, protocol: axi4, data_width: 32, id_width: 4, len_width: 8,
+     attributes: amba, max_outstanding: 2}
+  - {name: ddr1, clock_domain: main, protocol: axi4, data_width: 32, id_width: 4, len_width: 8,
+     attributes: amba, max_outstanding: 2}
+address_stripes:
+  - {name: dram, base: '0x00010000', size: '0x00002000', stripe_bytes: 256,
+     members: [{target: ddr0}, {target: ddr1}]}
+connectivity:
+  m0: [{target: t0, target_path: 0}, ddr0, ddr1]
+  m1: [{target: t0, target_path: 1}]
+output: {backend: verilog, language: verilog_2001}
+)",
+                 {{"m0", "ddr0"}, {"m1", "t0"}});
+  }
+
+  SECTION("Narrow initiator prefers in-range live target over shadowed-low high-live target") {
+    check_config(R"(schema_version: 10
+name: at_narrow_inrange
+address_width: 32
+reset_ports: [{name: reset_n}]
+test_ports: [{name: test}]
+clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n, test_port: test}]
+initiators:
+  - {name: m0, clock_domain: main, protocol: axi4, data_width: 32, address_width: 16, id_width: 2,
+     len_width: 8, max_outstanding: 4}
+  - {name: m1, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, len_width: 8}
+  - {name: m2, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, len_width: 8}
+targets:
+  - {name: t0, clock_domain: main, protocol: axi4, data_width: 32, id_width: 4, len_width: 8,
+     attributes: amba, flows: 2, max_outstanding: 2,
+     mappings: [{base: '0x00000000', size: '0x00001000', flow: 0},
+                {base: '0x00010000', size: '0x00001000', flow: 0, local_address: '0x00002000'},
+                {base: '0x00000000', size: '0x00000800', flow: 1},
+                {base: '0x00000800', size: '0x00000800', flow: 1}]}
+  - {name: t2, clock_domain: main, protocol: axi4, data_width: 32, id_width: 4, len_width: 8,
+     attributes: amba, max_outstanding: 2,
+     mappings: [{base: '0x00004000', size: '0x00004000'}]}
+connectivity:
+  m0: [{target: t0, target_path: 0}, t2]
+  m1: [{target: t0, target_path: 1}]
+  m2: [{target: t0, target_path: 0}]
+output: {backend: verilog, language: verilog_2001}
+)",
+                 {{"m0", "t2"}, {"m1", "t0"}, {"m2", ""}});
+  }
+
+  SECTION("Narrow initiator falls back across full width when all in-range mappings are shadowed") {
+    check_config(R"(schema_version: 10
+name: at_narrow_fallback_two
+address_width: 32
+reset_ports: [{name: reset_n}]
+test_ports: [{name: test}]
+clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n, test_port: test}]
+initiators:
+  - {name: m0, clock_domain: main, protocol: axi4, data_width: 32, address_width: 16, id_width: 2,
+     len_width: 8, max_outstanding: 4}
+  - {name: m1, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, len_width: 8}
+  - {name: m2, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, len_width: 8}
+targets:
+  - {name: t0, clock_domain: main, protocol: axi4, data_width: 32, id_width: 6, len_width: 8,
+     attributes: amba, flows: 2,
+     mappings: [{base: '0x00000000', size: '0x00002000', flow: 0},
+                {base: '0x00020000', size: '0x00002000', flow: 0},
+                {base: '0x00000000', size: '0x00001000', flow: 1},
+                {base: '0x00001000', size: '0x00001000', flow: 1}]}
+  - {name: t1, clock_domain: main, protocol: axi4, data_width: 32, id_width: 6, len_width: 8,
+     attributes: amba, flows: 2,
+     mappings: [{base: '0x00004000', size: '0x00004000', flow: 0},
+                {base: '0x00010000', size: '0x00001000', flow: 0},
+                {base: '0x00004000', size: '0x00002000', flow: 1},
+                {base: '0x00006000', size: '0x00002000', flow: 1}]}
+connectivity:
+  m0: [{target: t0, target_path: 0}, {target: t1, target_path: 0}]
+  m1: [{target: t0, target_path: 1}, {target: t1, target_path: 1}]
+  m2: [{target: t0, target_path: 0}, {target: t1, target_path: 0}]
+output: {backend: verilog, language: verilog_2001}
+)",
+                 {{"m0", "t1"}, {"m1", ""}, {"m2", ""}});
+  }
+
+  SECTION(
+      "Narrow initiator reaching only a shadowed-low high-live target keeps full-width default") {
+    check_config(R"(schema_version: 10
+name: at_narrow_single_high
+address_width: 32
+reset_ports: [{name: reset_n}]
+test_ports: [{name: test}]
+clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n, test_port: test}]
+initiators:
+  - {name: m0, clock_domain: main, protocol: axi4, data_width: 32, address_width: 16, id_width: 2,
+     len_width: 8, max_outstanding: 4}
+  - {name: m1, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, len_width: 8}
+  - {name: m2, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, len_width: 8}
+targets:
+  - {name: t0, clock_domain: main, protocol: axi4, data_width: 32, id_width: 4, len_width: 8,
+     attributes: amba, flows: 2, max_outstanding: 2,
+     mappings: [{base: '0x00000000', size: '0x00002000', flow: 0},
+                {base: '0x00010000', size: '0x00001000', flow: 0, local_address: '0x00002000'},
+                {base: '0x00000000', size: '0x00001000', flow: 1},
+                {base: '0x00001000', size: '0x00001000', flow: 1}]}
+connectivity:
+  m0: [{target: t0, target_path: 0}]
+  m1: [{target: t0, target_path: 1}]
+  m2: [{target: t0, target_path: 0}]
+output: {backend: verilog, language: verilog_2001}
+)",
+                 {{"m0", "t0"}, {"m1", ""}, {"m2", ""}});
+  }
+
+  SECTION("Overlapping targets not shared by any initiator do not shadow each other") {
+    check_config(R"(schema_version: 10
+name: at_disjoint_overlap
+address_width: 32
+reset_ports: [{name: reset_n}]
+test_ports: [{name: test}]
+clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n, test_port: test}]
+initiators:
+  - {name: m0, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, len_width: 8,
+     max_outstanding: 4}
+  - {name: m1, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, len_width: 8,
+     max_outstanding: 4}
+targets:
+  - {name: t0, clock_domain: main, protocol: axi4, data_width: 32, id_width: 4, len_width: 8,
+     attributes: amba,
+     mappings: [{base: '0x00000000', size: '0x00002000'}]}
+  - {name: t1, clock_domain: main, protocol: axi4, data_width: 32, id_width: 4, len_width: 8,
+     attributes: amba,
+     mappings: [{base: '0x00000000', size: '0x00001000'},
+                {base: '0x00001000', size: '0x00001000'}]}
+  - {name: t2, clock_domain: main, protocol: axi4, data_width: 32, id_width: 4, len_width: 8,
+     attributes: amba,
+     mappings: [{base: '0x00004000', size: '0x00004000'}]}
+connectivity:
+  m0: [t0, t2]
+  m1: [t1]
+output: {backend: verilog, language: verilog_2001}
+)",
+                 {{"m0", "t0"}, {"m1", "t1"}});
+  }
+
+  SECTION("Stripe-only multi-flow target emits flow column in JSON and CSV") {
+    const char *yaml = R"(schema_version: 10
+name: at_stripe_only_mf
+address_width: 32
+reset_ports: [{name: reset_n}]
+test_ports: [{name: test}]
+clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n, test_port: test}]
+initiators:
+  - {name: m0, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, len_width: 8,
+     max_outstanding: 2}
+targets:
+  - {name: t0, clock_domain: main, protocol: axi4, data_width: 32, id_width: 5, len_width: 8,
+     attributes: amba, flows: 2, max_outstanding: 2,
+     mappings: [{base: '0x00000000', size: '0x00001000', flow: 0}]}
+  - {name: t1, clock_domain: main, protocol: axi4, data_width: 32, id_width: 4, len_width: 8,
+     attributes: amba, max_outstanding: 2}
+address_stripes:
+  - {name: s0, base: '0x00004000', size: '0x00002000', stripe_bytes: 256,
+     members: [{target: t0, flow: 1, local_address: '0x00002000'},
+               {target: t1, local_address: '0x00000000'}]}
+connectivity:
+  m0: [t0, t1]
+output: {backend: verilog, language: verilog_2001}
+)";
+    check_config(yaml, {{"m0", "t0"}});
+    const auto parsed = config::parse(yaml, "at_stripe_only_mf.yaml");
+    REQUIRE(parsed);
+    const auto table = with_table(parsed.value().definition);
+    const auto json = nlohmann::json::parse(named(table, ".address_table.json").text);
+    const auto &csv = named(table, ".address_table.csv").text;
+    CHECK(csv.find("initiator,base,size,target,local_base,access,exclusive,default_target,flow,"
+                   "kind,stripe_bytes,members\n") != std::string::npos);
+    CHECK(csv.find("m0,0x00000000,0x00001000,t0,0x00000000,read_write,none,true,0,mapping,,\n") !=
+          std::string::npos);
+    CHECK(csv.find("m0,0x00004000,0x00002000,s0,,read_write,none,true,,stripe,256,"
+                   "t0:1@0x00002000 t1@0x00000000\n") != std::string::npos);
+    const auto &wins = json.at("initiators").at(0).at("windows");
+    REQUIRE(wins.size() == 2);
+    CHECK(wins.at(0).at("flow") == 0);
+    CHECK(wins.at(1).at("kind") == "stripe");
+    CHECK(wins.at(1).at("members").at(0).at("flow") == 1);
+  }
+
+  SECTION("Narrow initiator skips partially shadowed ordinary window above limit for live stripe") {
+    check_config(R"(schema_version: 10
+name: at_narrow_partial_stripe
+address_width: 32
+reset_ports: [{name: reset_n}]
+test_ports: [{name: test}]
+clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n, test_port: test}]
+initiators:
+  - {name: m0, clock_domain: main, protocol: axi4, data_width: 32, address_width: 16, id_width: 2,
+     len_width: 8, max_outstanding: 4}
+  - {name: m1, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, len_width: 8,
+     max_outstanding: 4}
+  - {name: m2, clock_domain: main, protocol: axi4, data_width: 32, id_width: 2, len_width: 8,
+     max_outstanding: 4}
+targets:
+  - {name: t0, clock_domain: main, protocol: axi4, data_width: 32, id_width: 5, len_width: 8,
+     attributes: amba, flows: 2, max_outstanding: 2,
+     mappings: [{base: '0x00008000', size: '0x00010000', flow: 0},
+                {base: '0x00008000', size: '0x00004000', flow: 1},
+                {base: '0x0000c000', size: '0x00004000', flow: 1}]}
+  - {name: t2, clock_domain: main, protocol: axi4, data_width: 32, id_width: 4, len_width: 8,
+     attributes: amba, max_outstanding: 2}
+  - {name: t3, clock_domain: main, protocol: axi4, data_width: 32, id_width: 4, len_width: 8,
+     attributes: amba, max_outstanding: 2}
+address_stripes:
+  - {name: s0, base: '0x00000000', size: '0x00002000', stripe_bytes: 256,
+     members: [{target: t2}, {target: t3}]}
+connectivity:
+  m0: [{target: t0, target_path: 0}, t2, t3]
+  m1: [{target: t0, target_path: 1}, t2, t3]
+  m2: [{target: t0, target_path: 0}]
+output: {backend: verilog, language: verilog_2001}
+)",
+                 {{"m0", "t2"}, {"m1", "t0"}, {"m2", "t0"}});
+  }
 }
