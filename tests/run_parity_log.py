@@ -153,9 +153,9 @@ task automatic damage_{signal};
  begin
   wait_{pos}(ready_to_inject);
   if (!ready_to_inject) $fatal(1, "no transfer for {signal} fault");
-  flip_{pos}({field}, 0, -1, 0);
+  inject(1, {pos}, {field}, 0, -1, 0);
   @(posedge clk_main); #0.2;
-  release_{pos}({field});
+  inject(2, {pos}, {field}, 0, 0, 0);
   repeat (4) @(posedge clk_main);
  end
 endtask
@@ -223,9 +223,9 @@ def window_faults(mapping, positions, probes):
    begin
     wait_{i}(found);
     if (!found) $fatal(1, "no register link transfer");
-    flip_{i}({field}, 0, -1, 0);
+    inject(1, {i}, {field}, 0, -1, 0);
     @(posedge clk_main); #0.2;
-    release_{i}({field});
+    inject(2, {i}, {field}, 0, 0, 0);
    end
   join
   {observation}
@@ -251,9 +251,9 @@ task automatic damage_crossed;
  begin
   wait_{pos}(found);
   if (!found) $fatal(1, "no transfer for crossed fault");
-  flip_{pos}({field}, 0, -1, 0);
+  inject(1, {pos}, {field}, 0, -1, 0);
   @(posedge {clock}); #0.2;
-  release_{pos}({field});
+  inject(2, {pos}, {field}, 0, 0, 0);
   repeat (12) @(posedge clk_main);
  end
 endtask

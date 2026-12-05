@@ -16,6 +16,7 @@ not reach HRUSER. The bench compares every read with a shadow memory and every t
 it at the end. Each case also runs negative benches with a single fault in the network outputs."""
 import argparse
 import json
+import re
 import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -759,12 +760,23 @@ endmodule
 '''
 
 
-def fault_bench(tb, port, width, expression):
-    connection = f'.{port}({port})'
-    assert connection in tb, port
-    return tb.replace(connection, f'.{port}(fault_value)').replace(
-        'module tb;', f'module tb;\nwire [{width - 1}:0] fault_value;').replace(
-        'endmodule', f'assign {port} = {expression};\nendmodule')
+def fault_bench(tb, negatives):
+    """The bench with every negative's fault on its network output, chosen at run time by
+    +fault=<n> (n counts the negatives from 1; none without the option). One compiled bench
+    serves the clean run and every negative."""
+    head = ['integer fault_choice;',
+            'initial if (!$value$plusargs("fault=%d", fault_choice)) fault_choice = 0;']
+    tail = []
+    for n, (label, port, width, expression, _) in enumerate(negatives, 1):
+        connection = f'.{port}({port})'
+        assert tb.count(connection) == 1, port
+        raw = f'fault_raw_{label}'
+        tb = tb.replace(connection, f'.{port}({raw})')
+        head.append(f'wire [{width - 1}:0] {raw};')
+        faulty = re.sub(r'\bfault_value\b', raw, expression)
+        tail.append(f'assign {port} = fault_choice == {n} ? {faulty} : {raw};')
+    return tb.replace('module tb;', 'module tb;\n' + '\n'.join(head), 1).replace(
+        '\nendmodule', '\n' + '\n'.join(tail) + '\nendmodule', 1)
 
 
 # Single faults in the network's outputs and the checks that must catch them.
@@ -818,17 +830,19 @@ def run_case(cli, work, clocked, negatives, groups=False):
     case.mkdir()
     rtl = generated_rtl(dest / 'nocloom_ahb5_exclusive_user.v')
     tb = bench(mapping, clocked, transactions)
+    if negatives:
+        tb = fault_bench(tb, NEGATIVES)
     (case / 'network.v').write_text(rtl)
     (case / 'tb.sv').write_text(tb)
     rc = simulate(case, work / 'compiled')
     log = (case / 'simulation.log').read_text()
     assert rc == 0 and 'NOCLOOM_PASS ahb5 exclusive user' in log and 'ASSERT_FAIL' not in log, log[-3000:]
-    for label, port, width, expression, expected in (NEGATIVES if negatives else []):
+    for n, (label, port, width, expression, expected) in enumerate(NEGATIVES if negatives else [], 1):
         bad = work / ('negative-' + label)
         bad.mkdir()
         (bad / 'network.v').write_text(rtl)
-        (bad / 'tb.sv').write_text(fault_bench(tb, port, width, expression))
-        nrc = simulate(bad, work / 'compiled')
+        (bad / 'tb.sv').write_text(tb)
+        nrc = simulate(bad, work / 'compiled', (f'+fault={n}',))
         nlog = (bad / 'simulation.log').read_text()
         caught = [e for e in expected if 'ASSERT_FAIL:AHB5X.' + e in nlog]
         assert nrc != 0 and caught and 'NOCLOOM_PASS' not in nlog, (label, nlog[-3000:])

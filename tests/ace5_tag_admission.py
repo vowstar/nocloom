@@ -1,6 +1,7 @@
 """Drive the opcode, domain, cache and tag combinations of IHI 0022 Issue L."""
 
 import argparse
+import re
 import tempfile
 from pathlib import Path
 
@@ -109,6 +110,21 @@ def cases(level):
     return result
 
 
+def case_table(calls):
+    """The calls as a table the bench walks in one loop: one aw_test and one ar_test call site
+    instead of one inlined copy of a task per case keeps the compiled bench small."""
+    lines = []
+    for n, call in enumerate(calls):
+        channel, kind, args = re.fullmatch(r'(aw|ar)_test\("([^"]*)", (.*)\);', call).groups()
+        values = [int(v) for v in args.split(", ")]
+        values += [0] * (12 - len(values))  # locked defaults to 0
+        assert len(values) == 12 and all(0 <= v < 1 << 32 for v in values), call
+        packed = ", ".join("32'd%d" % v for v in values)
+        lines.append(f'case_write[{n}] = {int(channel == "aw")}; case_kind[{n}] = "{kind}"; '
+                     f'case_args[{n}] = {{{packed}}};')
+    return "\n    ".join(lines)
+
+
 def target_model(name, ports):
     p = f"nl_t_{name}_"
     has = lambda field: p + field in ports
@@ -167,7 +183,8 @@ def bench(ports, level):
             if level != "none" else "")
     ready = " ".join(f"nl_t_{t}_{ch}ready = 1;" for t in ("mem", "plain", "untagged")
                      for ch in ("aw", "ar", "w"))
-    requests = "\n    ".join(cases(level))
+    calls = cases(level)
+    table = case_table(calls)
     return f"""
 `timescale 1ns/1ps
 module tb;
@@ -180,6 +197,17 @@ module tb;
   integer seen_snoop, seen_tag, expect_write_tag;
   reg is_dataless, check_write_tag;
   string label;
+  // The request matrix, one row per case in issue order (case_table).
+  reg case_write [0:{len(calls) - 1}];
+  string case_kind [0:{len(calls) - 1}];
+  reg [383:0] case_args [0:{len(calls) - 1}];
+  integer case_n;
+  initial begin : requests
+    {table}
+  end
+  function integer arg(input integer field);
+    arg = case_args[case_n][32 * (11 - field) +: 32];
+  endfunction
   {models}
   task automatic aw_test(input string kind, input integer address, op, domain, cache, tag,
                          input bit mmu, dataless, okay, forwarded,
@@ -250,8 +278,14 @@ module tb;
     {ready}
     repeat (8) @(negedge clk_main);
     reset_n = 1;
-    {requests}
-    if (checked != {len(cases(level))}) $fatal(1, "CHECK_FAIL incomplete matrix");
+    for (case_n = 0; case_n < {len(calls)}; case_n = case_n + 1)
+      if (case_write[case_n])
+        aw_test(case_kind[case_n], arg(0), arg(1), arg(2), arg(3), arg(4), arg(5), arg(6), arg(7),
+                arg(8), arg(9), arg(10), arg(11));
+      else
+        ar_test(case_kind[case_n], arg(0), arg(1), arg(2), arg(3), arg(4), arg(5), arg(6), arg(7),
+                arg(8), arg(9), arg(10), arg(11));
+    if (checked != {len(calls)}) $fatal(1, "CHECK_FAIL incomplete matrix");
     $display("CHECK_PASS ACE5_TAG_ADMISSION {level} %0d", checked);
     $finish;
   end

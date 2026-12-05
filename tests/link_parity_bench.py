@@ -457,6 +457,30 @@ always @(posedge {domain_clock[domain]} or negedge reset_n)
                    + ' '.join(f"release dut.{nets[f'field{f}']};"
                               for f in range(len(position['fields']))
                               if nets[f'field{f}'] not in regs) + ' end endtask')
+    # Faults go through one process, so the compiled bench holds each position's flip, release
+    # and clear once however many call sites request them (a simulator may inline every call).
+    # inject(op, position, field, bit, second bit, slot): op 1 flips, 2 releases, 3 clears and
+    # 4 undoes the clear; it returns in the same time step once the process has applied it.
+    ops = {1: 'flip_{p}(inj_f, inj_b1, inj_b2, inj_slot);', 2: 'release_{p}(inj_f);',
+           3: 'zero_{p};', 4: 'unzero_{p};'}
+    dispatch = '\n'.join(f' {op}: case (inj_p)\n' + '\n'.join(
+        f'  {p}: {call.format(p=p)}' for p in range(len(positions))) + '\n endcase'
+        for op, call in ops.items())
+    out.append(f'''integer inj_op = 0, inj_p = 0, inj_f = 0, inj_b1 = 0, inj_b2 = 0, inj_slot = 0;
+integer inj_seq = 0, inj_done = 0;
+always @(inj_seq) begin
+ case (inj_op)
+{dispatch}
+ endcase
+ inj_done = inj_seq;
+end
+task automatic inject(input integer op, p, f, b1, b2, slot);
+ begin
+  inj_op = op; inj_p = p; inj_f = f; inj_b1 = b1; inj_b2 = b2; inj_slot = slot;
+  inj_seq = inj_seq + 1;
+  wait (inj_done == inj_seq);
+ end
+endtask''')
     # The fault table: position, two flips (field, bit, second bit), expected kind and checker.
     rows = []
     for p, flips in faults:
@@ -489,15 +513,7 @@ always @(posedge {domain_clock[domain]} or negedge reset_n)
                       f'-4 - fault[i][3]); else wait_{p}(ok);'
                       if 'result' in [f[0] for f in positions[p]['fields']] else
                       f'  {p}: wait_{p}(ok);' for p in range(len(positions)))
-    flip1 = '\n'.join(f'  {p}: if (fault[i][1] == -2) zero_{p}; '
-                      f'else flip_{p}(fault[i][1], fault[i][2], fault[i][3], 0);'
-                      for p in range(len(positions)))
-    flip2 = '\n'.join(f'  {p}: if (fault[i][4] >= 0) flip_{p}(fault[i][4], fault[i][5], -1, 1);'
-                      for p in range(len(positions)))
     clocks_of = '\n'.join(f'  {p}: @(posedge {positions[p]["clock"]});' for p in range(len(positions)))
-    rel = '\n'.join(f'  {p}: if (fault[i][1] == -2) unzero_{p}; else begin '
-                    f'release_{p}(fault[i][1]); if (fault[i][4] >= 0) '
-                    f'release_{p}(fault[i][4]); end' for p in range(len(positions)))
     # Without payload parity no checker has lanes: an empty case is not legal in every engine.
     all_lanes = '\n'.join(f"  {i}: lanes_ok = seen_lanes[{i}][{n - 1}:0] === {{{n}{{1'b1}}}};"
                           for i, (_, n) in sorted(lanes.items())) or '  default: ;'
@@ -538,19 +554,18 @@ initial begin
   if (ok == 0) begin unreached = unreached + 1; $display("FAULT_UNREACHED fault=%0d pos=%0d", i, fault[i][0]); end
   else begin
    reached = reached + 1;
-   case (fault[i][0])
-{flip1}
-   endcase
-   case (fault[i][0])
-{flip2}
-   endcase
+   if (fault[i][1] == -2) inject(3, fault[i][0], 0, 0, 0, 0);
+   else inject(1, fault[i][0], fault[i][1], fault[i][2], fault[i][3], 0);
+   if (fault[i][4] >= 0) inject(1, fault[i][0], fault[i][4], fault[i][5], -1, 1);
    case (fault[i][0])
 {clocks_of}
    endcase
    #0.2;
-   case (fault[i][0])
-{rel}
-   endcase
+   if (fault[i][1] == -2) inject(4, fault[i][0], 0, 0, 0, 0);
+   else begin
+    inject(2, fault[i][0], fault[i][1], 0, 0, 0);
+    if (fault[i][4] >= 0) inject(2, fault[i][0], fault[i][4], 0, 0, 0);
+   end
    for (k = 0; k < {observe} && hcount[fault[i][7]] + pcount[fault[i][7]] == 0; k = k + 1)
     @(posedge {slowest});
    repeat ({tail}) @(posedge {slowest});
