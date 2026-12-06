@@ -1314,6 +1314,28 @@ list(APPEND NOCLOOM_PROOF_REQUIRED_PROPERTIES
   --require-property wide_switch.output.64B
   --require-property wide_switch.output.128B)
 list(APPEND NOCLOOM_PROOF_FIXTURES wide_adapter_records)
+add_test(NAME wide_crossing_formal COMMAND ${Python3_EXECUTABLE}
+  ${CMAKE_CURRENT_SOURCE_DIR}/run_wide_crossing_formal.py
+  --fixture $<TARGET_FILE:nocloom_async_fifo_fixture>
+  --work ${CMAKE_CURRENT_BINARY_DIR}/wide_crossing_formal --jobs 4)
+set_tests_properties(wide_crossing_formal PROPERTIES
+  TIMEOUT 1200 LABELS "formal;release" PROCESSORS 2 FIXTURES_SETUP wide_crossing_records)
+nocloom_test_memory(2048 wide_crossing_formal)
+list(APPEND NOCLOOM_PROOF_RECORDS --records ${CMAKE_CURRENT_BINARY_DIR}/wide_crossing_formal/proof_records.json)
+list(APPEND NOCLOOM_PROOF_REQUIRED_PROPERTIES
+  --require-property wide_crossing.tracked_bit.w1184.d10.n2
+  --require-property wide_crossing.tracked_bit.w592.d10.n2
+  --require-property wide_crossing.tracked_bit.w1184.d4.n2
+  --require-property wide_crossing.tracked_bit.w592.d4.n2
+  --require-property wide_crossing.tracked_bit.w1184.d3.n2
+  --require-property wide_crossing.tracked_bit.w592.d3.n2
+  --require-property wide_crossing.tracked_bit.w1184.d2.n2
+  --require-property wide_crossing.tracked_bit.w592.d2.n2
+  --require-property wide_crossing.half_pipe.w1184.d4.n2
+  --require-property wide_crossing.half_pipe.w592.d4.n2
+  --require-property wide_crossing.half_pipe.w1184.d2.n2
+  --require-property wide_crossing.half_pipe.w592.d2.n2)
+list(APPEND NOCLOOM_PROOF_FIXTURES wide_crossing_records)
 
 # Internal aligned-burst master outlet checks.
 target_sources(nocloom_unit PRIVATE unit/axi4_outlet.cpp)

@@ -617,8 +617,231 @@ int crossing_formal(const std::filesystem::path &out, const std::string &mode,
     wake_registered(b, m.gates.back().first);
   return emit_miter(out, m);
 }
+// out wide_crossing depth stages payload_bits half_pipe fault:
+// Emits an asynchronous FIFO at wide payload width (e.g. 592 or 1184 bits), optionally
+// followed by a receiver-side half-rate link pipe, with bindings for tracked-bit formal proofs.
+int wide_crossing(const std::filesystem::path &out, unsigned depth, unsigned n,
+                  unsigned payload_bits, bool half_pipe, const std::string &fault) {
+  if (payload_bits < 32)
+    return 2;
+  std::vector<std::pair<std::string, unsigned>> layout;
+  unsigned rem = payload_bits;
+  unsigned idx = 0;
+  while (rem > 0) {
+    const unsigned chunk = std::min(rem, 32U);
+    layout.emplace_back("w" + std::to_string(idx++), chunk);
+    rem -= chunk;
+  }
+  auto lowered = lower_async_fifo({"a"}, {"b"}, depth, n, layout, false, true);
+  if (!lowered) {
+    for (const auto &d : lowered.diagnostics())
+      std::cerr << d.code << ": " << d.message << '\n';
+    return 1;
+  }
+  auto f = std::move(lowered).value();
+  const bool drop_high = fault == "drop_high_bit";
+  const bool alias_bit0 = fault == "alias_bit0";
+  if (!drop_high && !alias_bit0 && !apply_fault(f, fault))
+    return 2;
+  if (drop_high || alias_bit0) {
+    // Corrupt bit 512 (bit 0 of chunk 16) on the FIFO output: either clear it or alias it to bit 0.
+    if (f.fields.size() <= 16)
+      return 2;
+    Builder b;
+    b.ir = std::move(f.ir);
+    const auto target = f.fields[16].output;
+    const unsigned width = b.ir.values.at(target.index).width;
+    ValueId faulty{};
+    if (drop_high) {
+      faulty = b.binary(Op::BitAnd, target,
+                        b.constant(width, (~std::uint64_t{1}) & ((std::uint64_t{1} << width) - 1)));
+    } else {
+      const auto bit0 = b.slice(f.fields[0].output, 0, 1);
+      faulty = width > 1 ? b.concat(b.slice(target, 1, width - 1), bit0) : bit0;
+    }
+    for (auto &d : b.ir.drivers)
+      if (d.value.index == target.index)
+        d.value = faulty;
+    f.fields[16].output = faulty;
+    f.ir = std::move(b.ir);
+  }
+  HardwareIR final_ir;
+  ValueId clk0{}, clk1{}, rst0{}, rst1{}, wc{}, rc{}, wr{}, rd{}, wi{}, ri{}, out_v{};
+  ValueId half_full{};
+  std::vector<std::tuple<ValueId, ValueId, unsigned, unsigned>> first_stages;
+  struct FieldRegs {
+    std::string name;
+    unsigned width = 0;
+    std::vector<ValueId> storage;
+    ValueId received{};
+    std::optional<ValueId> half_reg;
+  };
+  std::vector<FieldRegs> field_regs;
+  if (!half_pipe) {
+    final_ir = std::move(f.ir);
+    clk0 = f.domains[0].clock;
+    clk1 = f.domains[1].clock;
+    rst0 = f.domains[0].reset;
+    rst1 = f.domains[1].reset;
+    wc = f.write_count;
+    rc = f.read_count;
+    wr = f.write;
+    rd = f.read;
+    wi = f.write_index;
+    ri = f.read_index;
+    out_v = f.out_valid;
+    for (std::size_t i = 0; i < f.fields.size(); ++i)
+      field_regs.push_back({layout[i].first, layout[i].second, f.fields[i].storage,
+                            f.fields[i].received, std::nullopt});
+    auto push_sync = [&](const std::vector<ValueId> &chain, unsigned domain) {
+      const auto first = chain.front();
+      first_stages.emplace_back(first, state(final_ir, first).next,
+                                final_ir.values[first.index].width, domain);
+    };
+    push_sync(f.write_count_sync, 1);
+    push_sync(f.read_count_sync, 0);
+  } else {
+    Builder b;
+    b.ir.name = f.ir.name + "_half";
+    IrComponent comp(b, f.ir);
+    ValueId fifo_ready_in{};
+    for (std::size_t i = 0; i < f.ir.values.size(); ++i) {
+      const auto &v = f.ir.values[i];
+      if (v.op != Op::Input)
+        continue;
+      const auto &p = f.ir.ports[v.input_port.index];
+      if (p.name == "nl_stream_out_ready") {
+        fifo_ready_in = ValueId{i};
+        continue;
+      }
+      const auto ext = b.input(p.name, p.width, p.endpoint, p.signal);
+      comp.replace(ValueId{i}, ext);
+    }
+    const auto ext_ready = b.input("nl_stream_out_ready", 1, "out", "ready");
+    const auto fifo_ready_ph = b.constant(1, 0);
+    comp.replace(fifo_ready_in, fifo_ready_ph);
+
+    clk0 = comp.get(f.domains[0].clock);
+    clk1 = comp.get(f.domains[1].clock);
+    rst0 = comp.get(f.domains[0].reset);
+    rst1 = comp.get(f.domains[1].reset);
+    const auto in_ready = comp.get(f.ready);
+    const auto fifo_valid = comp.get(f.out_valid);
+    std::vector<ValueId> fifo_data;
+    fifo_data.reserve(f.fields.size());
+    std::transform(f.fields.begin(), f.fields.end(), std::back_inserter(fifo_data),
+                   [&](const auto &field) { return comp.get(field.output); });
+    for (std::size_t i = 0; i < f.fields.size(); ++i) {
+      std::vector<ValueId> st;
+      st.reserve(f.fields[i].storage.size());
+      std::transform(f.fields[i].storage.begin(), f.fields[i].storage.end(), std::back_inserter(st),
+                     [&](ValueId q) { return comp.get(q); });
+      field_regs.push_back({layout[i].first, layout[i].second, std::move(st),
+                            comp.get(f.fields[i].received), std::nullopt});
+    }
+    wc = comp.get(f.write_count);
+    rc = comp.get(f.read_count);
+    wr = comp.get(f.write);
+    rd = comp.get(f.read);
+    wi = comp.get(f.write_index);
+    ri = comp.get(f.read_index);
+    out_v = fifo_valid;
+    const auto ws0 = comp.get(f.write_count_sync.front());
+    const auto rs0 = comp.get(f.read_count_sync.front());
+    const auto ws_src = comp.get(state(f.ir, f.write_count_sync.front()).next);
+    const auto rs_src = comp.get(state(f.ir, f.read_count_sync.front()).next);
+    const unsigned ws_w = f.ir.values[f.write_count_sync.front().index].width;
+    const unsigned rs_w = f.ir.values[f.read_count_sync.front().index].width;
+    for (const auto s : f.ir.synchronizer_stages)
+      b.ir.synchronizer_stages.push_back(comp.get(s));
+    comp.finish();
+
+    const auto pipe = lower_link_pipeline(b, clk1, rst1, fifo_valid, fifo_data, ext_ready,
+                                          {nocloom::PipeSlice::Half}, true);
+    b.ir.values.at(fifo_ready_ph.index) = {1, Op::BitOr, {pipe.ready, b.constant(1, 0), {}}};
+    b.output("nl_stream_ready", in_ready, "in", "ready");
+    b.output("nl_stream_out_valid", pipe.valid, "out", "valid");
+    for (std::size_t i = 0; i < pipe.data.size(); ++i) {
+      b.output("nl_stream_out_f" + std::to_string(i), pipe.data[i], "out", "f" + std::to_string(i));
+      field_regs[i].half_reg = pipe.payload.at(i);
+    }
+    half_full = pipe.control.at(0);
+
+    std::vector<ValueId> kept{clk0, clk1, rst0,  rst1,      wc,  rc,  wr,     rd,
+                              wi,   ri,   out_v, half_full, ws0, rs0, ws_src, rs_src};
+    for (const auto &fr : field_regs) {
+      kept.insert(kept.end(), fr.storage.begin(), fr.storage.end());
+      kept.push_back(fr.received);
+      if (fr.half_reg)
+        kept.push_back(*fr.half_reg);
+    }
+    const auto mapped = canonicalize(b.ir, kept, {});
+    if (mapped.empty() || !verify_structure(b.ir))
+      return 1;
+    auto rm = [&](ValueId &v) { v.index = mapped.at(v.index); };
+    for (ValueId *vp :
+         {&clk0, &clk1, &rst0, &rst1, &wc, &rc, &wr, &rd, &wi, &ri, &out_v, &half_full})
+      rm(*vp);
+    for (auto &fr : field_regs) {
+      for (auto &s : fr.storage)
+        rm(s);
+      rm(fr.received);
+      if (fr.half_reg)
+        rm(*fr.half_reg);
+    }
+    first_stages.emplace_back(ValueId{mapped.at(ws0.index)}, ValueId{mapped.at(ws_src.index)}, ws_w,
+                              1);
+    first_stages.emplace_back(ValueId{mapped.at(rs0.index)}, ValueId{mapped.at(rs_src.index)}, rs_w,
+                              0);
+    final_ir = std::move(b.ir);
+  }
+  auto id = [](ValueId v) { return v.index; };
+  nlohmann::json j = {{"module", final_ir.name},
+                      {"depth", f.depth},
+                      {"count_bits", f.count_bits},
+                      {"n", n},
+                      {"payload_bits", payload_bits},
+                      {"half_pipe", half_pipe},
+                      {"fault", fault},
+                      {"reset_all", true},
+                      {"clocks", {id(clk0), id(clk1)}},
+                      {"resets", {id(rst0), id(rst1)}},
+                      {"write_count", id(wc)},
+                      {"read_count", id(rc)},
+                      {"write", id(wr)},
+                      {"read", id(rd)},
+                      {"write_index", id(wi)},
+                      {"read_index", id(ri)},
+                      {"out_valid_state", id(out_v)}};
+  if (half_pipe)
+    j["half_full"] = id(half_full);
+  for (const auto &[stg, src, width, domain] : first_stages)
+    j["first_stages"].push_back(
+        {{"stage", id(stg)}, {"source", id(src)}, {"width", width}, {"domain", domain}});
+  for (const auto &fr : field_regs) {
+    nlohmann::json slots = nlohmann::json::array();
+    std::transform(fr.storage.begin(), fr.storage.end(), std::back_inserter(slots), id);
+    nlohmann::json row = {
+        {"name", fr.name}, {"width", fr.width}, {"storage", slots}, {"received", id(fr.received)}};
+    if (fr.half_reg)
+      row["half_reg"] = id(*fr.half_reg);
+    j["fields"].push_back(std::move(row));
+  }
+  for (const auto &port : final_ir.ports)
+    j["ports"].push_back({{"name", port.name}, {"width", port.width}, {"input", port.input}});
+  std::filesystem::create_directories(out);
+  std::ofstream(out / "generated.v") << emit_verilog(final_ir);
+  std::ofstream(out / "cells.v") << cell_files(final_ir).at(0).text;
+  std::ofstream(out / "bindings.json") << j.dump(2) << '\n';
+  return 0;
+}
 } // namespace
 int main(int argc, char **argv) {
+  if (argc == 8 && std::string(argv[2]) == "wide_crossing")
+    return wide_crossing(argv[1], static_cast<unsigned>(std::stoul(argv[3])),
+                         static_cast<unsigned>(std::stoul(argv[4])),
+                         static_cast<unsigned>(std::stoul(argv[5])), std::string(argv[6]) == "1",
+                         argv[7]);
   if (argc == 6 && std::string(argv[2]) == "levels_formal")
     return generate_fifo_levels(argv[1], static_cast<unsigned>(std::stoul(argv[3])),
                                 static_cast<unsigned>(std::stoul(argv[4])), argv[5]);

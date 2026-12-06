@@ -84,6 +84,20 @@ def _recompute_switch_output(inst, source, build, work_dir, idx):
     return pr.sha256_text((out / 'module.v').read_text(encoding='utf-8'))
 
 
+def _recompute_async_fifo(inst, source, build, work_dir, idx):
+    import async_fifo_bench as afb
+    import proof_records as pr
+    fixture = build / 'tests' / 'nocloom_async_fifo_fixture'
+    out = work_dir / f'crossing_{idx}'
+    half = '1' if inst.get('half_pipe') else '0'
+    subprocess.run([str(fixture), str(out), 'wide_crossing', str(inst['depth']),
+                    str(inst['synchronizer_stages']), str(inst['payload_bits']),
+                    half, 'none'], check=True, timeout=120)
+    rtl = afb.inline_synchronizers((out / 'generated.v').read_text(encoding='utf-8'),
+                                   (out / 'cells.v').read_text(encoding='utf-8'))
+    return pr.sha256_text(rtl)
+
+
 _RECOMPUTERS = {
     'formal2_adapter': _recompute_formal2,
     'req_serializer': _recompute_wide_adapter,
@@ -92,6 +106,8 @@ _RECOMPUTERS = {
     'rsp_assembler': _recompute_wide_adapter,
     'half_pipe': _recompute_half_pipe,
     'switch_output': _recompute_switch_output,
+    'async_fifo': _recompute_async_fifo,
+    'async_fifo_half_pipe': _recompute_async_fifo,
 }
 
 
