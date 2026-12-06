@@ -826,14 +826,17 @@ std::vector<ValueId> id_matches(logic::Logic &l, const Tracker &t, ValueId id) {
 // destination, or is idle while the ID table has a free entry. In slot-direct mode (when every
 // slot can hold a distinct ID and no burst crosses destinations), every issued slot belongs to a
 // network burst (local completions hold the issue stage until freed), so slot k is issued iff
-// valid[k] && (idle || k != cap_tag).
+// valid[k] && (idle || k != cap_tag), excluding paired read responses.
 ValueId tracker_admits(logic::Logic &l, const Tracker &t, const std::string &prefix, ValueId id,
                        ValueId dest, ValueId idle, ValueId cap_tag) {
   if (t.slot_direct) {
     const unsigned dest_w = l.width(dest);
     auto hit = l.bit(0), conflict = l.bit(0);
     for (unsigned k = 0; k < t.slots; ++k) {
-      const auto issued = l.both(t.valid[k], l.either(idle, l.inv(l.eq(cap_tag, k))));
+      auto issued = l.both(t.valid[k], l.either(idle, l.inv(l.eq(cap_tag, k))));
+      // A write's paired R slot does not bind an AR ID to a destination.
+      if (const auto pair = t.fields[k].find("is_atomic"); pair != t.fields[k].end())
+        issued = l.both(issued, l.inv(pair->second));
       const auto id_eq =
           t.slot_ids.empty() ? issued : l.both(issued, l.b.binary(Op::Equal, t.slot_ids[k], id));
       hit = l.either(hit, id_eq);
@@ -2710,8 +2713,8 @@ void InitiatorLowering::write_issue_setup() {
     slot_fields.emplace_back("match", 1);
   if (p.axi5_ports.write_cmo && p.axi5_ports.persist_cmo)
     slot_fields.emplace_back("persist", 1);
-  const bool slot_direct = !p.crossing && !p.lite && !p.axi5_ports.atomic && p.id_bits > 0 &&
-                           id_entries >= p.max_outstanding;
+  const bool slot_direct =
+      !p.crossing && !p.lite && p.id_bits > 0 && id_entries >= p.max_outstanding;
   const auto total_dests = p.destination_count();
   const bool single_dest = (total_dests == 1 && p.hidden_destinations.empty()) || p.late_id_binding;
   const unsigned net_dest_bits =
@@ -3444,8 +3447,8 @@ void InitiatorLowering::read_issue_setup() {
     slot_fields.emplace_back("echo", bits);
   if (sends_atomic() && multi)
     slot_fields.emplace_back("is_atomic", 1);
-  const bool slot_direct = !p.crossing && !p.lite && !p.axi5_ports.atomic && p.id_bits > 0 &&
-                           id_entries >= p.max_outstanding;
+  const bool slot_direct =
+      !p.crossing && !p.lite && p.id_bits > 0 && id_entries >= p.max_outstanding;
   const auto total_dests = p.destination_count();
   const bool single_dest = (total_dests == 1 && p.hidden_destinations.empty()) || p.late_id_binding;
   const unsigned net_dest_bits =
