@@ -978,7 +978,16 @@ void UpsizeLowering::reads_by_key() {
   l.b.update(draining,
              l.pick(drain_start, one, l.pick(l.both(emit_fire, last_beat), zero, draining)));
   l.b.update(drain_slot, l.pick(drain_start, rslot, drain_slot));
-  const auto bank = replay_bank(store_first, complete, lowest_free, named, drain_slot);
+  // A wide word stage holds the arriving word until it is taken, so the start word can be saved
+  // while it waits; the save then does not wait on the source's ready.
+  const auto waiting =
+      p.held_hint ? io.active(l.both(l.b.input("nl_hint_read_held", 1, "hint", "read_held"),
+                                     l.inv(draining)))
+                  : arriving;
+  const auto saving = p.split_replay_select
+                          ? l.every(std::array{waiting, l.inv(rpass), storing, rr.at("first")})
+                          : store_first;
+  const auto bank = replay_bank(saving, complete, lowest_free, named, drain_slot);
   const auto from_store = [&](const std::string &name) {
     return l.pick(draining, bank.at(name), rr.at(name));
   };

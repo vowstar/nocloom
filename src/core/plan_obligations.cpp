@@ -130,6 +130,7 @@ unsigned outlet_engine_bits(const NetworkPlan &plan, const std::string &target,
   outlet.fused_merge = plan.target(target).fused_merge;
   outlet.exclusive_target = plan.target(target).exclusive;
   outlet.merged = plan.target(target).upsize.has_value();
+  outlet.early_data = wide_uniform_target(plan, plan.target_index(target));
   if (outlet.compact_rows) {
     const auto [read_bits, write_bits] = compact_address_bits(plan, plan.target_index(target));
     outlet.read_cursor_bits = read_bits;

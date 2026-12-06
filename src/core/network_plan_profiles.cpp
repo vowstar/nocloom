@@ -1945,6 +1945,21 @@ Axi4PacketizerProfile packet_profile(const NetworkPlan &plan, unsigned index) {
   return profile;
 }
 
+// A 64-byte or 128-byte transport word as wide as the target's word, with no width adapter on any
+// link and only AXI4 sources of the same width.
+bool wide_uniform_target(const NetworkPlan &plan, unsigned index) {
+  const auto &target = plan.targets[index];
+  const bool uniform = std::ranges::none_of(plan.links, [](const LinkPlan &link) {
+    return std::ranges::any_of(
+        link.stages, [](const StagePlan &stage) { return stage.kind == StageKind::Adapter; });
+  });
+  return uniform && plan.transport_word_bytes > 32 &&
+         plan.transport_word_bytes == endpoint_word(plan, target.name) &&
+         same_width_skips_upsize(plan, index) &&
+         std::ranges::all_of(reaching_sources(plan, target.name), [&](unsigned si) {
+           return plan.sources[si].external_protocol == Protocol::Axi4;
+         });
+}
 Axi4UpsizeProfile upsize_profile(const NetworkPlan &plan, unsigned index) {
   auto profile = burst_fields<Axi4UpsizeProfile>(plan, "t" + std::to_string(index));
   const auto &target = plan.targets[index];
@@ -1961,17 +1976,9 @@ Axi4UpsizeProfile upsize_profile(const NetworkPlan &plan, unsigned index) {
   profile.max_outstanding = plan.targets[index].outstanding;
   profile.arrival = arrival_block(plan, plan.targets[index]);
   profile.joined = joined_target(plan, plan.targets[index]);
-  const auto sources = reaching_sources(plan, target.name);
-  const bool uniform = std::ranges::none_of(plan.links, [](const LinkPlan &link) {
-    return std::ranges::any_of(
-        link.stages, [](const StagePlan &stage) { return stage.kind == StageKind::Adapter; });
-  });
-  profile.split_replay_select = uniform && plan.transport_word_bytes > 32 &&
-                                plan.transport_word_bytes == profile.data_bits / 8 &&
-                                same_width_skips_upsize(plan, index) &&
-                                std::ranges::all_of(sources, [&](unsigned si) {
-                                  return plan.sources[si].external_protocol == Protocol::Axi4;
-                                });
+  profile.split_replay_select = wide_uniform_target(plan, index);
+  profile.held_hint = profile.split_replay_select && profile.joined && target.outstanding > 1 &&
+                      !joins_directly(target);
   profile.read_only = plan.targets[index].read_only;
   profile.carry_groups = moves_groups(plan, plan.targets[index]);
   profile.saved_user =
@@ -2265,6 +2272,12 @@ Axi4InitiatorProfile initiator_profile(const NetworkPlan &plan, unsigned index) 
   profile.rresp_bits =
       profile.transfault || (sp.axi5 && (sp.axi5->prefetch || sp.axi5->shareable_cache)) ? 3U : 2U;
   profile.address_bits = sp.address_bits;
+  bool wide_reach = plan.transport_word_bytes > 32 && sp.external_protocol == Protocol::Axi4;
+  for (unsigned ti = 0; wide_reach && ti < plan.targets.size(); ++ti)
+    if (const auto from = reaching_sources(plan, plan.targets[ti].name);
+        std::ranges::find(from, index) != from.end())
+      wide_reach = wide_uniform_target(plan, ti);
+  profile.early_r_data = wide_reach;
   profile.transport_address_bits = plan.burst_address_bits;
   profile.start_address = true;
   profile.local_decode_miss = local_decode_miss(plan, index);
@@ -2724,6 +2737,7 @@ Axi4OutletProfile axi4_outlet_profile(const NetworkPlan &plan, unsigned index) {
   const bool merges = upsize_targets(plan).contains(tp.name);
   profile.fused_merge = profile.compact_rows && merges;
   profile.merged = !profile.compact_rows && merges;
+  profile.early_data = wide_uniform_target(plan, index);
   if (profile.compact_rows) {
     const auto [read_bits, write_bits] = compact_address_bits(plan, index);
     profile.read_cursor_bits = read_bits;

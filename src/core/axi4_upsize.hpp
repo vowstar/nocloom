@@ -71,6 +71,9 @@ struct Axi4UpsizeProfile : ComponentProfileBase {
   bool joined = false;
   // Decode replay writes and reads at the two ends of the wide payload bank.
   bool split_replay_select = false;
+  // The outlet's joined stage tells whether it holds a read word (nl_hint_read_held); the start
+  // word is saved from that stage while it waits there.
+  bool held_hint = false;
   // Joined at a read-only target: writes never merge, every beat passes on to the outlet, which
   // answers it locally.
   bool read_only = false;

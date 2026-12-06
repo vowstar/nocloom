@@ -3082,7 +3082,7 @@ bool axi4_outlet_control(const std::string &name) {
   static const std::set<std::string> stage_controls{
       "w.spare",           "w.beat_last",      "w.beat_drop", "w.spare_last",  "w.spare_drop",
       "r.spare",           "r.receive",        "r.received",  "r.spare_first", "r.spare_last",
-      "r.spare_exclusive", "w.response_spare", "w.b_parked"};
+      "r.spare_exclusive", "w.response_spare", "w.b_parked",  "r.data_head"};
   // The read entries' receive state and the delayed pool releases.
   static const std::set<std::string> entry_controls{
       "r.current", "r.response_index", "r.spare_index", "pool.read_release", "pool.write_release"};
@@ -3165,7 +3165,8 @@ bool axi4_outlet_control(const std::string &name) {
          name.ends_with(".response_exclusive") || name.ends_with(".tag") ||
          name.ends_with(".exclusive_fail") || name.ends_with(".issued") ||
          name.ends_with(".received") || name == "r.local_error" || name == "r.spare_local_error" ||
-         name == "w.fixed_shown" || name.ends_with(".saved_valid") || name.ends_with(".b_excl") ||
+         name == "w.fixed_shown" || name.starts_with("r.data_head") ||
+         name.ends_with(".saved_valid") || name.ends_with(".b_excl") ||
          name.ends_with(".b_ready") || name.ends_with(".expect_match") || name == "w.b_comp_excl" ||
          name.ends_with(".no_clear") || name.ends_with(".line_clear") ||
          name.ends_with(".expect_persist") ||
@@ -6140,16 +6141,21 @@ private:
                              {out_wrsp.valid, read_face_wake(t, ep, out_rrsp.valid)});
     first = b.ir.states.size();
     if (t.upsize) {
-      t.merge = c.import_endpoint(admitted(lower_axi4_upsize(upsize_profile(plan, o))),
-                                  t.key + "/merge/", "", "",
-                                  {{"up_wreq", &t.wreq},
-                                   {"up_wrsp", &t.wrsp},
-                                   {"up_rreq", &t.rreq},
-                                   {"up_rrsp", &t.rrsp},
-                                   {"down_wreq", &out_wreq},
-                                   {"down_wrsp", &out_wrsp},
-                                   {"down_rreq", &out_rreq},
-                                   {"down_rrsp", &out_rrsp}});
+      const auto merge_profile = upsize_profile(plan, o);
+      std::map<std::string, ValueId> merge_hints;
+      if (merge_profile.held_hint)
+        merge_hints["read_held"] = ep.bound.at("read_held");
+      t.merge =
+          c.import_endpoint(admitted(lower_axi4_upsize(merge_profile)), t.key + "/merge/", "", "",
+                            {{"up_wreq", &t.wreq},
+                             {"up_wrsp", &t.wrsp},
+                             {"up_rreq", &t.rreq},
+                             {"up_rrsp", &t.rrsp},
+                             {"down_wreq", &out_wreq},
+                             {"down_wrsp", &out_wrsp},
+                             {"down_rreq", &out_rreq},
+                             {"down_rrsp", &out_rrsp}},
+                            {}, merge_hints);
       if (transport) {
         transport->claim(b, first);
         transport->idle.push_back(at_rest(b, t.merge.states, upsize_rest));

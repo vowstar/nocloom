@@ -1225,7 +1225,7 @@ struct EngineLowering {
   Fields w;
   ValueId wb{}, wf{}, wd{}, wp{}, reject{}, bad{}, remaining{}, bf{};
   ValueId collecting{}, wr_ready{}, take_w{}, head{}, head_beat{}, head_pending{}, head_in{};
-  ValueId w_load{}, admit{}, main_beat{}, in_last{};
+  ValueId w_load{}, w_room{}, admit{}, main_beat{}, in_last{};
   // The write a B completed in the previous cycle (owner_order).
   ValueId owner_gone{}, gone_lock{};
   Fields gone;
@@ -1234,6 +1234,7 @@ struct EngineLowering {
   ValueId head_reject{}, head_missed{};
   ValueId failing{}, seen{}, missed_w{}, excluded{}, bdone{}, wsilent{};
   std::vector<std::string> descriptor;
+  Fields issue_inputs;
   Fields aw;
   std::vector<WriteSlot> ws;
   std::vector<ValueId> free_slot;
@@ -1634,6 +1635,7 @@ void EngineLowering::write_accept() {
   // An occupied slot can refill on READY or a local drop.
   // The registered slot occupancy selects immediate admission or refill.
   const auto room = l.b.select(wf, l.either(target_wready, dropping), one);
+  w_room = room;
   if (!several) {
     // One burst: the pool admits a head only with the burst before it answered, so the main entry
     // and the W entry are free and the head word enters whole.
@@ -1771,7 +1773,10 @@ void EngineLowering::write_data() {
   const auto void_beat =
       network ? l.either(beat_error, l.b.select(collecting, excluded, failing)) : beat_error;
   const auto hold = write_timer ? std::optional{failed} : std::nullopt;
-  const auto load = hold ? l.both(w_load, l.inv(*hold)) : w_load;
+  auto load = hold ? l.both(w_load, l.inv(*hold)) : w_load;
+  // The entry loads whenever it has room; its content matters only while it holds a beat.
+  if (p.early_data && !hold)
+    load = w_room;
   auto wdata =
       l.latch("w.data", l.b.select(void_beat, l.b.constant(p.data_bits, 0), w.at("data")), load);
   auto strobes = l.b.select(void_beat, l.b.constant(p.data_bits / 8, 0), w.at("be"));
@@ -2820,6 +2825,15 @@ void EngineLowering::read_accept() {
         w_as_r[name] = w.at(name);
     }
   }
+  if (several && p.early_data && !p.align_wrap) {
+    // Only one accepted read can still owe AR, so the AR alone keeps these attributes.
+    for (const auto *name : {"cache", "protection", "start_address"}) {
+      if (!r.contains(name))
+        continue;
+      issue_inputs[name] = r.at(name);
+      std::erase(descriptor, std::string(name));
+    }
+  }
   rs.resize(depth);
   for (unsigned k = 0; k < depth; ++k) {
     const auto at = "r.slot" + std::to_string(k) + ".";
@@ -3025,7 +3039,9 @@ ValueId EngineLowering::issue_ready_now() {
 
 void EngineLowering::read_issue() {
   issue_ready_now();
-  const auto issuing = select_fields(qissue);
+  auto issuing = select_fields(qissue);
+  for (const auto &[name, input] : issue_inputs)
+    issuing[name] = l.latch("r.issue_" + name, input, take_r);
   address_face("ar", issuing, arvalid, target_id_bits ? descriptor_id(issuing, 1) : zero,
                timeout ? std::optional{held_ar} : std::nullopt);
   if (timeout)
@@ -3817,9 +3833,17 @@ void EngineLowering::join_responses() {
     Fields word;
     std::vector<std::pair<ValueId, ValueId>> regs; // register, live value
   };
+  // Two R data entries in place of the spare and the joined stage's data: a beat fills the entry
+  // after the joined stage's R beat, or the head entry, and an R beat leaving turns the head. A
+  // beat enters only while the spare is free, so the entry it fills never holds a staged beat.
+  const bool ring = p.early_data && !p.response_direct;
   auto piped = [&](const std::string &stem, const Offer &o) {
     Pipe q{l.either(o.full, o.through(l)), {}, {}};
     for (const auto &[name, v] : o.live) {
+      if (ring && stem == "r.spare_" && (name == "data" || name == "data_user")) {
+        q.word[name] = v;
+        continue;
+      }
       const auto reg = l.state_like(stem + name, v);
       q.word[name] =
           name == "address" ? l.global(l.b.select(o.full, reg, v)) : l.b.select(o.full, reg, v);
@@ -3915,10 +3939,48 @@ void EngineLowering::join_responses() {
   if (!direct && p.failure_classes)
     l.b.update(local_error_on,
                l.b.select(take, l.both(read, rq.word.at("local_error")), local_error_on));
-  const auto data = stage_of("r.data", rq.word.at("data"), r_taken);
+  // The head bit is kept once per 64 data bits so that no copy drives a whole wide word.
+  std::vector<ValueId> data_heads;
+  const auto ring_entry = [&](const std::string &name, ValueId value) {
+    const auto main_read = p.separate ? jfull : l.both(jfull, l.inv(jwrite));
+    const unsigned width = l.width(value), lanes = (width + 63) / 64;
+    if (data_heads.empty()) {
+      l.b.output("nl_hint_read_held", main_read, "hint", "read_held");
+      for (unsigned i = 0; i < std::max(lanes, 1U); ++i) {
+        const auto head = l.state(i ? "r.data_head" + std::to_string(i) : "r.data_head", 1);
+        l.b.update(head, l.b.select(l.both(leave, main_read), l.inv(head), head));
+        data_heads.push_back(head);
+      }
+    }
+    // While the spare is free the entry named by into holds no staged beat, so it may load the
+    // arriving data every cycle; only a pushed beat makes it count.
+    const auto open = l.inv(roffer.full);
+    const auto first_entry = l.state_like(name + "0", value);
+    const auto second_entry = l.state_like(name + "1", value);
+    std::optional<ValueId> first_next, second_next, out;
+    for (unsigned i = 0; i < lanes; ++i) {
+      const unsigned at = i * 64, bits = std::min(64U, width - at);
+      const auto head = data_heads.at(std::min<std::size_t>(i, data_heads.size() - 1));
+      const auto into = l.b.select(main_read, l.inv(head), head);
+      const auto in = l.b.slice(value, at, bits);
+      const auto old0 = l.b.slice(first_entry, at, bits), old1 = l.b.slice(second_entry, at, bits);
+      const auto next0 = l.b.select(l.both(open, l.inv(into)), in, old0);
+      const auto next1 = l.b.select(l.both(open, into), in, old1);
+      const auto lane = l.b.select(head, old1, old0);
+      first_next = first_next ? l.b.concat(next0, *first_next) : next0;
+      second_next = second_next ? l.b.concat(next1, *second_next) : next1;
+      out = out ? l.b.concat(lane, *out) : lane;
+    }
+    l.b.update(first_entry, *first_next);
+    l.b.update(second_entry, *second_next);
+    return *out;
+  };
+  const auto data = ring ? ring_entry("r.data", rq.word.at("data"))
+                         : stage_of("r.data", rq.word.at("data"), r_taken);
   std::optional<ValueId> data_groups;
   if (rq.word.contains("data_user"))
-    data_groups = stage_of("r.data_user", rq.word.at("data_user"), r_taken);
+    data_groups = ring ? ring_entry("r.data_user", rq.word.at("data_user"))
+                       : stage_of("r.data_user", rq.word.at("data_user"), r_taken);
   std::optional<ValueId> r_granules;
   if (rq.word.contains("granules"))
     r_granules = stage_of("r.granules", rq.word.at("granules"), r_taken);
@@ -4457,6 +4519,10 @@ std::pair<unsigned, unsigned> axi4_outlet_outstanding_bits(const Axi4OutletProfi
   const unsigned read = (joined ? p.max_outstanding * (read_descriptor + user) + beats
                                 : p.max_outstanding * read_descriptor + address + beats + user) +
                         align;
-  return {write, read};
+  // With early data loads the single pending AR keeps cache, protection and the full start.
+  const unsigned ar_only = 7 + (p.start_address ? address : 0);
+  return {write, p.early_data && p.max_outstanding > 1 && !p.align_wrap
+                     ? read - (p.max_outstanding - 1) * ar_only
+                     : read};
 }
 } // namespace nocloom::detail

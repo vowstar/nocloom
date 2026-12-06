@@ -2374,7 +2374,7 @@ struct InitiatorLowering {
     read_issue_setup();
     read_issue_finish();
   }
-  void stage_beat(ValueId load);
+  void stage_beat(ValueId load, std::optional<ValueId> data_load = std::nullopt);
   void update_local_atomic_r(ValueId raccept);
   void read_response();
   void apb_tail();
@@ -3557,7 +3557,7 @@ void InitiatorLowering::read_issue_finish() {
 }
 
 // A taken response beat loads the staging.
-void InitiatorLowering::stage_beat(ValueId load) {
+void InitiatorLowering::stage_beat(ValueId load, std::optional<ValueId> data_load) {
   std::vector<std::pair<ValueId, std::string>> staged{
       {r_rsp_data, "data"}, {r_rsp_result, "result"}, {r_rsp_error, "error"}, {r_rsp_last, "last"}};
   if (p.data_user_port_bits)
@@ -3636,7 +3636,7 @@ void InitiatorLowering::stage_beat(ValueId load) {
         value = l.pick(*tf_force, l.num(l.width(value), 0), value);
       }
     }
-    l.b.update(reg, l.b.select(load, value, reg));
+    l.b.update(reg, l.b.select(field == "data" && data_load ? *data_load : load, value, reg));
   }
 }
 
@@ -3842,11 +3842,11 @@ void InitiatorLowering::read_response() {
       last_beat_raw = l.b.select(r_face_atomic, l.eq(w_lr_left, 0), last_beat_raw);
     const auto last_beat = l.bind("rr.last_beat", last_beat_raw);
     auto raccept = l.bind("rr.accept", l.both(r_rvalid, r_rready));
-    auto rrsp_ready = l.both(
-        l.reset,
+    const auto rrsp_room =
         return_room(r_rsp_full, p.axi5_ports.atomic
                                     ? l.both(raccept, l.inv(l.either(r_face_local, r_face_atomic)))
-                                    : l.both(raccept, l.inv(r_face_local))));
+                                    : l.both(raccept, l.inv(r_face_local)));
+    auto rrsp_ready = l.both(l.reset, rrsp_room);
     auto rrsp_load =
         l.bind("rr.rsp_load", l.both(l.both(r_rrsp_valid, rrsp_ready), owns(r_rrsp_in, r_track)));
     const auto pop = l.bind("rr.pop", l.both(raccept, last_beat));
@@ -3889,7 +3889,8 @@ void InitiatorLowering::read_response() {
       l.b.update(r_rsp_echo,
                  l.b.select(rrsp_load, slot_field(l, r_track, "echo", slot_of(r_rrsp_in, r_track)),
                             r_rsp_echo));
-    stage_beat(rrsp_load);
+    // The staged data matters only while staged: with room it may load every cycle.
+    stage_beat(rrsp_load, p.early_r_data ? std::optional{rrsp_room} : std::nullopt);
     std::map<std::string, ValueId> captured;
     if (!p.lite && !p.apb && !p.ahb)
       captured["prefix"] =

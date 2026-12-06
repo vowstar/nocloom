@@ -153,6 +153,8 @@ struct Axi4InitiatorProfile {
   // Single-beat AXI4-Lite ports with independently held AW/W. AxADDR is cleared to the bus width
   // before every check; WSTRB passes as given.
   bool lite = false;
+  // Load the staged R data whenever the staging has room, apart from the network's valid.
+  bool early_r_data = false;
   bool tilelink = false, tilelink_uh = false;
   unsigned tl_source_bits = 0, tl_size_bits = 2, tl_sink_bits = 0;
   unsigned tl_max_transfer_bytes = 4, tl_message_slots = 1;

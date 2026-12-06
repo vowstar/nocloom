@@ -97,6 +97,10 @@ struct Axi4OutletProfile {
   bool monitor_capacity = false;
   // Narrow-to-wide target merge fused directly into the compact outlet.
   bool fused_merge = false;
+  // Load wide data registers from their own occupancy: the R stage keeps two data entries named by
+  // a head bit, and the W entry loads whenever it is free or leaving. The beats and their cycles
+  // stay the same; only the data loads stop waiting on the network's ready and valid.
+  bool early_data = false;
   // Low address bits kept in compact read rows (0 omits the read cursor when unused) and compact
   // write rows (0 unless error logging or network exclusive monitoring observes write addresses).
   unsigned read_cursor_bits = 0;

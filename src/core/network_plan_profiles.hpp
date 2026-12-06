@@ -149,6 +149,9 @@ BurstProfile endpoint_burst(const NetworkPlan &plan);
 BurstProfile transport_burst(const NetworkPlan &plan);
 BurstOutletProfile outlet_profile(const NetworkPlan &plan, unsigned target);
 Axi4OutletProfile axi4_outlet_profile(const NetworkPlan &plan, unsigned target);
+// A target whose word equals a 64-byte or 128-byte transport word, reached without width adapters
+// by AXI4 sources of its width.
+bool wide_uniform_target(const NetworkPlan &plan, unsigned target);
 LogBankOutletProfile log_bank_outlet_profile(const NetworkPlan &plan, unsigned target);
 unsigned record_last_offset_bits(const NetworkPlan &plan);
 Result<ErrorLogPlan> plan_error_log(const NetworkPlan &plan, const ErrorLogRequest &request,
