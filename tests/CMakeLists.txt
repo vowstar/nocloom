@@ -626,6 +626,20 @@ add_test(NAME mesh_rank_lean
     --work ${CMAKE_CURRENT_BINARY_DIR}/mesh_rank_lean)
 set_tests_properties(mesh_rank_lean PROPERTIES TIMEOUT 900 PROCESSORS 1 LABELS "formal;release")
 nocloom_test_memory(6144 mesh_rank_lean)
+add_test(NAME wide_link_chains_lean
+  COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/formal/lean/tools/check_link_chains.py
+    --source ${PROJECT_SOURCE_DIR} --cli $<TARGET_FILE:nocloom_cli>
+    --work ${CMAKE_CURRENT_BINARY_DIR}/wide_link_chains_lean
+    --depends-records ${CMAKE_CURRENT_BINARY_DIR}/wide_adapter_formal/proof_records.json
+    --depends-records ${CMAKE_CURRENT_BINARY_DIR}/wide_crossing_formal/proof_records.json)
+set_tests_properties(wide_link_chains_lean PROPERTIES TIMEOUT 900 PROCESSORS 1
+  LABELS "formal;release"
+  FIXTURES_REQUIRED "wide_adapter_records;wide_crossing_records"
+  FIXTURES_SETUP wide_chain_records)
+nocloom_test_memory(4096 wide_link_chains_lean)
+list(APPEND NOCLOOM_PROOF_RECORDS --records ${CMAKE_CURRENT_BINARY_DIR}/wide_link_chains_lean/proof_records.json)
+list(APPEND NOCLOOM_PROOF_REQUIRED_PROPERTIES --require-property wide_link_chains.composition)
+list(APPEND NOCLOOM_PROOF_FIXTURES wide_chain_records)
 # Every example and liveness shape through the Lean certificate check.
 add_test(NAME formal_lean_examples
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/lean_examples_test.py

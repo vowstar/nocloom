@@ -98,6 +98,11 @@ def _recompute_async_fifo(inst, source, build, work_dir, idx):
     return pr.sha256_text(rtl)
 
 
+def _recompute_lean_link_chains(inst, source, build, work_dir, idx):
+    import proof_records as pr
+    return pr.sha256_file(source / 'formal/lean/GenericNoC/QueueComposition.lean')
+
+
 _RECOMPUTERS = {
     'formal2_adapter': _recompute_formal2,
     'req_serializer': _recompute_wide_adapter,
@@ -108,6 +113,7 @@ _RECOMPUTERS = {
     'switch_output': _recompute_switch_output,
     'async_fifo': _recompute_async_fifo,
     'async_fifo_half_pipe': _recompute_async_fifo,
+    'lean_link_chains': _recompute_lean_link_chains,
 }
 
 

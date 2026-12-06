@@ -110,3 +110,12 @@ import GenericNoC
 #print axioms Stripe.same_stripe
 #print axioms Stripe.whole_line
 #print axioms Stripe.split_line
+#print axioms GenericNoC.QueueComposition.Chain.sound
+#print axioms GenericNoC.QueueComposition.ByteEdge.compose
+#print axioms GenericNoC.QueueComposition.ByteChain.sound
+#print axioms GenericNoC.QueueComposition.ByteTrace.sound
+#print axioms GenericNoC.QueueComposition.stallChain_sound
+#print axioms GenericNoC.QueueComposition.ChainResetSafe.sound
+#print axioms GenericNoC.QueueComposition.checkLinkChain_validWords
+#print axioms GenericNoC.QueueComposition.checkLinkChain_conserves
+#print axioms GenericNoC.QueueComposition.checkLinkChain_false_of_mismatch
