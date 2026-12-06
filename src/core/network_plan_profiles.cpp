@@ -1889,13 +1889,14 @@ Axi4PacketizerProfile packet_profile(const NetworkPlan &plan, unsigned index) {
   };
   if (profile.serialize && std::ranges::any_of(source.pipes, packets_pipe))
     std::tie(profile.serialize, profile.merger_holds) = std::pair{false, true};
+  const bool atomic_face = source.external_protocol == Protocol::Axi5 && source.atomics();
+  const bool shared_payload = (!profile.atomic && !source.atomics()) || atomic_face;
   profile.reuse_r_data =
       profile.max_outstanding > 1 && !source.clamp.has_value() && !profile.carry_groups &&
-      !profile.memory_tags && !profile.atomic && !profile.extended_read_ok &&
-      profile.result_bits == 2 && !source.translation_target && !source.atomics() &&
-      !exact_packets(plan, index) && !reads_granule_target(plan, index) && !source.apb &&
-      !source.ahb && source.protocol != Protocol::Axi4Lite &&
-      source.external_protocol != Protocol::Wishbone &&
+      !profile.memory_tags && shared_payload && !profile.extended_read_ok &&
+      profile.result_bits == 2 && !source.translation_target && !exact_packets(plan, index) &&
+      !reads_granule_target(plan, index) && !source.apb && !source.ahb &&
+      source.protocol != Protocol::Axi4Lite && source.external_protocol != Protocol::Wishbone &&
       source.external_protocol != Protocol::TlUl && source.external_protocol != Protocol::TlUh;
   const auto w_backward_pipe = [](const EndpointPipe &pipe) {
     return pipe.name.ends_with("/pipe/w") && pipe.mode.slice == PipeSlice::Backward &&
@@ -1903,11 +1904,11 @@ Axi4PacketizerProfile packet_profile(const NetworkPlan &plan, unsigned index) {
   };
   const auto ports = axi5_request_ports(source.axi5);
   profile.reuse_w_pipe =
-      profile.write && !profile.carry_groups && !profile.memory_tags && !profile.atomic &&
+      profile.write && !profile.carry_groups && !profile.memory_tags && shared_payload &&
       !exact_packets(plan, index) && !source.axi3 && !source.apb && !source.ahb &&
       source.protocol == Protocol::Axi4 && source.external_protocol != Protocol::Wishbone &&
       source.external_protocol != Protocol::TlUl && source.external_protocol != Protocol::TlUh &&
-      !plan.decodes_modes(index) && source.engine_slots > 1 && !source.atomics() &&
+      !plan.decodes_modes(index) && source.engine_slots > 1 &&
       !(source.axi5 && source.axi5->mte != Axi5Tagging::None) && !ports.write_deferrable &&
       !ports.has_dataless_write() && !axi5_data_ports(source.axi5, source.data_user_bits).any() &&
       std::ranges::any_of(source.pipes, w_backward_pipe);

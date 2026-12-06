@@ -2748,8 +2748,7 @@ void InitiatorLowering::write_issue_setup() {
   // stored mode plane samples the address every cycle, so with mode windows the descriptor follows
   // the engine going idle. With several bursts the face holds the burst in issue only while the
   // engine is fresh.
-  const bool lean_held = held && multi && p.mode_windows.empty() && !p.axi5_ports.atomic &&
-                         p.mte == Axi5Tagging::None &&
+  const bool lean_held = held && multi && p.mode_windows.empty() && p.mte == Axi5Tagging::None &&
                          !(p.axi5_ports.write_cmo && p.axi5_ports.persist_cmo) &&
                          !p.axi5_ports.has_dataless_write() && !p.axi5_ports.mmu_valid;
   const auto w_pass = held && !multi && p.mode_windows.empty() && !p.axi5_ports.atomic
@@ -2835,7 +2834,7 @@ void InitiatorLowering::write_issue_setup() {
     // An atomic container image always starts at the container base and advances as aligned INCR.
     const auto atomic_first = l.both(w_admission.atomic_is, l.same(w_remaining, w_eff_len));
     const auto atomic_base_unplaned =
-        l.both(w_cap.addr_reg,
+        l.both(lean_held ? raw_w_addr : w_cap.addr_reg,
                l.b.unary(Op::BitNot, w_admission.atomic_total_mask, transport_address_bits));
     w_beat_cur = l.b.select(atomic_first, atomic_base_unplaned, w_beat_cur);
     w_beat_address = w_beat_cur;
@@ -3478,8 +3477,7 @@ void InitiatorLowering::read_issue_finish() {
   // A held engine with one burst reads its descriptor from the face alone: the AR stays there until
   // the network takes the request or the burst turns local, and nothing issues after that until
   // the next AR is wanted, so the descriptor never waits on the engine state or the beat count.
-  const bool lean_held = held && multi && p.mode_windows.empty() && !p.axi5_ports.atomic &&
-                         p.mte == Axi5Tagging::None &&
+  const bool lean_held = held && multi && p.mode_windows.empty() && p.mte == Axi5Tagging::None &&
                          !(p.axi5_ports.write_cmo && p.axi5_ports.persist_cmo) &&
                          !p.axi5_ports.has_dataless_write() && !p.axi5_ports.mmu_valid;
   const auto r_pass = held && !multi ? std::optional<ValueId>{} : std::optional<ValueId>{r_fresh};

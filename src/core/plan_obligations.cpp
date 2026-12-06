@@ -407,8 +407,8 @@ struct Obligations {
           sp.engine_slots > 1 && !sp.ahb && !sp.apb && sp.protocol != Protocol::Axi4Lite &&
           sp.external_protocol != Protocol::Wishbone && sp.external_protocol != Protocol::TlUl &&
           sp.external_protocol != Protocol::TlUh &&
-          !plan.decodes_modes(static_cast<unsigned>(&sp - plan.sources.data())) && !sp.atomics() &&
-          !has_mte && !has_persist && !ports.has_dataless_write() && !ports.mmu_valid;
+          !plan.decodes_modes(static_cast<unsigned>(&sp - plan.sources.data())) && !has_mte &&
+          !has_persist && !ports.has_dataless_write() && !ports.mmu_valid;
       const bool page_beat = sp.protocol != Protocol::Axi4Lite && !sp.apb && !sp.ahb &&
                              !sp.atomics() && plan.burst_address_bits > 12;
       auto source_state = axi4_burst_state_bits(
@@ -422,7 +422,7 @@ struct Obligations {
         source_state.source_engine[1] += sp.engine_slots * std::countr_zero(sp.engine_bits / 8);
       if (has_match && sp.engine_slots > 1)
         source_state.source_engine[0] += sp.engine_slots;
-      if (sp.atomics())
+      if (sp.atomics() && !lean_held)
         source_state.source_engine[0] += atomic_code_bits;
       if (has_persist)
         source_state.source_engine[0] += 1U + (sp.engine_slots > 1 ? sp.engine_slots : 0U);
