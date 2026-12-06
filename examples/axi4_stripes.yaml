@@ -1,0 +1,36 @@
+schema_version: 10
+name: axi4_stripes
+address_width: 32
+reset_ports:
+  - {name: reset_n}
+test_ports:
+  - {name: test}
+clock_domains:
+  - {name: main, clock_port: clk_main, reset_port: reset_n, test_port: test}
+initiators:
+  - {name: cpu0, clock_domain: main, protocol: axi4, data_width: 64,
+     id_width: 4, len_width: 8, max_outstanding: 4}
+  - {name: cpu1, clock_domain: main, protocol: axi4, data_width: 32,
+     id_width: 4, len_width: 8, max_outstanding: 2}
+targets:
+  - {name: ddr0, clock_domain: main, protocol: axi4, data_width: 64,
+     address_width: 32, id_width: 6, len_width: 8, attributes: amba}
+  - {name: ddr1, clock_domain: main, protocol: axi4, data_width: 64,
+     address_width: 32, id_width: 6, len_width: 8, attributes: amba}
+  - {name: ddr2, clock_domain: main, protocol: axi4, data_width: 64,
+     address_width: 32, id_width: 6, len_width: 8, attributes: amba}
+  - {name: ddr3, clock_domain: main, protocol: axi4, data_width: 64,
+     address_width: 32, id_width: 6, len_width: 8, attributes: amba}
+address_stripes:
+  - name: dram
+    base: '0x80000000'
+    size: '0x80000000'
+    stripe_bytes: 256
+    line_bytes: 64
+    members:
+      - {target: ddr0, local_address: '0x0'}
+      - {target: ddr1, local_address: '0x0'}
+      - {target: ddr2, local_address: '0x0'}
+      - {target: ddr3, local_address: '0x0'}
+connectivity: all
+output: {backend: verilog, language: verilog_2001}

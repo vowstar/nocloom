@@ -34,6 +34,9 @@ and run premises. `lean-toolchain` pins Lean.
 | Every wait of a mesh helper route goes to a link of higher rank. So the routes of one graph with one order close no wait cycle | `MeshRank.path`, a copy of the two loops of `mesh_path` in `src/core/mesh_topology.cpp`, on every grid size | `MeshRank.wait_rises` and `MeshRank.no_wait_cycle`, test `formal_lean`. Test `mesh_rank_lean` matches `MeshRank.path` to every helper route of all four order pairs on 3 by 3, 8 by 16 and 16 by 8 grids. Test `mesh_topology_ranks` checks ranks and end cells for every helper route of all four order pairs on 645 grids of 1 to 128 cells | Route waits only. Waits through endpoints and the hardware are outside |
 | The transfers that the link load report counts for a packet are the transfers of the word packing rule. They carry the bytes of the packet on every word. A flush never lowers the count. A word that is a multiple of another word never needs more transfers. The demand of a cut is at most its routed transfers. The demand of the links is the demand of the flows on their routes | The count rule of [link loads](../../docs/link-loads.md), for every word, offset and size | `LoadReport.fill_eq_transfers`, `LoadReport.adapter_conserves`, `LoadReport.transfers_split`, `LoadReport.transfers_le_words`, `LoadReport.cut_le_routed` and `LoadReport.attribution`, test `formal_lean`. In test `link_load_adapter_counts`, SymbiYosys shows that each width adapter of the examples sends the runs of the packing rule. Tests `link_load_counts_*` count the transfers of generated networks in simulation | The adapter proofs take one packet of up to four words, with the runs before the adapter as the rule gives them. The simulation cases tie the whole count to their networks only |
 | Per-key `ahead` ranks preserve strict same-ID FIFO order. Each key has at most one live row with `ahead = 0`. When the buffered rows are the oldest, at most one live unbuffered row matches `native_offset`. For `K <= 2^w`, `BitVec w` ranks do not overflow or underflow. The compact shared row table conserves ownership through dual admission, native tail capture, in-order retirement and delayed release. Non-interleaving reads retain global FIFO order | Abstract slot and compact row-table model in `GenericNoC/TargetOrder.lean`, instantiated at `K = 2, 12, 16, 32, 64, 128` | `TargetOrder.same_id_fifo`, `TargetOrder.native_offset_unique`, `TargetOrder.bv_same_id_fifo`, `TargetOrder.bv_same_id_fifo_2` through `_128`, `TargetOrder.pool_ownership_conservation`, `TargetOrder.dualAdmit_preserves_inv`, `TargetOrder.markNativeDone_preserves_inv`, `TargetOrder.retireOrder_preserves_inv`, `TargetOrder.freeDelayed_preserves_inv` and `TargetOrder.non_interleave_global_fifo`, test `formal_lean` | The theorem covers abstract ordering and row lifecycle. Refinement from the generated row-table RTL remains open. See [RTL proof scope](../../docs/formal-sva.md#target-capacity-and-wrap-reads) for the 32-, 64- and 128-row shared pools |
+| Striped region member index and compact local offset form a bijection between global offsets and `(member, offset)` | `GenericNoC/Stripe.lean` | `Stripe.inverse_left`, `Stripe.inverse_right`, `Stripe.member_bitvec`, `Stripe.offset_bitvec`, tests `formal_lean` and `stripe_formal_lean` | Pure arithmetic and bitvector lemmas over power-of-two member counts and stripe sizes |
+| Generated stripe admission (`route_match`, `address_plane`), switch decode (`route_target`), outlet local translation (`awaddr`, `araddr`) and cut-point equalities match the YAML definition | Generated Verilog and netlist of striped designs | `tools/prove_stripe_rtl.py`, `NetlistCheck.check_sound`, `bv_decide`, test `stripe_formal_lean` | Uses `bv_decide` (LRAT checked, trusts the Lean compiler like `native_decide`). Does not cover initiator tracker (`stripe_destinations`) or packetizer group (`stripe_groups`) decoders |
+| Packetizer stripe cuts, burst address order, cross-member serialization and response merge hold on one striped AXI4 probe | Generated packetizer RTL (4 members, 16-byte stripes, capacity 1) | `tests/stripe_formal.py` (`abc pdr` prove, `smtbmc z3` cover), test `stripe_formal_sby` | Single outstanding context with up to 4 cut packets. Engine-neutral SVA assertions for multi-context networks live in `tests/stripe_properties.sv`, which CTest does not run |
 
 ## What has no proof
 
@@ -226,11 +229,10 @@ than `no_cycle` also fails conversion. A declared wait without its
 `external_wait` edge fails with `NCL_CERTIFICATE_DECLARATION`.
 
 A missing, malformed or contradictory `completion` field fails with
-`NCL_CERTIFICATE_SCOPE`. With a model table, `caps` and `pool_caps` must give a
-positive value for exactly each slot and response slot. Each failure in this
-section returns exit code `3` before it creates or changes the proof source,
-also with `--graph-only` and `--kernel`. Exit code `0` means the source was
-written. Exit code `2` reports argument parsing errors.
+`NCL_CERTIFICATE_SCOPE`. With a model table, `caps` and `pool_caps` need a
+positive value per slot and response slot. Each failure in this section exits
+`3` before touching proof output (also with `--graph-only` and `--kernel`). Exit
+`0` means output was written. Exit `2` reports argument parsing errors.
 
 Conversion does not check a certificate. Lean must accept the generated proof.
 Ranks that do not rise along an edge fail a certificate theorem (`chunk` in the
@@ -239,10 +241,8 @@ kernel, `certificate` with `native_decide`), also when the file says `no_cycle`.
 `GenericNoC/Instances/TwoTargets.lean` compares the release policies `perWord`,
 `contiguous` and `holding`. The first two satisfy the rules. `holding` fails
 W2 for every graph. `GenericNoC/Instances/MultiHop.lean` shows a multi-hop hang.
-
-`GenericNoC/Instances/Requests.lean` contains a two-word request and its answer.
-Files in `tests/fail` and designated `tests/data` cases must fail for the reason
-checked by `run_checks.py`.
+`GenericNoC/Instances/Requests.lean` holds a two-word request and answer.
+`tests/fail` and marked `tests/data` files fail as `run_checks.py` expects.
 
 Alternative groups have no model representation. A timeout rule needs timer
 expiry in `env` and a rule lemma. During the timer, the slow blocker adds a

@@ -679,6 +679,11 @@ def check_ipxact(config, schema):
     folder = ROOT / config.relative_to(SOURCE)
     folder.mkdir(parents=True)
     plain, first, second = (folder / tag for tag in ("plain", "a", "b"))
+    if "\naddress_stripes:" in config.read_text(encoding="utf-8"):
+        res = run([CLI, "generate", config, "--out-dir", first, "--ipxact"], expected=1)
+        assert "NCL_IPXACT_STRIPE" in (res.stdout + res.stderr), config.name
+        assert not first.exists(), config.name
+        return
     run([CLI, "generate", config, "--out-dir", plain])
     for output in (first, second):
         run([CLI, "generate", config, "--out-dir", output, "--ipxact"])

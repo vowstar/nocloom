@@ -2,7 +2,7 @@
 
 A striped region spreads one global address range across a power-of-two count
 of target flows in equal stripes. Each member sees one compact local address
-interval.
+interval. See [axi4_stripes.yaml](../examples/axi4_stripes.yaml).
 
 ## Terms
 
