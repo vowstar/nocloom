@@ -1286,6 +1286,35 @@ add_test(NAME formal2_adapter_axioms COMMAND ${Python3_EXECUTABLE}
   --work ${CMAKE_CURRENT_BINARY_DIR}/formal2_adapter_axioms --case adapter_axioms)
 set_tests_properties(formal2_adapter_axioms PROPERTIES TIMEOUT 900 LABELS "formal;local_safety")
 
+# Tracked-byte conservation, stall stability and reset safety proofs for 64B/128B adapters.
+add_executable(nocloom_wide_adapter_formal_fixture generate_wide_adapter_formal.cpp)
+target_link_libraries(nocloom_wide_adapter_formal_fixture PRIVATE nocloom_core nlohmann_json::nlohmann_json)
+target_include_directories(nocloom_wide_adapter_formal_fixture PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME wide_adapter_formal COMMAND ${Python3_EXECUTABLE}
+  ${CMAKE_CURRENT_SOURCE_DIR}/run_wide_adapter_formal.py
+  --fixture $<TARGET_FILE:nocloom_wide_adapter_formal_fixture>
+  --work ${CMAKE_CURRENT_BINARY_DIR}/wide_adapter_formal --jobs 4)
+set_tests_properties(wide_adapter_formal PROPERTIES
+  TIMEOUT 900 LABELS "formal;release" PROCESSORS 2 FIXTURES_SETUP wide_adapter_records)
+nocloom_test_memory(2048 wide_adapter_formal)
+list(APPEND NOCLOOM_PROOF_RECORDS --records ${CMAKE_CURRENT_BINARY_DIR}/wide_adapter_formal/proof_records.json)
+list(APPEND NOCLOOM_PROOF_REQUIRED_PROPERTIES
+  --require-property wide_adapter.req.serializer.128x64
+  --require-property wide_adapter.req.deserializer.64x128
+  --require-property wide_adapter.req.serializer.64x32
+  --require-property wide_adapter.req.deserializer.32x64
+  --require-property wide_adapter.rsp.serializer.128x64
+  --require-property wide_adapter.rsp.assembler.64x128
+  --require-property wide_adapter.rsp.serializer.64x32
+  --require-property wide_adapter.rsp.assembler.32x64
+  --require-property wide_adapter.rsp.assembler.32x128
+  --require-property wide_adapter.rsp.assembler.4x128
+  --require-property wide_pipe.half.64B
+  --require-property wide_pipe.half.128B
+  --require-property wide_switch.output.64B
+  --require-property wide_switch.output.128B)
+list(APPEND NOCLOOM_PROOF_FIXTURES wide_adapter_records)
+
 # Internal aligned-burst master outlet checks.
 target_sources(nocloom_unit PRIVATE unit/axi4_outlet.cpp)
 target_sources(nocloom_unit PRIVATE unit/atomic_engine.cpp)

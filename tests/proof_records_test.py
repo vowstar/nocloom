@@ -5,6 +5,7 @@ import argparse
 import copy
 import subprocess
 import sys
+from unittest.mock import patch
 import tempfile
 from pathlib import Path
 
@@ -51,6 +52,22 @@ def main():
     assert [pr.sby_status(s) for s in ("PASS", "FAIL", "UNKNOWN", "TIMEOUT", "ERROR")] == [
         "PROVED", "FAILED", "UNKNOWN", "TIMEOUT", "ERROR"]
 
+    import tracked_item_formal as tracked
+    for label, effect, expected in (
+        ("timeout", subprocess.TimeoutExpired("sby", 1, output=b"partial log"), "TIMEOUT"),
+        ("missing", FileNotFoundError("sby unavailable"), "ERROR"),
+        ("empty", None, "ERROR"),
+    ):
+        task = run_dir / label
+        if label == "empty":
+            (task / "task").mkdir(parents=True)
+            (task / "task/status").write_text("")
+        with patch.object(subprocess, "run", side_effect=effect,
+                          return_value=subprocess.CompletedProcess("sby", 0, "", "")):
+            result = tracked.write_and_run_sby(task, "dut", "module dut; endmodule")
+        assert result["status"] == expected, result
+        if effect:
+            assert Path(result["log"]).read_text()
     inputs = sample_inputs(model_file)
     instance = {
         "wide_bytes": 128,

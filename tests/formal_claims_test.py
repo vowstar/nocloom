@@ -52,8 +52,46 @@ def _recompute_formal2(inst, source, build, work_dir, idx):
     return pr.sha256_text(mods[inst['top']])
 
 
+def _recompute_wide_adapter(inst, source, build, work_dir, idx):
+    import proof_records as pr
+    fixture = build / 'tests' / 'nocloom_wide_adapter_formal_fixture'
+    out = work_dir / f'wide_ad_{idx}'
+    kind = inst['kind']
+    mode = 'response_adapter' if kind.startswith('rsp_') else 'adapter'
+    subprocess.run([str(fixture), mode, str(inst['wide_bytes']),
+                    str(inst['narrow_bytes']), str(out)], check=True, timeout=120)
+    fname = 'serializer.v' if kind in ('req_serializer', 'rsp_serializer') else 'deserializer.v'
+    return pr.sha256_text((out / fname).read_text(encoding='utf-8'))
+
+
+def _recompute_half_pipe(inst, source, build, work_dir, idx):
+    import proof_records as pr
+    fixture = build / 'tests' / 'nocloom_wide_adapter_formal_fixture'
+    out = work_dir / f'half_pipe_{idx}'
+    subprocess.run([str(fixture), 'half_pipe', str(inst['word_bytes']), str(out)],
+                   check=True, timeout=120)
+    return pr.sha256_text((out / 'module.v').read_text(encoding='utf-8'))
+
+
+def _recompute_switch_output(inst, source, build, work_dir, idx):
+    import proof_records as pr
+    fixture = build / 'tests' / 'nocloom_wide_adapter_formal_fixture'
+    out = work_dir / f'switch_out_{idx}'
+    cmd = [str(fixture), 'switch_output', str(inst['word_bytes']), str(out)]
+    if 'inputs' in inst:
+        cmd.append(str(inst['inputs']))
+    subprocess.run(cmd, check=True, timeout=120)
+    return pr.sha256_text((out / 'module.v').read_text(encoding='utf-8'))
+
+
 _RECOMPUTERS = {
     'formal2_adapter': _recompute_formal2,
+    'req_serializer': _recompute_wide_adapter,
+    'req_deserializer': _recompute_wide_adapter,
+    'rsp_serializer': _recompute_wide_adapter,
+    'rsp_assembler': _recompute_wide_adapter,
+    'half_pipe': _recompute_half_pipe,
+    'switch_output': _recompute_switch_output,
 }
 
 
