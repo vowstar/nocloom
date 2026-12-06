@@ -180,7 +180,7 @@ AHB and AXI4-Lite targets also have a request join.
 
 For each example, generate RTL with `read_write: shared` and
 `read_write: separate`. From each output directory, run the same command
-with Yosys 0.67, build `2d1509d1b`.
+with Yosys 0.69, build `9f75ca1f9`.
 
 ```sh
 yosys -p 'read_verilog *.v; synth -auto-top -flatten; stat'
@@ -192,10 +192,10 @@ Mapped cells include sequential and combinational cells. Subtract
 
 | Example in `examples/` | Flip-flops, shared | Flip-flops, separate | Mapped cells, shared | Mapped cells, separate |
 | --- | ---: | ---: | ---: | ---: |
-| `axi_lite_apb.yaml` | 638 | 650 | 2738 | 2810 |
-| `axi4_apb_targets.yaml` | 1452 | 1470 | 11004 | 10833 |
-| `axi4_outstanding.yaml` | 2713 | 2742 | 17338 | 17459 |
-| `axi4_exchange.yaml` | 2940 | 3238 | 18511 | 19184 |
-| `axi4_graph.yaml` | 4294 | 4870 | 27238 | 28469 |
-| `soc_mixed.yaml` | 4746 | 5112 | 31160 | 32622 |
-| `axi4_graph_clocked.yaml` | 16474 | 19477 | 62981 | 69497 |
+| `axi_lite_apb.yaml` | 622 | 634 | 2655 | 2713 |
+| `axi4_apb_targets.yaml` | 1412 | 1430 | 10516 | 10418 |
+| `axi4_outstanding.yaml` | 2474 | 2503 | 16347 | 16455 |
+| `axi4_exchange.yaml` | 2432 | 2478 | 16770 | 17632 |
+| `axi4_graph.yaml` | 3381 | 3482 | 23896 | 24002 |
+| `soc_mixed.yaml` | 4706 | 5072 | 30620 | 32217 |
+| `axi4_graph_clocked.yaml` | 15990 | 18594 | 62031 | 68452 |

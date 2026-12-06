@@ -148,3 +148,33 @@ Other protocols connect through a 32-byte or narrower node and a link. AXI5 and
 ACE5-Lite routes cannot cross a 64-byte or 128-byte node or link. Any network
 with a 64-byte or 128-byte word rejects scheduling levels
 (`NCL_TRANSPORT_WORD_COMBINATION`).
+
+Wider words serve 512-bit and 1024-bit full-beat bursts. A narrow beat uses only
+the byte lanes selected by its address and size.
+
+Each plane is a 4 by 4 mesh with one source and one target at each position.
+At 1 GHz, the traffic matrix offers each of 16 source groups 64 GB/s per
+direction in 512-byte bursts. The total offered load is 2.048 TB/s. Two flows
+share each busiest link. The four-plane case splits each group across four
+physical ports. Count bytes transferred in a timed run to get throughput.
+
+| Mesh and port width | Source ports | Demand/port | Capacity/port | Link capacity/group | Peak load | Switches | Adapters | Storage entries |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 32-byte mesh, 1024 bits | 16 | 64 | 128 | 32 | 4.0 | 64 | 224 | 625 |
+| 128-byte mesh, 1024 bits | 16 | 64 | 128 | 128 | 1.0 | 64 | 0 | 401 |
+| Four 32-byte meshes, 256 bits | 64 | 16 | 32 | 128 | 1.0 | 256 | 0 | 1601 |
+
+Rates are GB/s per direction. Peak load is demand divided by capacity on the
+busiest link. Switch counts include both directions of the read and write
+graphs. Storage entries come from `network.storage` in the map.
+
+The table below gives mapped cell counts from Yosys 0.67 (`2d1509d1b`) with
+`yosys -p 'read_verilog *.v; synth -auto-top -flatten; stat'`, excluding
+`$scopeinfo` cells. The three rows use the `half_pipe`, 4-input `switch_output`
+and depth-4 `wide_crossing` test fixtures at 32, 64 and 128 bytes.
+
+| Structure (Yosys 0.67) | 32 bytes | 64 bytes | 128 bytes |
+| --- | --- | --- | --- |
+| Half-rate link pipe (with data user) | 1.00x (335 cells) | 1.96x (655) | 3.87x (1295) |
+| 4-input switch output (round-robin) | 1.00x (5911 cells) | 1.97x (11671) | 3.92x (23191) |
+| Async FIFO (depth 4, 296/592/1184 bits) | 1.00x (3613 cells) | 1.98x (7166) | 3.95x (14270) |
