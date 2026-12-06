@@ -287,6 +287,18 @@ TEST_CASE("packetizer_no_split keeps split state whenever any legal burst can di
   {
     auto atom = base;
     atom.atomic = true;
+    atom.pair_tag_bits = atom.tag_bits;
+    CHECK(packetizer_no_split(atom));
+    const auto h = lower_axi4_packetizer(atom);
+    checked(h);
+    CHECK_FALSE(h.value().bindings.contains("w.remaining"));
+    CHECK_FALSE(h.value().bindings.contains("r.remaining"));
+
+    auto one = atom;
+    one.max_outstanding = 1;
+    one.tag_bits = one.pair_tag_bits = 0;
+    CHECK_FALSE(packetizer_no_split(one));
+    atom.windows[0].boundary_bytes = 2048;
     CHECK_FALSE(packetizer_no_split(atom));
   }
   // Default-target miss fallback must also satisfy the 4 KiB boundary rule.

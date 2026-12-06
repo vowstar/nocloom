@@ -216,7 +216,7 @@ struct Axi4PacketizerProfile : ComponentProfileBase {
 inline bool packetizer_no_split(const Axi4PacketizerProfile &p) {
   if (p.split_narrow || p.decompose_wrap_bursts || p.serialize || p.merger_holds ||
       p.packet_hints || p.miss_lag || p.windows.empty() || p.translation_window || p.memory_tags ||
-      p.atomic)
+      (p.atomic && p.max_outstanding == 1))
     return false;
   const std::uint64_t bytes = p.data_bits / 8;
   const std::uint64_t max_burst = std::min<std::uint64_t>(bytes << p.packet_len_bits, 4096);
