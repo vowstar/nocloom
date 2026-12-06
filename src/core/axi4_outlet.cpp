@@ -1317,6 +1317,8 @@ struct EngineLowering {
     std::optional<ValueId> wait{};
     // The word the pipe offers at once: the push, unless it waits.
     ValueId through(logic::Logic &g) const { return wait ? g.both(push, g.inv(*wait)) : push; }
+    // The push apart from answers decided by the request now (a refused head).
+    std::optional<ValueId> settled{};
   };
   Offer boffer, roffer;
   ValueId jfull{}, jwrite{}, jlast{}, b_held{}, bsilent_done{};
@@ -2364,6 +2366,8 @@ void EngineLowering::write_respond_several(ValueId bresp, ValueId bid, ValueId b
     boffer = {bspare, bpush, live};
     if (p.response_direct)
       boffer.wait = refused;
+    if (p.early_data && !p.response_direct && !p.write_only)
+      boffer.settled = report_only ? l.both(releasing, l.inv(wsilent)) : releasing;
   }
   const auto bs_stage = ilv ? Stage{} : stage(l, bf, bspare, bpush, bpop);
   if (!ilv)
@@ -3878,8 +3882,13 @@ void EngineLowering::join_responses() {
   }
   const bool blocks = p.interleave_beats > 1;
   const auto inside = inside_block();
-  const auto cut = direct ? zero : window->cut(jlast, shown, other, inside);
-  const auto offered = direct ? shown : window->offered(jfull, jlast, shown, inside);
+  // With wide words a refused head still enters at once, but it does not count as the held word's
+  // successor until the next cycle, so the offer does not wait on the request's decode.
+  const auto successor = ring && boffer.settled && !p.separate
+                             ? l.either(rq.valid, l.either(boffer.full, *boffer.settled))
+                             : shown;
+  const auto cut = direct ? zero : window->cut(jlast, successor, other, inside);
+  const auto offered = direct ? shown : window->offered(jfull, jlast, successor, inside);
   const auto ready = p.separate
                          ? in("rrsp", "ready", 1)
                          : l.b.select(jwrite, in("wrsp", "ready", 1), in("rrsp", "ready", 1));
@@ -3905,7 +3914,7 @@ void EngineLowering::join_responses() {
     l.b.update(jfull, l.b.select(take, one, l.b.select(leave, zero, jfull)));
     if (!p.separate)
       l.b.update(jwrite, l.b.select(take, l.inv(read), jwrite));
-    window->advance(leave, shown, jfull, inside);
+    window->advance(leave, successor, jfull, inside);
   }
   if (blocks)
     count_block_word(take, l.either(l.inv(read), rq.word.at("last")));
@@ -4006,6 +4015,14 @@ void EngineLowering::join_responses() {
     front_fields = select_fields(rout);
   } else {
     front_fields = select_fields(qhead);
+  }
+  // A wide stage keeps the key and length of the read it holds, so its face and a local error
+  // word do not wait on the read entry lookup.
+  if (ring && cur_index) {
+    const auto entering = select_fields(rq.word.at("index"));
+    for (const auto *name : {"id", "source", "tag", "length"})
+      if (front_fields.contains(name))
+        front_fields[name] = l.latch(std::string("r.held_") + name, entering.at(name), r_taken);
   }
   front = front_fields;
   Fields wfields = aw;

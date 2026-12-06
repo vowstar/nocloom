@@ -3085,7 +3085,8 @@ bool axi4_outlet_control(const std::string &name) {
       "r.spare_exclusive", "w.response_spare", "w.b_parked",  "r.data_head"};
   // The read entries' receive state and the delayed pool releases.
   static const std::set<std::string> entry_controls{
-      "r.current", "r.response_index", "r.spare_index", "pool.read_release", "pool.write_release"};
+      "r.current",     "r.response_index", "r.held_id",         "r.held_source",     "r.held_tag",
+      "r.held_length", "r.spare_index",    "pool.read_release", "pool.write_release"};
   // The joined response stage of an interleaving outlet: its flags and the merge state.
   static const std::set<std::string> join_controls{"r.out_write",     "r.join_mid",
                                                    "r.join_index",    "r.merge_phase",
