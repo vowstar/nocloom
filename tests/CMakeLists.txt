@@ -640,6 +640,11 @@ nocloom_test_memory(4096 wide_link_chains_lean)
 list(APPEND NOCLOOM_PROOF_RECORDS --records ${CMAKE_CURRENT_BINARY_DIR}/wide_link_chains_lean/proof_records.json)
 list(APPEND NOCLOOM_PROOF_REQUIRED_PROPERTIES --require-property wide_link_chains.composition)
 list(APPEND NOCLOOM_PROOF_FIXTURES wide_chain_records)
+add_test(NAME wide_words_rate
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_wide_words_rate.py
+    --cli $<TARGET_FILE:nocloom_cli>
+    --work ${CMAKE_CURRENT_BINARY_DIR}/wide_words_rate)
+set_tests_properties(wide_words_rate PROPERTIES TIMEOUT 600 PROCESSORS 1 LABELS "rtl;focused;ci")
 # Every example and liveness shape through the Lean certificate check.
 add_test(NAME formal_lean_examples
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/lean_examples_test.py
