@@ -51,6 +51,36 @@ def faults(cli, fixture, kind, work, bypass, subset, payload=True):
     chosen = single_faults(positions) + double_faults(positions)
     if subset:
         chosen = chosen[::subset]
+        if kind == 'wide':
+            # Guarantee upper data-word faults above 32 bytes (slices 8..31) are always exercised.
+            extra_wide = []
+            seen = {(p, tuple(flips)) for p, flips in chosen if isinstance(flips, list)}
+            for p, pos in enumerate(positions):
+                slices = [
+                    (f, field[3])
+                    for f, field in enumerate(pos['fields'])
+                    if field[2] == 'payload' and field[0] == f'data{field[3]}' and field[3] >= 8
+                ]
+                if slices:
+                    for f, _ in (slices[0], slices[-1]):
+                        key = (p, ((f, 0),))
+                        if key not in seen:
+                            seen.add(key)
+                            extra_wide.append((p, [(f, 0)]))
+                    last_f = slices[-1][0]
+                    for pair in ([(last_f, 1), (last_f, 6)], [(slices[0][0], 2), (last_f, 5)]):
+                        key = (p, tuple(pair))
+                        if key not in seen:
+                            seen.add(key)
+                            extra_wide.append((p, pair))
+                for f, field in enumerate(pos['fields']):
+                    if field[2] == 'payload_parity' and field[1] > 8:
+                        for b in sorted({8, field[1] - 1}):
+                            key = (p, ((f, b),))
+                            if key not in seen:
+                                seen.add(key)
+                                extra_wide.append((p, [(f, b)]))
+            chosen += extra_wide
     # Every run holds each position at zero once, and flips the data of decode miss answers.
     assert 'error_logging' not in config
     off_path = [e['name'] for e in config['targets'][1:] + config['initiators'][1:]]
@@ -197,7 +227,7 @@ def main():
     parser.add_argument('--cli', required=True)
     parser.add_argument('--fixture')
     parser.add_argument('--work', required=True)
-    parser.add_argument('--faults', choices=('single', 'clocked', 'miss'))
+    parser.add_argument('--faults', choices=('single', 'clocked', 'miss', 'wide'))
     parser.add_argument('--bypass', type=int, default=0)
     parser.add_argument('--subset', type=int, default=0)
     parser.add_argument('--traffic', action='store_true')

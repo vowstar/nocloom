@@ -990,6 +990,16 @@ foreach(hop IN ITEMS "32;16" "16;8" "8;4")
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 300
     LABELS "rtl;width_adapter;focused;ci")
 endforeach()
+foreach(hop IN ITEMS "64;32" "128;64")
+  list(GET hop 0 wa_wide)
+  list(GET hop 1 wa_narrow)
+  add_test(NAME width_adapter_roundtrip_${wa_wide}x${wa_narrow}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_wide_adapter_roundtrip.py
+    --fixture $<TARGET_FILE:nocloom_width_adapter_fixture> --wide ${wa_wide} --narrow ${wa_narrow}
+    --work ${CMAKE_CURRENT_BINARY_DIR}/width_adapter_roundtrip_${wa_wide}x${wa_narrow})
+  set_tests_properties(width_adapter_roundtrip_${wa_wide}x${wa_narrow} PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 300 LABELS "rtl;width-adapter;ci")
+endforeach()
 add_test(NAME message_layout COMMAND nocloom_unit "[message]")
 set_tests_properties(message_layout PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/unit
   TIMEOUT 30 LABELS "unit;message")
@@ -1861,13 +1871,16 @@ add_test(NAME link_parity_faults_miss
     --faults miss --work ${CMAKE_CURRENT_BINARY_DIR}/link_parity_faults_miss)
 set_tests_properties(link_parity_faults_miss PROPERTIES
   TIMEOUT 300 LABELS "rtl;focused;ci" PROCESSORS 1)
-foreach(kind single clocked bypass sample)
+foreach(kind single clocked bypass sample wide wide_sample)
   set(parity_arguments --faults ${kind})
   set(parity_labels "rtl;release")
   if(kind STREQUAL "bypass")
     set(parity_arguments --faults single --bypass 1)
   elseif(kind STREQUAL "sample")
     set(parity_arguments --faults single --subset 37)
+    set(parity_labels "rtl;focused;ci")
+  elseif(kind STREQUAL "wide_sample")
+    set(parity_arguments --faults wide --subset 397)
     set(parity_labels "rtl;focused;ci")
   endif()
   add_test(NAME link_parity_faults_${kind}

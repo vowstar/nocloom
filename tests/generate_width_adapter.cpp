@@ -1,10 +1,10 @@
 #include "core/width_adapter.hpp"
+#include <algorithm>
+#include <bit>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <optional>
 #include <string>
-#include <vector>
 
 namespace {
 // Single-fault injection on named observation bindings for the designated
@@ -22,8 +22,8 @@ bool inject(nocloom::detail::NodeHardware &serializer, nocloom::detail::NodeHard
     return true;
   }
   if (fault == "lane_shift") {
-    // The slot-0 group mux feeds the high group's first lane where the low
-    // group's first lane belongs.
+    // The slot-0 group mux feeds the high group's first word where the low
+    // group's first word belongs.
     auto &value = serializer.ir.values.at(serializer.bindings.at("ser.slot0.group_data").index);
     if (value.op != Op::Select)
       return false;
@@ -42,22 +42,55 @@ bool inject(nocloom::detail::NodeHardware &serializer, nocloom::detail::NodeHard
 }
 } // namespace
 
-// Usage: <out> <wide bytes> <narrow bytes> [runs] [fault]. With runs the adapters carry request
-// runs of a burst profile, as every adapter of a generated network does.
 int main(int argc, char **argv) {
-  if (argc < 4)
+  if (argc < 4 || argc > 6)
     return 2;
-  std::vector<std::string> options(argv + 4, argv + argc);
-  const bool runs = !options.empty() && options.front() == "runs";
-  if (runs)
-    options.erase(options.begin());
-  if (options.size() > 1)
-    return 2;
+  const std::filesystem::path out = argv[1];
   const unsigned wide = std::stoul(argv[2]);
   const unsigned narrow = std::stoul(argv[3]);
-  const nocloom::detail::WidthAdapterParameters parameters{
-      wide, narrow, false, 0,
-      runs ? std::optional{nocloom::detail::BurstProfile{4, 8}} : std::nullopt};
+  std::string mode = "word";
+  std::string fault;
+  if (argc >= 5) {
+    const std::string arg4 = argv[4];
+    if (arg4 == "runs" || arg4 == "response_runs" || arg4 == "response_assembler") {
+      mode = arg4;
+      if (argc == 6)
+        fault = argv[5];
+    } else if (argc == 5) {
+      fault = arg4;
+    } else {
+      return 2;
+    }
+  }
+
+  nocloom::detail::WidthAdapterParameters parameters{wide, narrow, false, 0, std::nullopt, false};
+  if (mode != "word") {
+    const bool response = mode != "runs";
+    const unsigned occ = std::max(6U, static_cast<unsigned>(std::bit_width(wide)));
+    nocloom::detail::BurstProfile burst{};
+    burst.id_bits = response ? 2 : 4;
+    burst.packet_len_bits = 8;
+    burst.address_bits = 32;
+    burst.occupancy_bits = occ;
+    burst.segments = response;
+    burst.response_runs = response;
+    parameters = nocloom::detail::WidthAdapterParameters{wide, narrow, response, 0, burst, false};
+  }
+
+  if (mode == "response_assembler") {
+    auto deserializer = nocloom::detail::lower_width_deserializer(parameters);
+    if (!deserializer) {
+      for (const auto &d : deserializer.diagnostics())
+        std::cerr << d.code << ": " << d.message << '\n';
+      return 1;
+    }
+    std::filesystem::create_directories(out);
+    std::ofstream rtl(out / "adapter.v");
+    rtl << nocloom::detail::emit_verilog(deserializer.value().ir);
+    rtl.close();
+    return rtl ? 0 : 1;
+  }
+
   auto serializer = nocloom::detail::lower_width_serializer(parameters);
   auto deserializer = nocloom::detail::lower_width_deserializer(parameters);
   if (!serializer || !deserializer) {
@@ -67,9 +100,8 @@ int main(int argc, char **argv) {
       std::cerr << d.code << ": " << d.message << '\n';
     return 1;
   }
-  if (!options.empty() && !inject(serializer.value(), deserializer.value(), options.front()))
+  if (!fault.empty() && !inject(serializer.value(), deserializer.value(), fault))
     return 2;
-  const std::filesystem::path out = argv[1];
   std::filesystem::create_directories(out);
   std::ofstream rtl(out / "adapter.v");
   rtl << nocloom::detail::emit_verilog(serializer.value().ir) << '\n'

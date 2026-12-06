@@ -18,15 +18,15 @@ import math
 PERIODS = [10.0, 14.0, 22.0, 26.0]
 
 
-def _target(name, domain, width, base):
+def _target(name, domain, width, base, size=0x1000, len_width=8):
     return {'name': name, 'clock_domain': domain, 'protocol': 'axi4', 'data_width': width,
-            'len_width': 8, 'mappings': [{'base': hex(base), 'size': '0x1000'}],
+            'len_width': len_width, 'mappings': [{'base': hex(base), 'size': hex(size)}],
             'attributes': 'amba'}
 
 
-def _initiator(name, domain, width):
+def _initiator(name, domain, width, len_width=8):
     return {'name': name, 'clock_domain': domain, 'protocol': 'axi4', 'data_width': width,
-            'len_width': 8}
+            'len_width': len_width}
 
 
 def configuration(kind, header=True, payload=True):
@@ -52,6 +52,23 @@ def configuration(kind, header=True, payload=True):
         d['initiators'] = [_initiator('s0', 'main', 32)]
         d['targets'] = [_target('t0', 'main', 32, 0)]
         d['transport'] = dict(d.get('transport', {}), transport_word_bytes=4)
+    elif kind == 'wide':
+        d['initiators'] = [_initiator('s0', 'main', 1024, len_width=4)]
+        d['targets'] = [_target('t0', 'main', 64, 0, 0x4000, len_width=8)]
+        d['topology'] = {
+            'request': {
+                'nodes': [{'name': 'a', 'transport_word_bytes': 128},
+                          {'name': 'b', 'transport_word_bytes': 64}],
+                'links': [{'from': 'a', 'to': 'b', 'transport_word_bytes': 32,
+                           'pipeline': {'slice': 'forward'}}],
+                'entries': [{'endpoint': 's0', 'node': 'a'}],
+                'exits': [{'endpoint': 't0', 'node': 'b'}]},
+            'response': {
+                'nodes': [{'name': 'x', 'transport_word_bytes': 64},
+                          {'name': 'y', 'transport_word_bytes': 128}],
+                'links': [{'from': 'x', 'to': 'y', 'pipeline': {'slice': 'forward'}}],
+                'entries': [{'endpoint': 't0', 'node': 'x'}],
+                'exits': [{'endpoint': 's0', 'node': 'y'}]}}
     elif kind == 'single':
         d['initiators'] = [_initiator('s0', 'main', 64), _initiator('s1', 'main', 32)]
         d['targets'] = [_target('t0', 'main', 32, 0), _target('t1', 'main', 128, 0x1000)]
@@ -293,6 +310,8 @@ def bench(mapping, config, checkers, positions, faults, regs, observe=400, log_h
         n, w = s['name'], s['data_width']
         clk = domain_clock[s['clock_domain']]
         size = int(math.log2(w // 8))
+        w_off = f'(r[21:16] << {size})' if size <= 4 else f'(r[{15 + max(1, 9 - size)}:16] << {size})'
+        r_off = f'(r[29:24] << {size})' if size <= 4 else f'(r[{23 + max(1, 9 - size)}:24] << {size})'
         pre = f'nl_i_{n}_'
         bases = list(windows.values())
         pick = ' : '.join(f'(r[3:2]%{len(bases)}=={i}) ? 32\'h{b:x}' for i, b in enumerate(bases))
@@ -307,7 +326,7 @@ always @(posedge {clk} or negedge reset_n) begin : {n}_driver
   {pre}bready <= r[5]|r[6]; {pre}rready <= r[7]|r[8];
   case ({n}_ws)
   0: if (traffic && r[9:8]==0) begin
-      {pre}awaddr <= ({pick} : 32'h0) + (r[21:16] << {size}); {pre}awlen <= r[11:10]; {pre}awsize <= {size};
+      {pre}awaddr <= ({pick} : 32'h0) + {w_off}; {pre}awlen <= r[11:10]; {pre}awsize <= {size};
       {pre}awburst <= 1; {pre}awid <= r[15:12]; {pre}awvalid <= 1; {pre}wvalid <= 1;
       {pre}wdata <= {{{(w + 31) // 32}{{r}}}}; {pre}wstrb <= {{{w // 8}{{1'b1}}}}; {pre}wlast <= r[11:10]==0;
       {n}_left = r[11:10]; {n}_ws = 1; end
@@ -327,7 +346,7 @@ always @(posedge {clk} or negedge reset_n) begin : {n}_driver
    {n}_rbeat = {n}_rbeat + 1; end
   case ({n}_rs)
   0: if (traffic && r[13:12]==0) begin
-      {pre}araddr <= (miss_mode && r[31] ? 32'h{MISS_ADDRESS:x} : {pick} : 32'h0) + (r[29:24] << {size});
+      {pre}araddr <= (miss_mode && r[31] ? 32'h{MISS_ADDRESS:x} : {pick} : 32'h0) + {r_off};
       {pre}arlen <= r[17:16]; {pre}arsize <= {size};
       {pre}arburst <= 1; {pre}arid <= r[23:20]; {pre}arvalid <= 1; {n}_rs = 1;
       {n}_rlen = r[17:16]; {n}_rbeat = 0; end
