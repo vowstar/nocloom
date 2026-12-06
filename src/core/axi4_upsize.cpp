@@ -175,7 +175,8 @@ struct UpsizeLowering {
   void read_response();
   // One lowering of the read side for several reads behind an outlet with interleaved read data.
   void reads_by_key();
-  Fields replay_bank(ValueId capture, ValueId release, ValueId allocated);
+  Fields replay_bank(ValueId capture, ValueId release, ValueId allocated, ValueId incoming_slot,
+                     ValueId replay_slot);
 };
 
 void UpsizeLowering::write_words() {
@@ -977,7 +978,7 @@ void UpsizeLowering::reads_by_key() {
   l.b.update(draining,
              l.pick(drain_start, one, l.pick(l.both(emit_fire, last_beat), zero, draining)));
   l.b.update(drain_slot, l.pick(drain_start, rslot, drain_slot));
-  const auto bank = replay_bank(store_first, complete, lowest_free);
+  const auto bank = replay_bank(store_first, complete, lowest_free, named, drain_slot);
   const auto from_store = [&](const std::string &name) {
     return l.pick(draining, bank.at(name), rr.at(name));
   };
@@ -1048,13 +1049,19 @@ void UpsizeLowering::reads_by_key() {
   io.fields_out("up_rrsp", up, p.data_bits, false);
 }
 
-Fields UpsizeLowering::replay_bank(ValueId capture, ValueId release, ValueId allocated) {
+Fields UpsizeLowering::replay_bank(ValueId capture, ValueId release, ValueId allocated,
+                                   ValueId incoming_slot, ValueId replay_slot) {
   Fields selected;
+  // Capture requires an arriving word, so it names the incoming slot. The
+  // bank's output is used only while draining the held replay slot.
+  const auto write_slot = p.split_replay_select ? incoming_slot : rslot;
+  const auto read_slot = p.split_replay_select ? replay_slot : rslot;
+  const bool parallel_data = p.split_replay_select && std::has_single_bit(p.max_outstanding);
   for (unsigned k = 0; k < p.max_outstanding; ++k) {
     const auto at = "r.context" + std::to_string(k) + ".";
     const auto mine = l.eq(rslot, k);
     const auto take = l.both(accept, l.eq(allocated, k));
-    const auto save = l.both(capture, mine);
+    const auto save = l.both(capture, p.split_replay_select ? l.eq(write_slot, k) : mine);
     const auto valid = l.state(at + "saved_valid", 1);
     l.b.update(valid,
                l.pick(l.either(take, l.both(release, mine)), zero, l.pick(save, one, valid)));
@@ -1062,8 +1069,20 @@ Fields UpsizeLowering::replay_bank(ValueId capture, ValueId release, ValueId all
          {"data", "result", "error", "exclusive_okay", "user", "data_user", "granules"}) {
       if (!rr.contains(name) || (std::string_view(name) == "data_user" && !p.carry_groups))
         continue;
-      const auto field = l.latch(at + "saved_" + name, rr.at(name), save);
-      selected[name] = k ? l.pick(mine, field, selected.at(name)) : field;
+      auto value = rr.at(name);
+      const bool prefix = p.split_replay_select && std::string_view(name) == "data";
+      // A legal WRAP spanning multiple words reuses at most the lowest seven eighths.
+      if (prefix)
+        value = l.b.slice(value, 0, p.data_bits - p.data_bits / 8);
+      const auto held = l.latch(at + "saved_" + name, value, save);
+      const auto field = prefix ? l.zext(held, p.data_bits) : held;
+      if (parallel_data && std::string_view(name) == "data") {
+        const auto bank = l.pick(l.eq(read_slot, k), field, l.num(p.data_bits, 0));
+        selected[name] = k ? l.either(selected.at(name), bank) : bank;
+      } else {
+        const auto select = p.split_replay_select ? l.eq(read_slot, k) : mine;
+        selected[name] = k ? l.pick(select, field, selected.at(name)) : field;
+      }
     }
   }
   return selected;

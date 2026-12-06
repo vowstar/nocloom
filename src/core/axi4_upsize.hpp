@@ -69,6 +69,8 @@ struct Axi4UpsizeProfile : ComponentProfileBase {
   // With several bursts each read descriptor owns its start-word storage through its final
   // accepted response. Stored beats leave after that read's last target word.
   bool joined = false;
+  // Decode replay writes and reads at the two ends of the wide payload bank.
+  bool split_replay_select = false;
   // Joined at a read-only target: writes never merge, every beat passes on to the outlet, which
   // answers it locally.
   bool read_only = false;

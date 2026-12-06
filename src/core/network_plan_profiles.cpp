@@ -1961,6 +1961,17 @@ Axi4UpsizeProfile upsize_profile(const NetworkPlan &plan, unsigned index) {
   profile.max_outstanding = plan.targets[index].outstanding;
   profile.arrival = arrival_block(plan, plan.targets[index]);
   profile.joined = joined_target(plan, plan.targets[index]);
+  const auto sources = reaching_sources(plan, target.name);
+  const bool uniform = std::ranges::none_of(plan.links, [](const LinkPlan &link) {
+    return std::ranges::any_of(
+        link.stages, [](const StagePlan &stage) { return stage.kind == StageKind::Adapter; });
+  });
+  profile.split_replay_select = uniform && plan.transport_word_bytes > 32 &&
+                                plan.transport_word_bytes == profile.data_bits / 8 &&
+                                same_width_skips_upsize(plan, index) &&
+                                std::ranges::all_of(sources, [&](unsigned si) {
+                                  return plan.sources[si].external_protocol == Protocol::Axi4;
+                                });
   profile.read_only = plan.targets[index].read_only;
   profile.carry_groups = moves_groups(plan, plan.targets[index]);
   profile.saved_user =
