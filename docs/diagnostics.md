@@ -58,7 +58,7 @@ The codes of the C++ tree helper are in
 | `NCL_ENDPOINT_ADDRESS_WIDTH` | Endpoint address port width outside its protocol limits, or a mapping's local interval outside that width, including `error_logging.registers.local_address` |
 | `NCL_ENDPOINT_TRANSACTION_WIDTH` | Unsupported ID or length width for the endpoint protocol |
 | `NCL_UNSUPPORTED_WIDTH` | `transport.data_width` is not 32 or 64 |
-| `NCL_AXI4_TRANSPORT_WORD` | `transport_word_bytes` is not 4, 8, 16 or 32 |
+| `NCL_AXI4_TRANSPORT_WORD` | `transport_word_bytes` is not 4, 8, 16, 32, 64 or 128 |
 | `NCL_TARGET_TIMEOUT` | `timeout.cycles` is outside 16 to 1048576, or the target protocol has no timeout |
 | `NCL_TARGET_APB_ACCESS`, `NCL_TARGET_FIXED_BURSTS` | Back-to-back access on a target that is not APB, an invalid `fixed_bursts` value, or `fixed_bursts` on a full AXI target |
 | `NCL_WISHBONE_ADDRESS_UNIT` | Wishbone has no address unit, or the unit is not `byte` or `word` |
@@ -126,8 +126,9 @@ See [protocols](protocols.md), [transactions](transactions.md),
 | `NCL_READ_WRITE_PATHS` | A network with [separate or mixed paths](read-write-paths.md) uses an option that is unavailable with separate paths |
 | `NCL_AXI4_TOPOLOGY` | A topology direction has no node or more than 128 nodes. A node name is invalid or repeated. A node of a clocked graph has no `clock_domain`. A link or attachment names an absent node. A pipe selects an unknown `slice`, sets `ungated: true` without a slot or sets `bypass_port` without a forward slot |
 | `NCL_REFINEMENT_SCOPE` | The requested [read refinement map](read-refinement.md) cannot describe the generated hardware |
-| `NCL_AXI4_EXCHANGE_PROFILE` | `transport_word_bytes` of a node or link is not 4, 8, 16 or 32 |
-| `NCL_LINK_STAGE_POSITION` | A C++ stage list has an unknown `LinkSide`. A stage list has a `word_bytes` other than 4, 8, 16 or 32, or no position of its side has that word width. Two stage lists of a link use one position |
+| `NCL_AXI4_EXCHANGE_PROFILE` | `transport_word_bytes` of a node or link is not 4, 8, 16, 32, 64 or 128 |
+| `NCL_TRANSPORT_WORD_COMBINATION` | Only AXI4 and AXI3 attach directly to a 64-byte or 128-byte node. AXI5 and ACE5-Lite routes cannot cross a 64-byte or 128-byte node or link. Scheduling levels are rejected in any network with a 64-byte or 128-byte word |
+| `NCL_LINK_STAGE_POSITION` | A C++ stage list has an unknown `LinkSide`. A stage list has a `word_bytes` other than 4, 8, 16, 32, 64 or 128, or no position of its side has that word width. Two stage lists of a link use one position |
 | `NCL_LINK_STAGE_CLOCK` | A stage list names a clock domain other than the domain of its position |
 | `NCL_LINK_STAGE_LIST` | A stage list has no pipes or more than 64 pipes, or a listed pipe has no `slice` |
 | `NCL_LINK_TIMING` | A `link_timing` value is out of range, names an absent domain, link, position, initiator or target, or repeats an entry. It can also set `turn_ps` on the link wire or `crossing` on a link without a crossing, or a period other than its domain's `period_ps`. In C++ it can also set an unknown `LinkGraph`, or `return_ps` on a receiver or through allowance. YAML reports those two with `NCL_SCHEMA_TYPE` and `NCL_SCHEMA_UNKNOWN_FIELD` |

@@ -45,8 +45,8 @@ Each of `topology.request` and `topology.response` contains:
 
 Requests enter at initiators and exit at targets. Responses reverse the roles.
 Node names are local to each graph. Each endpoint attaches once per graph.
-Links join distinct nodes and appear once. Word overrides use 4, 8, 16 or 32
-bytes, the sizes of the link adapters.
+Links join distinct nodes and appear once. Word overrides use 4, 8, 16, 32, 64
+or 128 bytes, the sizes of the link adapters.
 
 In a clocked graph, every node names a declared clock domain. A link between
 domains receives the crossing configured for that directed domain pair. See
@@ -225,13 +225,14 @@ follow it in the receiver.
 Write beats gather until a word fills, the packet ends or address progression
 stops at FIXED or the WRAP container end. Narrowing sends successive portions of
 each word. Packing requires full-word beats or a target that accepts several
-beats per transfer word. See
-[response gathering](interface-timing.md#shared-response-words).
+beats per transfer word. See [response gathering](interface-timing.md#shared-response-words).
+
+For 64-byte and 128-byte constraints, see
+[wide transport words](width-conversion.md#wide-transport-words).
 
 ## Wait checks
 
-NocLoom checks wait cycles at four scopes. See
-[dependency checks](dependency-checks.md) for the coverage matrix.
+See [dependency checks](dependency-checks.md) for coverage.
 
 | Scope | Result | Diagnostic or artifact |
 | --- | --- | --- |

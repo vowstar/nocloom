@@ -75,6 +75,7 @@ pass. The items below fall outside the hardware wait contract.
 | The unit turn of an initiator with separate paths | A request that takes a unit waits for the turn. A later word of its packet does not. `L10_joined_write` checks this to depth 24 with one initiator and one AXI4-Lite target |
 | Unbounded generated-RTL completion | The exclusion shapes run bounded RTL checks. The local proofs below have no depth bound and use component premises |
 | External component waits against hardware pools | Declared waits sit in the endpoint view without edges into hardware resource nodes |
+| 64-byte and 128-byte links | The cone test networks stop at 32-byte links. The graph rules still run on wider links |
 | External component compliance | NocLoom takes declared waits and buffer duties as input and cannot inspect external RTL |
 | Multi-network composition | Each check inspects one generated network at a time |
 

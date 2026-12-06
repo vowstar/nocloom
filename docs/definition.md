@@ -78,7 +78,7 @@ Endpoint `data_width` sets physical bus width. Nodes and links can override the
 | `data_width` | Network width | 32 or 64 bits. The default is the smallest endpoint width, capped at 64 bits. APB engines count as 32 bits |
 | `max_outstanding` | Default initiator capacity | 1, range 1 to 64 |
 | `id_table_entries` | Default initiator ordering-key capacity | Derived from capacity and ID width |
-| `transport_word_bytes` | Default word size of switches and links, in bytes | 4, 8, 16 or 32. Defaults to `transport.data_width` divided by 8. Without `transport.data_width`, an `axi4` or `axi3` target with `max_outstanding` above 16 or [`capacity_split`](target-capacity.md#split-read-and-write-pools) changes the default. It then uses the smallest endpoint width in bytes, capped at 32 (APB counts as 4) |
+| `transport_word_bytes` | Default word size of switches and links, in bytes | 4, 8, 16, 32, 64 or 128. Defaults to `transport.data_width` divided by 8. Without `transport.data_width`, an `axi4` or `axi3` target with `max_outstanding` above 16 or [`capacity_split`](target-capacity.md#split-read-and-write-pools) changes the default. It then uses the smallest endpoint width in bytes, capped at 32 (APB counts as 4) |
 | `packet_limits` | Narrower limits for connected endpoint pairs | Empty |
 | `user_flags` | Named one-bit request fields | Empty, at most 256 |
 | `response_user_bits` | Response user field width | 0, at most 256 |

@@ -35,7 +35,7 @@ order.
 | Field | Values |
 | --- | --- |
 | `side` | `sender` or `receiver`. Required |
-| `word_bytes` | 4, 8, 16 or 32. The word width at the position. Omitted means the word width of the sending switch for `sender` and of the receiving switch for `receiver` |
+| `word_bytes` | 4, 8, 16, 32, 64 or 128. The word width at the position. Omitted means the word width of the sending switch for `sender` and of the receiving switch for `receiver` |
 | `clock_domain` | Optional check. If set, it must equal the domain of the position |
 | `pipes` | 1 to 64 pipe objects. Each sets `slice` and can set `bypass_port` and `ungated` |
 
@@ -89,7 +89,7 @@ link.stages = {{.side = nocloom::LinkSide::Sender,
 | Condition | Diagnostic |
 | --- | --- |
 | `side` in YAML other than `sender` or `receiver` | `NCL_SCHEMA_TYPE` |
-| A `LinkSide` value other than `Sender` or `Receiver`, or `word_bytes` other than 4, 8, 16 or 32 | `NCL_LINK_STAGE_POSITION` |
+| A `LinkSide` value other than `Sender` or `Receiver`, or `word_bytes` other than 4, 8, 16, 32, 64 or 128 | `NCL_LINK_STAGE_POSITION` |
 | No position of the side at `word_bytes`, or two lists at one position | `NCL_LINK_STAGE_POSITION` |
 | `clock_domain` that is not the domain of the position | `NCL_LINK_STAGE_CLOCK` |
 | No pipes, more than 64 pipes, or a pipe without `slice` | `NCL_LINK_STAGE_LIST` |

@@ -1,15 +1,15 @@
 # Link loads
 
-The link load report takes a traffic matrix and a definition. It gives the
-transfers per second at every position of every link, the capacity there and
-their ratio. It also gives the load of declared cuts and the entries that
-initiators, targets and cache stages need.
+Given a definition and traffic matrix, the report lists demand, capacity and
+load at each link position. It also gives cut loads and the entries needed
+by initiators, targets and cache stages.
 
-The report states demand and capacity limits. It gives no queueing delay,
-stability, fairness or sustained throughput guarantee.
+It gives no queueing delay, stability, fairness or sustained throughput guarantee.
 
 Related manuals: [Path report](path-report.md), [Packets](packets.md),
-[Target capacity](target-capacity.md), [CLI](cli.md).
+[Target capacity](target-capacity.md), [CLI](cli.md),
+[Widths](width-conversion.md#wide-transport-words), and
+[report fields](link-load-report-fields.md).
 
 ## Request the report
 
@@ -123,6 +123,8 @@ The table shows 64 bytes from two start offsets.
 | 8 | 8 | 8 |
 | 16 | 4 | 5 |
 | 32 | 2 | 3 |
+| 64 | 1 | 2 |
+| 128 | 1 | 1 |
 
 ## Capacity
 
@@ -225,10 +227,6 @@ flows must match the read total and any exact write total. A mismatch gives
 When only some stages give a write rule, the report gives a lower bound.
 Listed writes must carry at least that rate. Without any write rule, the
 write rate is unknown. `listed` is false when the back has no declared flow.
-
-## Report fields
-
-See [CLI, JSON and CSV fields](link-load-report-fields.md).
 
 ## Examples
 

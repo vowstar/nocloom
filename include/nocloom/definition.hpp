@@ -1006,8 +1006,8 @@ struct LinkParity {
 // AXI4-Lite source with more than one outstanding transaction and without its own value (absent
 // derives the bound, see Initiator::id_table_entries). data_width: the network width, 32 or 64
 // bits. If absent, take the smallest endpoint data_width, capped at 64, counting APB engines as 32.
-// Both network widths accept each endpoint's protocol widths. transport_word_bytes: 4, 8, 16
-// or 32. The default is the network data width in bytes. Without an explicit data_width,
+// Both network widths accept each endpoint's protocol widths. transport_word_bytes: 4, 8, 16,
+// 32, 64 or 128. The default is the network data width in bytes. Without an explicit data_width,
 // an AXI4 or AXI3 target above 16 entries or with capacity_split selects the smallest
 // endpoint word, capped at 32 bytes. APB counts as 4 bytes. packet_limits narrows the limits of
 // connected source-target pairs (see PacketLimit).

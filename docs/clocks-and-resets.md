@@ -34,7 +34,7 @@ upper bound is also the largest time in [path reports](path-report.md) and
 | Minimum for a promise | Take the largest of the known derived period and each ancestor's promise times the ratios below it. Use this minimum if the declaration is omitted. |
 | Only a promise is known | Use the promise for planning. The physical root period stays unknown. |
 | No period can be derived and none is declared | The domain period is unknown. |
-| Maximum domain declaration | Divide the largest unsigned 64-bit integer by the maximum word size of 32 bytes. A derived period can reach this limit times the chain ratio. |
+| Maximum domain declaration | Divide the largest unsigned 64-bit integer by the maximum word ratio of 32 (128 bytes over 4 bytes). A derived period can reach this limit times the chain ratio. |
 
 Crossing depths and link word widths use nominal periods and spacing promises.
 Timing bounds use the shortest possible physical periods across clock modes.

@@ -50,10 +50,13 @@ flipped bits, the parity bit included. So any single flipped bit in a checked
 group is detected. Two flipped bits that fall in the same groups cancel and are
 not detected.
 
-The narrowest link word has 4 bytes, so every link word is a whole number of
-4-byte lanes. With odd parity, a group that is all zero together with its
-parity bit fails the check. A link word that is stuck at zero, parity bits
-included, fails the header group and every payload lane that are protected.
+The narrowest link word has 4 bytes. Every link word is a whole number of
+4-byte lanes, up to 32 lanes at 128 bytes. A 64-byte word carries 16 payload
+parity bits (592 data, byte-enable and parity bits without data user bits). A
+128-byte word carries 32 payload parity bits (1184 bits without data user
+bits). With odd parity, a group that is all zero together with its parity bit
+fails the check. A link word that is stuck at zero, parity bits included, fails
+the header group and every payload data lane that are protected.
 
 A read that misses the address map can be answered by one response fragment.
 Its data holds the beat count of the answer in the low bits of each 4-byte

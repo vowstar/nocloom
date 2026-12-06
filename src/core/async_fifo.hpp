@@ -20,7 +20,7 @@ inline constexpr std::uint64_t input_max_period_ps = 1000000000;
 inline constexpr std::uint64_t crossing_max_period_ps =
     std::numeric_limits<std::uint64_t>::max() / 32;
 // An inherited promise can multiply a declaration by a full 64-bit ratio.
-// A link compares the resulting periods multiplied by up to 32 bytes.
+// A link compares the resulting periods multiplied by a word ratio up to 32 (128 over 4).
 inline constexpr auto crossing_max_inherited_period_ps =
     ClockPeriod::Numerator{crossing_max_period_ps} * std::numeric_limits<std::uint64_t>::max();
 

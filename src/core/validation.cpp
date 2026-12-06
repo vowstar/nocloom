@@ -477,6 +477,9 @@ void check_link_pipe(const LinkPipeline &pipe, const std::string &field, Reject 
   if (pipe.ungated && pipe.slice == PipeSlice::None)
     reject("NCL_AXI4_TOPOLOGY", field + ".ungated", "ungated requires a slice");
 }
+bool transport_word_valid(unsigned bytes) {
+  return bytes == 4 || bytes == 8 || bytes == 16 || bytes == 32 || bytes == 64 || bytes == 128;
+}
 // The shape of a link's stage lists; their positions and domains are checked on the plan
 // (capability.cpp).
 template <typename Reject>
@@ -487,10 +490,9 @@ void check_stage_lists(const std::vector<LinkStages> &lists, const std::string &
     const auto at = field + "[" + std::to_string(i) + "]";
     if (list.side != LinkSide::Sender && list.side != LinkSide::Receiver)
       reject("NCL_LINK_STAGE_POSITION", at + ".side", "Expected sender or receiver");
-    if (const auto word = list.word_bytes;
-        word && *word != 4 && *word != 8 && *word != 16 && *word != 32)
+    if (const auto word = list.word_bytes; word && !transport_word_valid(*word))
       reject("NCL_LINK_STAGE_POSITION", at + ".word_bytes",
-             "A link position passes a word of 4, 8, 16 or 32 bytes");
+             "A link position passes a word of 4, 8, 16, 32, 64 or 128 bytes");
     if (list.pipes.empty() || list.pipes.size() > detail::link_stage_pipes_max)
       reject("NCL_LINK_STAGE_LIST", at + ".pipes",
              "A stage list has 1 to " + std::to_string(detail::link_stage_pipes_max) + " pipes");
@@ -824,11 +826,9 @@ void check_transport(Checks &c) {
   if (options.max_outstanding > 64)
     c("NCL_AXI4_CAPACITY", "transport.max_outstanding",
       "The shared outstanding capacity must be 1 to 64");
-  if (options.transport_word_bytes && *options.transport_word_bytes != 4 &&
-      *options.transport_word_bytes != 8 && *options.transport_word_bytes != 16 &&
-      *options.transport_word_bytes != 32)
+  if (options.transport_word_bytes && !transport_word_valid(*options.transport_word_bytes))
     c("NCL_AXI4_TRANSPORT_WORD", "transport.transport_word_bytes",
-      "The transport word must be 4, 8, 16 or 32 bytes");
+      "The transport word must be 4, 8, 16, 32, 64 or 128 bytes");
 }
 // Network-wide settings: crossing parameters without a clocked graph, widths, transport options,
 // the address width and the domain and endpoint counts.
@@ -3023,9 +3023,9 @@ void check_link_timing(Checks &c) {
       const auto span = at + ".spans[" + std::to_string(j) + "]";
       if (s.side != LinkSide::Sender && s.side != LinkSide::Receiver)
         c("NCL_LINK_TIMING", span + ".side", "Expected sender or receiver");
-      if (const auto w = s.word_bytes; w && *w != 4 && *w != 8 && *w != 16 && *w != 32)
+      if (const auto w = s.word_bytes; w && !transport_word_valid(*w))
         c("NCL_LINK_TIMING", span + ".word_bytes",
-          "A link position passes a word of 4, 8, 16 or 32 bytes");
+          "A link position passes a word of 4, 8, 16, 32, 64 or 128 bytes");
       time(s.forward_ps, span + ".forward_ps");
       time(s.ready_ps, span + ".ready_ps");
       time(s.turn_ps, span + ".turn_ps");

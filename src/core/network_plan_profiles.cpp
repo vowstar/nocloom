@@ -1580,7 +1580,8 @@ static void packet_windows(const NetworkPlan &plan, unsigned index,
   const auto &missed = plan.route_index.miss_plans[index].route;
   bool across = false;
   Axi4PacketWindow miss{};
-  std::vector<Axi4PacketWindow> outer;
+  std::vector<std::uint64_t> window_edges;
+  std::vector<std::pair<Axi4PacketWindow, std::uint64_t>> outer;
   std::map<std::uint64_t, unsigned> pages; // cut pages: a target flow's group
   std::vector<std::uint64_t> wraps(plan.targets.size());
   for (const auto &pair : plan.pairs)
@@ -1659,12 +1660,30 @@ static void packet_windows(const NetworkPlan &plan, unsigned index,
       // into another target waits until the earlier packets of its burst are answered.
       const bool sub = target.protocol == Protocol::Axi4 && x.window.size % 4096,
                  cut = x.window.size % 4096 || holds, edge = x.shared || sub || holds;
+      // A WRAP container wraps below its start: it stays within the routes of the window holding
+      // its start only up to the alignment of every route edge inside that window.
+      const auto route_edges = [&](const AddressWindow &window, std::uint64_t block) {
+        const auto inside = [](const AddressWindow &w, std::uint64_t a) {
+          return a > w.base && a < w.base + w.size;
+        };
+        std::uint64_t edges = 0;
+        for (const auto &r : x.routes)
+          for (const auto a : {r.base, r.base + r.size})
+            if (inside(window, a) &&
+                (block || std::ranges::none_of(x.boundaries, [&](const auto &b) {
+                   return a >= b.first.base && a <= b.first.base + b.first.size;
+                 })))
+              edges |= a;
+        return edges ? std::uint64_t{1} << std::countr_zero(edges) : std::uint64_t{4096};
+      };
       // A block holding others keeps its boundary to itself: its window decodes before the rest
       // of the mapping (the smaller first).
       auto add = [&](const AddressWindow &window, std::uint64_t block) {
         const auto own = pair_limits(plan, pair, m, block);
-        const auto wrap =
-            !path || !source_wrap ? 1 : std::min({path, source_wrap, own.boundary_bytes});
+        const auto edge_limit = route_edges(window, block);
+        const auto wrap = !path || !source_wrap
+                              ? 1
+                              : std::min({path, source_wrap, own.boundary_bytes, edge_limit});
         profile.decompose_wrap_bursts =
             profile.decompose_wrap_bursts || (cut && (sub ? largest : source_wrap) > wrap);
         across = across || (edge && largest > wrap);
@@ -1674,7 +1693,12 @@ static void packet_windows(const NetworkPlan &plan, unsigned index,
              plan.flow_group(pair.target, x.flow), std::nullopt},
             target, reaching != all_flows(source), aligned || replay_at_source, align_write, pack);
         policy.replay_wrap_at_source = replay_at_source;
-        (holds ? outer : profile.windows).push_back(policy);
+        if (holds) {
+          outer.emplace_back(std::move(policy), edge_limit);
+        } else {
+          profile.windows.push_back(std::move(policy));
+          window_edges.push_back(edge_limit);
+        }
       };
       std::uint64_t held = 0;
       for (const auto &[block, boundary] : x.boundaries) {
@@ -1690,7 +1714,7 @@ static void packet_windows(const NetworkPlan &plan, unsigned index,
       if (missed && !source.default_target)
         is_miss_mapping = !missed->stripe && missed->target == pair.target && missed->entry == m;
       if (is_miss_mapping)
-        miss = (holds ? outer : profile.windows).back();
+        miss = holds ? outer.back().first : profile.windows.back();
       if (x.window.size % 4096)
         pages.emplace(x.window.base / 4096, plan.flow_group(pair.target, x.flow));
     }
@@ -1756,14 +1780,18 @@ static void packet_windows(const NetworkPlan &plan, unsigned index,
     w.replay_wrap_at_source = all_replay;
     w.read_granule = min_granule;
     profile.windows.push_back(std::move(w));
+    window_edges.push_back(4096);
     if (stripe.stripe_bytes < 4096)
       profile.serialize = true;
     for (const auto page : cut_pages)
       pages.emplace(page, profile.windows.back().group);
   }
   // A mapping holding others decodes after them, the smaller first.
-  std::ranges::stable_sort(outer, {}, [](const auto &w) { return w.window.size; });
-  std::ranges::copy(outer, std::back_inserter(profile.windows));
+  std::ranges::stable_sort(outer, {}, [](const auto &w) { return w.first.window.size; });
+  for (auto &[w, limit] : outer) {
+    profile.windows.push_back(std::move(w));
+    window_edges.push_back(limit);
+  }
   std::map<std::uint64_t, unsigned> miss_edges;
   // A decode miss is cut as at the implicit_miss mapping or, when the source names its default
   // target, by the limits of a window over the whole space, and answered by the default target.
@@ -1821,6 +1849,7 @@ static void packet_windows(const NetworkPlan &plan, unsigned index,
     }
     for (const auto &[page, owner] : pages) {
       auto &w = profile.windows.emplace_back(miss);
+      window_edges.push_back(4096);
       w.window = {page * 4096, 4096};
       w.boundary_bytes = std::min<std::uint64_t>(w.boundary_bytes, 4096);
       for (const auto entry : entries[page])
@@ -1832,8 +1861,9 @@ static void packet_windows(const NetworkPlan &plan, unsigned index,
   // Cutting only at cut page edges keeps every WRAP container within its window's boundary.
   if (!profile.decompose_wrap_bursts && across) {
     profile.decompose_wrap_bursts = true;
-    for (auto &w : profile.windows)
-      w.wrap_container_limit = std::min(largest, w.boundary_bytes);
+    for (std::size_t i = 0; i < profile.windows.size(); ++i)
+      profile.windows[i].wrap_container_limit =
+          std::min({largest, profile.windows[i].boundary_bytes, window_edges[i]});
     miss.wrap_container_limit = std::min(largest, miss.boundary_bytes);
   }
   for (auto &w : profile.windows) {

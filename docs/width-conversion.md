@@ -42,6 +42,12 @@ values outside the requested byte lanes are unspecified, except as stated for
 See [axi4_endpoint_widths.yaml](../examples/axi4_endpoint_widths.yaml) and
 [bounded packets](packets.md#bounded-packets).
 
+Request adapters and response narrowing adapters change word width by a factor
+of two per stage. Converting requests or narrowing responses between 128 bytes
+and 4 bytes uses a chain of five 2:1 stages (128, 64, 32, 16, 8 and 4 bytes).
+Response widening uses one response assembler per widening link, up to a 32:1
+ratio from 4 bytes to 128 bytes in a single stage.
+
 ## Width transformation details
 
 The default `narrow_bursts: merge` packs narrow beats into words regardless of
@@ -131,3 +137,14 @@ Request headers share links with W, and R shares links with B. Packet
 boundaries, capacity and competing traffic reduce the
 [interface rates](interface-timing.md). See
 [half-rate pipes](pipes.md#pipe-operation).
+
+## Wide transport words
+
+The default network word is at most 32 bytes. Set the network or switch word
+to select a wider size. A link can derive a wide word from its end switches.
+
+Direct attachments to a 64-byte or 128-byte node accept only AXI4 and AXI3.
+Other protocols connect through a 32-byte or narrower node and a link. AXI5 and
+ACE5-Lite routes cannot cross a 64-byte or 128-byte node or link. Any network
+with a 64-byte or 128-byte word rejects scheduling levels
+(`NCL_TRANSPORT_WORD_COMBINATION`).

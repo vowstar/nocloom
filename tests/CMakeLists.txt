@@ -689,7 +689,11 @@ add_test(NAME hang_controls
     --source ${PROJECT_SOURCE_DIR} --fixture $<TARGET_FILE:nocloom_certificate_graphs>
     --work ${CMAKE_CURRENT_BINARY_DIR}/hang_controls)
 set_tests_properties(hang_controls PROPERTIES TIMEOUT 120 LABELS "quick;focused;ci")
-target_sources(nocloom_unit PRIVATE unit/width_adapter.cpp)
+target_sources(nocloom_unit PRIVATE unit/width_adapter.cpp unit/wide_transport_words.cpp)
+add_test(NAME wide_transport_words_unit COMMAND nocloom_unit "[wide-transport-words]")
+set_tests_properties(wide_transport_words_unit PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/unit TIMEOUT 120
+  LABELS "unit;quick;ci" PROCESSORS 1)
 target_sources(nocloom_unit PRIVATE unit/axi4_config.cpp unit/axi3.cpp)
 target_sources(nocloom_unit PRIVATE unit/axi5.cpp)
 add_test(NAME axi5_structure COMMAND nocloom_unit "[axi5]")

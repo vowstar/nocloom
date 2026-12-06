@@ -766,18 +766,23 @@ Status verify_axi4_exchange_obligations(const NetworkPlan &plan, bool clocked) {
         return bits < 32 || bits > 1024 || !std::has_single_bit(bits);
       }))
     return fail("Missing or unsupported source width binding");
-  // The transport occupancy holds the widest endpoint word and no more.
+  // The transport occupancy holds the widest transport word and no more.
   {
     unsigned occupancy = 6;
-    const auto widest = [&](unsigned bits) {
-      occupancy = std::max(occupancy, static_cast<unsigned>(std::bit_width(bits / 8)));
+    const auto widest_bytes = [&](unsigned bytes) {
+      occupancy = std::max(occupancy, static_cast<unsigned>(std::bit_width(bytes)));
     };
+    const auto widest = [&](unsigned bits) { widest_bytes(bits / 8); };
     if (plan.per_endpoint) {
       std::ranges::for_each(plan.sources, widest, &SourcePlan::engine_bits);
       std::ranges::for_each(plan.targets, widest, &TargetPlan::data_bits);
     }
+    std::ranges::for_each(plan.nodes, widest_bytes, &NodePlan::word_bytes);
+    for (const auto &link : plan.links)
+      if (link.word)
+        widest_bytes(*link.word);
     if (plan.occupancy_bits != occupancy)
-      return fail("Transport occupancy width differs from the widest endpoint word");
+      return fail("Transport occupancy width differs from the widest transport word");
   }
   // Merged targets are exactly the reached AXI4 targets in per-endpoint width mode, with
   // budgets matching an independent lowering of their merges.

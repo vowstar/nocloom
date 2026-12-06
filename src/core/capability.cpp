@@ -211,7 +211,148 @@ std::set<unsigned> chain_stages(const NetworkPlan &plan) {
       stages.insert(async->synchronizer_stages);
   return stages;
 }
-bool ladder(unsigned bytes) { return bytes == 4 || bytes == 8 || bytes == 16 || bytes == 32; }
+bool ladder(unsigned bytes) {
+  return bytes == 4 || bytes == 8 || bytes == 16 || bytes == 32 || bytes == 64 || bytes == 128;
+}
+bool axi4_or_axi3(Protocol p) { return p == P::Axi4 || p == P::Axi3; }
+bool axi5_family(Protocol p) { return p == P::Axi5 || p == P::Ace5Lite; }
+bool has_wide_switch_word(const NetworkPlan &p) {
+  return std::ranges::any_of(p.nodes, [](const NodePlan &n) { return n.word_bytes > 32; }) ||
+         std::ranges::any_of(p.links, [](const LinkPlan &l) { return l.word && *l.word > 32; });
+}
+std::string attachment_field(const Definition &def, bool response, bool entry,
+                             const std::string &endpoint, const std::string &node_name,
+                             bool is_source) {
+  if (def.topology) {
+    const auto &g = response ? def.topology->response : def.topology->request;
+    const auto &list = entry ? g.entries : g.exits;
+    for (std::size_t i = 0; i < list.size(); ++i)
+      if (list[i].endpoint == endpoint && list[i].node == node_name)
+        return std::string("topology.") + (response ? "response." : "request.") +
+               (entry ? "entries[" : "exits[") + std::to_string(i) + "]";
+  }
+  return is_source ? initiator_field(def, endpoint, "protocol")
+                   : target_field(def, endpoint, "protocol");
+}
+std::optional<Finding> wide_attachment(const RuleView &v) {
+  const auto &p = v.plan;
+  const auto &link = p.links[v.at];
+  const auto split_ep = [](const std::string &obj) -> std::optional<std::pair<bool, std::string>> {
+    if (obj.starts_with("source/"))
+      return std::pair{true, obj.substr(7)};
+    if (obj.starts_with("target/"))
+      return std::pair{false, obj.substr(7)};
+    return std::nullopt;
+  };
+  const auto from_ep = split_ep(link.from);
+  const auto to_ep = split_ep(link.to);
+  if (from_ep.has_value() == to_ep.has_value())
+    return std::nullopt;
+  const bool entry = from_ep.has_value();
+  const auto &[is_source, ep_name] = entry ? *from_ep : *to_ep;
+  const unsigned node_word = entry ? link.to_bytes : link.from_bytes;
+  if (node_word <= 32)
+    return std::nullopt;
+  const Protocol proto =
+      is_source ? std::ranges::find(p.sources, ep_name, &SourcePlan::name)->external_protocol
+                : p.target(ep_name).external_protocol;
+  if (axi4_or_axi3(proto))
+    return std::nullopt;
+  const auto &node_obj = entry ? link.to : link.from;
+  const auto slash = node_obj.find('/');
+  const auto node_id = slash == std::string::npos ? node_obj : node_obj.substr(slash + 1);
+  const auto field =
+      attachment_field(v.def, link.response, entry, ep_name, p.node(node_id).name, is_source);
+  if (axi5_family(proto))
+    return Finding{field, "AXI5 and ACE5-Lite endpoints cannot attach to a " +
+                              std::to_string(node_word) + "-byte node"};
+  return Finding{field, "Only AXI4 and AXI3 endpoints can attach directly to a " +
+                            std::to_string(node_word) + "-byte node. Attach " + ep_name +
+                            " to a node of 32 bytes or less and join it with a link"};
+}
+std::optional<Finding> wide_axi5_route(const RuleView &v) {
+  const auto &p = v.plan;
+  if (!has_wide_switch_word(p))
+    return std::nullopt;
+  const auto is_axi5_source = [&](const std::string &name) {
+    return axi5_family(std::ranges::find(p.sources, name, &SourcePlan::name)->external_protocol);
+  };
+  const auto is_axi5_target = [&](const std::string &name) {
+    return axi5_family(p.target(name).external_protocol);
+  };
+  const auto link_wide = [&](const std::string &name) {
+    const auto it = std::ranges::find(p.links, name, &LinkPlan::name);
+    return it != p.links.end() && it->crossing_bytes() > 32;
+  };
+  for (const auto *g : p.exchange.graphs()) {
+    const bool response = g->graph.response;
+    const auto scope = g->scope();
+    for (const auto &r : g->routes) {
+      const bool entry_a5 = response ? is_axi5_target(r.entry) : is_axi5_source(r.entry);
+      const bool exit_a5 = response ? is_axi5_source(r.exit) : is_axi5_target(r.exit);
+      if (!entry_a5 && !exit_a5)
+        continue;
+      bool touches_wide = std::ranges::any_of(
+          r.nodes, [&](const std::string &nid) { return p.node(nid).word_bytes > 32; });
+      for (std::size_t k = 0; !touches_wide && k + 1 < r.nodes.size(); ++k)
+        touches_wide = link_wide(scope + r.nodes[k] + ">" + r.nodes[k + 1]);
+      if (!touches_wide)
+        continue;
+      const bool direct =
+          (entry_a5 && !r.nodes.empty() && p.node(r.nodes.front()).word_bytes > 32) ||
+          (exit_a5 && !r.nodes.empty() && p.node(r.nodes.back()).word_bytes > 32);
+      if (direct)
+        continue;
+      const std::string field = entry_a5 ? (response ? target_field(v.def, r.entry, "protocol")
+                                                     : initiator_field(v.def, r.entry, "protocol"))
+                                         : (response ? initiator_field(v.def, r.exit, "protocol")
+                                                     : target_field(v.def, r.exit, "protocol"));
+      return Finding{field, "AXI5 and ACE5-Lite routes cannot pass through a 64-byte or 128-byte "
+                            "node or link"};
+    }
+  }
+  return std::nullopt;
+}
+std::string wide_word_field(const Definition &def) {
+  if (def.transport && def.transport->transport_word_bytes &&
+      *def.transport->transport_word_bytes > 32)
+    return "transport.transport_word_bytes";
+  if (def.topology) {
+    const auto find_in = [](const ExchangeGraph &g, const char *dir) -> std::string {
+      for (std::size_t i = 0; i < g.nodes.size(); ++i)
+        if (g.nodes[i].transport_word_bytes && *g.nodes[i].transport_word_bytes > 32)
+          return std::string("topology.") + dir + ".nodes[" + std::to_string(i) +
+                 "].transport_word_bytes";
+      for (std::size_t i = 0; i < g.links.size(); ++i)
+        if (g.links[i].transport_word_bytes && *g.links[i].transport_word_bytes > 32)
+          return std::string("topology.") + dir + ".links[" + std::to_string(i) +
+                 "].transport_word_bytes";
+      return {};
+    };
+    if (auto f = find_in(def.topology->request, "request"); !f.empty())
+      return f;
+    if (auto f = find_in(def.topology->response, "response"); !f.empty())
+      return f;
+  }
+  return "topology";
+}
+std::optional<Finding> wide_levels(const RuleView &v) {
+  const auto &p = v.plan;
+  if (!p.levels() || !has_wide_switch_word(p))
+    return std::nullopt;
+  const auto msg =
+      "Scheduling levels are not supported in a network with a 64-byte or 128-byte transport word";
+  for (std::size_t i = 0; i < v.def.initiators.size(); ++i) {
+    const auto &q = v.def.initiators[i].qos;
+    if (q.levels.write || q.levels.read)
+      return Finding{"initiators[" + std::to_string(i) + "].qos.levels", msg};
+    if (!q.axqos_map.empty())
+      return Finding{"initiators[" + std::to_string(i) + "].qos.axqos_map", msg};
+    if (q.picks())
+      return Finding{"initiators[" + std::to_string(i) + "].qos.marker", msg};
+  }
+  return Finding{wide_word_field(v.def), msg};
+}
 
 // Sub-page admission combines the reached route classes over a whole page. Destination tracking
 // cannot distinguish an unconnected class there unless the window belongs to the miss target.
@@ -492,7 +633,8 @@ constexpr CapabilityRule rules[] = {
      [](const RuleView &v) {
        const auto &node = v.plan.nodes[v.at];
        return when(!ladder(node.word_bytes), "exchange",
-                   "The transport word of a node must be 4, 8, 16 or 32 bytes: " + node.id);
+                   "The transport word of a node must be 4, 8, 16, 32, 64 or 128 bytes: " +
+                       node.id);
      }},
     {"word.link_ladder", "NCL_AXI4_EXCHANGE_PROFILE", Scope::Link, Stage::Plan,
      [](const RuleView &v) {
@@ -500,6 +642,12 @@ constexpr CapabilityRule rules[] = {
        return when(word && !ladder(*word), "exchange",
                    "Invalid internal link word width or identity");
      }},
+    {"word.wide_attachment", "NCL_TRANSPORT_WORD_COMBINATION", Scope::Link, Stage::Plan,
+     wide_attachment},
+    {"word.wide_axi5", "NCL_TRANSPORT_WORD_COMBINATION", Scope::Network, Stage::Plan,
+     wide_axi5_route},
+    {"word.wide_levels", "NCL_TRANSPORT_WORD_COMBINATION", Scope::Network, Stage::Plan,
+     wide_levels},
     {"link.stage_position", "NCL_LINK_STAGE_POSITION", Scope::Link, Stage::Plan,
      [](const RuleView &v) { return unplaced_stages(v.def, v.plan.links[v.at]); }},
     {"link.stage_clock", "NCL_LINK_STAGE_CLOCK", Scope::Link, Stage::Plan,

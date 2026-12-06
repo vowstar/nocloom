@@ -60,7 +60,7 @@ link_timing:
 | `periods` | The clock period of each listed domain. A domain without an entry takes its `clock_domains` `period_ps` in an explicitly clocked graph. Otherwise its period is unknown. An entry must match a `period_ps` that the domain declares |
 | `stage` | The delays of a pipe. `launch_ps` is from its register to its output. `capture_ps` is from its input into its registers. `forward_pass_ps` and `ready_pass_ps` are through a pipe in a direction that it does not register |
 | `links` | Estimates for switch links, at most one entry for each link. `graph` is `request` or `response`. `from` and `to` name the switches |
-| `spans` | One entry for each span, named by the position where it starts. `side` and `word_bytes` name a position as in a stage list |
+| `spans` | One entry for each span, named by the position where it starts. `side` and `word_bytes` (4, 8, 16, 32, 64 or 128) name a position as in a stage list |
 | `crossing` | `forward_ps` and `ready_ps` of the span from the clock crossing to the first receiver position |
 | `allowances` | The time that a path can use in the link when it leaves or enters at a switch end |
 | `latency_limits` | The most link pipe cycles that each path of an initiator and target pair can take, per direction. Each entry sets `request_cycles`, `response_cycles` or both, from 0 to 4096 |

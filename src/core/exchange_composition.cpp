@@ -2887,6 +2887,16 @@ Status plan_composition(NetworkPlan &plan) {
       plan.occupancy_bits = std::max(plan.occupancy_bits, burst_count_bits(target.data_bits));
     plan.laddered = true;
   }
+  // 64- and 128-byte switch or link words widen the ladder-global occupancy even when all
+  // endpoints are narrower than 512 bits.
+  for (const auto &node : plan.nodes)
+    if (node.word_bytes >= 4 && node.word_bytes <= 128 && std::has_single_bit(node.word_bytes))
+      plan.occupancy_bits =
+          std::max(plan.occupancy_bits, static_cast<unsigned>(std::bit_width(node.word_bytes)));
+  for (const auto &link : plan.links)
+    if (link.word && *link.word >= 4 && *link.word <= 128 && std::has_single_bit(*link.word))
+      plan.occupancy_bits =
+          std::max(plan.occupancy_bits, static_cast<unsigned>(std::bit_width(*link.word)));
   plan.packet_len_bits = network_len_bits(plan);
   require(plan.packet_len_bits, "A target AxLEN carries one beat of every source it serves");
   // The default width of a target ID at a target with several bursts in flight or its own exclusive

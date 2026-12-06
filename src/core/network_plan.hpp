@@ -382,11 +382,13 @@ template <class Records> std::vector<std::string> names(const Records &records) 
 // takes the narrower word. Bandwidths are compared scaled by both periods.
 inline unsigned edge_word(unsigned from, unsigned to, std::optional<ClockPeriod> from_ps,
                           std::optional<ClockPeriod> to_ps) {
-  if (!from_ps || !to_ps)
+  if (!from_ps || !to_ps || from == 0 || to == 0)
     return std::min(from, to);
+  const auto unit = std::gcd(from, to);
+  const auto f = from / unit, t = to / unit;
   const auto tf = *from_ps, tt = *to_ps;
-  const auto slower = std::min(tt * from, tf * to);
-  const bool from_fits = tf * from >= slower, to_fits = tt * to >= slower;
+  const auto slower = std::min(tt * f, tf * t);
+  const bool from_fits = tf * f >= slower, to_fits = tt * t >= slower;
   return from_fits && to_fits ? std::min(from, to) : from_fits ? from : to;
 }
 // One switch of one direction: its hardware identity (req_node<k>, rsp_node<k>), its configured
