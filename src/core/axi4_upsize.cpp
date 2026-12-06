@@ -176,7 +176,7 @@ struct UpsizeLowering {
   // One lowering of the read side for several reads behind an outlet with interleaved read data.
   void reads_by_key();
   Fields replay_bank(ValueId capture, ValueId release, ValueId allocated, ValueId incoming_slot,
-                     ValueId replay_slot);
+                     ValueId replay_slot, const std::vector<ValueId> &loads = {});
 };
 
 void UpsizeLowering::write_words() {
@@ -970,7 +970,10 @@ void UpsizeLowering::reads_by_key() {
                                   l.pick(beat, following, offsets[k])));
     l.b.update(lefts[k], l.pick(into[k], ri.at("length"),
                                 l.pick(beat, l.minus(lefts[k], l.num(lb, 1)), lefts[k])));
-    l.b.update(fresh[k], l.pick(into[k], one, l.pick(beat, zero, fresh[k])));
+    // With the held hint a passed beat also ends the read's first word (see up["first"]).
+    const auto began =
+        p.held_hint && !p.atomic ? l.either(beat, l.both(read_pass_pop, mine)) : beat;
+    l.b.update(fresh[k], l.pick(into[k], one, l.pick(began, zero, fresh[k])));
     for (unsigned j = k + 1; j < reads; ++j)
       l.b.update(age[k][j], l.pick(into[j], one, l.pick(into[k], zero, age[k][j])));
   }
@@ -987,7 +990,14 @@ void UpsizeLowering::reads_by_key() {
   const auto saving = p.split_replay_select
                           ? l.every(std::array{waiting, l.inv(rpass), storing, rr.at("first")})
                           : store_first;
-  const auto bank = replay_bank(saving, complete, lowest_free, named, drain_slot);
+  // A held start word may load every context still waiting on a start word of its key: only the
+  // oldest such read owns the word, and a younger one loads its own start word before it replays.
+  std::vector<ValueId> loads;
+  if (p.held_hint)
+    for (unsigned k = 0; k < reads; ++k)
+      loads.push_back(l.every(
+          std::array{waiting, rr.at("first"), keyed[k], fresh[k], unaligned(queue[k], modes[k])}));
+  const auto bank = replay_bank(saving, complete, lowest_free, named, drain_slot, loads);
   const auto from_store = [&](const std::string &name) {
     return l.pick(draining, bank.at(name), rr.at(name));
   };
@@ -1028,6 +1038,15 @@ void UpsizeLowering::reads_by_key() {
     up["tag_match"] = l.num(2, tag_match_none);
   const auto pass_out = p.atomic ? l.either(rpass, l.inv(any_keyed)) : rpass;
   up = view_fields(l, up, rr, l.both(pass_out, l.inv(draining)));
+  if (p.held_hint && !p.atomic) {
+    // Only the oldest read of a key takes beats, so a younger one is still fresh: the word's read
+    // is fresh exactly when every read of its key is. A passed beat clears its read's flag too, so
+    // the flag needs neither the age order nor the read's plan.
+    auto all_fresh = one;
+    for (unsigned k = 0; k < reads; ++k)
+      all_fresh = l.both(all_fresh, l.either(l.inv(keyed[k]), fresh[k]));
+    up["first"] = l.pick(draining, pick_slot(fresh, drain_slot), all_fresh);
+  }
   l.b.output("nl_hint_word_end", l.either(pass_out, l.both(fanning, leaves_word)), "hint",
              "word_end");
   // The stage waits for the stored word's first beat, as for a word entering a serializer.
@@ -1059,7 +1078,8 @@ void UpsizeLowering::reads_by_key() {
 }
 
 Fields UpsizeLowering::replay_bank(ValueId capture, ValueId release, ValueId allocated,
-                                   ValueId incoming_slot, ValueId replay_slot) {
+                                   ValueId incoming_slot, ValueId replay_slot,
+                                   const std::vector<ValueId> &loads) {
   Fields selected;
   // Capture requires an arriving word, so it names the incoming slot. The
   // bank's output is used only while draining the held replay slot.
@@ -1083,7 +1103,7 @@ Fields UpsizeLowering::replay_bank(ValueId capture, ValueId release, ValueId all
       // A legal WRAP spanning multiple words reuses at most the lowest seven eighths.
       if (prefix)
         value = l.b.slice(value, 0, p.data_bits - p.data_bits / 8);
-      const auto held = l.latch(at + "saved_" + name, value, save);
+      const auto held = l.latch(at + "saved_" + name, value, loads.empty() ? save : loads.at(k));
       const auto field = prefix ? l.zext(held, p.data_bits) : held;
       if (parallel_data && std::string_view(name) == "data") {
         const auto bank = l.pick(l.eq(read_slot, k), field, l.num(p.data_bits, 0));
