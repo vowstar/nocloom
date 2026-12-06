@@ -1804,6 +1804,28 @@ nocloom_verif_case(NAME verif_tilelink_uh_target_bridge LAYER rtl TIER focused T
     --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/uh_target_bridge)
 nocloom_test_memory(3584 verif_tilelink_uh_target_bridge)
 
+# Wide transport words (64-byte and 128-byte nodes and links).
+foreach(entry IN ITEMS
+    "matrix|axi4 apb width ci|AXI.ROUTE.LOCAL_OFFSET AXI.WIDTH.ENDPOINT AXI.MERGE.SEVERITY AXI.ERR.UNMAPPED_DECERR AXI.ERR.READ_ZERO AXI.W.UNSTROBED_ZERO APB.TARGET.ACCESS"
+    "separate|axi4 apb width ci|AXI.ROUTE.LOCAL_OFFSET AXI.WIDTH.ENDPOINT AXI.MERGE.SEVERITY AXI.ERR.UNMAPPED_DECERR AXI.ERR.READ_ZERO AXI.W.UNSTROBED_ZERO APB.TARGET.ACCESS AXI.PATHS.SEPARATE"
+    "mixed|axi4 apb width ci|AXI.ROUTE.LOCAL_OFFSET AXI.WIDTH.ENDPOINT AXI.MERGE.SEVERITY AXI.ERR.UNMAPPED_DECERR AXI.ERR.READ_ZERO AXI.W.UNSTROBED_ZERO APB.TARGET.ACCESS AXI.PATHS.SEPARATE"
+    "parity|axi4 apb width ci|AXI.ROUTE.LOCAL_OFFSET AXI.WIDTH.ENDPOINT AXI.MERGE.SEVERITY AXI.ERR.UNMAPPED_DECERR AXI.ERR.READ_ZERO AXI.W.UNSTROBED_ZERO APB.TARGET.ACCESS"
+    "crossings_137|axi4 apb width cdc ci|AXI.ROUTE.LOCAL_OFFSET AXI.WIDTH.ENDPOINT AXI.MERGE.SEVERITY AXI.ERR.UNMAPPED_DECERR AXI.ERR.READ_ZERO AXI.W.UNSTROBED_ZERO APB.TARGET.ACCESS AXI.CDC.CROSSING AXI.PIPE.SLOTS"
+    "crossings_250|axi4 apb width cdc ci|AXI.ROUTE.LOCAL_OFFSET AXI.WIDTH.ENDPOINT AXI.MERGE.SEVERITY AXI.ERR.UNMAPPED_DECERR AXI.ERR.READ_ZERO AXI.W.UNSTROBED_ZERO APB.TARGET.ACCESS AXI.CDC.CROSSING AXI.PIPE.SLOTS"
+    "axi3|axi3 axi4 width ci|AXI.ROUTE.LOCAL_OFFSET AXI.WIDTH.ENDPOINT AXI.MERGE.SEVERITY AXI.ERR.UNMAPPED_DECERR AXI.ERR.READ_ZERO AXI.W.UNSTROBED_ZERO AXI.OUTLET.FRAMING"
+    "axi5_offpath|axi4 axi5 width ci|AXI.ROUTE.LOCAL_OFFSET AXI.WIDTH.ENDPOINT AXI.MERGE.SEVERITY AXI.ERR.UNMAPPED_DECERR AXI.ERR.READ_ZERO AXI.W.UNSTROBED_ZERO")
+  string(REPLACE "|" ";" fields "${entry}")
+  list(GET fields 0 ww_mode)
+  list(GET fields 1 ww_features)
+  list(GET fields 2 ww_contracts)
+  separate_arguments(ww_features)
+  separate_arguments(ww_contracts)
+  nocloom_verif_case(NAME verif_wide_words_${ww_mode} LAYER rtl TIER focused TIMEOUT 600
+    FEATURES ${ww_features} MEMORY_MB 2048 CONTRACTS ${ww_contracts}
+    COMMAND ${NLV_RUN} --case ${NLV_CASES}/wide_words.py --param mode=${ww_mode}
+      --cli $<TARGET_FILE:nocloom_cli>)
+endforeach()
+
 # These short fault controls cover decode, write drain and mixed-width read framing.
 set_property(TEST verif_subpage_destinations verif_axi4_timeout_write_drain
   verif_axi3_shared_wrap_read verif_axi4_mixed_wrap_read APPEND PROPERTY LABELS edit)
