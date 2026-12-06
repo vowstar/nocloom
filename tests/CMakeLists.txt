@@ -678,6 +678,11 @@ add_test(NAME stripe_formal_lean
 set_tests_properties(stripe_formal_lean PROPERTIES TIMEOUT 600 PROCESSORS 1
   LABELS "formal;release")
 nocloom_test_memory(2048 stripe_formal_lean)
+add_test(NAME proof_records
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/proof_records_test.py
+    --source ${PROJECT_SOURCE_DIR} --build ${PROJECT_BINARY_DIR}
+    --work ${CMAKE_CURRENT_BINARY_DIR}/proof_records)
+set_tests_properties(proof_records PROPERTIES TIMEOUT 60 LABELS "unit;quick;ci")
 # The RTL hang fault of the liveness test is a cycle of the dependency graph.
 add_test(NAME hang_controls
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/hang_controls_test.py
@@ -2326,6 +2331,21 @@ add_test(NAME test_memory_specification_contract
     --work ${CMAKE_CURRENT_BINARY_DIR}/test_memory_specification_contract)
 set_tests_properties(test_memory_specification_contract PROPERTIES TIMEOUT 60
   LABELS "unit;quick")
+set_property(TEST formal2_adapter_axioms PROPERTY FIXTURES_SETUP formal2_records)
+list(APPEND NOCLOOM_PROOF_RECORDS --records ${CMAKE_CURRENT_BINARY_DIR}/formal2_adapter_axioms/proof_records.json)
+list(APPEND NOCLOOM_PROOF_REQUIRED_PROPERTIES
+  --require-property adapter_axioms.serializer
+  --require-property adapter_axioms.deserializer)
+list(APPEND NOCLOOM_PROOF_FIXTURES formal2_records)
+if(NOCLOOM_PROOF_RECORDS)
+  add_test(NAME formal_claims_records
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/formal_claims_test.py
+      --source ${PROJECT_SOURCE_DIR} --build ${PROJECT_BINARY_DIR}
+      --work ${CMAKE_CURRENT_BINARY_DIR}/formal_claims_records
+      --check-tree ${NOCLOOM_PROOF_RECORDS} ${NOCLOOM_PROOF_REQUIRED_PROPERTIES})
+  set_tests_properties(formal_claims_records PROPERTIES TIMEOUT 300
+    LABELS "formal;release" FIXTURES_REQUIRED "${NOCLOOM_PROOF_FIXTURES}")
+endif()
 nocloom_label_test_tiers()
 get_property(nocloom_ci_missing GLOBAL PROPERTY NOCLOOM_CI_MISSING)
 if(nocloom_ci_missing)

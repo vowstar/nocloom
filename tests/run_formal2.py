@@ -12,9 +12,12 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import proof_records as pr  # noqa: E402
 
 OP_STATE = 9
 
@@ -171,18 +174,26 @@ def write_sby(
 def execute_sby(task_dir, shim, timeout):
     env = dict(os.environ)
     env["PATH"] = str(shim) + os.pathsep + env.get("PATH", "")
-    run = subprocess.run(
-        ["sby", "task.sby"],
-        cwd=task_dir,
-        env=env,
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=timeout + 90,
-    )
+    try:
+        run = subprocess.run(
+            ["sby", "task.sby"],
+            cwd=task_dir,
+            env=env,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=timeout + 90,
+        )
+    except subprocess.TimeoutExpired as exc:
+        (task_dir / "run.log").write_bytes((exc.stdout or b"") + (exc.stderr or b""))
+        return "TIMEOUT"
+    except OSError as exc:
+        (task_dir / "run.log").write_text(str(exc))
+        return "ERROR"
     (task_dir / "run.log").write_text(run.stdout + run.stderr)
     status_file = task_dir / "task" / "status"
-    status = status_file.read_text().split()[0] if status_file.exists() else "ERROR"
+    words = status_file.read_text().split() if status_file.exists() else []
+    status = words[0] if words else "ERROR"
     if (status == "PASS" and run.returncode != 0) or (
         status == "FAIL" and run.returncode != 2
     ):
@@ -305,6 +316,9 @@ def case_adapter_axioms(prepared):
             {
                 "name": f"adapter_axioms.{side}",
                 "top": mm["module"],
+                "module_rtl": mod.rtl,
+                "harness_text": block,
+                "assumptions": assumptions,
                 "rtl": instrument_module(mod.rtl, block),
                 "mode": "prove",
                 "depth": 12,
@@ -366,12 +380,16 @@ def main():
         choices=("prepare", "adapter_axioms"),
         required=True,
     )
+    p.add_argument("--reuse", action="store_true", help="reuse proved records when every input matches")
     args = p.parse_args()
     if args.case == "prepare" and not args.fixture:
         p.error("prepare requires --fixture")
-    args.work = args.work.resolve()
-    args.work.mkdir(parents=True, exist_ok=True)
-    args.work = Path(tempfile.mkdtemp(prefix="run-", dir=args.work))
+    base_work = args.work.resolve()
+    base_work.mkdir(parents=True, exist_ok=True)
+    existing_records = []
+    if args.reuse and (base_work / "proof_records.json").is_file():
+        existing_records = pr.load_records(base_work / "proof_records.json")
+    args.work = Path(tempfile.mkdtemp(prefix="run-", dir=base_work))
     print(f"Work directory: {args.work}", flush=True)
     prepared = args.prepared
     if args.fixture:
@@ -383,6 +401,19 @@ def main():
     builder = case_adapter_axioms
     shim = python_shim(args.work)
     rows = []
+    records = []
+    repo_root = Path(__file__).resolve().parents[1]
+    commit = pr.git_commit(repo_root)
+    dirty = pr.git_dirty(repo_root)
+    sby_ver = pr.tool_version(["sby", "--version"])
+    model_files = pr.hash_model_files(
+        [
+            Path(__file__),
+            repo_root / "tests/generate_formal2_adapter.cpp",
+            repo_root / "src/core/width_adapter.cpp",
+        ],
+        root=repo_root,
+    )
     tasks = builder(prepared)
     tasks += [
         dict(task, name=task["name"] + ".restored")
@@ -390,9 +421,67 @@ def main():
         if task["mode"] == "prove" and task["expect"] == "PASS"
     ]
     for task in tasks:
+        recordable = (
+            task["mode"] == "prove"
+            and task["expect"] == "PASS"
+            and not task["name"].endswith(".restored")
+        )
+        rec_inputs = None
+        rec_instance = None
+        rec_stmt = None
+        reused = None
+        if recordable:
+            rec_stmt = pr.extract_assertions(task["harness_text"])
+            rec_instance = {
+                "kind": "formal2_adapter",
+                "wide_bytes": 8,
+                "narrow_bytes": 4,
+                "ratio": "2:1",
+                "top": task["top"],
+            }
+            rec_inputs = pr.build_inputs(
+                module_text=task["module_rtl"],
+                harness_text=task["harness_text"],
+                generator_commit=commit,
+                generator_dirty=dirty,
+                model_files=model_files,
+                assumptions=task["assumptions"],
+                tool_name="sby",
+                tool_ver=sby_ver,
+                tool_options={"mode": task["mode"], "depth": task["depth"], "engine": "smtbmc z3"},
+            )
+            if args.reuse:
+                reused = pr.find_reusable(
+                    existing_records,
+                    property_name=task["name"],
+                    statement=rec_stmt,
+                    instance=rec_instance,
+                    inputs=rec_inputs,
+                )
+        if reused is not None:
+            row = {
+                "name": task["name"],
+                "mode": task["mode"],
+                "depth": task["depth"],
+                "formal_sha256": hashlib.sha256(task["rtl"].encode()).hexdigest(),
+                "expected": task["expect"],
+                "status": "PASS",
+                "designated_failure": None,
+                "witness": True,
+                "traces": [],
+                "reused": True,
+                "ok": True,
+            }
+            rows.append(row)
+            records.append(reused)
+            (args.work / "results.json").write_text(json.dumps(rows, indent=2) + "\n")
+            print(json.dumps(row), flush=True)
+            continue
         tdir = args.work / task["name"]
         sha = write_sby(tdir, task["top"], task["rtl"], task["mode"], task["depth"])
+        t0 = time.monotonic()
         status = execute_sby(tdir, shim, 60)
+        elapsed = time.monotonic() - t0
         # An arbitrary failing assertion is not the designated fault witness.
         text = (tdir / "run.log").read_text()
         named_failure = task.get("broken")
@@ -421,8 +510,23 @@ def main():
             "ok": status == task["expect"] and witness,
         }
         rows.append(row)
+        if recordable:
+            records.append(
+                pr.build_record(
+                    property_name=task["name"],
+                    statement=rec_stmt,
+                    instance=rec_instance,
+                    inputs=rec_inputs,
+                    status=pr.sby_status(status),
+                    bounded=False,
+                    engine="smtbmc z3",
+                    seconds=elapsed,
+                )
+            )
         (args.work / "results.json").write_text(json.dumps(rows, indent=2) + "\n")
         print(json.dumps(row), flush=True)
+    pr.write_records(args.work / "proof_records.json", records)
+    pr.write_records(base_work / "proof_records.json", records)
     if not all(row["ok"] for row in rows):
         raise SystemExit(1)
 

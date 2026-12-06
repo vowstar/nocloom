@@ -13,6 +13,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 NUMBERS = {'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5, 'six': 6, 'seven': 7,
@@ -40,10 +41,47 @@ def number(word):
     return int(word) if word.isdigit() else NUMBERS[word.lower()]
 
 
+def _recompute_formal2(inst, source, build, work_dir, idx):
+    import proof_records as pr
+    import run_formal2 as rf2
+    fixture = build / 'tests' / 'nocloom_formal2_fixture'
+    out = work_dir / f'formal2_{idx}'
+    subprocess.run([str(fixture), 'adapter', str(inst['wide_bytes']),
+                    str(inst['narrow_bytes']), str(out)], check=True, timeout=120)
+    mods = rf2.split_modules((out / 'adapter.v').read_text(encoding='utf-8'))
+    return pr.sha256_text(mods[inst['top']])
+
+
+_RECOMPUTERS = {
+    'formal2_adapter': _recompute_formal2,
+}
+
+
+def _recompute_module_hash(record, source, build, work_dir, cache):
+    """Regenerate the Verilog or Lean module for a proof record and return its SHA-256."""
+    inst = record.get('instance', {})
+    kind = inst.get('kind')
+    key = json.dumps(inst, sort_keys=True)
+    if key in cache:
+        return cache[key]
+    fn = _RECOMPUTERS.get(kind)
+    digest = fn(inst, source, build, work_dir, len(cache)) if fn is not None else None
+    cache[key] = digest
+    return digest
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', type=Path, required=True)
     parser.add_argument('--build', type=Path, required=True)
+    parser.add_argument('--work', type=Path, default=None,
+                        help='scratch directory for regenerating modules under --check-tree')
+    parser.add_argument('--records', type=Path, action='append', default=[],
+                        help='proof record JSON files or directories to validate')
+    parser.add_argument('--require-property', action='append', default=[],
+                        help='claimed property names that must have a current proved record')
+    parser.add_argument('--check-tree', action='store_true',
+                        help='verify model files, git state and recomputed module hashes against current tree')
     args = parser.parse_args()
     source = args.source.resolve()
     readme = (source / 'formal/lean/README.md').read_text(encoding='utf-8')
@@ -156,6 +194,33 @@ def main():
     if all(not rec['unbounded_public'] for rec in live.EXCLUSION_PROOFS):
         if 'Bounded checks only' not in no_proof:
             failures.append('What has no proof must state bounded checks when no exclusion proves unbounded')
+    if args.records or args.require_property:
+        import proof_records as pr
+        loaded = []
+        for entry in args.records:
+            if not entry.exists():
+                failures.append('proof record path not found: %s' % entry)
+                continue
+            paths = sorted(entry.rglob('*.json')) if entry.is_dir() else [entry]
+            if not paths:
+                failures.append('no proof record files found under %s' % entry)
+            for path in paths:
+                loaded.extend(pr.load_records(path))
+        failures.extend(pr.check_record_set(loaded, required_properties=args.require_property))
+        if args.check_tree and loaded:
+            base = (args.work or (args.build / 'formal_claims_tree')).resolve()
+            base.mkdir(parents=True, exist_ok=True)
+            regen_dir = Path(tempfile.mkdtemp(prefix='tree-', dir=base))
+            cache = {}
+            failures.extend(
+                pr.check_current_tree(
+                    loaded,
+                    source,
+                    module_hasher=lambda rec: _recompute_module_hash(
+                        rec, source, args.build.resolve(), regen_dir, cache
+                    ),
+                )
+            )
     for failure in failures:
         print('FAIL', failure)
     if failures:
