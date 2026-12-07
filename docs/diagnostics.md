@@ -97,6 +97,7 @@ The codes of the C++ tree helper are in
 | `NCL_AXI5_ATOMIC_RESPONSES` | Atomic transactions in a network that also enables three-bit ACE5-Lite response properties (`prefetch`, `write_deferrable` or `shareable_cache`). The combination is not supported |
 | `NCL_TARGET_ATOMIC` | Invalid atomic mode, unsupported target protocol or one-direction target with atomic support |
 | `NCL_TARGET_READ_INTERLEAVE` | Read interleaving options or their network profile are unsupported |
+| `NCL_TARGET_WRAP_START_WORDS` | The target cannot store [WRAP start words](width-conversion.md#wrap-start-words), or the count is outside 1 to `max_outstanding` |
 | `NCL_UNSUPPORTED_TOPOLOGY` | Initiator or target count outside 1 to 256. Clock domain count outside 1 to 64 in a clocked graph, or other than 1 without one. An unsupported error-log shape or revision value |
 
 See [protocols](protocols.md), [transactions](transactions.md),

@@ -342,7 +342,7 @@ foreach(shape RANGE 0 6)
       $<TARGET_FILE:nocloom_cli> ${shape})
   set_tests_properties(stripe_boundaries_${shape} PROPERTIES TIMEOUT 300 LABELS "rtl;focused;ci")
 endforeach()
-foreach(combo IN ITEMS slot_direct multiflow errlog protocols excl_def_rej)
+foreach(combo IN ITEMS slot_direct multiflow errlog protocols wide_words excl_def_rej)
   add_test(NAME stripe_combinations_${combo}
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/stripe_combinations.py
       $<TARGET_FILE:nocloom_cli> ${combo})
@@ -1291,6 +1291,20 @@ add_test(NAME axi4_exchange_structure COMMAND nocloom_unit "[axi4-exchange]")
 set_tests_properties(axi4_exchange_structure PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/unit
   TIMEOUT 60 LABELS "unit;axi4_exchange")
 
+
+add_test(NAME wide_wrap_packet_limits COMMAND ${Python3_EXECUTABLE}
+  ${CMAKE_CURRENT_SOURCE_DIR}/wrap_packet_limits.py $<TARGET_FILE:nocloom_cli> ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(wide_wrap_packet_limits PROPERTIES TIMEOUT 240 LABELS "rtl;focused;ci")
+add_test(NAME wide_wrap_windows COMMAND ${Python3_EXECUTABLE}
+  ${CMAKE_CURRENT_SOURCE_DIR}/wide_wrap_windows.py $<TARGET_FILE:nocloom_cli> ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(wide_wrap_windows PROPERTIES TIMEOUT 600 LABELS "rtl;focused;ci")
+add_test(NAME wide_wrap_start_words COMMAND nocloom_unit "[wrap-start-words]")
+set_tests_properties(wide_wrap_start_words PROPERTIES TIMEOUT 120 LABELS "unit;quick;ci")
+add_test(NAME shadowed_mappings_wide
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/shadowed_mappings.py
+    --cli $<TARGET_FILE:nocloom_cli> --group wide
+    --work ${CMAKE_CURRENT_BINARY_DIR}/shadowed_mappings_wide)
+set_tests_properties(shadowed_mappings_wide PROPERTIES TIMEOUT 300 LABELS "rtl;focused;ci")
 
 # Local hold-discipline proofs of the width adapter pair.
 add_executable(nocloom_formal2_fixture generate_formal2_adapter.cpp)

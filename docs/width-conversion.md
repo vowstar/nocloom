@@ -96,7 +96,7 @@ AXI3 does not use saved-word replay at the initiator.
 
 | Target layout and route | Target read | Return of the start word's low lanes |
 | --- | --- | --- |
-| Slot table with target replay | Full-word WRAP | Each active read slot can save one word. The outlet holds target RREADY low during replay |
+| Slot table with target replay | Full-word WRAP | The target saves low lanes for replay. Eligible wide merges use [shared stores](#wrap-start-words). The outlet holds target RREADY low during replay |
 | Row table with source replay | Full-word WRAP | The initiator saves low lanes for each active read and emits them after the final target word |
 | Row table without source replay or a width merger | Native narrow WRAP | The target supplies the beats in source order |
 | Row table with a width merger | Packs an aligned multi-word WRAP. An unaligned multi-word WRAP keeps its shape | Packed reads use the [shared read buffer](target-capacity.md#storage) |
@@ -167,6 +167,52 @@ physical ports. Count bytes transferred in a timed run to get throughput.
 Rates are GB/s per direction. Peak load is demand divided by capacity on the
 busiest link. Switch counts include both directions of the read and write
 graphs. Storage entries come from `network.storage` in the map.
+
+## WRAP start words
+
+A narrow WRAP read can span several target words and start inside a word.
+The target returns the starting word first. Its lower lanes supply the final
+beats.
+The target merge can keep the lower seven eighths of that word for replay.
+
+Shared stores require a separate AXI4 target merge with interleaved reads.
+Every reaching initiator must use AXI4. These ports, the target and the network
+word must all be 64 bytes wide or all 128 bytes wide. No link adapts widths.
+
+The target needs 2 to 16 slots without `capacity_split`. At least one reaching
+initiator needs more than four request slots. The network must have exclusive
+access disabled. The target has no read side effects or dispatch pipe and
+interleaves at single-word granularity. Reaching initiators use unclamped
+widths and the default narrow-burst packing.
+
+To check a configuration, generate its map without `wrap_start_words`.
+The key is available when the target's `network.wrap_start_words` entry gives
+a positive `stores` count. Row-table targets and targets without the merge
+have no entry.
+
+| Item | Rule |
+| --- | --- |
+| Key | Target `wrap_start_words` (C++ `Target::wrap_start_words`), 1 to the target's `max_outstanding` |
+| Default | Subtract `floor(max_outstanding / 4)` from `max_outstanding`. This gives 6 stores for 8 reads, 3 for 4 and 2 for 2 |
+| Taking a store | An unaligned multi-word WRAP read takes the lowest free store on entry. Its last beat releases the store |
+| Full stores | A read that needs a store waits at the merge until a store is free. Other reads need no store |
+| `max_outstanding` stores | No read waits for a store |
+| Zero stores | No reaching initiator can send a read that needs replay. Only addresses that decode to this target within the initiator's address range count. A write-only source, a source with `len_width` 0 or 1, or a path that cuts every WRAP larger than one target word needs no store |
+
+The map lists each eligible merge under `network.wrap_start_words`, including
+merges with zero stores. Each entry gives the store count, the read capacity
+and the rule for waiting for a store. Setting the key on a target with zero
+stores or without an eligible merge reports `NCL_TARGET_WRAP_START_WORDS`.
+The same diagnostic applies to counts outside the range.
+
+Two eight-read targets with 512-bit and 1024-bit ports ran mixed full-rate
+traffic. With six stores, every read started and finished by its cycle in the
+32-byte configuration. With five or fewer stores, some reads waited.
+Another stimulus kept eight unaligned multi-word WRAP reads at one target.
+Individual reads were delayed by up to about 110 cycles with six stores and
+about 300 cycles with one store.
+
+## Wide logic counts
 
 The table below gives mapped cell counts from Yosys 0.67 (`2d1509d1b`) with
 `yosys -p 'read_verilog *.v; synth -auto-top -flatten; stat'`, excluding

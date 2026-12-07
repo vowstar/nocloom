@@ -2,12 +2,14 @@
 // pinning and determinism.
 #include "../endpoint_ports.hpp"
 #include "../public_artifacts.hpp"
+#include "core/axi4_upsize.hpp"
 #include "core/message.hpp"
 #include "core/network_plan_profiles.hpp"
 #include "core/width_adapter.hpp"
 #include <algorithm>
 #include <bit>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <string>
 
 using namespace nocloom;
@@ -89,6 +91,206 @@ TEST_CASE("Read interleave reaches a merged target with any bursts in flight", "
   CHECK(interleaved_target(plan.value(), plan.value().targets[0]));
   CHECK(upsize_profile(plan.value(), 0).joined);
   CHECK_FALSE(axi4_outlet_profile(plan.value(), 0).one_head);
+}
+
+namespace {
+// Two 512-bit AXI4 sources and two targets with eight reads each behind a 64-byte transport word.
+Definition wide_def(unsigned word_bytes = 64) {
+  Definition d;
+  d.connectivity = Connectivity{.all = true};
+  d.name = "wide";
+  d.reset_ports = {{"reset_n"}};
+  d.test_ports = {{"test"}};
+  d.clock_domains = {{"main", "clk_main", "reset_n", "test"}};
+  d.initiators = {{"i0", "main"}, {"i1", "main"}};
+  d.targets = {{"t0", "main", {{0, 0x1000000}}}, {"t1", "main", {{0x1000000, 0x1000000}}}};
+  for (auto &i : d.initiators) {
+    i.protocol = Protocol::Axi4;
+    i.data_width = word_bytes * 8;
+    i.max_outstanding = 8;
+  }
+  for (auto &t : d.targets) {
+    t.protocol = Protocol::Axi4;
+    t.data_width = word_bytes * 8;
+    t.max_outstanding = 8;
+  }
+  endpoint_ports(d, 4, 8);
+  for (auto &t : d.targets)
+    t.id_width = 5;
+  d.transport = TransportOptions{.transport_word_bytes = word_bytes};
+  return d;
+}
+unsigned start_words(const Definition &d, unsigned target = 0) {
+  const auto plan = build_network_plan(d);
+  REQUIRE(plan);
+  const auto stores = wrap_start_words(plan.value(), target);
+  REQUIRE(stores);
+  CHECK(upsize_profile(plan.value(), target).start_words == *stores);
+  return *stores;
+}
+} // namespace
+
+TEST_CASE("Wide targets keep shared WRAP start words", "[axi4-exchange]") {
+  SECTION("default and configured counts") {
+    for (const unsigned word : {64U, 128U}) {
+      auto d = wide_def(word);
+      CHECK(start_words(d) == default_wrap_start_words(8));
+      for (const unsigned n : {1U, 2U, 4U, 8U}) {
+        d.targets[0].wrap_start_words = n;
+        CHECK(start_words(d) == n);
+        CHECK(start_words(d, 1) == default_wrap_start_words(8));
+      }
+    }
+  }
+  SECTION("counts outside 1 to max_outstanding") {
+    for (const unsigned n : {0U, 9U}) {
+      auto d = wide_def();
+      d.targets[0].wrap_start_words = n;
+      CHECK(rejected_with(generate(d), "NCL_TARGET_WRAP_START_WORDS"));
+    }
+    auto d = wide_def();
+    d.targets[0].max_outstanding = 1;
+    d.targets[0].wrap_start_words = 1;
+    CHECK(rejected_with(generate(d), "NCL_TARGET_WRAP_START_WORDS"));
+  }
+  SECTION("a target without shared start words") {
+    auto d = wide_def(32);
+    REQUIRE(build_network_plan(d));
+    CHECK_FALSE(wrap_start_words(build_network_plan(d).value(), 0));
+    d.targets[0].wrap_start_words = 2;
+    CHECK(rejected_with(make_plan(d), "NCL_TARGET_WRAP_START_WORDS"));
+  }
+  SECTION("no reaching read replays a start word") {
+    // Two beats of at most half a word stay inside one word.
+    auto d = wide_def();
+    for (auto &i : d.initiators)
+      i.len_width = 1;
+    CHECK(start_words(d) == 0);
+    auto plan = build_network_plan(d);
+    REQUIRE(plan);
+    const auto none = axi4_upsize_state_bits(upsize_profile(plan.value(), 0)).second;
+    d.initiators[1].len_width = 2;
+    CHECK(start_words(d) == default_wrap_start_words(8));
+    plan = build_network_plan(d);
+    REQUIRE(plan);
+    CHECK(none < axi4_upsize_state_bits(upsize_profile(plan.value(), 0)).second);
+    d.initiators[1].access = Access::WriteOnly;
+    CHECK(start_words(d) == 0);
+    d.targets[0].wrap_start_words = 4;
+    CHECK(rejected_with(make_plan(d), "NCL_TARGET_WRAP_START_WORDS"));
+  }
+}
+
+TEST_CASE("Only a generated target merge has WRAP start-word stores", "[wrap-start-words]") {
+  const auto word = GENERATE(64U, 128U);
+  CAPTURE(word);
+  auto d = wide_def(word);
+  SECTION("the configured count changes the merged RTL") {
+    const auto normal = generate(d);
+    REQUIRE(normal);
+    d.targets[0].wrap_start_words = 1;
+    const auto limited = generate(d);
+    REQUIRE(limited);
+    const auto top = "nocloom_" + d.name + ".v";
+    const bool rtl_changed =
+        artifact_text(normal.value(), top) != artifact_text(limited.value(), top);
+    CHECK(rtl_changed);
+    const auto map = nlohmann::json::parse(artifact_text(limited.value(), ".map.json"));
+    const auto &stores = map.at("network").at("wrap_start_words");
+    REQUIRE(stores.size() == 2);
+    CHECK(stores.at(0).at("target") == "t0");
+    CHECK(stores.at(0).at("stores") == 1);
+    CHECK(stores.at(1).at("target") == "t1");
+    CHECK(stores.at(1).at("stores") == 6);
+  }
+  SECTION("only readable owned addresses can replay a start word") {
+    for (auto &s : d.initiators)
+      s.address_width = 12;
+    for (auto &t : d.targets)
+      t.id_width = 6;
+    SECTION("a high window reached only by a writer") {
+      d.targets.resize(1);
+      d.targets[0].mappings = {{0, word}, {0x1000, 0x1000}};
+      auto writer = d.initiators[0];
+      writer.name = "writer";
+      writer.address_width = 13;
+      writer.access = Access::WriteOnly;
+      d.initiators.push_back(writer);
+    }
+    SECTION("a smaller window owns every low address") {
+      d.targets[0].mappings = {{0, 0x2000}};
+      d.targets[1].mappings = {{0, 0x1000}};
+      for (auto &s : d.initiators)
+        s.default_target = "t1";
+      SECTION("all readers are narrow in address") {}
+      SECTION("one high reader can send only two beats") {
+        auto short_reader = d.initiators[0];
+        short_reader.name = "short_reader";
+        short_reader.address_width = 13;
+        short_reader.len_width = 1;
+        d.initiators.push_back(short_reader);
+      }
+    }
+    auto check_stores = [&](unsigned expected) {
+      const auto product = generate(d);
+      REQUIRE(product);
+      const auto map = nlohmann::json::parse(artifact_text(product.value(), ".map.json"));
+      const auto &row = map.at("network").at("wrap_start_words").at(0);
+      CHECK(row.at("target") == "t0");
+      CHECK(row.at("stores") == expected);
+    };
+    check_stores(0);
+    d.targets[0].wrap_start_words = 1;
+    CHECK(rejected_with(generate(d), "NCL_TARGET_WRAP_START_WORDS"));
+    d.initiators[1].address_width = 13;
+    check_stores(1);
+    d.targets[0].wrap_start_words.reset();
+    check_stores(default_wrap_start_words(8));
+  }
+  SECTION("one-word packet limits on every reaching read path") {
+    SECTION("a target with an automatic miss route") {}
+    SECTION("one target fills the entire address space") {
+      d.targets.resize(1);
+      d.targets[0].mappings = {{0, std::uint64_t{1} << 32}};
+    }
+    for (const auto &source : d.initiators)
+      d.transport->packet_limits.push_back({source.name, "t0", word});
+    const auto product = generate(d);
+    REQUIRE(product);
+    CHECK(start_words(d) == 0);
+    const auto map = nlohmann::json::parse(artifact_text(product.value(), ".map.json"));
+    const auto &row = map.at("network").at("wrap_start_words").at(0);
+    CHECK(row.at("target") == "t0");
+    CHECK(row.at("stores") == 0);
+    d.targets[0].wrap_start_words = 1;
+    CHECK(rejected_with(generate(d), "NCL_TARGET_WRAP_START_WORDS"));
+    d.transport->packet_limits.pop_back();
+    CHECK(start_words(d) == 1);
+  }
+  SECTION("targets without a merge omit the row and reject the key") {
+    SECTION("single-slot initiators") {
+      for (auto &i : d.initiators)
+        i.max_outstanding = 1;
+    }
+    SECTION("32-row target") {
+      d.targets[0].max_outstanding = 32;
+      d.targets[0].id_width = 6;
+    }
+    SECTION("split eight-slot target") { d.targets[0].capacity_split = TargetCapacitySplit{4, 4}; }
+    const auto normal = generate(d);
+    REQUIRE(normal);
+    const auto map = nlohmann::json::parse(artifact_text(normal.value(), ".map.json"));
+    const auto &network = map.at("network");
+    if (d.initiators[0].max_outstanding == 1) {
+      CHECK_FALSE(network.contains("wrap_start_words"));
+    } else {
+      const auto &stores = network.at("wrap_start_words");
+      REQUIRE(stores.size() == 1);
+      CHECK(stores.at(0).at("target") == "t1");
+    }
+    d.targets[0].wrap_start_words = 1;
+    CHECK(rejected_with(generate(d), "NCL_TARGET_WRAP_START_WORDS"));
+  }
 }
 
 TEST_CASE("AXI4 exchange rejection matrix", "[axi4-exchange]") {

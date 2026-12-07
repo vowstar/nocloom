@@ -1960,6 +1960,102 @@ bool wide_uniform_target(const NetworkPlan &plan, unsigned index) {
            return plan.sources[si].external_protocol == Protocol::Axi4;
          });
 }
+// The merge of a wide uniform target keeps the start words of its interleaved reads in shared
+// stores, filled from the outlet's held word (Axi4UpsizeProfile::held_hint).
+static bool shares_start_words(const NetworkPlan &plan, unsigned index) {
+  const auto &target = plan.targets[index];
+  return target.upsize && wide_uniform_target(plan, index) && joined_target(plan, target) &&
+         target.outstanding > 1 && !joins_directly(target);
+}
+// Whether a read that replays its start word can reach the target: a WRAP of beats narrower than
+// the word over more than one word, starting inside a word. Every reaching source is an AXI4 port
+// as wide as the word, so such a WRAP has at least four beats of at most half a word. A source
+// whose AxLEN port holds no more than two beats, or that never reads, cannot send one.
+static bool replays_start_words(const NetworkPlan &plan, unsigned index) {
+  const auto &target = plan.targets[index];
+  if (target.write_only)
+    return false;
+  const auto word = endpoint_word(plan, target.name);
+  const auto span = 2 * std::uint64_t{word};
+  return std::ranges::any_of(reaching_sources(plan, target.name), [&](unsigned si) {
+    const auto &source = plan.sources[si];
+    if (source.write_only || source.axi_len_bits.value_or(8) < 2)
+      return false;
+    const auto packets = packet_profile(plan, si);
+    const auto space = std::uint64_t{1} << source.address_bits;
+    // Four half-word beats starting half a word into an aligned two-word container need
+    // replay. Intersect each owned route with the source range and the first matching
+    // packet policy. A larger declared window can be hidden throughout that range. Such a
+    // read reaches this target whole when its start is here and the splitter keeps its
+    // container whole, as the splitter's WRAP cut decides.
+    const auto half = std::uint64_t{word} / 2;
+    auto fits = [&](AddressWindow route, std::uint64_t plane) {
+      auto at = route.base;
+      const auto end = std::min(at + route.size, plane + space);
+      while (at < end) {
+        auto next = end;
+        for (const auto &w : packets.windows) {
+          if (w.window.base > at) {
+            next = std::min(next, w.window.base);
+            continue;
+          }
+          const auto top = w.window.base + w.window.size;
+          if (top <= at)
+            continue;
+          next = std::min(next, top);
+          auto start = (at + half - 1) & ~(half - 1);
+          start += (start % word) != 0 ? 0 : half;
+          if (!w.miss && start < next &&
+              (!packets.decompose_wrap_bursts || w.wrap_container_limit >= span))
+            return true;
+          break;
+        }
+        at = next;
+      }
+      return false;
+    };
+    const auto mapping_fits = [&](const auto &m) {
+      const auto plane = std::uint64_t{m.plane} << plan.plane_shift;
+      return reaching_flows(plan, source.name, target.name, m.flow) &&
+             std::ranges::any_of(m.routes,
+                                 [&](const AddressWindow &route) { return fits(route, plane); });
+    };
+    if (std::ranges::any_of(target.mappings, mapping_fits))
+      return true;
+    // Later stripes of this member have the same policy and higher addresses.
+    return std::ranges::any_of(target.stripes, [&](const TargetStripePlan &s) {
+      return reaching_flows(plan, source.name, target.name, s.flow) &&
+             fits(stripe_miss_window(s), 0);
+    });
+  });
+}
+std::optional<unsigned> wrap_start_words(const NetworkPlan &plan, unsigned index) {
+  if (!shares_start_words(plan, index))
+    return std::nullopt;
+  if (!replays_start_words(plan, index))
+    return 0U;
+  const auto &target = plan.targets[index];
+  return target.wrap_start_words.value_or(default_wrap_start_words(target.outstanding));
+}
+Status check_wrap_start_words(const NetworkPlan &plan) {
+  for (unsigned index = 0; index < plan.targets.size(); ++index) {
+    const auto &target = plan.targets[index];
+    if (!target.wrap_start_words)
+      continue;
+    const auto field = "targets." + target.name + ".wrap_start_words";
+    if (!shares_start_words(plan, index))
+      return Status::failure(
+          error("NCL_TARGET_WRAP_START_WORDS", field,
+                "wrap_start_words requires a target merge with shared start words for interleaved "
+                "AXI4 reads on a uniform 64-byte or 128-byte path"));
+    if (!replays_start_words(plan, index))
+      return Status::failure(
+          error("NCL_TARGET_WRAP_START_WORDS", field,
+                "No reaching source can send a multi-word WRAP read that starts inside a word, "
+                "so the target keeps no start words"));
+  }
+  return Status::success({});
+}
 Axi4UpsizeProfile upsize_profile(const NetworkPlan &plan, unsigned index) {
   auto profile = burst_fields<Axi4UpsizeProfile>(plan, "t" + std::to_string(index));
   const auto &target = plan.targets[index];
@@ -1977,8 +2073,8 @@ Axi4UpsizeProfile upsize_profile(const NetworkPlan &plan, unsigned index) {
   profile.arrival = arrival_block(plan, plan.targets[index]);
   profile.joined = joined_target(plan, plan.targets[index]);
   profile.split_replay_select = wide_uniform_target(plan, index);
-  profile.held_hint = profile.split_replay_select && profile.joined && target.outstanding > 1 &&
-                      !joins_directly(target);
+  profile.held_hint = shares_start_words(plan, index);
+  profile.start_words = wrap_start_words(plan, index).value_or(0);
   profile.read_only = plan.targets[index].read_only;
   profile.carry_groups = moves_groups(plan, plan.targets[index]);
   profile.saved_user =

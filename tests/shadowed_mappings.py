@@ -2880,6 +2880,34 @@ def build_groups():
         errlog_expect=dict(source="m0", target="t1", err_class=1, addr=0x00000024, reg=0),
     )
 
+    # ---- Group: wide (64-byte transport word shadowed target with zero start-word stores) ----
+    groups["wide"] = []
+    add_sim(
+        "wide",
+        "wide64_shadow_zero_stores",
+        base_doc(
+            "sh_wide64",
+            [
+                axi4_i("m0", dw=512, iw=4, mo=8, default_target="t1"),
+                axi4_i("m1", dw=512, iw=4, mo=8, default_target="t1"),
+            ],
+            [
+                axi4_t("t0", [dict(base="0x00000000", size="0x00002000")], dw=512, iw=6, mo=8),
+                cover_t1(dw=512, iw=6, mo=8),
+            ],
+            extra=dict(transport=dict(transport_word_bytes=64)),
+        ),
+        [
+            ("w", "m0", 0x00000040, 0x11223344, 0, 0, 0),
+            ("r", "m0", 0x00000040, 0x11223344, 0, 0, 0),
+            ("w", "m1", 0x00001080, 0x55667788, 0, 0, 0),
+            ("r", "m1", 0x00001080, 0x55667788, 0, 0, 0),
+            ("r", "m0", 0x00004000, 0x00000000, 3, 0, 0),
+        ],
+        {"target:t0": (0, 0), "target:t1": (2, 2)},
+        extra_check="wide64_zero_stores",
+    )
+
     return groups
 
 

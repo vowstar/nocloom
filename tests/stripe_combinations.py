@@ -2031,7 +2031,164 @@ def run_group_protocols(cli, parent):
 
 
 # ---------------------------------------------------------------------------
-# Group 5: Exclusive access, automatic/named default targets, and rejections
+# Group 5: 64-byte and 128-byte wide words and width conversion
+# ---------------------------------------------------------------------------
+
+def run_group_wide_words(cli, parent):
+    stats = []
+
+    # 1. 64 B wide word (512-bit), 2x64 B stripe (full + narrow bursts, 0 wrap_start_words)
+    cfg_w64 = base_cfg(
+        "wide64_sub64_2way",
+        [axi_port("m0", dw=512, iw=4, lw=8, max_outstanding=8)],
+        [axi_port("t0", dw=512, aw=28, iw=6, lw=8, max_outstanding=8, attributes="amba"),
+         axi_port("t1", dw=512, aw=28, iw=6, lw=8, max_outstanding=8, attributes="amba")],
+        [dict(name="w64", base="0x80000000", size="0x4000", stripe_bytes=64,
+              members=[dict(target="t0", local_address="0x0"),
+                       dict(target="t1", local_address="0x0")])],
+        transport=dict(transport_word_bytes=64),
+    )
+    w = parent / "wide64_sub64_2way"
+    mod, rtl, _ = generate_design(cli, w, cfg_w64)
+    full_s = (1 << 64) - 1
+    vecs = []
+    for a, cnt, sz, br in (
+        (0x80000000, 4, 64, 1),   # t0 -> t1 -> t0 -> t1
+        (0x80000040, 4, 64, 2),   # WRAP 256 B across t0/t1
+        (0x80000080, 2, 64, 0),   # FIXED
+        (0x80000000, 4, 16, 1),   # narrow 16 B inside t0
+        (0x80000030, 4, 16, 1),   # narrow 16 B crossing t0 -> t1
+        (0x80000060, 4, 32, 2),   # narrow 32 B WRAP across t0/t1
+    ):
+        for wr in (1, 0):
+            vecs.append((a, cnt, sz, br, wr, (a >> 6) & 7, full_s))
+    b, bt = run_vector_verification(w, cfg_w64, mod, rtl, "m0", vecs)
+    stats.append(("wide64_sub64_2way", b, bt))
+
+    # 2. 64 B wide word, 4x256 B partial-page stripe + wrap_start_words=2 on members
+    cfg_w64p = base_cfg(
+        "wide64_sub256_partial_wrap",
+        [axi_port("m0", dw=512, iw=4, lw=8, max_outstanding=8)],
+        [axi_port(f"t{i}", dw=512, aw=28, iw=6, lw=8, max_outstanding=8,
+                  wrap_start_words=2, attributes="amba") for i in range(4)],
+        [dict(name="w64p", base="0x80001000", size="0x1400", stripe_bytes=256,
+              members=[dict(target=f"t{i}", local_address="0x0") for i in range(4)])],
+        transport=dict(transport_word_bytes=64),
+    )
+    w = parent / "wide64_sub256_partial_wrap"
+    mod, rtl, _ = generate_design(cli, w, cfg_w64p)
+    vecs = []
+    for a, cnt, sz, br in (
+        (0x80001040, 4, 64, 2),   # unaligned 4-word WRAP inside 256 B stripe (t0)
+        (0x800011C0, 4, 64, 2),   # unaligned 4-word WRAP inside 256 B stripe (t1)
+        (0x800010C0, 8, 64, 2),   # 8-word WRAP crossing t0 <-> t1
+        (0x80002380, 4, 64, 1),   # crossing partial last page end into gap
+        (0x80001020, 4, 32, 2),   # narrow 32 B WRAP inside t0
+    ):
+        for wr in (1, 0):
+            vecs.append((a, cnt, sz, br, wr, 0, full_s))
+    b, bt = run_vector_verification(w, cfg_w64p, mod, rtl, "m0", vecs)
+    stats.append(("wide64_sub256_partial_wrap", b, bt))
+
+    # 3. 64 B wide word, 4x4096 B page stripe + 1 ordinary target (slot_direct)
+    cfg_w64k = base_cfg(
+        "wide64_page4k_slotdirect",
+        [axi_port("m0", dw=512, iw=4, lw=8, max_outstanding=4)],
+        [axi_port("t_ord", dw=512, aw=28, iw=6, lw=8, max_outstanding=4, attributes="amba",
+                  mappings=[dict(base="0x00000000", size="0x10000")])]
+        + [axi_port(f"t{i}", dw=512, aw=28, iw=6, lw=8, max_outstanding=4, attributes="amba")
+           for i in range(4)],
+        [dict(name="w64k", base="0x80000000", size="0x10000", stripe_bytes=4096,
+              members=[dict(target=f"t{i}", local_address="0x0") for i in range(4)])],
+        transport=dict(transport_word_bytes=64),
+    )
+    w = parent / "wide64_page4k_slotdirect"
+    mod, rtl, _ = generate_design(cli, w, cfg_w64k)
+    vecs = [(a, 4, 64, 1, wr, 0, full_s)
+            for a in (0x00000000, 0x80000000, 0x80001000, 0x80002000, 0x80003000)
+            for wr in (1, 0)]
+    b, bt = run_vector_verification(
+        w, cfg_w64k, mod, rtl, "m0", vecs,
+        extra_sv=same_id_ordering_sv("m0", "t0", "t_ord", 0x80000000, 0x00000000, 512, 4),
+    )
+    stats.append(("wide64_page4k_slotdirect", b, bt))
+
+    # 4. 128 B wide word (1024-bit), 2x128 B stripe (full + narrow)
+    cfg_w128 = base_cfg(
+        "wide128_sub128_2way",
+        [axi_port("m0", dw=1024, iw=4, lw=8, max_outstanding=4)],
+        [axi_port("t0", dw=1024, aw=28, iw=6, lw=8, max_outstanding=4, attributes="amba"),
+         axi_port("t1", dw=1024, aw=28, iw=6, lw=8, max_outstanding=4, attributes="amba")],
+        [dict(name="w128", base="0x80000000", size="0x4000", stripe_bytes=128,
+              members=[dict(target="t0", local_address="0x0"),
+                       dict(target="t1", local_address="0x0")])],
+        transport=dict(transport_word_bytes=128),
+    )
+    w = parent / "wide128_sub128_2way"
+    mod, rtl, _ = generate_design(cli, w, cfg_w128)
+    full_128 = (1 << 128) - 1
+    vecs = []
+    for a, cnt, sz, br in (
+        (0x80000000, 4, 128, 1),   # t0 -> t1 -> t0 -> t1
+        (0x80000080, 4, 128, 2),   # WRAP 512 B across t0/t1
+        (0x80000040, 4, 64, 1),    # narrow 64 B crossing t0 -> t1
+        (0x80000000, 2, 128, 0),   # FIXED
+    ):
+        for wr in (1, 0):
+            vecs.append((a, cnt, sz, br, wr, 0, full_128))
+    b, bt = run_vector_verification(w, cfg_w128, mod, rtl, "m0", vecs)
+    stats.append(("wide128_sub128_2way", b, bt))
+
+    # 5. 128 B wide word, TWO striped regions (2x512 B subpage + 2x4096 B page)
+    cfg_w128m = base_cfg(
+        "wide128_two_regions",
+        [axi_port("m0", dw=1024, iw=4, lw=8, max_outstanding=4)],
+        [axi_port("t0", dw=1024, aw=28, iw=6, lw=8, max_outstanding=4, attributes="amba"),
+         axi_port("t1", dw=1024, aw=28, iw=6, lw=8, max_outstanding=4, attributes="amba"),
+         axi_port("t2", dw=1024, aw=28, iw=6, lw=8, max_outstanding=4, attributes="amba"),
+         axi_port("t3", dw=1024, aw=28, iw=6, lw=8, max_outstanding=4, attributes="amba")],
+        [dict(name="sub512", base="0x80000000", size="0x4000", stripe_bytes=512,
+              members=[dict(target="t0", local_address="0x0"),
+                       dict(target="t1", local_address="0x0")]),
+         dict(name="page4k", base="0x90000000", size="0x8000", stripe_bytes=4096,
+              members=[dict(target="t2", local_address="0x0"),
+                       dict(target="t3", local_address="0x0")])],
+        transport=dict(transport_word_bytes=128),
+    )
+    w = parent / "wide128_two_regions"
+    mod, rtl, _ = generate_design(cli, w, cfg_w128m)
+    vecs = [(a, cnt, 128, br, wr, 0, full_128)
+            for a, cnt, br in ((0x80000080, 4, 2), (0x80000180, 4, 1),
+                               (0x90000000, 4, 1), (0x90001000, 4, 2))
+            for wr in (1, 0)]
+    b, bt = run_vector_verification(w, cfg_w128m, mod, rtl, "m0", vecs)
+    stats.append(("wide128_two_regions", b, bt))
+
+    # 6. Width conversion: 64 B (512-bit) initiator -> 2x256 B narrow 32 B (256-bit) striped targets
+    cfg_wc = base_cfg(
+        "wide64_to_narrow32_stripe",
+        [axi_port("m0", dw=512, iw=4, lw=8, max_outstanding=4)],
+        [axi_port("t0", dw=256, aw=28, iw=6, lw=8, max_outstanding=4, attributes="amba"),
+         axi_port("t1", dw=256, aw=28, iw=6, lw=8, max_outstanding=4, attributes="amba")],
+        [dict(name="wc", base="0x80000000", size="0x4000", stripe_bytes=256,
+              members=[dict(target="t0", local_address="0x0"),
+                       dict(target="t1", local_address="0x0")])],
+        transport=dict(transport_word_bytes=64),
+    )
+    w = parent / "wide64_to_narrow32_stripe"
+    mod, rtl, _ = generate_design(cli, w, cfg_wc)
+    vecs = [(a, cnt, sz, br, wr, 0, full_s)
+            for a, cnt, sz, br in ((0x80000000, 4, 64, 1), (0x800000C0, 4, 64, 1),
+                                   (0x80000040, 4, 64, 2), (0x80000100, 2, 32, 1))
+            for wr in (1, 0)]
+    b, bt = run_vector_verification(w, cfg_wc, mod, rtl, "m0", vecs, check_target_beats=False)
+    stats.append(("wide64_to_narrow32_stripe", b, bt))
+
+    return stats
+
+
+# ---------------------------------------------------------------------------
+# Group 6: Exclusive access, automatic/named default targets, and rejections
 # ---------------------------------------------------------------------------
 
 def run_group_excl_def_rej(cli, parent):
@@ -2480,6 +2637,7 @@ GROUPS = {
     "multiflow": run_group_multiflow,
     "errlog": run_group_errlog,
     "protocols": run_group_protocols,
+    "wide_words": run_group_wide_words,
     "excl_def_rej": run_group_excl_def_rej,
 }
 

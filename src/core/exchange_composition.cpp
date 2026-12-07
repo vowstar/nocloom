@@ -2925,9 +2925,10 @@ Status plan_composition(NetworkPlan &plan) {
       plan.targets[index].fused_merge = true;
       continue;
     }
-    const auto bits = axi4_upsize_state_bits(upsize_profile(plan, index));
+    // Record the selected merge before sizing its shared WRAP stores.
+    auto &bits = plan.targets[index].upsize.emplace();
+    bits = axi4_upsize_state_bits(upsize_profile(plan, index));
     require(bits.first && bits.second, "Every upsize merge has state");
-    plan.targets[index].upsize = bits;
   }
   plan.response_runs = std::ranges::any_of(plan.links, [](const LinkPlan &link) {
     return link.response && std::ranges::any_of(link.stages, [](const StagePlan &s) {

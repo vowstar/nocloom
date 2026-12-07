@@ -2412,6 +2412,20 @@ private:
     for (const auto &target : h.plan.targets)
       if (interleaved_target(h.plan, target))
         network["interleaved_targets"].push_back(target.name);
+    // Shared start-word stores of wide targets (Target::wrap_start_words), and when a read waits
+    // for one.
+    for (unsigned index = 0; index < h.plan.targets.size(); ++index)
+      if (const auto stores = wrap_start_words(h.plan, index)) {
+        const auto reads = h.plan.targets[index].outstanding;
+        network["wrap_start_words"].push_back(
+            {{"target", h.plan.targets[index].name},
+             {"stores", *stores},
+             {"reads", reads},
+             {"waits", *stores == 0      ? "no_reaching_read_replays_a_start_word"
+                       : *stores < reads ? "an_unaligned_multi_word_WRAP_read_waits_to_enter_while_"
+                                           "every_store_holds_an_unfinished_read"
+                                         : "never_waits"}});
+      }
     for (const auto &resource : h.plan.graph.resources) {
       Json row{
           {"name", resource.id}, {"role", resource.role}, {"payload_bits", resource.payload_bits}};

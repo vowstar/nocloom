@@ -152,6 +152,12 @@ Axi4OutletProfile axi4_outlet_profile(const NetworkPlan &plan, unsigned target);
 // A target whose word equals a 64-byte or 128-byte transport word, reached without width adapters
 // by AXI4 sources of its width.
 bool wide_uniform_target(const NetworkPlan &plan, unsigned target);
+// The start-word stores of a wide target whose interleaved reads share them (Target::
+// wrap_start_words): none without that sharing, 0 when no reaching source can send a read that
+// replays its start word, else the configured or default count.
+std::optional<unsigned> wrap_start_words(const NetworkPlan &plan, unsigned target);
+// Rejects wrap_start_words on a target that keeps no shared start words.
+Status check_wrap_start_words(const NetworkPlan &plan);
 LogBankOutletProfile log_bank_outlet_profile(const NetworkPlan &plan, unsigned target);
 unsigned record_last_offset_bits(const NetworkPlan &plan);
 Result<ErrorLogPlan> plan_error_log(const NetworkPlan &plan, const ErrorLogRequest &request,

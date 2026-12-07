@@ -774,6 +774,10 @@ struct Target {
   // Optional split of a read-write AXI4 or AXI3 target's pool. The counts must each be at
   // least 1 and sum to max_outstanding. A split has no shared last-entry turn.
   std::optional<TargetCapacitySplit> capacity_split = std::nullopt;
+  // Shared start-word stores in an interleaved AXI4 target merge, 1..max_outstanding.
+  // An unaligned multi-word WRAP read waits for a free store at admission. See
+  // docs/width-conversion.md#wrap-start-words for eligible paths and the default count.
+  std::optional<unsigned> wrap_start_words = std::nullopt;
   // Exclusive access support; absent means ExclusiveAccess::None.
   // Network needs a read-write target; Target needs a read-write full AXI (AXI5, ACE5-Lite,
   // AXI4 or AXI3) or AHB5 target. A target with exclusive access needs at least one reaching

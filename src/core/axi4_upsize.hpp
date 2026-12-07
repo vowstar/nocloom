@@ -20,20 +20,17 @@ namespace nocloom::detail {
 // Read responses fan each target word back out to the source beats it holds,
 // with the word's result; a failed word reads as zero. K packet contexts per
 // direction retain original descriptors until upstream completion. With K > 1
-// a read enters only as it passes on (its request never waits here). Joined, each
-// read keeps its own place, and a target word answers the oldest read of the word's
-// {source, AxID}. Atomic pairs also use the steering tag. The non-joined path shares a gather
-// across reads. Before the first word it can switch to the oldest open read of the returned
-// key. It holds that read until completion.
-// Writes match the oldest retained descriptor of the returning source, ID and tag.
-// A legal outlet returns B only after accepting that packet; no early-B detector is
-// added here. K=1 is the single-descriptor path; joined changes
-// its read side (below): nothing waits here, a read enters as it passes on.
-// A request or target word reaching an empty stage passes in its own cycle;
-// whatever is not taken waits in the stages. A write word is never stored
-// once complete: the beat that completes it is taken in the cycle the outlet
-// takes the word, so only the word's open part waits here.
-// The response steering tag (tag_bits) rides every request beat to the
+// a read enters only as it passes on (its request waits here only for a start-word store). Joined,
+// each read keeps its own place, and a target word answers the oldest read of the word's {source,
+// AxID}. Atomic pairs also use the steering tag. The non-joined path shares a gather across reads.
+// Before the first word it can switch to the oldest open read of the returned key. It holds that
+// read until completion. Writes match the oldest retained descriptor of the returning source, ID
+// and tag. A legal outlet returns B only after accepting that packet; no early-B detector is added
+// here. K=1 is the single-descriptor path; joined changes its read side (below): nothing waits
+// here, a read enters as it passes on. A request or target word reaching an empty stage passes in
+// its own cycle; whatever is not taken waits in the stages. A write word is never stored once
+// complete: the beat that completes it is taken in the cycle the outlet takes the word, so only the
+// word's open part waits here. The response steering tag (tag_bits) rides every request beat to the
 // outlet; B passes the outlet's echo and merged R beats carry the tag latched
 // with the read descriptor, so bursts of a multi-burst source keep their slot.
 struct Axi4UpsizeProfile : ComponentProfileBase {
@@ -74,6 +71,10 @@ struct Axi4UpsizeProfile : ComponentProfileBase {
   // The outlet's joined stage tells whether it holds a read word (nl_hint_read_held); the start
   // word is saved from that stage while it waits there.
   bool held_hint = false;
+  // With held_hint: the shared stores that keep the start words of unaligned multi-word WRAP reads,
+  // 0..max_outstanding. Such a read takes a store as it enters and waits to enter while every store
+  // is in use; 0 keeps none, for a target no such read reaches.
+  unsigned start_words = 0;
   // Joined at a read-only target: writes never merge, every beat passes on to the outlet, which
   // answers it locally.
   bool read_only = false;
@@ -87,6 +88,10 @@ struct Axi4UpsizeProfile : ComponentProfileBase {
   bool atomic = false;
   unsigned pair_tag_bits = 0;
 };
+
+// The start-word stores of a target with this many reads when the definition sets none: a quarter
+// fewer than its reads (6 of 8), the fewest that keep every read of a full-rate mix on time.
+constexpr unsigned default_wrap_start_words(unsigned reads) { return reads - reads / 4; }
 
 Result<NodeHardware> lower_axi4_upsize(const Axi4UpsizeProfile &profile);
 // Write ("w.") and read ("r.") state bits of the lowered merge, for budgets.

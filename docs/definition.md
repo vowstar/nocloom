@@ -91,7 +91,10 @@ width. See [transactions](transactions.md) for initiator capacity, ordering
 keys and target [`id_policy`](transactions.md#target-identifiers). See
 [target capacity](target-capacity.md) for target `max_outstanding` limits by
 protocol and optional `capacity_split` on read-write `axi4` and `axi3` targets
-(C++ `TargetCapacitySplit`).
+(C++ `TargetCapacitySplit`). An AXI4 target merge with start-word stores
+accepts
+`wrap_start_words` from 1 to its `max_outstanding`. See the conditions for
+[WRAP start words](width-conversion.md#wrap-start-words).
 
 APB5 uses endpoint `user_width`, `user_flags`, `user` and `response_user_width`
 for [user signals](user-signals.md#apb5-user-ports). The request port is at most

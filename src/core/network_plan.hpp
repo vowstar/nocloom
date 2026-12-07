@@ -224,6 +224,7 @@ struct TargetPlan {
   // apb_bits a narrow APB target's physical width.
   unsigned local_bits = 32, data_bits = 32, apb_bits = 32, hresp_bits = 1, outstanding = 1;
   std::optional<TargetCapacitySplit> capacity_split = std::nullopt;
+  std::optional<unsigned> wrap_start_words = std::nullopt; // Target::wrap_start_words
   // Target::flows: APB target interfaces, or the flow numbers in an AXI4 target's AxID.
   unsigned flows = 1;
   // AxID and AxLEN port widths of an AXI4 target; planning sets the default ID width when absent.

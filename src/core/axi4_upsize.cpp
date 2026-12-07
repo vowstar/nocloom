@@ -176,7 +176,8 @@ struct UpsizeLowering {
   // One lowering of the read side for several reads behind an outlet with interleaved read data.
   void reads_by_key();
   Fields replay_bank(ValueId capture, ValueId release, ValueId allocated, ValueId incoming_slot,
-                     ValueId replay_slot, const std::vector<ValueId> &loads = {});
+                     ValueId replay_slot, const std::vector<ValueId> &loads = {},
+                     bool skip_data = false);
 };
 
 void UpsizeLowering::write_words() {
@@ -885,8 +886,14 @@ void UpsizeLowering::reads_by_key() {
     any_free = l.either(any_free, l.inv(used[k]));
   }
   const auto rq = plan_of(ri, false);
-  const auto draining = l.state("r.drain", 1);
-  const auto drain_slot = l.state("r.drain_slot", slot_bits);
+  // With the held hint the start words of unaligned multi-word WRAP reads wait in a few shared
+  // stores. Such a read takes the lowest free store as it enters and keeps it until it completes;
+  // while every store is in use the read waits before it enters. Without stores no read replays a
+  // start word, so nothing drains.
+  const bool banked_words = p.held_hint && p.split_replay_select;
+  const bool no_replay = banked_words && p.start_words == 0;
+  const auto draining = no_replay ? zero : l.state("r.drain", 1);
+  const auto drain_slot = no_replay ? l.num(slot_bits, 0) : l.state("r.drain_slot", slot_bits);
   // The oldest read of the word's key.
   std::vector<ValueId> keyed, first_keyed;
   for (unsigned k = 0; k < reads; ++k)
@@ -914,6 +921,31 @@ void UpsizeLowering::reads_by_key() {
                              ? std::accumulate(keyed.begin(), keyed.end(), zero,
                                                [&](ValueId a, ValueId c) { return l.either(a, c); })
                              : one;
+  const unsigned banks = p.start_words;
+  const unsigned bank_bits =
+      banks ? std::max(1U, static_cast<unsigned>(std::bit_width(banks - 1))) : 1U;
+  const auto held_in = p.held_hint ? l.b.input("nl_hint_read_held", 1, "hint", "read_held") : zero;
+  std::vector<ValueId> bank_used, ctx_banked, ctx_bank, owns;
+  auto free_bank = l.num(bank_bits, 0);
+  auto any_bank = zero;
+  if (banked_words && banks) {
+    for (unsigned b = 0; b < banks; ++b)
+      bank_used.push_back(l.state("r.bank" + std::to_string(b) + ".used", 1));
+    for (unsigned b = banks; b-- > 0;) {
+      free_bank = l.pick(l.inv(bank_used[b]), l.num(bank_bits, b), free_bank);
+      any_bank = l.either(any_bank, l.inv(bank_used[b]));
+    }
+    for (unsigned k = 0; k < reads; ++k) {
+      const auto at = "r.context" + std::to_string(k);
+      ctx_banked.push_back(l.state(at + ".banked", 1));
+      ctx_bank.push_back(l.state(at + ".bank", bank_bits));
+      owns.push_back(l.every(std::array{held_in, l.inv(draining), rr.at("first"), first_keyed[k],
+                                        fresh[k], ctx_banked[k]}));
+    }
+  }
+  // With a store for every read no read waits for one.
+  const bool may_block = banked_words && banks && banks < reads;
+  const auto needs_store = banked_words && banks ? unaligned(ri, rq.mode) : zero;
   const auto arriving = io.active(l.both(rr.at("valid"), l.inv(draining)));
   const auto atomic_pass = p.atomic ? l.both(arriving, l.inv(any_keyed)) : zero;
   const auto fanning =
@@ -937,7 +969,7 @@ void UpsizeLowering::reads_by_key() {
       l.per_size(rd.at("size"), t, [&](unsigned n) { return l.num(t, (1ULL << n) - 1); });
   const auto top = l.either(offset, below);
   const auto inside = l.both(l.eq(rd.at("burst"), 2), l.eq(mode, 1));
-  const auto storing = unaligned(rd, mode);
+  const auto storing = no_replay ? zero : unaligned(rd, mode);
   const auto leaves_word =
       l.either(last_beat, l.both(l.eq(top, (1ULL << t) - 1), l.either(l.inv(inside), storing)));
   const auto stepped = l.plus(top, l.num(t, 1));
@@ -951,7 +983,8 @@ void UpsizeLowering::reads_by_key() {
   const auto in_store = l.both(take, storing);
   const auto store_first = l.both(in_store, rr.at("first"));
   const auto store_tail = l.both(in_store, rr.at("last"));
-  rroom = io.active(any_free);
+  rroom =
+      io.active(may_block ? l.both(any_free, l.either(l.inv(needs_store), any_bank)) : any_free);
   const auto input_ready = l.both(rroom, down_r_ready);
   accept = l.bind("r.accept", l.both(ri.at("valid"), input_ready));
   std::vector<ValueId> into;
@@ -978,28 +1011,70 @@ void UpsizeLowering::reads_by_key() {
       l.b.update(age[k][j], l.pick(into[j], one, l.pick(into[k], zero, age[k][j])));
   }
   const auto drain_start = l.both(store_tail, l.inv(last_beat));
-  l.b.update(draining,
-             l.pick(drain_start, one, l.pick(l.both(emit_fire, last_beat), zero, draining)));
-  l.b.update(drain_slot, l.pick(drain_start, rslot, drain_slot));
+  if (!no_replay) {
+    l.b.update(draining,
+               l.pick(drain_start, one, l.pick(l.both(emit_fire, last_beat), zero, draining)));
+    l.b.update(drain_slot, l.pick(drain_start, rslot, drain_slot));
+  }
   // A wide word stage holds the arriving word until it is taken, so the start word can be saved
   // while it waits; the save then does not wait on the source's ready.
-  const auto waiting =
-      p.held_hint ? io.active(l.both(l.b.input("nl_hint_read_held", 1, "hint", "read_held"),
-                                     l.inv(draining)))
-                  : arriving;
+  const auto waiting = p.held_hint ? io.active(l.both(held_in, l.inv(draining))) : arriving;
   const auto saving = p.split_replay_select
                           ? l.every(std::array{waiting, l.inv(rpass), storing, rr.at("first")})
                           : store_first;
   // A held start word may load every context still waiting on a start word of its key: only the
   // oldest such read owns the word, and a younger one loads its own start word before it replays.
   std::vector<ValueId> loads;
-  if (p.held_hint)
+  if (p.held_hint && !no_replay)
     for (unsigned k = 0; k < reads; ++k)
       loads.push_back(l.every(
           std::array{waiting, rr.at("first"), keyed[k], fresh[k], unaligned(queue[k], modes[k])}));
-  const auto bank = replay_bank(saving, complete, lowest_free, named, drain_slot, loads);
+  std::optional<ValueId> bank_data;
+  if (banked_words && banks) {
+    const auto take_store = l.both(accept, needs_store);
+    const auto start = l.b.slice(rd.at("start_address"), 0, t);
+    const auto value = l.b.slice(rr.at("data"), 0, p.data_bits - p.data_bits / 8);
+    const unsigned piece = p.data_bits / 8;
+    const auto drain_bank = l.state("r.drain_bank", bank_bits);
+    l.b.update(drain_bank, l.pick(drain_start, pick_slot(ctx_bank, rslot), drain_bank));
+    for (unsigned b = 0; b < banks; ++b) {
+      auto released = zero, chosen = zero;
+      for (unsigned k = 0; k < reads; ++k) {
+        const auto mine = l.both(ctx_banked[k], l.eq(ctx_bank[k], b));
+        released = l.either(released, l.every(std::array{complete, l.eq(rslot, k), mine}));
+        chosen = l.either(chosen, io.active(l.both(owns[k], mine)));
+      }
+      l.b.update(bank_used[b], l.pick(l.both(take_store, l.eq(free_bank, b)), one,
+                                      l.pick(released, zero, bank_used[b])));
+      // The replay reads only the bytes below the start, so each eighth of the word loads only
+      // when the start lies above it.
+      const auto held = l.state_like("r.bank" + std::to_string(b) + ".data", value);
+      ValueId next{};
+      for (unsigned j = 0; j < 7; ++j) {
+        const auto above = j ? l.below(l.num(t, j * bytes / 8), start) : one;
+        const auto part = l.pick(l.both(chosen, above), l.b.slice(value, j * piece, piece),
+                                 l.b.slice(held, j * piece, piece));
+        next = j ? l.b.concat(part, next) : part;
+      }
+      l.b.update(held, next);
+      const auto out =
+          l.pick(l.eq(drain_bank, b), l.zext(held, p.data_bits), l.num(p.data_bits, 0));
+      bank_data = b ? l.either(*bank_data, out) : out;
+    }
+    for (unsigned k = 0; k < reads; ++k) {
+      const auto done = l.both(complete, l.eq(rslot, k));
+      l.b.update(ctx_banked[k], l.pick(into[k], needs_store, l.pick(done, zero, ctx_banked[k])));
+      l.b.update(ctx_bank[k], l.pick(into[k], free_bank, ctx_bank[k]));
+    }
+  }
+  Fields bank;
+  if (!no_replay)
+    bank =
+        replay_bank(saving, complete, lowest_free, named, drain_slot, loads, bank_data.has_value());
+  if (bank_data)
+    bank["data"] = *bank_data;
   const auto from_store = [&](const std::string &name) {
-    return l.pick(draining, bank.at(name), rr.at(name));
+    return no_replay ? rr.at(name) : l.pick(draining, bank.at(name), rr.at(name));
   };
   const auto word_result = from_store("result"), word_error = from_store("error");
   const auto failed =
@@ -1050,8 +1125,9 @@ void UpsizeLowering::reads_by_key() {
   l.b.output("nl_hint_word_end", l.either(pass_out, l.both(fanning, leaves_word)), "hint",
              "word_end");
   // The stage waits for the stored word's first beat, as for a word entering a serializer.
-  const auto stored_first = l.state("r.drain_first", 1);
-  l.b.update(stored_first, l.pick(drain_start, one, l.pick(emit_fire, zero, stored_first)));
+  const auto stored_first = no_replay ? zero : l.state("r.drain_first", 1);
+  if (!no_replay)
+    l.b.update(stored_first, l.pick(drain_start, one, l.pick(emit_fire, zero, stored_first)));
   l.b.output("nl_hint_read_stored", stored_first, "hint", "read_stored");
   if (p.response_run_bits) {
     auto wrap_end = burst_run_end(l, rd, l.pick(rpass, rr.at("address"), beat_address), p.data_bits,
@@ -1079,7 +1155,7 @@ void UpsizeLowering::reads_by_key() {
 
 Fields UpsizeLowering::replay_bank(ValueId capture, ValueId release, ValueId allocated,
                                    ValueId incoming_slot, ValueId replay_slot,
-                                   const std::vector<ValueId> &loads) {
+                                   const std::vector<ValueId> &loads, bool skip_data) {
   Fields selected;
   // Capture requires an arriving word, so it names the incoming slot. The
   // bank's output is used only while draining the held replay slot.
@@ -1096,7 +1172,8 @@ Fields UpsizeLowering::replay_bank(ValueId capture, ValueId release, ValueId all
                l.pick(l.either(take, l.both(release, mine)), zero, l.pick(save, one, valid)));
     for (const auto *name :
          {"data", "result", "error", "exclusive_okay", "user", "data_user", "granules"}) {
-      if (!rr.contains(name) || (std::string_view(name) == "data_user" && !p.carry_groups))
+      if (!rr.contains(name) || (std::string_view(name) == "data_user" && !p.carry_groups) ||
+          (skip_data && std::string_view(name) == "data"))
         continue;
       auto value = rr.at(name);
       const bool prefix = p.split_replay_select && std::string_view(name) == "data";
@@ -1123,8 +1200,8 @@ Result<NodeHardware> lower_axi4_upsize(const Axi4UpsizeProfile &p) {
   const unsigned ab = p.address_bits;
   if (!valid_name(p.name) || p.id_bits > 16 || (p.packet_len_bits < 4 || p.packet_len_bits > 10) ||
       p.source_bits > max_source_bits || p.tag_bits > 6 || p.pair_tag_bits > 6 ||
-      (p.pair_tag_bits && !p.atomic) || !p.max_outstanding || p.max_outstanding > 16 || ab < 32 ||
-      ab > 48 ||
+      (p.pair_tag_bits && !p.atomic) || !p.max_outstanding || p.max_outstanding > 16 ||
+      p.start_words > p.max_outstanding || ab < 32 || ab > 48 ||
       (p.arrival.keep && (p.arrival.keep < 12 || p.arrival.keep >= ab ||
                           p.arrival.base % (std::uint64_t{1} << p.arrival.keep))) ||
       (p.data_bits != 32 && p.data_bits != 64 && p.data_bits != 128 && p.data_bits != 256 &&

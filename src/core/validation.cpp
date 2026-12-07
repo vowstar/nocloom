@@ -2179,6 +2179,17 @@ void check_target_options(Checks &c, const Target &t, const std::string &field) 
       c("NCL_AXI4_CAPACITY", field + ".capacity_split",
         "capacity_split reads and writes must each be at least 1 and sum to max_outstanding");
   }
+  if (t.wrap_start_words) {
+    const auto at = field + ".wrap_start_words";
+    const unsigned reads = t.max_outstanding.value_or(1);
+    if (proto != Protocol::Axi4)
+      c("NCL_TARGET_WRAP_START_WORDS", at, "wrap_start_words applies only to AXI4 targets");
+    else if (reads <= 1)
+      c("NCL_TARGET_WRAP_START_WORDS", at, "wrap_start_words requires max_outstanding above 1");
+    else if (*t.wrap_start_words == 0 || *t.wrap_start_words > reads)
+      c("NCL_TARGET_WRAP_START_WORDS", at,
+        "wrap_start_words must be 1 to max_outstanding (" + std::to_string(reads) + ")");
+  }
   if (wb_pipeline && t.max_outstanding > 1 &&
       t.exclusive.value_or(ExclusiveAccess::None) != ExclusiveAccess::None)
     c("NCL_AXI4_CAPACITY_COMBINATION", field + ".max_outstanding",

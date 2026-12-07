@@ -35,6 +35,7 @@ formats. Profile-specific JSON records appear only for that profile.
 | `network.adapters` | Width conversion stages with `name`, `segment`, `direction`, `kind`, `wide_bytes`, `narrow_bytes` and optional `clock_domain`. A `serializer` splits a word and a `deserializer` joins words |
 | `network.formal` | Observation signal bindings for sources, targets and scheduling |
 | `network.interleaved_targets` | Targets classified for read interleaving. Actual overlap requires multiple pending reads and distinct IDs or contexts |
+| `network.wrap_start_words` | One entry per eligible [WRAP merge](width-conversion.md#wrap-start-words). `target` names the port, `stores` counts its stores and `reads` gives its read capacity. `waits` describes admission for a start-word store |
 | `definition.endpoint_protocols` | Protocol names grouped by initiator and target. A common target protocol can appear as one name |
 | `definition.endpoint_transactions` | Port ID and length widths, access modes, route classes and target flow counts |
 | `definition.endpoint_address_widths` | Address width by initiator, target and transport |

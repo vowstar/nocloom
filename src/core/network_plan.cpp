@@ -795,6 +795,7 @@ void plan_target(NetworkPlan &plan, const Definition &d, const TransportOptions 
   x.local_bits = t.address_width.value_or(d.address_width);
   x.outstanding = std::max(t.max_outstanding.value_or(1), 1U);
   x.capacity_split = t.capacity_split;
+  x.wrap_start_words = t.wrap_start_words;
   target_engine(x, t);
   x.attributes = t.attributes;
   x.response_user_bits = t.response_user_width.value_or(0);
@@ -1947,6 +1948,8 @@ Result<NetworkPlan> build_network_plan(const Definition &d, const InternalNetwor
     if (auto violations = check_capabilities(d, &plan); !violations.empty())
       return Result<NetworkPlan>::failure(std::move(violations));
     if (status = verify_axi4_exchange_obligations(plan, plan.clocked()); !status)
+      return Result<NetworkPlan>::failure(status.diagnostics());
+    if (status = check_wrap_start_words(plan); !status)
       return Result<NetworkPlan>::failure(status.diagnostics());
     auto facts = dependency_facts(plan);
     facts.components = d.external_components;

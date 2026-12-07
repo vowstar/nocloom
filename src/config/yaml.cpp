@@ -1504,7 +1504,8 @@ Result<ParsedDefinition> parse(std::string_view text, std::string_view source_la
         d.targets.back().access = access(node, path);
       for (auto [key, out] : {std::pair{"id_width", &d.targets.back().id_width},
                               std::pair{"len_width", &d.targets.back().len_width},
-                              std::pair{"read_block_words", &d.targets.back().read_block_words}})
+                              std::pair{"read_block_words", &d.targets.back().read_block_words},
+                              std::pair{"wrap_start_words", &d.targets.back().wrap_start_words}})
         if (node[key])
           *out = r.integer(r.field(node, key, path + "." + key), path + "." + key);
       if (node["read_interleaving_disabled"])
