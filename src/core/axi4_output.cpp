@@ -1938,6 +1938,10 @@ private:
   // Multiple outstanding bursts: listed only when some source or target
   // keeps more than one burst in flight.
   void outstanding() {
+    for (const auto &source : p.sources)
+      if (source.qos.picks())
+        definition["marker_slots"][source.name] = {{"engine_slots", source.engine_slots},
+                                                   {"request_limit", source.request_limit}};
     if (!multi_source && !multi_target)
       return;
     definition["outstanding"] = {{"initiators", field_by_name(p.sources, &SourcePlan::outstanding)},

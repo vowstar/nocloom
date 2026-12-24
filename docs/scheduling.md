@@ -213,3 +213,20 @@ including inherited level storage. The map uses `source/<name>/shaper` for
 admission control and `source/<name>/marker` for budget based level selection.
 The dependency graph has only the marker, as the nodes
 `source/<name>/marker.control_valid` and `source/<name>/marker.data_held`.
+
+## Request slots and paired replies
+
+A marked source can use extra engine slots with a shared pool and a
+packet or issue stage. This requires at least two outstanding requests.
+Use the smallest of three counts for the extra slots. Count the packet
+pipe slots, the remaining counter range and the unused slots below 64.
+
+A two-slot packet pipe gives 6 engine slots for a limit of 4, 63 for 63
+and 64 for 64. The request counter keeps its original width. The map
+records `engine_slots` and `request_limit` by initiator under
+`definition.marker_slots`. With a limit of 0, capacity controls admission.
+
+Admission counts each request once. Completion counts its final accepted
+response. An atomic write with read data holds its write slot until B and
+the final R arrive in either order. The second response completes the write.
+The marker applies the charge one cycle later. Stalls incur no charge.

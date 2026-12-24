@@ -639,7 +639,8 @@ void source_outstanding(SourcePlan &s, const Initiator &initiator,
       (initiator.pipes.packets.slice != PipeSlice::None || initiator.pipes.issue)) {
     const unsigned buffers = initiator.pipes.packets.slot_count();
     const unsigned headroom = std::bit_ceil(s.outstanding + 1) - 1 - s.outstanding;
-    const unsigned extra = std::min(buffers, headroom);
+    // Engine tags and the pairing bitmap address at most 64 slots.
+    const unsigned extra = std::min({buffers, headroom, 64U - std::min(64U, s.outstanding)});
     if (buffers >= headroom)
       s.request_limit = s.outstanding + headroom;
     if (s.outstanding > 1)

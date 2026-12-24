@@ -957,6 +957,16 @@ foreach(config IN ITEMS "32;8;4" "64;4;0" "128;8;4")
   set_tests_properties(axi4_initiator_${ai_data}b_len${ai_len}_id${ai_id} PROPERTIES
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 900 LABELS "rtl;axi4_initiator")
 endforeach()
+
+# A marker counts an atomic with read data once, at the later of its B and last R.
+foreach(network IN ITEMS limit issue slots single ace5)
+  add_test(NAME qos_marker_atomic_${network}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/qos_marker_atomic_bench.py
+      --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/qos_marker_atomic
+      --network ${network})
+  set_tests_properties(qos_marker_atomic_${network} PROPERTIES TIMEOUT 60 PROCESSORS 1
+    LABELS "rtl;arbiter;focused;ci" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+endforeach()
 target_link_libraries(nocloom_unit PRIVATE nocloom_io Catch2::Catch2WithMain Threads::Threads nlohmann_json::nlohmann_json)
 target_include_directories(nocloom_unit PRIVATE ${PROJECT_SOURCE_DIR}/src)
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/unit)

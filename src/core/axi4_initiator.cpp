@@ -1626,7 +1626,7 @@ struct InitiatorLowering {
   std::map<std::string, ValueId> w_wrsp_in;
   ValueId w_wr_state{}, w_remaining{}, w_beat_addr{}, w_poisoned{};
   ValueId w_beat_full{}, w_beat_data{}, w_beat_be{}, w_bresp_reg{};
-  ValueId w_idle{}, w_beats{}, w_waiting{}, w_respond{};
+  ValueId w_idle{}, w_response_idle{}, w_beats{}, w_waiting{}, w_respond{};
   ValueId w_awready{}, w_aw_fire{}, w_straight{}, w_start{};
   Tracker w_track{};
   CapturedDescriptor w_cap{};
@@ -2704,7 +2704,13 @@ void InitiatorLowering::write_issue_setup() {
   if (p.axi5_ports.write_cmo && p.axi5_ports.persist_cmo)
     w_b_persist = l.state("wr.b_persist", 1);
 
-  w_idle = l.eq(w_wr_state, 0);
+  w_response_idle = l.eq(w_wr_state, 0);
+  w_idle = w_response_idle;
+  if (sends_atomic() && !multi) {
+    // A single write slot uses the read channel's existing ownership bit.
+    r_atomic_active = l.state("rr.atomic_active", 1);
+    w_idle = l.both(w_idle, l.inv(r_atomic_active));
+  }
   w_beats = l.eq(w_wr_state, 1);
   w_waiting = l.eq(w_wr_state, 2);
   w_respond = l.eq(w_wr_state, 3);
@@ -3110,9 +3116,10 @@ void InitiatorLowering::write_complete() {
   const auto b_room = staged ? l.either(l.inv(w_b_full), w_bready) : ValueId{};
   const auto wrsp_room = refill_return_on_pop ? b_room : (staged ? l.inv(w_b_full) : ValueId{});
   // A response of no burst in flight (an idle engine; a free slot) is taken and dropped.
-  auto wrsp_ready = multi  ? l.both(l.reset, wrsp_room)
-                    : held ? l.both(l.reset, l.either(w_idle, l.both(w_waiting, wrsp_room)))
-                           : l.both(l.reset, l.either(w_waiting, w_idle));
+  auto wrsp_ready = multi ? l.both(l.reset, wrsp_room)
+                    : held
+                        ? l.both(l.reset, l.either(w_response_idle, l.both(w_waiting, wrsp_room)))
+                        : l.both(l.reset, l.either(w_waiting, w_response_idle));
   auto wrsp_fire = l.bind("wr.wrsp_fire", l.both(l.both(w_wrsp_valid, wrsp_ready),
                                                  multi ? owns(w_wrsp_in, w_track) : w_waiting));
   auto rsp_bad = l.inv(l.both(w_wrsp_in.at("first"), w_wrsp_in.at("last")));
@@ -3438,7 +3445,6 @@ void InitiatorLowering::read_issue_setup() {
   if (p.axi5_ports.atomic) {
     r_offered_atomic = l.state("rr.local_atomic", 1);
     if (sends_atomic() && !multi) {
-      r_atomic_active = l.state("rr.atomic_active", 1);
       if (p.id_bits)
         r_atomic_id = l.state("rr.atomic_id", p.id_bits);
       if (p.echo.bits(false))

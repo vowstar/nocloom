@@ -493,7 +493,9 @@ TEST_CASE("Inherited scheduling levels cross pipes and clock domains", "[fixed-q
                                                                                   {5, true},
                                                                                   {6, false},
                                                                                   {7, false},
-                                                                                  {8, true}}) {
+                                                                                  {8, true},
+                                                                                  {63, true},
+                                                                                  {64, true}}) {
     d.initiators[1].max_outstanding = outstanding;
     d.initiators[1].pipes.packets = {gated ? PipeSlice::Full : PipeSlice::Forward};
     REQUIRE(generate(d));
@@ -504,8 +506,13 @@ TEST_CASE("Inherited scheduling levels cross pipes and clock domains", "[fixed-q
     const unsigned behind = outstanding + 1U + unsigned(gated);
     const unsigned bound = (1U << std::bit_width(outstanding)) - 1;
     CHECK(s1.request_limit == (behind >= bound ? bound : 0U));
-    CHECK(s1.engine_slots == (outstanding > 1 ? std::min(behind, bound) : 1U));
+    CHECK(s1.engine_slots == (outstanding > 1 ? std::min({behind, bound, 64U}) : 1U));
   }
+  auto over = d;
+  over.initiators[1].max_outstanding = 65;
+  const auto rejected = generate(over);
+  REQUIRE_FALSE(rejected);
+  CHECK(rejected.diagnostics().front().code == "NCL_AXI4_CAPACITY");
   for (const auto mode : {LinkPipeline{}, LinkPipeline{PipeSlice::Forward},
                           LinkPipeline{PipeSlice::Backward}, LinkPipeline{PipeSlice::Full}}) {
     d.targets[0].pipes.arrival = mode;

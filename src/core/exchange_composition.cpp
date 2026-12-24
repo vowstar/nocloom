@@ -4361,6 +4361,44 @@ private:
   // (kept_charge) after its last response transfer; an upgrade packet is the transfer's address
   // with head and tail markers and the read flow, its other fields those of the input. Its zone
   // rests once the budget is drained and no transfer or upgrade packet is in flight.
+  struct Retirement {
+    ValueId read, write, read_tag, write_tag;
+  };
+
+  Retirement retire(const SourceSide &side, const std::optional<Compose::Pool> &pool) {
+    const auto tail = [&](const Channel &ch) {
+      return c.and_(c.transfer(ch), ch.data[c.endpoint_field_index(true, "last")]);
+    };
+    const auto tag = [&](const Channel &ch) {
+      return plan.burst_tag_bits ? ch.data[c.endpoint_field_index(true, "tag")] : c.bit(0);
+    };
+    const auto r = tail(side.rrsp_ep), w = tail(side.wrsp_ep);
+    const auto rt = tag(side.rrsp_ep), wt = tag(side.wrsp_ep);
+    if (!pool || pool->units[1].empty())
+      return {r, w, rt, wt};
+
+    // Physical tails also release packet credits. A marker finishes only
+    // the original request, including both halves of an atomic write.
+    auto paired = c.bit(0), finished_w = c.bit(0), finished_r = c.bit(0), write_tag = wt;
+    const auto final = [&](const auto &u) { return c.and_(u.whole, c.eq(u.packets, 1)); };
+    for (unsigned k = 0; k < pool->units[1].size(); ++k) {
+      const auto &u = pool->units[1][k];
+      auto match = c.and_(w, c.eq(wt, k));
+      if (u.atomic_r) {
+        const auto same = u.pair_tag ? b.binary(Op::Equal, *u.pair_tag, rt) : c.bit(1);
+        const auto pair = c.and_(r, c.and_(*u.atomic_r, same));
+        paired = c.or_(paired, pair);
+        match = c.or_(match, pair);
+        if (plan.burst_tag_bits)
+          write_tag = b.select(pair, b.constant(plan.burst_tag_bits, k), write_tag);
+      }
+      finished_w = c.or_(finished_w, c.and_(match, final(u)));
+    }
+    for (unsigned k = 0; k < pool->units[0].size(); ++k)
+      finished_r = c.or_(finished_r, c.and_(c.eq(rt, k), final(pool->units[0][k])));
+    return {c.and_(r, c.and_(c.not_(paired), finished_r)), finished_w, rt, write_tag};
+  }
+
   Channel schedule_piped(unsigned si, const Channel &in, const SourceSide &side, unsigned word,
                          ValueId bytes, const std::optional<Compose::Pool> &pool,
                          MarkerFront *front, const LinkPipeline &packets_mode,
@@ -4368,9 +4406,6 @@ private:
                          std::vector<ValueId> qos_words) {
     const auto key = "source/" + plan.sources[si].name;
     const auto field = [&](const char *name) { return c.burst_field_index(false, word, name); };
-    const auto finished = [&](const Channel &ch) {
-      return c.and_(c.and_(ch.valid, ch.ready), ch.data[c.endpoint_field_index(true, "last")]);
-    };
     const auto &sp = plan.sources[si];
     Channel allocated = in;
     if (packets_mode.slice == PipeSlice::None)
@@ -4432,7 +4467,7 @@ private:
       out.data.resize(in.data.size());
     const auto address = normal.data[field("address")];
     const auto route = plan.target_bits ? b.concat(normal.data[field("target")], address) : address;
-    const auto done_w = finished(side.wrsp_ep), done_r = finished(side.rrsp_ep);
+    const auto [done_r, done_w, read_tag, write_tag] = retire(side, pool);
     if (pipe.issue) {
       const auto alloc_address = allocated.data[field("address")];
       pipe.alloc_route = plan.target_bits ? b.concat(allocated.data[field("target")], alloc_address)
@@ -4442,9 +4477,6 @@ private:
       pipe.alloc_charge = bytes;
     }
     const auto tag = plan.burst_tag_bits ? normal.data[field("tag")] : c.bit(0);
-    const auto response_tag = [&](const Channel &ch) {
-      return plan.burst_tag_bits ? ch.data[c.endpoint_field_index(true, "tag")] : c.bit(0);
-    };
     std::optional<ValueId> wait_id;
     if (plan.burst_id_bits)
       wait_id = allocated.data[field("id")];
@@ -4453,7 +4485,7 @@ private:
         normal.data[field("write")], tag,
         {sp.outstanding > 1 && pool ? pool->head_waits : c.bit(0),
          sp.outstanding > 1 && pool ? pool->lacks_unit : c.bit(0), wait_id},
-        out.ready, {done_r, response_tag(side.rrsp_ep)}, {done_w, response_tag(side.wrsp_ep)},
+        out.ready, {done_r, read_tag}, {done_w, write_tag},
         budget_levels(*sp.qos.shaper, *sp.qos.marker), bytes, sp.outstanding, &pipe);
     if (!pipe.issue && packets_mode.slice == PipeSlice::None)
       c.drive(front->taken, c.and_(normal.valid, r.ready));
@@ -4503,15 +4535,12 @@ private:
                             source_level, std::move(qos_words));
     const auto key = "source/" + plan.sources[si].name;
     const auto field = [&](const char *name) { return c.burst_field_index(false, word, name); };
-    const auto finished = [&](const Channel &ch) {
-      return c.and_(c.and_(ch.valid, ch.ready), ch.data[c.endpoint_field_index(true, "last")]);
-    };
     Channel out{c.wire(1), c.wire(1), in.data};
     // An upgrade packet goes where the transfer went: its route holds the target index too.
     const auto address = in.data[field("address")];
     const auto route = plan.target_bits ? b.concat(in.data[field("target")], address) : address;
     const auto &sp = plan.sources[si];
-    const auto done_w = finished(side.wrsp_ep), done_r = finished(side.rrsp_ep);
+    const auto [done_r, done_w, read_tag, write_tag] = retire(side, pool);
     // A source with several transfers in flight keeps a context per transfer, found again by the
     // response's direction and slot (tag).
     const auto r =
@@ -4521,8 +4550,7 @@ private:
                   in.data[field("write")], in.data[field("tag")],
                   {pool ? pool->head_waits : c.bit(0), pool ? pool->lacks_unit : c.bit(0),
                    plan.burst_id_bits ? std::optional{in.data[field("id")]} : std::nullopt},
-                  out.ready, {done_r, side.rrsp_ep.data[c.endpoint_field_index(true, "tag")]},
-                  {done_w, side.wrsp_ep.data[c.endpoint_field_index(true, "tag")]},
+                  out.ready, {done_r, read_tag}, {done_w, write_tag},
                   budget_levels(*sp.qos.shaper, *sp.qos.marker), bytes, sp.outstanding)
             : lower_marker(b, c.clock, c.reset, in.valid, in.data[field("last")], route, out.ready,
                            c.or_(done_w, done_r), budget_levels(*sp.qos.shaper, *sp.qos.marker),

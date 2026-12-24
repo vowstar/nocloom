@@ -822,6 +822,7 @@ TEST_CASE("Joint R and B reservation removes an atomic wait on a shared response
 
   b.components = component(buffered_wait);
   const auto files = generate(parsed(bridge_text(b)).definition);
+  INFO((files ? std::string() : files.diagnostics().front().message));
   REQUIRE(files);
   const auto artifact = std::ranges::find_if(
       files.value(), [](const Artifact &a) { return a.path.ends_with(".dependency.json"); });
