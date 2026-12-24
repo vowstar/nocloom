@@ -172,7 +172,7 @@ end
             for channel in channels:
                 prefix = f'nl_{side}_{"s" if side == "i" else "t"}{index}_'
                 fields = [p for p in mapping['ports'] if p['name'].startswith(prefix+channel)
-                          and p['direction']=='output' and not p['name'].endswith('valid')]
+                          and p['direction']=='output' and p['name'] != prefix+channel+'valid']
                 width = sum(p['width'] for p in fields)
                 payload = '{'+','.join(f"{side}_{p['name'][len(prefix):]}[{index}][{p['width']-1}:0]" for p in fields)+'}'
                 tag = f'{side}{index}_{channel}'

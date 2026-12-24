@@ -748,6 +748,15 @@ foreach(axi5_mode IN ITEMS carry clocked routing fault check)
   set_tests_properties(axi5_mmu_${axi5_mode} PROPERTIES TIMEOUT 600
     LABELS "rtl;axi5;focused;ci" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()
+# AxMMUVALID of overlapping requests through each request pipe of an AXI5 or ACE5-Lite initiator.
+foreach(slice IN ITEMS backward forward full)
+  add_test(NAME axi5_mmu_pipe_${slice}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/axi5_mmu_pipe.py
+      --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/axi5_mmu_pipe_${slice}
+      --slice ${slice})
+  set_tests_properties(axi5_mmu_pipe_${slice} PROPERTIES TIMEOUT 600
+    LABELS "rtl;axi5;focused;ci" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+endforeach()
 add_test(NAME axi5_transfault_formal
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/axi5_transfault_formal.py
     --fixture $<TARGET_FILE:nocloom_axi4_initiator_fixture>

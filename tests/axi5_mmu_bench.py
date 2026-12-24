@@ -1578,6 +1578,7 @@ def _mmu_check_plan(ports, stems):
     address_groups = (
         ('idchk', 'id idunq', 8), ('addrchk', 'addr', 8), ('lenchk', 'len', 0),
         ('ctlchk0', 'size burst lock prot', 0), ('ctlchk1', 'region cache qos', 0),
+        ('ctlchk2', 'domain snoop', 0),
         ('mmuchk', 'mmuatst mmuflow mmusecsid mmussidv mmuvalid', 0),
         ('mmusidchk', 'mmusid', 8), ('mmussidchk', 'mmussid', 8),
     )

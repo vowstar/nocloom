@@ -1028,6 +1028,7 @@ public:
     state_owners = words;
     control_owners();
     arbitration_owners();
+    port_pipes();
     for (const auto &q : ir.states) {
       const auto it = clocks.find(root_clock(ir, q.clock).index);
       fault(it == clocks.end() || (q.reset && !it->second.local.contains(q.reset->signal.index) &&
@@ -1307,6 +1308,66 @@ private:
         return s.resource;
     }
     return {};
+  }
+  // An AXI port pipe (aw, w, ar, r or b) carries every port of its channel but VALID and READY: a
+  // field that passes beside the slot belongs to another request, unless it is a constant.
+  // Interface parity checks the port itself.
+  void port_pipes() const {
+    const auto endpoint_pipes = [&](const std::vector<EndpointPipe> &pipes, bool source,
+                                    const std::string &name) {
+      const auto endpoint = (source ? "initiator:" : "target:") + name;
+      for (const auto &pipe : pipes) {
+        const auto channel = pipe.name.substr(pipe.name.rfind('/') + 1);
+        const bool request = channel == "aw" || channel == "w" || channel == "ar";
+        if (!request && channel != "r" && channel != "b")
+          continue;
+        // The ports of the channel are inputs of the network on one side of the pipe.
+        const bool inward = source == request;
+        std::set<std::size_t> carried;
+        for (unsigned i = 0;; ++i) {
+          const auto field =
+              h.bindings.find(pipe.name + (inward ? ".input.field" : ".output.field") + decimal(i));
+          if (field == h.bindings.end())
+            break;
+          if (inward)
+            walk_cone(
+                ir, field->second, [](ValueId) {},
+                [&](ValueId id) { carried.insert(ir.values[id.index].input_port.index); });
+          else
+            carried.insert(field->second.index);
+        }
+        const auto left_out = [&](std::size_t port) {
+          fault(true, "The pipe " + pipe.name + " does not carry " + ir.ports[port].name);
+        };
+        const auto of_channel = [&](const Port &port) {
+          return port.endpoint == endpoint && port.input == inward &&
+                 port.signal.starts_with(channel) && port.signal != channel + "valid" &&
+                 port.signal != channel + "ready" && port.signal.find("chk") == std::string::npos;
+        };
+        if (inward) {
+          for (std::size_t i = 0; i < ir.ports.size(); ++i)
+            if (of_channel(ir.ports[i]) && !carried.contains(i))
+              left_out(i);
+          continue;
+        }
+        for (const auto &driver : ir.drivers) {
+          if (!of_channel(ir.ports.at(driver.port.index)))
+            continue;
+          // A narrower port takes the low bits of the field.
+          auto value = driver.value;
+          if (ir.values.at(value.index).op == Op::Constant)
+            continue;
+          while (!carried.contains(value.index) && ir.values.at(value.index).op == Op::Slice)
+            value = ir.values[value.index].operands[0];
+          if (!carried.contains(value.index))
+            left_out(driver.port.index);
+        }
+      }
+    };
+    for (const auto &source : h.plan.sources)
+      endpoint_pipes(source.pipes, true, source.name);
+    for (const auto &target : h.plan.targets)
+      endpoint_pipes(target.pipes, false, target.name);
   }
   // The lifecycle anchor behind the reserved return write: each source engine's response-face
   // readiness is a function of the flow's own storage and the environment, never of another

@@ -187,14 +187,21 @@ NodeHardware admitted(Result<NodeHardware> lowered) {
     throw std::logic_error(lowered.diagnostics().front().message);
   return std::move(lowered).value();
 }
-// The field ports of an AXI channel (aw, w, ar, r or b) of a component, in port order.
+// The field ports of an AXI channel (aw, w, ar, r or b) of a component, in port order: every port
+// of the channel but its own VALID and READY. AWMMUVALID and ARMMUVALID are fields, but not at a
+// target where all requests have the same value: a constant belongs to every request.
 std::vector<Port> channel_fields(const NodeHardware &component, std::string_view channel) {
+  const std::string name(channel);
+  const auto valid = name + "valid", ready = name + "ready", mmu_valid = name + "mmuvalid";
+  const bool fixed = std::ranges::any_of(component.ir.drivers, [&](const auto &driver) {
+    return component.ir.values[driver.value.index].op == Op::Constant &&
+           component.ir.ports[driver.port.index].signal == mmu_valid;
+  });
   std::vector<Port> fields;
-  for (const auto &port : component.ir.ports)
-    if (const std::string_view rest = port.signal;
-        port.endpoint == "axi" && rest.starts_with(channel) && !rest.ends_with("valid") &&
-        !rest.ends_with("ready"))
-      fields.push_back(port);
+  std::ranges::copy_if(component.ir.ports, std::back_inserter(fields), [&](const Port &port) {
+    return port.endpoint == "axi" && port.signal.starts_with(channel) && port.signal != valid &&
+           port.signal != ready && !(fixed && port.signal == mmu_valid);
+  });
   return fields;
 }
 // The place of an endpoint pipe: the part of its name after /pipe/.

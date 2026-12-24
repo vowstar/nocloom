@@ -2,7 +2,9 @@
 #include "core/axi4_outlet.hpp"
 #include "core/axi4_packetizer.hpp"
 #include "core/axi4_width_clamp.hpp"
+#include "core/cone_walk.hpp"
 #include "core/error_logger.hpp"
+#include "core/exchange_composition.hpp"
 #include "core/ir_cone.hpp"
 #include "core/network_plan.hpp"
 #include <algorithm>
@@ -5335,6 +5337,109 @@ TEST_CASE("Shareable_Cache_Support carries ReadShared, ReadClean, WriteBackFull,
       s.tick();
       REQUIRE(s.out("nl_axi_awvalid") == 1);
       CHECK(s.out("nl_axi_awsnoop") == (sc ? 3U : 1U));
+    }
+  }
+}
+
+TEST_CASE("A port pipe carries every field of its channel", "[axi5]") {
+  using namespace nocloom;
+  using namespace nocloom::detail;
+  auto d = parsed(R"(schema_version: 10
+name: port_pipes
+address_width: 32
+clock_gating: false
+reset_ports: [{name: reset_n}]
+clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n}]
+initiators:
+  - {name: dma, clock_domain: main, protocol: axi5, data_width: 64, id_width: 2, len_width: 8,
+     translation_target: smmu, pipes: {request: {slice: full}, response: {slice: full}},
+     axi5: {untranslated: v3, sid_width: 16, ssid_width: 8, mmu_flow: true, interface_check: all}}
+targets:
+  - {name: smmu, clock_domain: main, protocol: axi5, data_width: 64, id_width: 6, len_width: 8,
+     attributes: amba, pipes: {request: {slice: full}},
+     axi5: {untranslated: v3, sid_width: 16, ssid_width: 8, mmu_flow: true, interface_check: all},
+     mappings: [{base: '0x0', size: '0x10000'}]}
+transport: {data_width: 64}
+connectivity: all
+output: {backend: verilog, language: verilog_2001}
+)");
+  for (const auto version : {Axi5Untranslated::V3, Axi5Untranslated::V4})
+    for (const auto slice : {PipeSlice::Backward, PipeSlice::Forward, PipeSlice::Full}) {
+      d.initiators[0].axi5->untranslated = d.targets[0].axi5->untranslated = version;
+      d.initiators[0].pipes.request.slice = slice;
+      CHECK(generate(d));
+    }
+  const auto plan = build_network_plan(d);
+  REQUIRE(plan);
+  {
+    // Every request of a lone v2 initiator is untranslated: the target needs no slot for
+    // AxMMUVALID.
+    auto same = d;
+    same.initiators[0].axi5->untranslated = Axi5Untranslated::V2;
+    CHECK(generate(same));
+    const auto one = build_network_plan(same);
+    REQUIRE(one);
+    const auto &fixed = one.value().targets[0].pipes, &carried = plan.value().targets[0].pipes;
+    REQUIRE(fixed.size() == carried.size());
+    for (std::size_t i = 0; i < fixed.size(); ++i) {
+      const auto channel = fixed[i].name.substr(fixed[i].name.rfind('/') + 1);
+      CHECK(fixed[i].bits + (channel == "aw" || channel == "ar" ? 1 : 0) == carried[i].bits);
+    }
+  }
+  const auto lowered = lower_axi4_exchange_composition(plan.value());
+  REQUIRE(lowered);
+  const auto &good = lowered.value();
+  REQUIRE(verify_axi4_exchange_composition(good));
+  const auto refused_for = [](const ExchangeHardware &h, const std::string &port) {
+    const auto status = verify_axi4_exchange_composition(h);
+    REQUIRE_FALSE(status);
+    CAPTURE(status.diagnostics().front().message);
+    CHECK(status.diagnostics().front().message.find("does not carry " + port) != std::string::npos);
+  };
+  for (const std::string channel : {"aw", "ar"}) {
+    CAPTURE(channel);
+    {
+      // The slot of the initiator pipe has no field for AxMMUVALID.
+      const auto port = "nl_i_dma_" + channel + "mmuvalid";
+      auto bad = good;
+      unsigned found = 0;
+      for (unsigned i = 0;; ++i) {
+        const auto field =
+            bad.bindings.find("source/dma/pipe/" + channel + ".input.field" + std::to_string(i));
+        if (field == bad.bindings.end())
+          break;
+        bool from_port = false;
+        walk_cone(
+            good.ir, field->second, [](ValueId) {},
+            [&](ValueId id) {
+              from_port = good.ir.ports[good.ir.values[id.index].input_port.index].name == port;
+            });
+        if (from_port) {
+          field->second = bad.bindings.at("source/dma/pipe/" + channel + ".input.valid");
+          ++found;
+        }
+      }
+      REQUIRE(found == 1);
+      refused_for(bad, port);
+    }
+    {
+      // The target port takes AxMMUVALID from the front of the pipe.
+      const auto port = "nl_t_smmu_" + channel + "mmuvalid";
+      auto bad = good;
+      const auto driver = std::ranges::find_if(
+          bad.ir.drivers, [&](const auto &x) { return bad.ir.ports[x.port.index].name == port; });
+      REQUIRE(driver != bad.ir.drivers.end());
+      const auto pipe = "target/smmu/pipe/" + channel;
+      unsigned found = 0;
+      for (unsigned i = 0; good.bindings.contains(pipe + ".output.field" + std::to_string(i)); ++i)
+        if (good.bindings.at(pipe + ".output.field" + std::to_string(i)).index ==
+            driver->value.index) {
+          driver->value = good.bindings.at(pipe + ".input.field" + std::to_string(i));
+          ++found;
+          break;
+        }
+      REQUIRE(found == 1);
+      refused_for(bad, port);
     }
   }
 }
