@@ -3,6 +3,15 @@
 #include <vector>
 
 namespace nocloom::detail {
+// Extra AHB5 pairing fields follow the named user flags, immediately
+// below the existing presence bit, HPROT and HMASTER.
+struct AhbExclusivePair {
+  static constexpr unsigned control_bits = 5;              // HSIZE, HNONSEC and HBURST[0]
+  static constexpr unsigned fixed_bits = control_bits + 8; // plus presence and HPROT
+  unsigned offset = 0, bits = 0, address_bits = 0;
+  bool operator==(const AhbExclusivePair &) const = default;
+};
+
 // Resolved exclusive access support of one target. Monitors and
 // granule apply to ExclusiveAccess::Network; they are zero and one otherwise.
 struct ExclusiveTarget {
@@ -17,6 +26,7 @@ struct ExclusiveTarget {
   // source sends AxID zero and an AXI source HMASTER zero, so the owner is the initiator and
   // AxID | HMASTER.
   unsigned master_bits = 0, master_offset = 0;
+  AhbExclusivePair ahb_pair{};
   bool operator==(const ExclusiveTarget &) const = default;
 };
 } // namespace nocloom::detail

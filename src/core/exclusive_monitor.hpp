@@ -39,7 +39,9 @@ struct ExclusiveMonitorProfile {
   unsigned source_bits = 0;
   unsigned id_bits = 0;
   unsigned master_bits = 0, master_offset = 0;
-  unsigned key_bits() const {
+  AhbExclusivePair ahb_pair{};
+  unsigned key_bits() const { return owner_bits() + ahb_pair.bits + ahb_pair.address_bits; }
+  unsigned owner_bits() const {
     return key_flags.empty() ? (source_bits ? source_bits - 1 : 0) + std::max(id_bits, master_bits)
                              : static_cast<unsigned>(key_flags.size());
   }
@@ -52,6 +54,7 @@ inline ExclusiveMonitorProfile monitor_profile(const ExclusiveTarget &x, unsigne
     p.master_bits = x.master_bits;
     p.master_offset = x.master_offset;
   }
+  p.ahb_pair = x.ahb_pair;
   return p;
 }
 // The byte range [low, high) of a packet from its descriptor fields address
@@ -67,7 +70,7 @@ ExclusiveRange packet_range(logic::Logic &l, ValueId address, ValueId length, Va
 class ExclusiveMonitor {
 public:
   ExclusiveMonitor(logic::Logic &l, std::string prefix, const ExclusiveMonitorProfile &p);
-  // The reservation key of a request.
+  // An exclusive write compares the whole key. Reads replace by owner alone.
   ValueId key(const std::map<std::string, ValueId> &request) const;
   // An exclusive access's region (base, log2 bytes) from its descriptor.
   std::pair<ValueId, ValueId> region(ValueId address, ValueId length, ValueId size) const;
@@ -86,6 +89,7 @@ public:
                                               const ExclusiveMonitorProfile &p);
 
 private:
+  ValueId owner_key(const std::map<std::string, ValueId> &request) const;
   logic::Logic &l_;
   std::string prefix_;
   ExclusiveMonitorProfile p_;

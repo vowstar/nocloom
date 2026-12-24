@@ -680,8 +680,9 @@ struct NetworkPlan {
   // bits where some initiator and some target have the ports. data_user_bits_per_byte is its width.
   ByteGroups byte_groups;
   unsigned data_user_bits_per_byte = 0;
-  // AHB5 request metadata above the named flags: presence, HPROT, HMASTER.
-  bool ahb5 = false;
+  // AHB5 request metadata above the named flags: optional exclusive
+  // controls, presence, HPROT and HMASTER.
+  bool ahb5 = false, ahb5_pair = false;
   unsigned hmaster_bits = 0;
   // AXI5 request attributes above the AHB5 metadata, the top bits of burst_user_bits.
   Axi5Attributes axi5_attributes;

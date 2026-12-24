@@ -1700,6 +1700,21 @@ set_tests_properties(ahb5_exclusive_user PROPERTIES TIMEOUT 300
   LABELS "rtl;axi4;ahb;focused;ci" PROCESSORS 2
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 nocloom_test_memory(1024 ahb5_exclusive_user)
+add_test(NAME ahb5_exclusive_pair
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/ahb5_exclusive_pair.py
+    --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/ahb5_exclusive_pair)
+set_tests_properties(ahb5_exclusive_pair PROPERTIES TIMEOUT 120 LABELS "rtl;ahb;focused;ci"
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} PROCESSORS 2)
+nocloom_test_memory(1024 ahb5_exclusive_pair)
+if(NOCLOOM_TOOL_yosys)
+  add_test(NAME ahb5_exclusive_pair_formal
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/ahb5_exclusive_pair.py
+      --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/ahb5_exclusive_pair_formal
+      --yosys ${NOCLOOM_TOOL_yosys})
+  set_tests_properties(ahb5_exclusive_pair_formal PROPERTIES TIMEOUT 240 LABELS "formal;ahb;ci"
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+  nocloom_test_memory(3072 ahb5_exclusive_pair_formal)
+endif()
 foreach(mode IN ITEMS single clocked zero pipeline wrap)
   add_test(NAME ahb5_response_user_${mode}
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/ahb5_response_user.py

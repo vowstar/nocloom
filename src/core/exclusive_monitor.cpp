@@ -62,6 +62,20 @@ std::vector<std::string> ExclusiveMonitor::state_names(const std::string &prefix
 }
 
 ValueId ExclusiveMonitor::key(const std::map<std::string, ValueId> &request) const {
+  const auto &pair = p_.ahb_pair;
+  if (!pair.bits)
+    return owner_key(request);
+  auto fields = l_.b.slice(request.at("user"), pair.offset, pair.bits);
+  if (pair.address_bits) {
+    // AXI owners still match by local region, including across aliases.
+    const auto ahb = l_.b.slice(fields, AhbExclusivePair::control_bits, 1);
+    const auto address = l_.fit(request.at("address"), pair.address_bits);
+    fields = l_.b.concat(l_.b.select(ahb, address, l_.num(pair.address_bits, 0)), fields);
+  }
+  return p_.owner_bits() ? l_.b.concat(fields, owner_key(request)) : fields;
+}
+
+ValueId ExclusiveMonitor::owner_key(const std::map<std::string, ValueId> &request) const {
   if (p_.key_flags.empty()) {
     std::optional<ValueId> owner;
     if (p_.id_bits)
@@ -126,9 +140,15 @@ void ExclusiveMonitor::update(ValueId record, ValueId read_key,
   const unsigned index_bits = std::max(1U, static_cast<unsigned>(std::bit_width(n - 1)));
   // The slot an exclusive read records into: its key's own slot, else the
   // lowest free slot, else the LFSR's pick (value mod n).
+  const auto owner_bits = p_.owner_bits();
+  auto owner_part = [&](ValueId key) {
+    return p_.ahb_pair.bits ? l.b.slice(key, 0, owner_bits) : key;
+  };
   std::vector<ValueId> same, overlap;
   for (const auto &s : slots_) {
-    same.push_back(key_bits_ ? l.both(s.valid, l.b.binary(Op::Equal, s.key, read_key)) : s.valid);
+    same.push_back(
+        owner_bits ? l.both(s.valid, l.b.binary(Op::Equal, owner_part(s.key), owner_part(read_key)))
+                   : s.valid);
     overlap.push_back(l.both(s.valid, l.both(write, overlaps(write_range, {s.base, s.log}))));
   }
   auto random = l.b.constant(index_bits, 0);

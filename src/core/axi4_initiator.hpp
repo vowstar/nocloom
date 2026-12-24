@@ -1,6 +1,7 @@
 #pragma once
 #include "axi5_ports.hpp"
 #include "component.hpp"
+#include "exclusive.hpp"
 #include "id_class.hpp"
 #include "message.hpp"
 #include "nocloom/definition.hpp"
@@ -177,8 +178,11 @@ struct Axi4InitiatorProfile {
   // wider than the bus and a narrow beat outside SINGLE answer ERROR without access. Requests
   // issue only after every earlier write response, so transfers keep program order.
   bool ahb = false;
-  bool ahb5 = false;
+  bool ahb5 = false, ahb5_pair = false;
   unsigned hmaster_bits = 0, ahb5_metadata_bits = 0, hprot_bits = 4;
+  unsigned ahb5_user_bits() const {
+    return ahb5_metadata_bits + (ahb5_pair ? AhbExclusivePair::control_bits : 0);
+  }
   // hexcl: HEXCL and HEXOKAY (IHI0033C 10.3). A NONSEQ with HEXCL is an exclusive single beat
   // (AxLOCK); one of another HBURST than SINGLE or INCR, or a SEQ with HEXCL, answers ERROR
   // without access. An exclusive write is never posted. HEXOKAY rises with HREADYOUT on an

@@ -22,6 +22,12 @@ HMASTER in place of the AxID. Set `exclusive_owner_flags` to
 use distinct transport user flags as the owner instead. Each reaching
 initiator drives these flags. Target monitors require this field.
 
+For an AHB5 exclusive write to succeed with a network monitor, HADDR,
+HSIZE, HPROT, HBURST, HMASTER and HNONSEC must match the exclusive read.
+This includes the distinction between SINGLE and INCR. A larger reservation
+granule extends the range that other writes can clear. It does not allow a
+different address or size in the pair.
+
 Set `exclusive_monitor` on a network target to configure its reservation table.
 
 | Field | Meaning | Default |

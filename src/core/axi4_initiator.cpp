@@ -1267,7 +1267,8 @@ void initiator_ahb5_errors(const Axi4InitiatorProfile &profile, std::vector<Diag
   if ((profile.ahb5 && (!profile.ahb || profile.ahb5_metadata_bits < 8 + profile.hmaster_bits)) ||
       profile.hmaster_bits > 32 || (profile.hprot_bits != 4 && profile.hprot_bits != 7) ||
       (!profile.ahb5 && (profile.hprot_bits != 4 || profile.hnonsec)) ||
-      profile.user_bits < profile.ahb5_metadata_bits)
+      (profile.ahb5_pair && profile.ahb5_metadata_bits < 8) ||
+      profile.user_bits < profile.ahb5_user_bits())
     errors.push_back(
         initiator_error("NCL_AXI4_INITIATOR_AHB", "ahb5",
                         "AHB5 needs an AHB face and request metadata for HPROT and HMASTER"));
@@ -1293,7 +1294,7 @@ void initiator_axi5_errors(const Axi4InitiatorProfile &profile, std::vector<Diag
   if ((face && face_ports != Axi5RequestPorts{}) ||
       (ports.prot && (ports.priv_inst || ports.pas)) ||
       (ports.mpam != 0 && ports.mpam != 11 && ports.mpam != 14) || ports.subsystem_id > 8 ||
-      profile.user_bits < profile.ahb5_metadata_bits + a.bits() ||
+      profile.user_bits < profile.ahb5_user_bits() + a.bits() ||
       (a.mpam != 0 && a.mpam != 11 && a.mpam != 14) || (a.mpam && a.mpam < ports.mpam) ||
       (a.nsaid != 0 && a.nsaid != 4) || (a.pbha != 0 && a.pbha != 4) ||
       (a.subsystem_id && a.subsystem_id < ports.subsystem_id) ||
@@ -1856,7 +1857,7 @@ struct InitiatorLowering {
       if (!p.user_flags.empty())
         f.user = map_attributes(l, p.user_flags, f.cache, f.prot, write_channel, user_port);
       if (p.ahb5_metadata_bits) {
-        const auto meta = p.ahb ? face_in.at("ahb_metadata") : l.num(p.ahb5_metadata_bits, 0);
+        const auto meta = p.ahb ? face_in.at("ahb_metadata") : l.num(p.ahb5_user_bits(), 0);
         f.user = p.user_flags.empty() ? meta : l.b.concat(meta, f.user);
       }
     }
@@ -2524,6 +2525,10 @@ void InitiatorLowering::ahb_face() {
       const auto master = p.hmaster_bits ? latch("master", input("hmaster", p.hmaster_bits)) : zero;
       meta = l.b.concat(l.fit(master, p.ahb5_metadata_bits - 8), meta);
     }
+    // SINGLE and INCR both become one INCR beat. Preserve their distinction
+    // and the original size and security before packet conversion.
+    if (p.ahb5_pair)
+      meta = l.b.concat(meta, l.b.concat(size, l.b.concat(nonsecure, l.b.slice(kind, 0, 1))));
     face_in["ahb_metadata"] = meta;
   }
   // HEXCL and HAUSER belong to the address phase (IHI0033C 10.3, 11.2).

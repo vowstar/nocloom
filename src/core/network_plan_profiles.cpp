@@ -2504,6 +2504,7 @@ Axi4InitiatorProfile initiator_profile(const NetworkPlan &plan, unsigned index) 
   profile.hprot_bits = sp.hprot_bits;
   profile.hnonsec = sp.hnonsec;
   profile.hexcl = sp.hexcl;
+  profile.ahb5_pair = plan.ahb5_pair;
   profile.ahb5_metadata_bits = plan.ahb5 ? 8 + plan.hmaster_bits : 0;
   profile.user_port_bits = sp.user_bits;
   profile.response_user_port_bits = sp.response_user_bits;

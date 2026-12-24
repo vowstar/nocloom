@@ -758,14 +758,27 @@ void target_exclusive(TargetPlan &x, const Definition &d, const Target &t,
       const auto monitor = t.exclusive_monitor.value_or(ExclusiveMonitorOptions{});
       x.exclusive.monitors = monitor.reservations.value_or(exclusive_reservation_limit(d, t));
       x.exclusive.granule = monitor.granule_bytes;
-      // HMASTER follows the user flags and the presence and HPROT bits (plan_ahb5_metadata).
-      if (owners.empty())
-        for (const auto &i : d.initiators)
-          if (const auto a = i.ahb5.value_or(Ahb5Properties{});
-              i.protocol == Protocol::Ahb5 && a.exclusive && connects(d, i.name, t.name))
-            x.exclusive.master_bits = std::max(x.exclusive.master_bits, a.hmaster_width);
-      if (x.exclusive.master_bits)
-        x.exclusive.master_offset = static_cast<unsigned>(options.user_flags.size()) + 8;
+      auto &pair = x.exclusive.ahb_pair;
+      for (const auto &i : d.initiators) {
+        const auto a = i.ahb5.value_or(Ahb5Properties{});
+        if (i.protocol != Protocol::Ahb5 || !a.exclusive || !connects(d, i.name, t.name))
+          continue;
+        // With owner flags, HMASTER is still part of the AHB5 transfer.
+        pair.bits = std::max(pair.bits,
+                             AhbExclusivePair::fixed_bits + (owners.empty() ? 0 : a.hmaster_width));
+        if (owners.empty())
+          x.exclusive.master_bits = std::max(x.exclusive.master_bits, a.hmaster_width);
+      }
+      if (pair.bits) {
+        pair.offset = static_cast<unsigned>(options.user_flags.size());
+        // The local region identifies the upper address bits unless
+        // different windows can map to the same bytes.
+        pair.address_bits = t.mappings.size() == 1
+                                ? static_cast<unsigned>(std::countr_zero(x.exclusive.granule))
+                                : d.address_width;
+        if (x.exclusive.master_bits)
+          x.exclusive.master_offset = pair.offset + AhbExclusivePair::fixed_bits;
+      }
     }
   }
 }
@@ -884,6 +897,10 @@ void plan_endpoints(NetworkPlan &plan, const Definition &d) {
   std::ranges::sort(plan.sources, {}, &SourcePlan::name);
   for (const auto &t : d.targets)
     plan_target(plan, d, options, layout, t);
+  plan.ahb5_pair = std::ranges::any_of(
+      plan.targets, [](const auto &target) { return target.exclusive.ahb_pair.bits != 0; });
+  if (plan.ahb5_pair)
+    plan.burst_user_bits += AhbExclusivePair::control_bits;
   std::ranges::sort(plan.targets, {}, &TargetPlan::name);
   for (const auto &s : plan.sources)
     if (s.translation_target)
