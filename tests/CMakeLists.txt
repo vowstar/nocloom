@@ -853,7 +853,7 @@ add_test(NAME axi5_atomic_self_test
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/axi5_atomic_bench.py --mode self_test)
 set_tests_properties(axi5_atomic_self_test PROPERTIES TIMEOUT 60
   LABELS "unit;axi5;quick;ci" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
-foreach(atomic_mode IN ITEMS matrix_native native_response_timing matrix_engine memory_types contention_errors)
+foreach(atomic_mode IN ITEMS matrix_native native_response_timing matrix_engine memory_types contention_errors write_tag_reuse)
   add_test(NAME axi5_atomic_${atomic_mode}
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/axi5_atomic_bench.py
       --cli $<TARGET_FILE:nocloom_cli>

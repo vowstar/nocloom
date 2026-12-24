@@ -4623,6 +4623,11 @@ private:
         controls.push_back(at + "tf");
       if (states.contains(at + "is_atomic"))
         controls.push_back(at + "is_atomic");
+      // An atomic's read slot names its write slot, which stays owed until that R.
+      if (states.contains(at + "pair_write"))
+        controls.push_back(at + "pair_write");
+      if (states.contains(at + "pair_owed"))
+        controls.push_back(at + "pair_owed");
       controls.push_back(at + "valid");
       if (states.contains(at + "id"))
         controls.push_back(at + "id");

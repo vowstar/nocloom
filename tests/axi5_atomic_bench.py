@@ -1551,6 +1551,105 @@ def run_native_response_timing(cli, work):
             print(f"PAIR PASS {case.name} target order={order} source stalls=B,R", flush=True)
 
 
+WRITE_REUSE_ROUNDS = 3
+
+
+def run_write_tag_reuse(cli, work):
+    """Check that a write after an atomic's early B does not take the atomic's unit.
+
+    The target answers B at once and R late, so the source has the atomic's B while its R is in
+    flight. A normal write sent then takes the lowest free write slot. The source must still match
+    the atomic's R, free every unit and keep its full capacity: each round is followed by more
+    writes and reads, and a last batch of pipelined writes must have all slots in flight."""
+    for slots in (2, 4):
+        print(write_tag_reuse_case(cli, work, slots), flush=True)
+
+
+def write_tag_reuse_case(cli, work, slots):
+    """One network of run_write_tag_reuse; returns its report line."""
+    cfg = {
+        "schema_version": 10, "name": "atomic_write_tag_reuse", "address_width": 32,
+        "clock_gating": False,
+        "reset_ports": [{"name": "reset_n"}],
+        "clock_domains": [{"name": "main", "clock_port": "clk_main", "reset_port": "reset_n"}],
+        "initiators": [{"name": "cpu", "clock_domain": "main", "protocol": "axi5",
+                        "data_width": 32, "id_width": 4, "len_width": 8,
+                        "max_outstanding": slots, "axi5": {"atomic": True}}],
+        "targets": [{"name": "mem", "clock_domain": "main", "protocol": "axi5",
+                     "data_width": 32, "id_width": 4, "len_width": 8,
+                     "attributes": "amba", "max_outstanding": 4, "atomic": "target",
+                     "mappings": [{"base": "0x1000", "size": "0x1000"}]}],
+        "connectivity": "all",
+        "output": {"backend": "verilog", "language": "verilog_2001"},
+    }
+    base = 0x1000
+    writes = {}
+
+    def write(addr, ident, value, pipelined=False):
+        payload = bytes((value + i) & 0xFF for i in range(4))
+        writes[addr] = payload
+        tx = {"kind": "write", "src": "cpu", "target": "mem", "addr": addr,
+              "awatop": 0, "len": 0, "size": 2, "burst": 1, "lock": 0, "snoop": 0,
+              "id": ident, "payload": payload, "total_bytes": 4, "op_bytes": 4,
+              "expect_b": 0, "expect_r": 0, "expect_r_beats": 0, "local_err": False}
+        if pipelined:
+            tx["pipelined"] = True
+        return tx
+
+    txs = []
+    atomics = []
+    for round_ in range(WRITE_REUSE_ROUNDS):
+        # AtomicLoad ADD with one R beat: B comes back first, R much later.
+        tx = make_legal_atomic("cpu", "mem", 0x1010 + 4 * round_, 0x20, 4,
+                               bytes((round_ + 1, 0, 0, 0)), round_, 32)
+        tx["pipelined"] = True
+        atomics.append(tx)
+        txs.append(tx)
+        txs.append({"kind": "collect_pipelined", "n_b": 1, "n_r": 0})
+        # The atomic's write slot is free again: this write takes it while the R is in flight.
+        txs.append(write(0x1040 + 16 * round_, 3, 0x30 + round_, pipelined=True))
+        txs.append({"kind": "collect_pipelined", "n_b": 1, "n_r": 1})
+        for k in range(2 * slots):
+            txs.append(write(0x1044 + 16 * round_ + 4 * (k % 3), 4 + k % 6, 0x50 + 8 * k))
+        txs.append({"kind": "read", "src": "cpu", "target": "mem", "addr": 0x1044 + 16 * round_,
+                    "len": 0, "size": 2, "burst": 1, "lock": 0, "id": 10, "expect_r": 0})
+    # Every slot must still be usable: all of them reach the target before its first B.
+    for k in range(slots):
+        txs.append(write(0x10c0 + 4 * k, 11 + k, 0x90 + k, pipelined=True))
+    txs.append({"kind": "collect_pipelined", "n_b": slots, "n_r": 0})
+    traffic = {"cpu": txs}
+    case = Path(work) / f"s{slots}"
+    # The first write of the last batch is answered late, so the batch must fill every slot.
+    target_opts = {"mem": {"b_delay": 0, "r_delay": 40, "late_b_addr": 0x10c0, "late_b_delay": 60}}
+    trace = run_network(cli, case, cfg, traffic, target_opts, 256, monitor_responses=True)
+    verify_sequential_case(cfg, traffic, trace, 256, skip_targets=("mem",))
+    model = AtomicMemoryModel({base + off: init_byte(0, off) for off in range(256)})
+    for tx in atomics:
+        model.apply_atomic(tx["addr"], tx["awatop"], tx["total_bytes"], tx["payload"])
+    for addr, payload in writes.items():
+        model.write_bytes(addr, payload)
+    mem_final = parse_trace(trace)[5]
+    assert mem_final["mem"][1] == model.read_bytes(base, 256), (case, "final memory")
+    records = defaultdict(list)
+    for line in trace.read_text().splitlines():
+        if line.startswith("RESPONSE "):
+            _, port, channel, *values = line.split()
+            records[port, channel].append(tuple(map(int, values)))
+    target = "nl_t_mem_"
+    # Each atomic's B reaches the target face before its R, and the next write's AW before that R.
+    aws = records[target, "aw"]
+    for round_ in range(WRITE_REUSE_ROUNDS):
+        start = next(t for t, _, ident, _ in aws if ident == round_)
+        b_time, r_time = (min(t for t, ready, i, _ in records[target, ch]
+                              if ready and i == round_ and t > start) for ch in ("b", "r"))
+        reuse = min(t for t, _, ident, _ in aws if ident == 3 and t > b_time)
+        assert b_time < reuse < r_time, (case, round_, b_time, reuse, r_time)
+    last = aws[-slots:]
+    first_b = min(t for t, ready, i, _ in records[target, "b"] if ready and t > last[0][0])
+    assert last[-1][0] < first_b, (case, "capacity after reuse")
+    return f"WRITE TAG REUSE PASS {case.name} rounds={WRITE_REUSE_ROUNDS} slots={slots}"
+
+
 def run_matrix_engine(cli, work):
     """Mode 2 (CI): atomic: network + atomic: none + decode miss + all local illegal answers."""
     cfg = {
@@ -2062,7 +2161,7 @@ def main():
     parser.add_argument(
         "--mode",
         choices=("matrix_native", "native_response_timing", "matrix_engine", "memory_types", "contention_errors",
-                 "wide_1024", "self_test"),
+                 "write_tag_reuse", "wide_1024", "self_test"),
         required=True,
     )
     args = parser.parse_args()
@@ -2080,6 +2179,8 @@ def main():
         run_memory_types(args.cli, args.work)
     elif args.mode == "contention_errors":
         run_contention_errors(args.cli, args.work)
+    elif args.mode == "write_tag_reuse":
+        run_write_tag_reuse(args.cli, args.work)
     elif args.mode == "wide_1024":
         run_wide_1024(args.cli, args.work)
 

@@ -752,7 +752,7 @@ Tracker open_tracker(logic::Logic &l, const std::string &prefix, unsigned slots,
                      unsigned id_bits, unsigned dest_bits,
                      const std::vector<std::pair<std::string, unsigned>> &fields,
                      bool dual_alloc = false, bool slot_direct = false, bool single_dest = false,
-                     unsigned net_dest_bits = 0) {
+                     unsigned net_dest_bits = 0, const std::vector<ValueId> &kept = {}) {
   Tracker t;
   t.slots = slots;
   t.tag_bits = static_cast<unsigned>(std::bit_width(slots - 1));
@@ -772,7 +772,9 @@ Tracker open_tracker(logic::Logic &l, const std::string &prefix, unsigned slots,
       if (!single_dest)
         t.slot_dests.push_back(l.state(at + "dest", net_dest_bits));
     }
-    vacant.push_back(l.inv(t.valid.back()));
+    // A kept slot is free but not yet open to a new burst.
+    vacant.push_back(k < kept.size() ? l.both(l.inv(t.valid.back()), l.inv(kept[k]))
+                                     : l.inv(t.valid.back()));
   }
   const unsigned count_bits = static_cast<unsigned>(std::bit_width(slots));
   if (!slot_direct) {
@@ -1641,6 +1643,9 @@ struct InitiatorLowering {
   // AXI5 atomic write-side handles (present when p.axi5_ports.atomic).
   ValueId w_exp_r_len{}, w_atomic_r_echo{};
   ValueId w_pair_held{}, w_pair_tag_reg{};
+  // Per write slot: an atomic of that slot still waits for its R (a read slot of r_track holds
+  // it). The slot takes no new burst until then, even after the atomic's B.
+  std::vector<ValueId> w_pair_owed;
   ValueId w_wants_pair{}, w_atomic_pair_alloc{}, w_atomic_block_ar{};
   ValueId w_lr_active{}, w_lr_left{}, w_lr_id{}, w_lr_decerr{}, w_lr_echo{};
   ValueId w_lr_load{}, w_lr_miss_now{};
@@ -2721,9 +2726,15 @@ void InitiatorLowering::write_issue_setup() {
       single_dest
           ? 0U
           : std::max(1U, static_cast<unsigned>(std::bit_width(total_dests ? total_dests - 1 : 0U)));
-  w_track = multi ? open_tracker(l, "wr", p.max_outstanding, id_entries, p.id_bits, dest_bits,
-                                 slot_fields, false, slot_direct, single_dest, net_dest_bits)
-                  : Tracker{};
+  // Set as the atomic of a slot takes its read slot, cleared as that read slot frees
+  // (read_response).
+  if (sends_atomic() && multi)
+    for (unsigned k = 0; k < p.max_outstanding; ++k)
+      w_pair_owed.push_back(l.state("wr.s" + std::to_string(k) + ".pair_owed", 1));
+  w_track =
+      multi ? open_tracker(l, "wr", p.max_outstanding, id_entries, p.id_bits, dest_bits,
+                           slot_fields, false, slot_direct, single_dest, net_dest_bits, w_pair_owed)
+            : Tracker{};
   // Full bursts capture AW before W; Lite uses the existing beat slot independently.
   w_awready = held    ? ValueId{}
               : multi ? l.both(l.reset, l.both(w_idle, w_track.room))
@@ -3445,8 +3456,10 @@ void InitiatorLowering::read_issue_setup() {
     slot_fields.emplace_back("prefix", std::countr_zero(be_bits));
   if (const auto bits = p.echo.bits(false))
     slot_fields.emplace_back("echo", bits);
-  if (sends_atomic() && multi)
+  if (sends_atomic() && multi) {
     slot_fields.emplace_back("is_atomic", 1);
+    slot_fields.emplace_back("pair_write", w_track.tag_bits);
+  }
   const bool slot_direct =
       !p.crossing && !p.lite && p.id_bits > 0 && id_entries >= p.max_outstanding;
   const auto total_dests = p.destination_count();
@@ -3904,6 +3917,8 @@ void InitiatorLowering::read_response() {
     std::vector<ValueId> id_free_enable;
     if (sends_atomic()) {
       std::map<std::string, ValueId> atomic_vals{{"is_atomic", one}};
+      if (multi)
+        atomic_vals["pair_write"] = w_issue_tag;
       if (!p.lite && !p.apb && !p.ahb)
         atomic_vals["prefix"] = l.num(std::countr_zero(be_bits), 0);
       if (p.echo.bits(false))
@@ -3911,6 +3926,15 @@ void InitiatorLowering::read_response() {
       extra_fill = ExtraSlotFill{w_atomic_pair_alloc, r_track.alloc_hi, std::move(atomic_vals)};
       id_free_enable = {l.inv(slot_field(l, r_track, "is_atomic", slot_of(r_rrsp_in, r_track))),
                         one};
+      const auto pair_done =
+          l.every(std::array{rrsp_load, r_rrsp_in.at("last"),
+                             slot_field(l, r_track, "is_atomic", slot_of(r_rrsp_in, r_track))});
+      const auto pair_of = slot_field(l, r_track, "pair_write", slot_of(r_rrsp_in, r_track));
+      for (unsigned k = 0; k < w_pair_owed.size(); ++k)
+        l.b.update(
+            w_pair_owed[k],
+            l.b.select(l.both(w_atomic_pair_alloc, l.eq(w_issue_tag, k)), one,
+                       l.b.select(l.both(pair_done, l.eq(pair_of, k)), zero, w_pair_owed[k])));
     }
     close_tracker(l, r_track, r_start, captured, push, r_issue_tag, {}, d.id, r_dest.second,
                   p.crossing,
