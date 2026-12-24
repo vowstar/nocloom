@@ -113,6 +113,12 @@ nocloom_verif_case(NAME verif_read_block_edges LAYER rtl TIER focused TIMEOUT 30
   CONTRACTS AXI.TARGET.R_INTERLEAVE AXI.ROUTE.LOCAL_OFFSET
   COMMAND ${NLV_RUN} --case ${NLV_CASES}/read_block_edges.py --cli $<TARGET_FILE:nocloom_cli>
     --jobs 4)
+# Refused FIXED reads beside decode errors, for narrower targets of each protocol.
+nocloom_verif_case(NAME verif_refused_fixed_reads LAYER rtl TIER focused TIMEOUT 300 PROCESSORS 4
+  FEATURES axi4 axi3 axi4_lite apb ahb tilelink wishbone width ci
+  MEMORY_MB 2048 CONTRACTS AXI.WIDTH.ENDPOINT
+  COMMAND ${NLV_RUN} --case ${NLV_CASES}/refused_fixed_reads.py --cli $<TARGET_FILE:nocloom_cli>
+    --jobs 4)
 
 nocloom_verif_case(NAME verif_qos_outstanding LAYER rtl TIER focused TIMEOUT 300
   FEATURES axi4 qos arbiter MEMORY_MB 2048
