@@ -77,7 +77,7 @@ must still do. It changes the requirements of
 
 | Requirement with shared paths | With separate paths |
 | --- | --- |
-| W must not wait for the initiator's own read response | Required only when that read waits for an entry. A read waits for an entry when the initiator's `max_outstanding` or ID table is full. It also waits at a [full AXI](protocols.md) target with no free entry, and at an APB, AHB or AXI4-Lite target |
+| W must not wait for the initiator's own read response | Required only when that read waits for an entry. A read waits for an entry when the initiator's `max_outstanding` or ID table is full. It also waits at a [full AXI](protocols.md) target with no free entry, and at an APB, AHB or AXI4-Lite target. Always required for an exclusive write to a target whose [exclusive policy](exclusive-access.md#target-monitor-ids) is `checked_owner_flags`. The read can stand behind an exclusive read that waits for the response to that write |
 | R acceptance must not wait for B | A [full AXI](protocols.md) target can return B while R is stalled if the write can get an entry. At an APB, AHB or AXI4-Lite target, accept R independently of B when a held read can keep the write from entering |
 | The target accepts W without waiting for its own read completion | Required only when that read waits for an entry. It waits at a [full AXI](protocols.md) target with no free entry. It also waits at an APB, AHB or AXI4-Lite target, whose join keeps a write packet until its last W fragment |
 | Supply every accepted write burst without depending on responses from other transactions | Required only for responses whose requests wait for an entry, as in the first row |

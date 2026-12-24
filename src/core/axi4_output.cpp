@@ -480,6 +480,31 @@ private:
         ports[p.targets[ti].name] =
             folds ? Json{{"width", width}, {"folded", true}}
                   : target_id_port(p, p.route_index.target_id_layouts[ti], width);
+        const auto owners = exclusive_id_plan(p, ti);
+        if (!owners.sources.empty()) {
+          contract()["exclusive_access"]["target"] =
+              "AxLOCK_passed_target_ID_flow_in_low_bits_use_port_exclusive_encoding_"
+              "otherwise_owner_flags_from_top_checked_owner_flags_return_OKAY_locally_"
+              "if_displaced_target_EXOKAY_preserved_for_exclusive_bursts";
+          auto &key = ports[target.name]["exclusive"];
+          if (owners.shared) {
+            key["policy"] = "checked_owner_flags";
+          } else {
+            key["policy"] = "source_and_id";
+            key["axid_bits"] =
+                std::ranges::max(owners.sources, {}, &ExclusiveIdPlan::Source::axid_bits).axid_bits;
+            for (unsigned k = 0; k < owners.sources.size(); ++k) {
+              const auto &source = owners.sources[k];
+              const auto &name = p.sources[source.index].name;
+              key["sources"][name] = k;
+              // Changing owner flags lie between the AxID and the initiator index.
+              for (unsigned i = 0; i < source.flags.size(); ++i) {
+                key["index_lsb"] = owners.owner_bits;
+                key["flags"][name][p.user_flags.at(source.flags[i])] = source.axid_bits + i;
+              }
+            }
+          }
+        }
       }
     definition["target_ids"] = {{"source_paths", flow_indices(ids.initiators, ids.source_paths)},
                                 {"target_paths", flow_indices(ids.targets, ids.target_paths)}};

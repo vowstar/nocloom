@@ -170,7 +170,7 @@ CASE = dict(
                  dict(id="fields_owner_id", op="text", component="dut",
                       subs=[(r"^assign nl_t_t1_arid = (\S+);", r"assign nl_t_t1_arid = \1 ^ nl_t_t1_arlock;", 1)],
                       expect=["TARGET_UNATTRIBUTED"], contract="AXI.TARGET.ID_RULE",
-                      note="an exclusive read not carrying its owner flags beside the fields")]),
+                      note="an exclusive read not carrying the initiator and AxID")]),
              dict(label="exclusive", **case_for(True), faults=[
                  dict(id="owner_id", op="text", component="dut",
                       subs=[(r"^assign nl_t_t1_arid = (\S+);", r"assign nl_t_t1_arid = \1 ^ nl_t_t1_arlock;", 1)],
@@ -272,6 +272,11 @@ def scenario(t, seed, exclusive=False, flip=None, ids_only=False, apb=False, bas
         # An access meeting an earlier one of its source and AxID, either exclusive, waits for it.
         for first, second in ((1, 0), (0, 1)):
             for kind, channel, done, issue in (("r", "ar", "r", t.read), ("w", "aw", "b", t.write)):
+                if kind == "w":
+                    # Establish the matching exclusive read before holding the B channel.
+                    address = BASE + (0x40 if first else 0x80)
+                    t.read("s0", address, size=2, id=1, lock=1)
+                    t.drain(limit=200, label="reserve_before_write")
                 t.gate("t1", done, False)
                 target = t.snap("t1", channel)
                 issue("s0", BASE + 0x40, size=2, id=1, lock=first)
@@ -283,7 +288,7 @@ def scenario(t, seed, exclusive=False, flip=None, ids_only=False, apb=False, bas
                 t.gate("t1", done, True)
                 t.drain(limit=500, label="drain")
                 t.delay(8)
-        # An exclusive read and write of each owner and a normal access: one target ID per owner.
+        # An exclusive read and write of each owner and a normal access: check the exclusive encoding.
         for source, axid in (("s0", 1), ("s0", 2), ("s1", 3)):
             t.read(source, BASE + 0x100, size=2, id=axid, lock=1)
             t.drain(limit=200, label="drain_exclusive")

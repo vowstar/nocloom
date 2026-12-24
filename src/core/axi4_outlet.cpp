@@ -10,6 +10,7 @@
 #include "capability.hpp"
 #include "decode_packet.hpp"
 #include "diagnostic.hpp"
+#include "exclusive_id.hpp"
 #include "exclusive_monitor.hpp"
 #include "logic.hpp"
 #include "mapping_decode.hpp"
@@ -436,12 +437,18 @@ struct EngineLowering {
         sequence = key ? l.fit(*key, width) : l.b.constant(width, 0);
       }
       if (owner) {
-        // The first owner flag occupies the top bit on every port.
-        const auto low_first = l.fit(owner_flags(owner->second), width);
-        auto flags = l.b.slice(low_first, 0, 1);
-        for (unsigned k = 1; k < width; ++k)
-          flags = l.b.concat(flags, l.b.slice(low_first, k, 1));
-        sequence = l.b.select(owner->first, flags, *sequence);
+        if (!p.exclusive_ids.sources.empty() && !p.exclusive_ids.shared) {
+          const auto key =
+              exclusive_sequence(l, p.exclusive_ids, source, id, owner->second, direction, width);
+          sequence = l.pick(owner->first, key, *sequence);
+        } else {
+          // The first owner flag occupies the top bit on every port.
+          const auto low_first = l.fit(owner_flags(owner->second), width);
+          auto flags = l.b.slice(low_first, 0, 1);
+          for (unsigned k = 1; k < width; ++k)
+            flags = l.b.concat(flags, l.b.slice(low_first, k, 1));
+          sequence = l.b.select(owner->first, flags, *sequence);
+        }
       }
     }
     if (!flow_bits)
@@ -1237,6 +1244,7 @@ struct EngineLowering {
   std::vector<WriteSlot> ws;
   std::vector<ValueId> free_slot;
   std::optional<ExclusiveMonitor> monitor;
+  std::optional<ExclusiveReaders> readers;
   // Read-side handles the pool epilogue reads.
   Fields r;
   ValueId rr_ready{}, take_r{}, pop{}, read_claim{};
@@ -1727,6 +1735,12 @@ void EngineLowering::write_reject() {
                      l.both(w.at("lock"), l.both(l.inv(monitor->holds(monitor->key(w), region)),
                                                  l.inv(wreject))));
   }
+  if (p.exclusive_ids.shared) {
+    readers.emplace(l, p);
+    const auto matches = readers->matches(w, id_to_port(descriptor_id(w, 0)));
+    failing = l.both(w.at("lock"), l.both(l.inv(matches), l.inv(wreject)));
+    wreject = l.either(wreject, failing);
+  }
   // A write timer exists only where writes reach the target. The monitor
   // sees a write whether or not the target has failed.
   seen = wreject;
@@ -1741,7 +1755,7 @@ void EngineLowering::write_reject() {
     missed_w = l.state("w.miss", 1);
     entry_field(missed_w, l.either(wmiss, w.at("error")));
   }
-  excluded = network ? l.latch("w.exclusive_fail", failing, head) : zero;
+  excluded = (network || readers) ? l.latch("w.exclusive_fail", failing, head) : zero;
   // A field of the main entry: the head loads it, beats may update it in place.
   const auto entry = [&](ValueId main, ValueId head_value, ValueId now) {
     l.b.update(main, l.b.select(head, head_value, now));
@@ -1950,7 +1964,7 @@ ValueId EngineLowering::write_local_code() {
   auto code = windowed ? l.b.select(missed_w, l.b.constant(p.result_bits, 1),
                                     l.b.constant(p.result_bits, 2))
                        : l.b.constant(p.result_bits, 2);
-  return network ? l.b.select(excluded, l.b.constant(p.result_bits, 0), code) : code;
+  return (network || readers) ? l.b.select(excluded, l.b.constant(p.result_bits, 0), code) : code;
 }
 
 ValueId EngineLowering::aw_expect_persist() {
@@ -2301,9 +2315,11 @@ void EngineLowering::write_respond_several(ValueId bresp, ValueId bid, ValueId b
   const auto offer = [&](ValueId main, ValueId now) {
     return p.write_only ? l.b.select(bf, main, now) : main;
   };
-  const auto refused_code = windowed ? l.b.select(head_missed, l.b.constant(p.result_bits, 1),
-                                                  l.b.constant(p.result_bits, 2))
-                                     : l.b.constant(p.result_bits, 2);
+  auto refused_code = windowed ? l.b.select(head_missed, l.b.constant(p.result_bits, 1),
+                                            l.b.constant(p.result_bits, 2))
+                               : l.b.constant(p.result_bits, 2);
+  if (readers)
+    refused_code = l.pick(failing, l.num(p.result_bits, 0), refused_code);
   const auto selected_code =
       l.pick(b_complete_now, final_bcode, l.pick(local_fire, local_slot_code, refused_code));
   const auto bnow = accumulate_errors ? prioritize_errors(selected_code) : selected_code;
@@ -2685,12 +2701,14 @@ void EngineLowering::write_respond_single(ValueId bresp, ValueId bid, ValueId bc
     // The B pipe takes the B (or the local one); the joined stage takes it on, and the burst
     // keeps the main entry until its B leaves (join_responses).
     // A head refused as it enters answers by its own decode: the main entry takes it only now.
-    const auto local_code =
+    auto local_code =
         windowed
             ? l.b.select(head,
                          l.b.select(head_missed, l.num(p.result_bits, 1), l.num(p.result_bits, 2)),
                          write_local_code())
             : write_local_code();
+    if (readers)
+      local_code = l.pick(l.both(head, failing), l.num(p.result_bits, 0), local_code);
     const auto bnow = l.b.select(local_b, local_code, bfired);
     Fields live{{"result", bnow}};
     if (network)
@@ -2940,6 +2958,21 @@ void EngineLowering::read_accept() {
         l.both(l.both(w.at("valid"), l.inv(collecting)), l.b.slice(w.at("atomic"), 0, 1));
     rr_ready = l.both(rr_ready, l.inv(atomic_offer));
   }
+  if (readers && several) {
+    // The target may test its monitor after AW. Protect the reader through
+    // the data phase and the write slot's B, including the handoff cycle.
+    auto busy = l.both(l.either(admit, head_in), w.at("lock"));
+    const auto key = descriptor_id(r, 1);
+    busy = l.either(busy, l.every(std::array{wb, l.inv(reject), aw.at("lock"),
+                                             l.same(descriptor_id(aw, 0), key)}));
+    busy = std::accumulate(ws.begin(), ws.end(), busy, [&](ValueId blocked, const WriteSlot &slot) {
+      return l.either(blocked, l.every(std::array{slot.valid, l.inv(slot.local), slot.lock,
+                                                  l.same(write_slot_id(slot), key)}));
+    });
+    for (unsigned k = 0; k < depth; ++k)
+      busy = l.either(busy, l.both(rvalid[k], rs[k].at("lock")));
+    rr_ready = l.both(rr_ready, l.inv(l.both(r.at("lock"), busy)));
+  }
   rr_ready = l.bind("r.ready", rr_ready);
   out("rreq", "ready", rr_ready);
   take_r = l.bind("r.accept", l.both(r.at("valid"), rr_ready));
@@ -2954,6 +2987,8 @@ void EngineLowering::read_accept() {
   rreject = domain_reject(r, rreject);
   if (indexed)
     rreject = l.either(rreject, unknown_source(r.at("source"), 1));
+  if (readers)
+    readers->record(r, id_to_port(descriptor_id(r, 1)), l.both(take_r, l.inv(rreject)));
   // An exclusive read records its reservation at its head; every write that goes to the target
   // drops the reservations it overlaps. With one burst the in-flight pool admits the read only once
   // no write is in flight, so no write can overlap its head. With several, a read changes no

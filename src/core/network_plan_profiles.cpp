@@ -2827,6 +2827,48 @@ LogBankOutletProfile log_bank_outlet_profile(const NetworkPlan &plan, unsigned i
     });
   return profile;
 }
+ExclusiveIdPlan exclusive_id_plan(const NetworkPlan &plan, unsigned target) {
+  const auto &t = plan.targets[target];
+  if (t.exclusive.mode != ExclusiveAccess::Target || !t.axi_len_bits)
+    return {};
+  // The value of an owner flag that never changes at its initiator.
+  const auto constant = [&](unsigned source, unsigned flag) -> std::optional<bool> {
+    const auto &bit = plan.sources[source].user_flags.at(flag);
+    if (bit.source == AttributeSource::Zero || bit.source == AttributeSource::One)
+      return (bit.source == AttributeSource::One) != bit.invert;
+    return std::nullopt;
+  };
+  ExclusiveIdPlan ids;
+  unsigned axid_bits = 0;
+  for (unsigned si : reaching_sources(plan, t.name)) {
+    const auto &s = plan.sources[si];
+    if ((!s.axi_len_bits && !s.hexcl) || s.read_only || s.write_only)
+      continue;
+    auto &owner = ids.sources.emplace_back(ExclusiveIdPlan::Source{si, s.id_bits.value_or(0)});
+    std::ranges::copy_if(t.exclusive.id_flags, std::back_inserter(owner.flags),
+                         [&](unsigned flag) { return !constant(si, flag); });
+    axid_bits = std::max(axid_bits, owner.axid_bits);
+    ids.owner_bits =
+        std::max(ids.owner_bits, owner.axid_bits + static_cast<unsigned>(owner.flags.size()));
+  }
+  // A user flag never names an AxID by construction. For sources without
+  // ID bits, a differing pair of constants is enough to rule out aliasing.
+  const auto distinct = [&](const auto &a, const auto &b) {
+    return std::ranges::any_of(t.exclusive.id_flags, [&](unsigned flag) {
+      const auto x = constant(a.index, flag), y = constant(b.index, flag);
+      return x && y && x != y;
+    });
+  };
+  if (!axid_bits && std::ranges::all_of(ids.sources, [&](const auto &a) {
+        return std::ranges::all_of(
+            ids.sources, [&](const auto &b) { return a.index >= b.index || distinct(a, b); });
+      }))
+    return {};
+  const auto bits = ids.owner_bits + std::bit_width(ids.sources.size() - 1);
+  ids.shared = t.id_bits.value() < bits + t.flow_bits();
+  return ids;
+}
+
 Axi4OutletProfile axi4_outlet_profile(const NetworkPlan &plan, unsigned index) {
   const auto &tp = plan.targets[index];
   auto profile =
@@ -2880,6 +2922,7 @@ Axi4OutletProfile axi4_outlet_profile(const NetworkPlan &plan, unsigned index) {
       tp_tf || (tp.axi5 && (tp.axi5->prefetch || tp.axi5->shareable_cache)) ? 3U : 2U;
   profile.extended_read_ok = plan.extended_read_ok;
   profile.id_sources = reaching_sources(plan, tp.name);
+  profile.exclusive_ids = exclusive_id_plan(plan, index);
   profile.constant_source = profile.compact_rows && plan.sources.size() == 1 &&
                             profile.id_sources.size() == 1 && profile.source_bits > 0;
   if (profile.axi5_ports.mmu_valid && !plan.axi5_attributes.mmu_valid &&

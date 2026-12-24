@@ -63,6 +63,81 @@ Timeout behavior still applies to exclusive traffic. With a network monitor,
 reservation rules continue even after target failure. With a target monitor, no
 new access reaches the failed target.
 
+## Target monitor IDs
+
+An exclusive read can still have a matching write after the last read beat.
+Even a target with one outstanding request can have reservations for several
+initiator IDs. The low bits of the target ID select the flow as usual.
+
+An owner is an initiator, its AxID and the value of each owner flag that can
+change at that initiator. A flag set to 0 or 1 at an initiator does not change
+there. An AHB5 initiator has no AxID. If several managers share one AHB5 port,
+connect an owner flag to a HAUSER bit that differs between them. Otherwise the
+target sees them as one owner.
+
+If the owner flags can identify more than one initiator and AxID pair,
+`definition.target_ids.ports` lists the exclusive encoding for that port.
+
+| Exclusive policy | Bits above the flow |
+| --- | --- |
+| `source_and_id` | The low `axid_bits` bits hold the initiator AxID. The remaining bits hold the initiator index from `sources`. Both directions use the same index. If a flag changes at an initiator, `flags` gives its bit for that initiator and `index_lsb` gives the lowest bit of the index. |
+| `checked_owner_flags` | The port is too narrow for the full key. The first owner flag in name order occupies the top bit. The remaining flags follow in order, then zeros. |
+| No exclusive policy | Owner flags in the same positions. |
+
+`source_and_id` needs a port with room for the flow bits, the initiator index
+and the largest sum of AxID width and changing flags at one initiator. Set
+`id_width` on the target to at least this sum to avoid the table and the wait
+that follow. An omitted `id_width` does not count changing flags.
+
+Remove owner flags that only copy AxID bits. The network adds the AxID itself,
+so such flags only make the key wider. At least one owner flag must remain. A
+flag that is constant at each initiator needs no extra ID bit.
+
+For `checked_owner_flags`, the outlet remembers the reader of a shared ID.
+It indexes up to 16 entries with the top four owner bits or all owner bits
+when fewer are present. A later read can displace a reservation in the same
+entry.
+
+The outlet compares the full target ID with all owner flags, the initiator and
+the AxID before sending an exclusive write. A displaced write completes locally
+with OKAY and sends no write to the target. Ordinary requests use their usual
+ID encoding and leave these entries alone. The target still checks the address
+and intervening writes.
+
+With `checked_owner_flags`, a new exclusive read waits in these cases:
+
+| The read waits for | Reason |
+| --- | --- |
+| B of an exclusive write in the same table entry | After accepting the write address, the target can still be waiting for data before it checks the monitor. A read with the same target ID in that interval can restore a reservation that another write cleared. Two target IDs in one entry can also wait for each other. |
+| The last data beat of any earlier exclusive read at the port | A port has one exclusive read in flight, whatever its owner. |
+| An exclusive write that is still entering the port | The outlet compares that write with the table first. |
+
+This applies to both shared and separate read and write paths. Ordinary
+requests do not wait for these reasons, but a request behind a stalled
+exclusive read can also wait.
+
+In a simulation two AXI4 initiators each ran four exclusive sequences at a time
+against a target with a latency of 6 cycles. 1600 sequences took 16419 cycles
+with `checked_owner_flags` and 6801 cycles with `source_and_id`. A run with
+ordinary traffic only took the same number of cycles with both.
+
+The wait for B ends only after the target takes the write data and responds. An
+initiator must supply the data of an exclusive write without waiting for
+another exclusive read at this target. It must also not wait for its own read
+response, because that read can stand behind the waiting exclusive read. This
+holds for [separate paths](read-write-paths.md) too.
+
+Two owners that share a table entry can displace each other on every attempt if
+they retry at the same pace. Neither write then succeeds. Give the port enough
+`id_width`, or wait a random time before each retry, up to at least the time
+between the read and its write. A fixed delay does not help.
+
+An initiator can abandon a reservation. The outlet does not wait for a
+future write before accepting another exclusive read. The initiator must
+complete the read before starting its matching write. See Arm IHI 0022H,
+sections A7.2.1 to A7.2.4, for exclusive sequencing and monitor checks, and
+section A3.3.1 for write response dependencies.
+
 ## Exclusive shape and monitor rules
 
 An exclusive access to a supporting target requires 1, 2, 4, 8 or 16 beats and
@@ -81,12 +156,14 @@ exclusive converted WRAP of more than 16 target words is refused because it
 requires pieces. NocLoom does not check AxCACHE. The system must route exclusive
 accesses through the monitor.
 
-With owner flags, the first name in lexical order supplies the low owner bit.
+For network monitors with owner flags, the first name in lexical order
+supplies the low owner bit.
 An exclusive write can match a read with another AxID if the flag values
 match. AXI4-Lite initiators and initiators with only one direction have no
 effective exclusive access.
 
-An exclusive read replaces its owner's reservation at request acceptance,
+At a network monitor, an exclusive read replaces its owner's reservation at
+request acceptance,
 regardless of its eventual response. Successful read beats report EXOKAY.
 Matching exclusive writes report EXOKAY or the target error. Any write that
 reaches the target, including a write prevented only by timeout, clears

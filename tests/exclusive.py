@@ -57,7 +57,7 @@ GRAPH_TARGETS = {
 }
 WIDE_TARGETS = {
     'tw': ('axi4', 0x10000, 'network', {'data_width': 64}),
-    'tx': ('axi4', 0x20000, 'target', {}),
+    'tx': ('axi4', 0x20000, 'target', {'id_width': 5}),
     'th': ('ahb_lite', 0x32000, 'network', {}),
     'tp': ('apb4', 0x30000, 'network', {}),
 }

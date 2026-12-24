@@ -794,6 +794,8 @@ struct Target {
   std::optional<ExclusiveMonitorOptions> exclusive_monitor = std::nullopt;
   // Distinct transport.user_flags naming the owner. The first name in lexical order is its low bit.
   // Empty uses the initiator and AxID for a network monitor. Target monitors require flags.
+  // A target AXI monitor uses the initiator, its AxID and the flags that change there when
+  // flags could alias and the port has room. A narrower port checks the last reader of a shared ID.
   std::vector<std::string> exclusive_owner_flags = {};
   // APB targets only. True permits consecutive SETUP/ACCESS pairs
   // when requests and response capacity are available; the packet capacity

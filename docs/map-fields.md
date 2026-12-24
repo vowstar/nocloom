@@ -48,7 +48,7 @@ formats. Profile-specific JSON records appear only for that profile.
 | `definition.outstanding` | Configured capacities by endpoint, plus `target_capacity_splits.<target>` (`reads` and `writes`) when a target sets [`capacity_split`](target-capacity.md#split-read-and-write-pools) |
 | `definition.outstanding.initiator_id_tables` | Ordering-key limits for multi-burst initiators where recorded |
 | `definition.target_id_bits` | Effective target ID widths for multi-burst, target-monitor or native atomic profiles |
-| `definition.target_ids` | Target ID layouts in `ports`, compact route-class and target-flow indices, and folded transaction `route_bits` and `route_fields`. See [target identifiers](transactions.md#target-identifiers) for when these fields appear |
+| `definition.target_ids` | Target ID layouts in `ports`, compact route-class and target-flow indices, and folded transaction `route_bits` and `route_fields`. See [target identifiers](transactions.md#target-identifiers) for when these fields appear. See [target monitor IDs](exclusive-access.md#target-monitor-ids) for the `exclusive` policy of a port. |
 | `definition.exclusive_targets` | Exclusive modes and owner flag order. Network monitors also list reservation counts and granule sizes in bytes |
 | `definition.atomic_initiators`, `definition.atomic_targets` | Atomic-enabled initiators and target atomic modes (`target` or `network`) |
 | `definition.target_timeouts` | Target watchdog settings |

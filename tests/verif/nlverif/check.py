@@ -645,6 +645,15 @@ class Checker:
                 return tt.id < port["slots_per_direction"]
             return tt.id < port["write_slots" if tt.dir == "w" else "read_slots"]
         if tt.lock:
+            exclusive = port.get("exclusive", {})
+            if exclusive.get("policy") == "source_and_id":
+                source_id = exclusive["sources"][s.port]
+                lsb = exclusive.get("index_lsb", exclusive["axid_bits"])
+                key = (source_id << lsb) | s.id
+                # A changing owner flag has no value here.
+                changing = exclusive.get("flags", {}).get(s.port, {}).values()
+                mask = sum(1 << bit for bit in changing)
+                return (tt.id >> (flows - 1).bit_length()) & ~mask == key
             return self._owner_id_match(target, source, tt)
         classes = source.get("route_classes", [])
         source_path = classes.index(source["default_class"]) if classes else 0

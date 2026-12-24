@@ -11,17 +11,16 @@ Independent checks:
   every committed beat with strobes and, apart, every beat without), a target without
   exclusive support is written by an exclusive write (AXI A7.2.5) and never
   sees AxLOCK, a target-mode AXI4 target sees AxLOCK and an ID encoding
-  the exclusive owner flags described by definition.target_ids in the map.
+  of the initiator and its AxID as definition.target_ids in the map describes it.
 - Target-mode targets are AXI4 slaves with their own monitor keyed by the full
-  AxID. The exclusive owner flags distinguish reservations from different
-  sources and source IDs.
+  AxID. Each source has a separate range of target IDs.
 - Atomic increments: both sources run exclusive read/increment/write loops on
   one counter per target; a lost update shows as a final count below the
   successes or as two successes writing the same value. This checks
   atomicity whatever the monitor's replacement order.
 """
 
-from exclusive import (CLOCKS, EXOKAY, ID_BITS, OKAY, SLVERR, SOURCES, WINDOW, Model,
+from exclusive import (CLOCKS, EXOKAY, ID_BITS, OKAY, OWNER_FLAGS, SLVERR, SOURCES, WINDOW, Model,
                        source_width, target_width, targets)
 
 QUEUE = 256  # every beat count representable by the eight-bit AxLEN port
@@ -963,9 +962,14 @@ def write_bench(work, mapping, mode, episodes=None, clocks=None):
                    if iw else '')
             src = ''
             if kind == 'target' and iw > ID_BITS:
-                # This fixture assigns the source-index owner flags above the source-ID flags.
-                # The port carries the value with its bits reversed.
-                owner = ', '.join(f'nl_t_{t}_@D@id[{k}]' for k in range(iw - ID_BITS))
+                # These targets have one flow. The map gives the place of the initiator index.
+                # A checked port carries the owner flags, the first name in the top bit.
+                key = mapping['definition']['target_ids']['ports'][t]['exclusive']
+                if key['policy'] == 'source_and_id':
+                    high, low = iw - 1, key.get('index_lsb', key['axid_bits'])
+                else:
+                    high = low = iw - 1 - sorted(OWNER_FLAGS).index('source')
+                owner = f"nl_t_{t}_@D@id[{high}:{low}]"
                 src = (f'if ({t}_expect_src >= 0 && nl_t_{t}_@D@lock) '
                        f'check({{{owner}}} == {t}_expect_src, "{t.upper()}_@D@_SOURCE_INDEX");')
             text = _fill(_AXI, TCLK=tclk, T=t, U=t.upper(), IW=max(1, iw), NID=nid,

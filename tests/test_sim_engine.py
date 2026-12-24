@@ -22,6 +22,7 @@ from cross_hardware_sim import simulate
 # These observations do not mean that an HDL simulation reached its end.
 # Bind each exception to its actual consumers so new uses require review.
 NONTERMINAL_MARKERS = {
+    "SINGLE_ID_PASS": {"exclusive_target_ids.py", "test_sim_engine.py"},
     "TREE_TOPOLOGY_CORE_PASS": {"install_examples.py", "test_sim_engine.py"},
     "API_FEATURE_CORE_PASS": {"install_examples.py", "test_sim_engine.py"},
     "ASYNC_FIFO_FORMAL_PASS": {"async_fifo_formal_driver_test.py", "test_sim_engine.py"},

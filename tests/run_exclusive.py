@@ -56,12 +56,13 @@ def contract(mode, mapping, outstanding=None):
     assert rules['key'] == 'exclusive_owner_flags'
     assert definition['contract']['exclusive'].startswith('per_target_see_exclusive_targets')
     ports = {p['name']: p['width'] for p in mapping['ports']}
-    for name, (protocol, _base, kind, _extra) in chosen.items():
+    for name, (protocol, _base, kind, extra) in chosen.items():
         if protocol != 'axi4':
             continue
         # Target mode and several bursts take the default width of the widest source ID and the
         # sources; other AXI4 targets keep the default 4-bit ID port.
         want = 3 if kind == 'target' or name in (outstanding or {}) else 4
+        want = extra.get('id_width', want)
         for signal in ('arid', 'rid', 'awid', 'bid'):
             assert ports[f'nl_t_{name}_{signal}'] == want, (name, signal)
         if kind == 'target':

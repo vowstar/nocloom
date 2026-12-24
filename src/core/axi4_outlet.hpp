@@ -40,6 +40,20 @@ struct TargetIdKey {
   // The widest AxID of the reaching sources; absent takes the whole network ID field.
   std::optional<unsigned> id_bits = std::nullopt;
 };
+// Reaching initiators that can issue exclusive pairs, in source order.
+// An owner is an initiator, its AxID and the owner flags that change between its requests.
+// A shared port keeps its owner flags and checks the last reader before issuing AW.
+struct ExclusiveIdPlan {
+  struct Source {
+    unsigned index = 0;
+    unsigned axid_bits = 0;
+    std::vector<unsigned> flags{}; // changing owner flags, the first directly above the AxID
+  };
+  std::vector<Source> sources;
+  unsigned owner_bits = 0; // the widest AxID with its flags, below the initiator index
+  bool shared = false;
+};
+
 struct Axi4OutletProfile {
   std::string name;
   unsigned data_bits = 32;
@@ -160,14 +174,14 @@ struct Axi4OutletProfile {
   //   each beat without error; an exclusive write without a matching
   //   reservation goes out with zero WDATA and WSTRB, so it changes nothing,
   //   and answers result 0 without exclusive_okay (AXI OKAY) whatever its B.
-  // - target (a read-write target): AxLOCK carries lock and an exclusive
-  //   access takes the value of the owner flags (ExclusiveTarget::id_flags) above its
-  //   flow number instead of the key or the sum, so the target's own monitor tells the
-  //   owners apart. An
+  // Target: a read/write target. AxLOCK carries lock. Exclusive IDs identify
+  // the initiator and AxID where the port allows it. On a shared ID a write
+  // whose read was displaced completes locally with OKAY. An
   //   EXOKAY to a lock burst answers result 0 with exclusive_okay, an OKAY
   //   result 0 without it; EXOKAY to a normal burst stays a target error.
   bool exclusive = false;
   ExclusiveTarget exclusive_target{};
+  ExclusiveIdPlan exclusive_ids{};
   // Target AxID and AxLEN port widths (absent: internal). AxLEN is truncated or zero-extended; the
   // ID port takes the target ID of that width.
   std::optional<unsigned> port_id_bits = std::nullopt, axi_len_bits = std::nullopt;

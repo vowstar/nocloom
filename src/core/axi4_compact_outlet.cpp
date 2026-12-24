@@ -5,6 +5,7 @@
 #include "burst_faces.hpp"
 #include "byte_groups.hpp"
 #include "decode_packet.hpp"
+#include "exclusive_id.hpp"
 #include "exclusive_monitor.hpp"
 #include "logic.hpp"
 #include "mapping_decode.hpp"
@@ -483,11 +484,17 @@ ValueId CompactOutletLowering::target_id(ValueId source, std::optional<ValueId> 
       sequence = key ? l.fit(*key, width) : l.num(width, 0);
     }
     if (owner) {
-      const auto low_first = l.fit(owner_flags(owner->second), width);
-      auto flags = l.b.slice(low_first, 0, 1);
-      for (unsigned k = 1; k < width; ++k)
-        flags = l.b.concat(flags, l.b.slice(low_first, k, 1));
-      sequence = l.pick(owner->first, flags, *sequence);
+      if (!p.exclusive_ids.sources.empty() && !p.exclusive_ids.shared) {
+        const auto key =
+            exclusive_sequence(l, p.exclusive_ids, source, id, owner->second, direction, width);
+        sequence = l.pick(owner->first, key, *sequence);
+      } else {
+        const auto low_first = l.fit(owner_flags(owner->second), width);
+        auto flags = l.b.slice(low_first, 0, 1);
+        for (unsigned k = 1; k < width; ++k)
+          flags = l.b.concat(flags, l.b.slice(low_first, k, 1));
+        sequence = l.pick(owner->first, flags, *sequence);
+      }
     }
   }
   if (!flow_bits)
@@ -1055,7 +1062,7 @@ void CompactOutletLowering::build() {
   const auto aw_row = l.state("w.aw_row", w_index_bits);
   const auto w_admit_row = l.state("w.admit_row", w_index_bits);
   const auto w_miss = windowed ? l.state("w.miss", 1) : zero;
-  const auto w_excl = network ? l.state("w.exclusive_fail", 1) : zero;
+  const auto w_excl = (network || p.exclusive_ids.shared) ? l.state("w.exclusive_fail", 1) : zero;
   const auto w_tail_pending = l.state("w.tail_pending", 1);
   const auto w_tail_pos = l.state("w.tail_pos", w_index_bits);
   const auto owner_gone = owned ? l.state("w.compact_owner_gone", 1) : zero;
@@ -1533,6 +1540,15 @@ void CompactOutletLowering::build() {
                        l.both(w.at("lock"), l.both(l.inv(monitor->holds(monitor->key(w), region)),
                                                    l.inv(w_head_reject))));
   }
+  std::optional<ExclusiveReaders> readers;
+  std::optional<ExclusiveWrites> exclusive_writes;
+  if (p.exclusive_ids.shared) {
+    readers.emplace(l, p);
+    exclusive_writes.emplace(l, p);
+    const auto matches = readers->matches(w, id_to_port(w_req_key));
+    w_failing = l.both(w.at("lock"), l.both(l.inv(matches), l.inv(w_head_reject)));
+    w_head_reject = l.either(w_head_reject, w_failing);
+  }
   const auto w_seen_reject = w_head_reject;
   const auto w_reject_eff = write_timer ? l.either(w_head_reject, failed) : w_head_reject;
 
@@ -1610,6 +1626,17 @@ void CompactOutletLowering::build() {
     }
   }
 
+  if (readers) {
+    // The target may test its monitor after AW, so the mark covers the write
+    // from the cycle after its head until its answer leaves the order queue.
+    auto busy = l.both(l.either(w_admit, head_in), w.at("lock"));
+    busy = l.either(busy, exclusive_writes->blocks(id_to_port(r_req_key)));
+    for (unsigned k = 0; k < r_cap; ++k) {
+      const auto &row = r_rows[k];
+      busy = l.either(busy, l.both(l.both(row.is_read, row.occupied), row.lock));
+    }
+    r_owner_wait = l.either(r_owner_wait, l.both(r.at("lock"), busy));
+  }
   const auto r_pool_admit_ok = p.admitted ? r_has_free_row : pool_r_ok;
   const auto rr_ready =
       l.bind("r.ready", active(l.both(l.both(r_pool_admit_ok, ar_room), l.inv(r_owner_wait))));
@@ -1626,6 +1653,8 @@ void CompactOutletLowering::build() {
   const auto r_missed = l.either(r_req_miss, r.at("error"));
   const auto r_reject_eff = timeout ? l.either(r_reject, failed) : r_reject;
   const auto take_r_native = l.both(take_r, l.inv(r_reject_eff));
+  if (readers)
+    readers->record(r, id_to_port(r_req_key), take_r_native);
 
   // Incoming physical R -> logical RID (with fused R-side ID pool if pooled).
   ValueId r_pool_owned = one, r_in_key = target_id_bits ? id_from_port(target_rid_raw) : zero;
@@ -2428,6 +2457,15 @@ void CompactOutletLowering::build() {
   const auto b_row_flow = flow_bits ? l.b.slice(b_retire_key, key_seq_w, flow_bits) : zero;
   const auto b_row_lock =
       passthrough || network ? read_w_field([](const CompactRow &row) { return row.lock; }) : zero;
+  if (exclusive_writes) {
+    // A failed target answers its own writes locally. A refused write never
+    // reached the target and has no mark.
+    const auto native_answer =
+        l.either(b_net_fire, timeout ? l.both(b_use_loc_ret, b_loc_is_nat) : zero);
+    exclusive_writes->update(l.every(std::array{w_head, w.at("lock"), l.inv(w_reject_eff)}),
+                             id_to_port(w_req_key), l.both(native_answer, b_row_lock),
+                             id_to_port(b_retire_key));
+  }
   const auto b_row_excl_fail =
       network ? read_w_field([](const CompactRow &row) { return row.w_excl_fail; }) : zero;
   const auto b_row_addr =
@@ -2453,9 +2491,11 @@ void CompactOutletLowering::build() {
                                                : l.num(p.result_bits, 2),
                                        b_row_code)
                               : b_row_code;
-  const auto w_refused_code =
+  auto w_refused_code =
       windowed ? l.pick(w_head_missed, l.num(p.result_bits, 1), l.num(p.result_bits, 2))
                : l.num(p.result_bits, 2);
+  if (readers)
+    w_refused_code = l.pick(w_failing, l.num(p.result_bits, 0), w_refused_code);
   const auto b_cap_code =
       l.pick(b_net_fire, b_net_code, l.pick(b_local_fire, b_loc_code, w_refused_code));
   const auto b_cap_excl =
@@ -2572,11 +2612,12 @@ void CompactOutletLowering::build() {
   // ----------------
   const auto w_bad_now = l.either(w_bad, l.both(main_beat, w.at("error")));
   const auto w_local_code =
-      network ? l.pick(w_excl, l.num(p.result_bits, 0),
-                       windowed ? l.pick(w_miss, l.num(p.result_bits, 1), l.num(p.result_bits, 2))
-                                : l.num(p.result_bits, 2))
-              : (windowed ? l.pick(w_miss, l.num(p.result_bits, 1), l.num(p.result_bits, 2))
-                          : l.num(p.result_bits, 2));
+      (network || readers)
+          ? l.pick(w_excl, l.num(p.result_bits, 0),
+                   windowed ? l.pick(w_miss, l.num(p.result_bits, 1), l.num(p.result_bits, 2))
+                            : l.num(p.result_bits, 2))
+          : (windowed ? l.pick(w_miss, l.num(p.result_bits, 1), l.num(p.result_bits, 2))
+                      : l.num(p.result_bits, 2));
   l.b.update(wb, l.pick(w_head, l.inv(w_refused), l.pick(w_push, zero, wb)));
   l.b.update(head_pending, l.pick(l.both(w_head, l.inv(l.either(head_in, w_room))), one,
                                   l.pick(take_w, zero, head_pending)));
@@ -2590,7 +2631,7 @@ void CompactOutletLowering::build() {
                            l.pick(main_beat, l.dec(w_rem), w_rem)));
   if (windowed)
     l.b.update(w_miss, l.pick(w_head, w_head_missed, w_miss));
-  if (network)
+  if (network || readers)
     l.b.update(w_excl, l.pick(w_head, w_failing, w_excl));
 
   // Track row indices for head_in (admit without head) and AW stage.

@@ -31,7 +31,7 @@ four reads and four writes in flight on the face at once; the noise thread
   target sees AxLOCK low and only writes that succeeded (with several bursts
   in flight, an exclusive read meeting a write in flight over its word
   records nothing); a target-mode
-  target sees AxLOCK and a target ID encoding the exclusive owner flags,
+  target sees AxLOCK and a target ID encoding the initiator and AxID,
   and the bench's slave keeps its own monitor per target ID.
 - Concurrency: the faces must reach at least three reads and three writes in
   flight in the contention episode, so a serializing source cannot pass.
@@ -296,7 +296,7 @@ def write_bench(work, mapping, mode, capacity):
         target_mode = exclusive == 'target'
         if target_mode:
             # AxLOCK reaches the slave: its EXOKAY answers depend on it. The
-            # target ID uses the exclusive owner flags from definition.target_ids.
+            # target ID identifies the initiator and AxID in these fixtures.
             assert iw == ID_BITS + 1, (name, iw)
             lock_ar = lock_aw = ''
         elif exclusive == 'network':

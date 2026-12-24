@@ -218,7 +218,7 @@ returns.
 | --- | --- |
 | Stable key | Initiator route class, AxID and target flow. A folded ID also depends on the direction |
 | Flow | Lowest `bit_width(flows - 1)` bits |
-| Target-monitor owner | Upper bits, first flag name in byte order at the top |
+| Target monitor owner | See [target monitor IDs](exclusive-access.md#target-monitor-ids) for the initiator and AxID encoding and the checked owner flags on narrow ports. |
 
 Requests sharing a target ID obey its AXI order, without read interleaving
 within that ID. Field IDs depend on connected initiator names, route classes

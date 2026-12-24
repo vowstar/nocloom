@@ -74,6 +74,7 @@ std::vector<unsigned> reaching_sources(const NetworkPlan &plan, const std::strin
 void set_ahb5_domain_sources(Axi4OutletProfile &profile, const NetworkPlan &plan,
                              std::span<const unsigned> sources);
 unsigned least_target_id_bits(const TargetPlan &target);
+ExclusiveIdPlan exclusive_id_plan(const NetworkPlan &plan, unsigned target);
 // Whether a target's AxID port carries the folded form instead of its layout's fields.
 bool folds_target_id(const NetworkPlan &plan, unsigned target);
 std::vector<ExclusiveWindow> exclusive_windows(const NetworkPlan &plan, const std::string &source);
