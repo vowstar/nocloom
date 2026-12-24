@@ -84,6 +84,7 @@ formats. Profile-specific JSON records appear only for that profile.
 | `network.cdc` | Object domains, cuts, registers, synchronizer stages and status of physical obligations. See [CDC timing constraints](timing-constraints.md) |
 | `network.cdc.cuts[].unknown_period_domain` | Domain with an unknown period when exactly one crossing period is unknown and `depth_source` is `fallback` |
 | `network.cdc.cuts[].full_rate_min_clock_ratio` | Minimum clock ratio for full rate on a fallback related crossing, set to 2 |
+| `network.cdc.cuts[].inherited_level` | An asynchronous cut includes this record when logic uses the level. `send` names the sending register. `sync` lists the receiving stages. `slots` lists the three-bit registers in slot order. The cut adds the [timing obligations](timing-constraints.md#cdc-path-obligations) `inherited_level_max_delay` and `inherited_level_slot_max_delay` |
 | `network.cdc.registers` | Register bindings or synchronizer instances and stage indices |
 | `cells` | Technology bindings and actual instance paths |
 | `definition.log_registers` | Bank names, local addresses (`base`) and `bank_bytes`. Banks record layout, log and logger indices, capabilities, and reachability when limited. Registers record names, offsets, lowest bits, widths, access, values or reset values, units and descriptions. The window also records error classes, access kinds and unmapped access behavior. With more than one bank, `banks` lists every bank |

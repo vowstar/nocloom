@@ -31,11 +31,15 @@ The generated file uses SDC 2.1 without tool-specific attributes. It expects
 register cells named from the emitted register plus `_reg`, with vector-bit
 suffixes. Synchronizers use wrapper stage paths or bound library instance paths
 listed in the map. If synthesis changes these names, preserve the binding or
-adapt the constraints to the surviving cells.
+adapt the constraints to the surviving cells. Check that each source pattern
+matches its intended registers after synthesis and that the timing report
+shows both delay bounds to the intended receiving clock.
 
 | Asynchronous crossing path | Maximum delay |
 | --- | --- |
 | Write or read Gray count to first opposite synchronizer stage | Smaller of sender and receiver periods |
+| Inherited level sender to first opposite synchronizer stage | Smaller of sender and receiver periods |
+| Inherited level slots to receiving registers | Receiver period times synchronizer stage count |
 | Payload slots to receive register | Receiver period times synchronizer stage count |
 | Reset-handshake bit to opposite side | Period of the driving side |
 
@@ -43,6 +47,34 @@ Each path also receives minimum delay zero, ignoring clock latency. Gray
 bit-to-bit skew must stay below both clock periods. Payload must settle within
 write-count synchronization latency. Reset-release chains have no exception.
 Check recovery and removal at their final stage.
+
+For an asynchronous FIFO that carries inherited levels, the map lists
+`inherited_level.send`, the receiving stages in `inherited_level.sync` and
+the three-bit registers in `inherited_level.slots` under `network.cdc.cuts`.
+The record is absent when no emitted logic uses the level.
+The sender registers a thermometer code. The shorter period limits the
+spread of bit arrivals to one source interval and one receiving interval.
+Individual bits can still arrive on different edges. Check synchronizer
+resolution time and account for clock uncertainty and skew between bits.
+
+A write updates the payload, slot level and Gray write count together. If the
+first stage captures the new count on edge 1, stage `n` publishes it on
+edge `n`. The receiver can first capture a result using that slot on edge
+`n + 1`. Both slot paths have at least `n` receiving periods if clock
+arrivals are balanced within each domain.
+
+The SDC uses `-ignore_clock_latency`. For each payload and level slot,
+let `S` be the slot launch clock arrival minus the write count launch
+clock arrival. Let `R` be the clock arrival at the first write count
+synchronizer stage minus that at the receiving register. Let `M` be the
+guaranteed minimum time from count launch to the earliest possible first
+capture. Use zero if this margin is unknown. Subtract
+`max(0, S + R - M)` from the `n`-period maximum delay for each path.
+
+Check the synthesized paths from each slot to the receiving
+registers. While a slot is unpublished or inactive, changes in its data or
+level must stay masked, including through the comparator and arbiter.
+Check for glitches at the receiving registers during the sampling window.
 
 For a crossing with `reset_handshake`, the SDC records the required reset hold
 durations in comments.
@@ -86,8 +118,9 @@ along the handover paths. A synchronous reset enters the data path.
 The SDC creates no clocks, clock uncertainty, I/O delays or reset networks.
 
 Apply the preserve list during synthesis. Disable merging and removal of
-synchronizers, Gray counts and handshake announce registers. Disable boundary
-optimization for synchronizers. Keep equivalent handshake registers separate.
+synchronizers, Gray counts, inherited level senders and handshake announce
+registers. Disable boundary optimization for synchronizers. Keep equivalent
+handshake registers separate.
 
 The RTL has one synthesis attribute: `ASYNC_REG = "TRUE"` on the stage register
 of the behavioral synchronizer model. The top module and the wrappers of bound

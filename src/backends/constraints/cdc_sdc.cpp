@@ -145,13 +145,13 @@ public:
       const auto receiver = timing_period(to);
       if (sender.has_value() != receiver.has_value())
         mixed_periods.insert(sender ? from : to);
-      const auto gray = sender && receiver
-                            ? max_delay(std::min(*sender, *receiver))
-                            : "[expr {min(" + period(from) + ", " + period(to) + ")}]";
+      const auto shorter_period = sender && receiver
+                                      ? max_delay(std::min(*sender, *receiver))
+                                      : "[expr {min(" + period(from) + ", " + period(to) + ")}]";
       std::vector<Exception> list{{"write count, min(T_" + from + ", T_" + to + ")",
-                                   cells(cut.at("write_count")), to, gray},
+                                   cells(cut.at("write_count")), to, shorter_period},
                                   {"read count, min(T_" + from + ", T_" + to + ")",
-                                   cells(cut.at("read_count")), from, gray}};
+                                   cells(cut.at("read_count")), from, shorter_period}};
       Exception slots{"payload slots, " + std::to_string(stages) + " * T_" + to,
                       {},
                       to,
@@ -160,6 +160,14 @@ public:
       for (const auto &field : cut.at("fields"))
         for (const auto &slot : field.at("storage"))
           slots.from.push_back(register_cells(slot.get<std::string>()));
+      if (cut.contains("inherited_level")) {
+        const auto &level = cut.at("inherited_level");
+        list.push_back({"inherited level, min(T_" + from + ", T_" + to + ")",
+                        cells(level.at("send")), to, shorter_period});
+        // The last synchronized write count publishes these slots with the payload.
+        for (const auto &slot : level.at("slots"))
+          slots.from.push_back(register_cells(slot.get<std::string>()));
+      }
       list.push_back(std::move(slots));
       if (cut.value("reset_handshake", false))
         for (const auto &[side, own, peer, peer_period] :
@@ -233,6 +241,8 @@ public:
       if (cut.value("kind", std::string("async")) != "async")
         continue;
       std::vector<std::string> values{cut.at("write_count"), cut.at("read_count")};
+      if (cut.contains("inherited_level"))
+        values.push_back(cut.at("inherited_level").at("send"));
       if (cut.value("reset_handshake", false))
         for (const auto *side : {"sender", "receiver"})
           values.push_back(cut.at("handshake").at(side).at("announce"));

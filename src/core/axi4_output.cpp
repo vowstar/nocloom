@@ -2811,6 +2811,27 @@ private:
                    {"write", value_ref(store->acquire)},
                    {"read", value_ref(store->release)},
                    {"obligations", obligations}};
+    // With no downstream consumer the entire level path can be probe-only.
+    const auto prefix = "inherited_level/" + cut.name + "/";
+    if (const auto send = h.bindings.find(prefix + "send");
+        send != h.bindings.end() &&
+        send->second.index < h.ir.emitted.value_or(h.ir.values.size())) {
+      auto &level = record["inherited_level"];
+      level["send"] = value_ref(send->second);
+      for (unsigned i = 0; i < n; ++i)
+        level["sync"].push_back(ref(prefix + "sync" + decimal(i)));
+      for (unsigned i = 0; i < depth; ++i)
+        level["slots"].push_back(ref(prefix + "slot" + decimal(i)));
+      record["obligations"].push_back({{"kind", "inherited_level_max_delay"},
+                                       {"source", level["send"]},
+                                       {"destination", level["sync"][0]},
+                                       {"bound", "smaller_clock_period"}});
+      record["obligations"].push_back({{"kind", "inherited_level_slot_max_delay"},
+                                       {"sources", level["slots"]},
+                                       {"to_domain", cut.to_domain},
+                                       {"bound", "below_write_count_synchronization_latency"}});
+    }
+
     crossing_depth_source(record, cut, options.depth.source);
     for (const std::string end : {"input", "output"})
       for (const std::string signal : {"valid", "ready"})

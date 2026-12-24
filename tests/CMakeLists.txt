@@ -1093,8 +1093,19 @@ if(NOCLOOM_TOOL_yosys)
   add_test(NAME cdc_path_coverage
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/cdc_path_coverage.py
       --cli $<TARGET_FILE:nocloom_cli> --yosys ${NOCLOOM_TOOL_yosys}
-      --work ${CMAKE_CURRENT_BINARY_DIR}/cdc_path_coverage --jobs 2)
+      --work ${CMAKE_CURRENT_BINARY_DIR}/cdc_path_coverage --jobs 2 --suite standard)
   set_tests_properties(cdc_path_coverage PROPERTIES TIMEOUT 60 LABELS "structure;ci" PROCESSORS 2)
+  add_test(NAME cdc_async_paths
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/cdc_path_coverage.py
+      --cli $<TARGET_FILE:nocloom_cli> --yosys ${NOCLOOM_TOOL_yosys}
+      --work ${CMAKE_CURRENT_BINARY_DIR}/cdc_async_paths --jobs 2 --suite async)
+  set_tests_properties(cdc_async_paths PROPERTIES TIMEOUT 120 LABELS "structure;ci" PROCESSORS 2)
+  add_test(NAME cdc_path_corpus
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/cdc_path_coverage.py
+      --cli $<TARGET_FILE:nocloom_cli> --yosys ${NOCLOOM_TOOL_yosys}
+      --work ${CMAKE_CURRENT_BINARY_DIR}/cdc_path_corpus --suite corpus)
+  set_tests_properties(cdc_path_corpus PROPERTIES TIMEOUT 1800 LABELS "structure;release")
+  nocloom_test_memory(4096 cdc_path_corpus)
   add_test(NAME stripe_yosys
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/stripe_bench.py
       --case yosys --cli $<TARGET_FILE:nocloom_cli> --yosys ${NOCLOOM_TOOL_yosys}
