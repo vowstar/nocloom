@@ -513,6 +513,16 @@ set_tests_properties(sva_generation PROPERTIES TIMEOUT 120 LABELS "formal;focuse
 # The pinned open formal tools: CaDiCaL 2.1 (Lean 4.24 rejects the LRAT of 3.0) and rIC3 1.5.2.
 # CaDiCaL not found or another version fails the tests that use it. rIC3 is checked when found or
 # set (formal_tools.py).
+find_path(NOCLOOM_CADICAL_INCLUDE cadical.hpp)
+find_library(NOCLOOM_CADICAL_LIBRARY cadical)
+if(NOCLOOM_CADICAL_INCLUDE AND NOCLOOM_CADICAL_LIBRARY)
+  add_executable(nocloom_formal_sat formal_sat.cpp)
+  target_include_directories(nocloom_formal_sat SYSTEM PRIVATE ${NOCLOOM_CADICAL_INCLUDE})
+  target_link_libraries(nocloom_formal_sat PRIVATE ${NOCLOOM_CADICAL_LIBRARY})
+  target_compile_options(nocloom_formal_sat PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic>)
+  message(STATUS "nocloom_formal_sat: ${NOCLOOM_CADICAL_INCLUDE}, ${NOCLOOM_CADICAL_LIBRARY}")
+endif()
 find_program(NOCLOOM_CADICAL cadical)
 find_program(NOCLOOM_RIC3 rIC3)
 foreach(tool IN ITEMS NOCLOOM_CADICAL NOCLOOM_RIC3)
@@ -967,6 +977,30 @@ foreach(network IN ITEMS limit issue slots single ace5)
   set_tests_properties(qos_marker_atomic_${network} PROPERTIES TIMEOUT 60 PROCESSORS 1
     LABELS "rtl;arbiter;focused;ci" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()
+
+# A source that mixes atomics with reads finishes every request, in all orders of the two.
+foreach(part IN ITEMS "axi5;axi5_target axi5_network axi5_marker_target axi5_marker_network"
+    "ace5;ace5_target ace5_network ace5_marker_target ace5_marker_network"
+    "pipes_1;issue_shaper forward_1 full_1 wide_4"
+    "pipes;forward_2 full_2 backward_2 full_3")
+  list(GET part 0 part_name)
+  list(GET part 1 part_networks)
+  separate_arguments(part_networks)
+  add_test(NAME atomic_read_progress_${part_name}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/atomic_read_progress_bench.py
+      --cli $<TARGET_FILE:nocloom_cli>
+      --work ${CMAKE_CURRENT_BINARY_DIR}/atomic_read_progress_${part_name}
+      --network ${part_networks})
+  set_tests_properties(atomic_read_progress_${part_name} PROPERTIES TIMEOUT 300 PROCESSORS 1
+    LABELS "rtl;axi5;focused;ci" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+endforeach()
+add_test(NAME atomic_read_progress_formal
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/atomic_read_progress_formal.py
+    --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/atomic_read_progress_formal
+    --jobs 2)
+set_tests_properties(atomic_read_progress_formal PROPERTIES TIMEOUT 300 PROCESSORS 2
+  LABELS "formal;axi5;focused;release" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+nocloom_test_memory(2048 atomic_read_progress_formal)
 target_link_libraries(nocloom_unit PRIVATE nocloom_io Catch2::Catch2WithMain Threads::Threads nlohmann_json::nlohmann_json)
 target_include_directories(nocloom_unit PRIVATE ${PROJECT_SOURCE_DIR}/src)
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/unit)

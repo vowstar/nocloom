@@ -47,6 +47,10 @@ label needs none of them.
 Test `atomic_alu_lean` uses CaDiCaL 2. It takes `NOCLOOM_SAT_SOLVER` when
 set, or looks beside `lean` and then on `PATH`. It fails without a solver.
 
+Test `atomic_read_progress_formal` needs the CaDiCaL header `cadical.hpp` and
+its library. Set `NOCLOOM_CADICAL_INCLUDE` and `NOCLOOM_CADICAL_LIBRARY` if
+CMake does not find them. The Lean release does not include them.
+
 ## Build and install
 
 ```sh

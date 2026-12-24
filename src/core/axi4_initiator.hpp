@@ -197,6 +197,9 @@ struct Axi4InitiatorProfile {
   // per direction (with several, while a slot is free); with one burst the next starts in the
   // cycle the previous burst's B or last R beat leaves.
   bool port_pipes = false;
+  // The request merger names the waiting read that it holds its grant for (the hint input
+  // read_chosen). Atomics with read data then leave the next free read slot to that read.
+  bool read_choice = false;
   // Optional source admission windows. With local_decode_miss an address miss returns DECERR
   // (SLVERR with slverr_only). With miss_window it leaves as an error request at that window.
   // The address

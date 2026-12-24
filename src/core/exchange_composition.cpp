@@ -1323,6 +1323,9 @@ public:
     std::optional<Pool> pool;
     std::optional<ValueId> source_level;
     std::vector<ValueId> qos_words;
+    // The arbiter's winner, and whether the read face shows a waiting burst.
+    ValueId winner{};
+    std::optional<ValueId> read_waits;
   };
   ValueId marker_empty(const MarkerFront &front, ValueId valid) {
     auto used = front.used[0];
@@ -1528,6 +1531,9 @@ public:
       bind(id + suffix, q);
     bind(id + ".owner", a.owner);
     bind(id + ".held", a.held);
+    merged.winner = a.winner;
+    if (waiting)
+      merged.read_waits = offered[lite ? 1 : 0].data.back();
     if (qos_stops && front->answered)
       head = limit_requests(head, last, *front, merged);
     if (qos_packets) {
@@ -3064,7 +3070,7 @@ void add_source_progress(Names &words, const Imported &ep, const SourcePlan &sp,
   } else {
     for (const auto *name : {"wr.local_r_active", "wr.local_r_left", "wr.local_r_id",
                              "wr.local_r_decerr", "wr.local_r_echo", "rr.local_atomic",
-                             "rr.atomic_active", "rr.atomic_id", "rr.atomic_echo"})
+                             "rr.atomic_active", "rr.atomic_id", "rr.atomic_echo", "rr.chosen"})
       if (ep.states.contains(name))
         controls.push_back(name);
   }
@@ -3334,6 +3340,8 @@ private:
     // A source with AXI port pipes: its read request's final packet enters the request merger,
     // which lets the AR leave the port pipe (axi4_initiator.hpp port_pipes).
     std::optional<ValueId> read_taken;
+    // The merger holds its grant for a read waiting in its engine (axi4_initiator.hpp read_choice).
+    std::optional<ValueId> read_chosen;
     // The network entry drops a write decode miss packet's fragments after its head (join_source).
     std::optional<ValueId> miss_dropping, miss_entered, miss_drop_state;
     // The request merger holds a packet into another target than its burst's previous one
@@ -3620,6 +3628,8 @@ private:
       modes["address_selectors"] = *address_selectors;
     if (profile.port_pipes)
       modes["read_taken"] = *(side.read_taken = c.wire(1));
+    if (profile.read_choice)
+      modes["read_chosen"] = *(side.read_chosen = c.wire(1));
     // Requests using conditional mappings wait before packetization for capacity and the other
     // direction. A full AXI4 or AXI3 source with one burst also holds its AW or AR in the port
     // pipe.
@@ -4144,6 +4154,8 @@ private:
                                                          : c.bit(0)}}
             : std::nullopt,
         marker_front ? &*marker_front : nullptr, packets_mode, sp.engine_slots, no_split);
+    if (side.read_chosen)
+      c.drive(*side.read_chosen, c.and_(*rejoined.read_waits, c.eq(rejoined.winner, 0)));
     if (side.merge_held) {
       // The merger's candidate 0 is the read face of a full AXI4 source, the write face of Lite;
       // a direction also waits while the shared pool has no room for it.

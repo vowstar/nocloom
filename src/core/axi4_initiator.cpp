@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <iterator>
 #include <map>
 #include <numeric>
 #include <ranges>
@@ -1677,6 +1678,8 @@ struct InitiatorLowering {
   // AXI5 atomic read-side handles (present when p.axi5_ports.atomic).
   ValueId r_offered_atomic{}, r_face_atomic{};
   ValueId r_atomic_active{}, r_atomic_id{}, r_atomic_echo{};
+  // The request merger holds its grant for the read that waits here (hint read_chosen).
+  std::optional<ValueId> r_chosen;
   // A local completion answers DECERR for a decode miss and SLVERR for any other failure.
   bool local_miss_decerr() const {
     return p.local_decode_miss && !p.slverr_only && !p.apb && !p.ahb && !p.tilelink;
@@ -2371,6 +2374,7 @@ struct InitiatorLowering {
     write_issue_finish();
   }
   void write_waiting(ValueId issuing, ValueId admits, ValueId fresh, ValueId wvalid);
+  ValueId may_wait(ValueId slot_wait);
   void update_write_issue(ValueId wrsp_fire, ValueId local_fill);
   void write_complete();
   void read_issue_setup();
@@ -2917,13 +2921,21 @@ void InitiatorLowering::write_issue_finish() {
     if (sends_atomic()) {
       w_wants_pair = l.every(std::array{l.reset, w_beats, multi ? w_admits : one, w_sent,
                                         w_admission.atomic_ret, l.inv(w_pair_held)});
+      // The free slot goes to the atomic, except once the merger waits for the read: the atomic
+      // could not pass the merger, so the read would wait for a slot that never frees.
+      const auto yields = r_chosen ? l.both(*r_chosen, r_idle) : zero;
       if (multi) {
-        w_atomic_pair_alloc = l.bind("wr.pair_alloc", l.both(w_wants_pair, r_track.room));
-        w_atomic_block_ar = l.both(w_wants_pair, l.both(r_track.room, l.inv(r_track.two_free)));
+        const auto last_free = l.both(r_track.room, l.inv(r_track.two_free));
+        const auto takes =
+            r_chosen ? l.both(w_wants_pair, l.inv(l.both(yields, last_free))) : w_wants_pair;
+        w_atomic_pair_alloc = l.bind("wr.pair_alloc", l.both(takes, r_track.room));
+        w_atomic_block_ar = l.both(takes, last_free);
       } else {
-        const auto r_ready_for_atomic = l.both(r_idle, l.inv(r_rsp_full));
-        w_atomic_pair_alloc = l.bind("wr.pair_alloc", l.both(w_wants_pair, r_ready_for_atomic));
-        w_atomic_block_ar = w_atomic_pair_alloc;
+        // A read waits too while the staged last beat keeps the atomic from the idle slot, or reads
+        // in a row would keep it out for good.
+        const auto takes = r_chosen ? l.both(r_idle, l.inv(yields)) : r_idle;
+        w_atomic_block_ar = l.both(w_wants_pair, takes);
+        w_atomic_pair_alloc = l.bind("wr.pair_alloc", l.both(w_atomic_block_ar, l.inv(r_rsp_full)));
       }
       pair_wait = l.both(l.both(w_sent, w_admission.atomic_ret), l.inv(w_pair_held));
     } else {
@@ -3417,6 +3429,10 @@ void InitiatorLowering::read_issue_setup() {
   // request merger takes it); only then does its AR leave the port pipe.
   if (held)
     r_taken = l.b.input("nl_hint_read_taken", 1, "hint", "read_taken");
+  if (p.read_choice) {
+    r_chosen = l.state("rr.chosen", 1);
+    l.b.update(*r_chosen, l.b.input("nl_hint_read_chosen", 1, "hint", "read_chosen"));
+  }
   // The tracked engine counts the face burst's delivered beats instead.
   r_remaining = multi || p.apb ? ValueId{} : l.state("rr.remaining", p.axi_len_bits);
   r_rsp_full = l.state("rr.rsp_full", 1);
@@ -3547,10 +3563,11 @@ void InitiatorLowering::read_issue_finish() {
     const auto admits = tracker_admits(l, r_track, "rr", d.id, r_dest.first, r_idle, r_cap.tag);
     l.b.output(
         "nl_hint_read_waiting",
-        l.both(l.reset, l.either(l.both(l.both(l.either(r_emitting, straight), l.inv(admits)),
-                                        l.either(admission.admitted, admission.missing)),
-                                 l.both(l.both(r_fresh, l.both(r_ar.valid, l.inv(r_track.room))),
-                                        l.either(admission.admitted, admission.missing)))),
+        l.both(l.reset,
+               l.either(l.both(l.both(l.either(r_emitting, straight), l.inv(admits)),
+                               l.either(admission.admitted, admission.missing)),
+                        l.both(may_wait(l.both(r_fresh, l.both(r_ar.valid, l.inv(r_track.room)))),
+                               l.either(admission.admitted, admission.missing)))),
         "hint", "read_waiting");
     l.b.output("nl_hint_read_port", r_ar.valid, "hint", "read_port");
     r_issuing = l.bind("rr.issue", l.both(r_emitting, admits));
@@ -3558,7 +3575,7 @@ void InitiatorLowering::read_issue_finish() {
   } else if (held) {
     l.b.output("nl_hint_read_port", r_ar.valid, "hint", "read_port");
     l.b.output("nl_hint_read_waiting",
-               l.both(l.both(l.reset, l.inv(r_fresh)),
+               l.both(may_wait(l.both(l.reset, l.inv(r_fresh))),
                       l.both(r_ar.valid, l.either(admission.admitted, admission.missing))),
                "hint", "read_waiting");
   }
@@ -3573,6 +3590,26 @@ void InitiatorLowering::read_issue_finish() {
   l.b.output("nl_rreq_valid", rrq_valid, "rreq", "valid");
   for (const auto &[field, width] : burst_request_fields(p.data_bits, burst, p.source_bits))
     l.b.output("nl_rreq_" + field, rrq.at(field), "rreq", field);
+}
+
+// Whether a read that waits for a slot may ask the merger to wait for it. An atomic holds its read
+// slot before it passes the merger, so a read behind such slots alone would wait for an atomic that
+// waits for the merger. An atomic still without its slot goes first, or reads could take every
+// slot ahead of it. A read that the merger already waits for keeps asking and gets the next slot.
+ValueId InitiatorLowering::may_wait(ValueId slot_wait) {
+  if (!sends_atomic())
+    return slot_wait;
+  auto atomics = r_atomic_active;
+  if (multi) {
+    std::vector<ValueId> held_by_atomic;
+    std::ranges::transform(r_track.fields, std::back_inserter(held_by_atomic),
+                           [](const auto &slot) { return slot.at("is_atomic"); });
+    atomics = l.every(held_by_atomic);
+  }
+  auto may = l.inv(l.either(w_wants_pair, atomics));
+  if (r_chosen)
+    may = l.either(*r_chosen, may);
+  return l.both(slot_wait, l.bind("rr.may_wait", may));
 }
 
 // A taken response beat loads the staging.

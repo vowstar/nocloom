@@ -2518,6 +2518,8 @@ Axi4InitiatorProfile initiator_profile(const NetworkPlan &plan, unsigned index) 
     if (std::ranges::any_of(profile.atomic_windows,
                             [](const AtomicWindow &w) { return w.flows != 0; }))
       profile.flows = sp.id_ranges;
+    profile.read_choice =
+        plan.atomic && sp.pooled && !sp.clamp && !plan.exchange.split_endpoint(sp.name, true);
   }
   if (profile.axi5_ports.read_cmo || profile.axi5_ports.shareable_cache)
     cmo_windows(plan, index, profile);
