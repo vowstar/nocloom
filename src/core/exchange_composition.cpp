@@ -1868,8 +1868,11 @@ public:
       sent[d] = and_(moves, result.sinks[d].data[last]);
       starting[d] = and_(moves, not_(held[d]));
       taken[d] = and_(moves, takes[d]);
-      incr = or_(incr, or_(starting[d],
-                           and_(sent[d], and_(held[d], and_(narrow_held[d], piece_wait[d])))));
+      incr =
+          or_(incr, split_narrow
+                        ? taken[d]
+                        : or_(starting[d],
+                              and_(sent[d], and_(held[d], and_(narrow_held[d], piece_wait[d])))));
       b.update(held[d], b.select(moves, not_(and_(result.sinks[d].data[last], final[d])), held[d]));
       narrow[d] = bit(0);
       if (split_narrow) {
@@ -1883,7 +1886,12 @@ public:
       }
       b.update(narrow_held[d], b.select(starting[d], narrow[d], narrow_held[d]));
       const auto narrow_now = b.select(starting[d], narrow[d], narrow_held[d]);
-      b.update(piece_wait[d], b.select(sent[d], and_(narrow_now, not_(final[d])), piece_wait[d]));
+      // The piece after the start word of a WRAP has several fragments. Only its first takes a
+      // unit. Without split_narrow no piece waits, and the circuit keeps its form.
+      const auto more_pieces = [&] { return and_(narrow_now, not_(final[d])); };
+      b.update(piece_wait[d], split_narrow
+                                  ? b.select(moves, and_(sent[d], more_pieces()), piece_wait[d])
+                                  : b.select(sent[d], more_pieces(), piece_wait[d]));
     }
     const auto granted = or_(grant[0], grant[1]);
     b.update(hold, and_(granted, not_(or_(taken[0], taken[1]))));

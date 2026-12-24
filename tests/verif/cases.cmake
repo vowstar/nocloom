@@ -1826,6 +1826,16 @@ foreach(entry IN ITEMS
       --cli $<TARGET_FILE:nocloom_cli>)
 endforeach()
 
+# Narrow WRAP writes cut at their start word beside reads, with separate read and write paths.
+nocloom_verif_case(NAME verif_separate_narrow_wrap LAYER rtl TIER focused TIMEOUT 300 PROCESSORS 4
+  FEATURES axi4 width outstanding ci MEMORY_MB 2048 CONTRACTS AXI.PATHS.SEPARATE
+  COMMAND ${NLV_RUN} --case ${NLV_CASES}/separate_narrow_wrap.py --cli $<TARGET_FILE:nocloom_cli>
+    --jobs 4)
+nocloom_verif_case(NAME verif_separate_narrow_wrap_gaps LAYER rtl TIER release TIMEOUT 300
+  PROCESSORS 4 FEATURES axi4 width outstanding MEMORY_MB 2048 CONTRACTS AXI.PATHS.SEPARATE
+  COMMAND ${NLV_RUN} --case ${NLV_CASES}/separate_narrow_wrap.py --param gaps=3+12
+    --cli $<TARGET_FILE:nocloom_cli> --jobs 4)
+
 # These short fault controls cover decode, write drain and mixed-width read framing.
 set_property(TEST verif_subpage_destinations verif_axi4_timeout_write_drain
   verif_axi3_shared_wrap_read verif_axi4_mixed_wrap_read APPEND PROPERTY LABELS edit)
