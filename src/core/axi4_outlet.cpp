@@ -1006,7 +1006,7 @@ struct EngineLowering {
     }
     if (const auto loop = p.echo.loop(prefix == "aw"))
       out("axi", prefix + "loop", l.num(loop, 0));
-    const auto lock = passthrough ? d.at("lock") : zero;
+    const auto lock = passthrough ? freeze("lock", d.at("lock")) : zero;
     out("axi", prefix + "lock", p.axi3 ? l.b.concat(zero, lock) : lock);
     if (!p.user.empty()) {
       // A network without user flags carries no user field: the list holds constants only.

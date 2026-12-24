@@ -3,6 +3,7 @@ module tb;
 PORTS
   DUT dut (.*);
   always #5 clk_main = !clk_main;
+  localparam EXPIRY = EXPIRES;
 
   integer word_value, successes, writes, reads, collisions;
   integer w_delay, b_delay, mode, directed;
@@ -70,7 +71,55 @@ PORTS
     end
   end
 
+  // An address stays unchanged until its ready, also after the target failed.
+  reg aw_waiting, ar_waiting, aw_lock, ar_lock;
+  always @(posedge clk_main) begin
+    if (reset_n && aw_waiting && (!nl_t_t0_awvalid || nl_t_t0_awlock !== aw_lock))
+      $fatal(1, "ASSERT_FAIL waiting write address changed");
+    if (reset_n && ar_waiting && (!nl_t_t0_arvalid || nl_t_t0_arlock !== ar_lock))
+      $fatal(1, "ASSERT_FAIL waiting read address changed");
+    aw_waiting <= reset_n && nl_t_t0_awvalid && !nl_t_t0_awready;
+    ar_waiting <= reset_n && nl_t_t0_arvalid && !nl_t_t0_arready;
+    aw_lock <= nl_t_t0_awlock;
+    ar_lock <= nl_t_t0_arlock;
+  end
+
 // SOURCE
+  // One read and one write that a failed target cannot answer.
+  task automatic refused_SRC(input exclusive_write);
+    @(negedge clk_main);
+    nl_i_SRC_arlock = !exclusive_write;
+    nl_i_SRC_awlock = exclusive_write;
+    nl_i_SRC_arvalid = 1;
+    nl_i_SRC_awvalid = 1;
+    nl_i_SRC_wvalid = 1;
+    fork
+      begin
+        do @(posedge clk_main); while (!nl_i_SRC_arready);
+        @(negedge clk_main);
+        nl_i_SRC_arvalid = 0;
+      end
+      begin
+        do @(posedge clk_main); while (!nl_i_SRC_awready);
+        @(negedge clk_main);
+        nl_i_SRC_awvalid = 0;
+      end
+      begin
+        do @(posedge clk_main); while (!nl_i_SRC_wready);
+        @(negedge clk_main);
+        nl_i_SRC_wvalid = 0;
+      end
+      begin
+        do @(posedge clk_main); while (!nl_i_SRC_rvalid);
+        if (nl_i_SRC_rresp !== 2) $fatal(1, "ASSERT_FAIL failed read");
+      end
+      begin
+        do @(posedge clk_main); while (!nl_i_SRC_bvalid);
+        if (nl_i_SRC_bresp !== 2) $fatal(1, "ASSERT_FAIL failed write");
+      end
+    join
+  endtask
+
   task automatic read_SRC(input owner, output integer value);
     @(negedge clk_main);
     nl_i_SRC_aruser = owner;
@@ -151,7 +200,30 @@ INIT
     nl_i_s1_wlast = 1;
     nl_t_t0_arready = 1;
     nl_t_t0_awready = 1;
-    for (mode = 0; mode < 2; mode = mode + 1) begin
+    if (EXPIRY) begin
+      // After one exclusive read the target accepts no address. Later requests
+      // carry the other lock value.
+      nl_t_t0_awready = 0;
+      word_value = 0;
+      reads = 0;
+      monitor = 0;
+      active = 0;
+      w_delay = 0;
+      b_delay = 0;
+      directed = 1;
+      noise = 16'h5a19;
+      repeat (5) @(negedge clk_main);
+      reset_n = 1;
+      read_s0(0, before_write);
+      @(negedge clk_main);
+      nl_t_t0_arready = 0;
+      refused_s0(1);
+      refused_s1(0);
+      repeat (20) @(negedge clk_main);
+      if (!aw_waiting || !ar_waiting || !aw_lock || ar_lock)
+        $fatal(1, "ASSERT_FAIL no address waits");
+      $display("addresses stable after the target failed");
+    end else for (mode = 0; mode < 2; mode = mode + 1) begin
       @(negedge clk_main);
       reset_n = 0;
       repeat (5) @(negedge clk_main);

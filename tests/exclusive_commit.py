@@ -1,6 +1,7 @@
-"""Check exclusive increments while a target delays write data and responses."""
+"""Check exclusive accesses while a target delays or never accepts them."""
 
 import argparse
+from itertools import product
 import json
 from pathlib import Path
 import subprocess
@@ -10,11 +11,13 @@ from exclusive_target_ids import configuration
 from sim_engine import Simulation, generated_rtl
 
 
-def network(compact, separate):
+def network(compact, separate, expiry):
     cfg = configuration(4, True)
     cfg["initiators"].append(dict(cfg["initiators"][0], name="s1"))
     if compact:
         cfg["targets"][0]["capacity_split"] = {"reads": 2, "writes": 2}
+    if expiry:
+        cfg["targets"][0]["timeout"] = {"cycles": 32, "on_expiry": "error"}
     if separate:
         def path(entries, exits):
             return {
@@ -31,7 +34,7 @@ def network(compact, separate):
     return cfg
 
 
-def bench(mapping):
+def bench(mapping, expiry):
     declarations = []
     init = []
     for port in mapping["ports"]:
@@ -44,7 +47,8 @@ def bench(mapping):
     prefix, driver, suffix = template.split("// SOURCE")
     drivers = "".join(driver.replace("SRC", f"s{i}") for i in range(2))
     return ((prefix + drivers + suffix).replace("PORTS", "\n".join(declarations))
-            .replace("DUT", mapping["module"]).replace("INIT", "\n".join(init)))
+            .replace("DUT", mapping["module"]).replace("INIT", "\n".join(init))
+            .replace("EXPIRES", str(int(expiry))))
 
 
 def main():
@@ -53,19 +57,18 @@ def main():
     parser.add_argument("--work", type=Path, required=True)
     args = parser.parse_args()
     args.work.mkdir(parents=True, exist_ok=True)
-    for compact in (False, True):
-        for separate in (False, True):
-            work = Path(tempfile.mkdtemp(prefix="run-", dir=args.work.resolve()))
-            path = work / "config.yaml"
-            path.write_text(json.dumps(network(compact, separate)) + "\n")
-            rtl = work / "rtl"
-            subprocess.run([args.cli, "generate", str(path), "--out-dir", str(rtl)],
-                           check=True, timeout=120)
-            mapping = json.loads(next(rtl.glob("*.map.json")).read_text())
-            (work / "network.v").write_text(generated_rtl(rtl / (mapping["module"] + ".v")))
-            (work / "tb.sv").write_text(bench(mapping))
-            result = Simulation(work, "network.v", compile_timeout=300, run_timeout=120).run()
-            assert result.returncode == 0 and "NOCLOOM_PASS" in result.stdout, result.stdout[-3000:]
+    for expiry, separate, compact in product((False, True), repeat=3):
+        work = Path(tempfile.mkdtemp(prefix="run-", dir=args.work.resolve()))
+        path = work / "config.yaml"
+        path.write_text(json.dumps(network(compact, separate, expiry)) + "\n")
+        rtl = work / "rtl"
+        subprocess.run([args.cli, "generate", str(path), "--out-dir", str(rtl)],
+                       check=True, timeout=120)
+        mapping = json.loads(next(rtl.glob("*.map.json")).read_text())
+        (work / "network.v").write_text(generated_rtl(rtl / (mapping["module"] + ".v")))
+        (work / "tb.sv").write_text(bench(mapping, expiry))
+        result = Simulation(work, "network.v", compile_timeout=300, run_timeout=120).run()
+        assert result.returncode == 0 and "NOCLOOM_PASS" in result.stdout, result.stdout[-3000:]
 
 
 if __name__ == "__main__":
