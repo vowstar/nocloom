@@ -300,9 +300,11 @@ Table build(const Json &map, bool csv) {
         {"ahb5", Protocol::Ahb5},          {"tl_ul", Protocol::TlUl},
         {"tl_uh", Protocol::TlUh},         {"axi5", Protocol::Axi5},
         {"ace5_lite", Protocol::Ace5Lite}};
-    const bool full_axi = detail::full_axi(protocol_values.at(lookup<std::string>(
-                              protocols.value("initiators", Json::object()), source, "axi4"))) ||
-                          lookup(ahb5, source, Json::object()).value("exclusive", false);
+    const auto protocol = protocol_values.at(
+        lookup<std::string>(protocols.value("initiators", Json::object()), source, "axi4"));
+    const bool exclusive_source = detail::full_axi(protocol) ||
+                                  (protocol == Protocol::Ahb5 &&
+                                   lookup(ahb5, source, Json::object()).value("exclusive", false));
     // A narrower source zero-extends its address: it reaches only the low part of the space.
     const auto bits =
         lookup<unsigned>(address_widths.value("initiators", Json::object()), source, width);
@@ -313,6 +315,11 @@ Table build(const Json &map, bool csv) {
       const bool reads = source_access != "write_only" && !write_only_targets.contains(t);
       const bool writes = source_access != "read_only" && !read_only_targets.contains(t);
       return reads && writes ? "read_write" : reads ? "read_only" : writes ? "write_only" : "none";
+    };
+    const auto exclusive_for = [&](const std::string &t, const std::string &access) {
+      return exclusive_source && access == "read_write"
+                 ? lookup<Json>(exclusive, t, Json::object()).value("mode", "none")
+                 : std::string("none");
     };
     const auto format_paths = [](const std::vector<unsigned> &from) {
       std::string listed;
@@ -334,8 +341,7 @@ Table build(const Json &map, bool csv) {
       const auto end = std::min(w.end, limit);
       const auto local = w.mapping->local + (w.base - w.mapping->base);
       const auto access = access_for(t);
-      const auto mode =
-          full_axi ? lookup<Json>(exclusive, t, Json::object()).value("mode", "none") : "none";
+      const auto mode = exclusive_for(t, access);
       const bool miss = t == fallback;
       Json row{{"base", hex(w.base, digits)},
                {"size", hex(end - w.base, digits)},
@@ -366,9 +372,7 @@ Table build(const Json &map, bool csv) {
       const auto end = std::min(s.end, limit);
       const auto &m0 = s.members.front().target;
       const auto access = access_for(m0);
-      const auto mode = full_axi && source_access != "read_only" && source_access != "write_only"
-                            ? lookup<Json>(exclusive, m0, Json::object()).value("mode", "none")
-                            : "none";
+      const auto mode = exclusive_for(m0, access);
       const bool miss = std::ranges::any_of(
           s.members, [&](const StripeMemberRow &m) { return m.target == fallback; });
       Json members_json = Json::array();

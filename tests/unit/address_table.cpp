@@ -171,6 +171,9 @@ TEST_CASE("Address table windows are the planned routing windows", "[address-tab
     const auto fallback = detail::default_target(plan.value(), json[s]["name"]);
     REQUIRE(fallback);
     CHECK(json[s]["default_target"] == plan.value().targets[*fallback].name);
+    for (const auto &w : json[s]["windows"])
+      if (w["target"] == "t3")
+        CHECK(w["exclusive"] == (s == 0 ? "network" : "none"));
   }
 }
 
@@ -634,5 +637,73 @@ connectivity:
 output: {backend: verilog, language: verilog_2001}
 )",
                  {{"m0", "t2"}, {"m1", "t0"}, {"m2", "t0"}});
+  }
+}
+
+TEST_CASE("Address table exclusive requires jointly valid source and target capability",
+          "[address-table]") {
+  for (const auto mode : {ExclusiveAccess::Network, ExclusiveAccess::Target}) {
+    auto d = definition();
+    d.initiators.clear();
+    const auto add_axi = [&](const char *name, Protocol protocol,
+                             std::optional<Access> access = std::nullopt) {
+      auto s = graph_source(name);
+      s.protocol = protocol;
+      s.len_width = protocol == Protocol::Axi3 ? 4 : 8;
+      if (protocol == Protocol::Axi4Lite)
+        set_protocol(s, protocol);
+      s.access = access;
+      d.initiators.push_back(std::move(s));
+    };
+    const auto add_ahb5 = [&](const char *name, bool hexcl) {
+      auto s = graph_source(name);
+      set_protocol(s, Protocol::Ahb5);
+      s.ahb5 =
+          Ahb5Properties{.hprot_width = 7, .hnonsec = true, .hmaster_width = 4, .exclusive = hexcl};
+      d.initiators.push_back(std::move(s));
+    };
+    add_axi("s0", Protocol::Axi4);
+    add_axi("s1", Protocol::Axi4, Access::ReadOnly);
+    add_axi("s2", Protocol::Axi4, Access::WriteOnly);
+    add_axi("s3", Protocol::Axi3);
+    add_axi("s4", Protocol::Axi3, Access::ReadOnly);
+    add_ahb5("s5", true);
+    add_ahb5("s6", false);
+    add_axi("s7", Protocol::Axi4Lite);
+    d.targets = {graph_target("t0", {0x0, 0x10000})};
+    d.targets[0].exclusive = mode;
+    owner_flag(d, d.targets[0]);
+    d.connectivity = Connectivity{.all = true};
+    const auto plain = generate(d, {.c_header = true});
+    INFO(codes(plain));
+    REQUIRE(plain);
+    const auto with = add_address_table(plain.value());
+    REQUIRE(with);
+    const auto &artifacts = with.value();
+    const auto table = nlohmann::json::parse(named(artifacts, ".address_table.json").text);
+    const auto &csv = named(artifacts, ".address_table.csv").text;
+    const auto active = std::string(mode == ExclusiveAccess::Network ? "network" : "target");
+    struct Expected {
+      std::string name, access, exclusive;
+    };
+    const std::vector<Expected> expected = {
+        {"s0", "read_write", active}, {"s1", "read_only", "none"}, {"s2", "write_only", "none"},
+        {"s3", "read_write", active}, {"s4", "read_only", "none"}, {"s5", "read_write", active},
+        {"s6", "read_write", "none"}, {"s7", "read_write", "none"}};
+    REQUIRE(table.at("initiators").size() == expected.size());
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+      const auto &source = table.at("initiators").at(i);
+      REQUIRE(source.at("name") == expected[i].name);
+      REQUIRE(source.at("windows").size() == 1);
+      const auto &window = source.at("windows").at(0);
+      INFO(expected[i].name << " mode=" << active);
+      CHECK(window.at("access") == expected[i].access);
+      CHECK(window.at("exclusive") == expected[i].exclusive);
+      const auto csv_row = expected[i].name + ",0x00000000,0x00010000,t0,0x00000000," +
+                           expected[i].access + "," + expected[i].exclusive + ",false\n";
+      CHECK(csv.find(csv_row) != std::string::npos);
+      const auto &header = named(artifacts, "." + expected[i].name + ".addresses.h").text;
+      CHECK(header.find("/* " + window.dump() + " */\n") != std::string::npos);
+    }
   }
 }
