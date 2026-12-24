@@ -107,6 +107,12 @@ endforeach()
 nocloom_verif_case(NAME verif_packet_caps_wrap LAYER rtl TIER focused TIMEOUT 300
   FEATURES axi4 width ci MEMORY_MB 1024 CONTRACTS AXI.WIDTH.ENDPOINT
   COMMAND ${NLV_RUN} --case ${NLV_CASES}/packet_caps_wrap.py --cli $<TARGET_FILE:nocloom_cli>)
+# Reads across mapping edges of a page at targets with read interleave blocks.
+nocloom_verif_case(NAME verif_read_block_edges LAYER rtl TIER focused TIMEOUT 300 PROCESSORS 4
+  FEATURES axi4 outstanding ci MEMORY_MB 2048
+  CONTRACTS AXI.TARGET.R_INTERLEAVE AXI.ROUTE.LOCAL_OFFSET
+  COMMAND ${NLV_RUN} --case ${NLV_CASES}/read_block_edges.py --cli $<TARGET_FILE:nocloom_cli>
+    --jobs 4)
 
 nocloom_verif_case(NAME verif_qos_outstanding LAYER rtl TIER focused TIMEOUT 300
   FEATURES axi4 qos arbiter MEMORY_MB 2048

@@ -2269,13 +2269,23 @@ void PacketizerLowering::read_packet() {
   ro["be"] = l.num(bytes, 0);
   // Exported marker: the valid down request is its burst's last packet.
   l.bind("r.burst_final_packet", l.both(rq_valid, final_now));
-  // A read of a granule window leaves the port pipe with its first packet, others with their last.
+  // A read whose first packet goes to a granule window leaves the port pipe with that packet, any
+  // other read with its last.
   if (granule_any) {
     const auto granular = per_window(
         cur_key, zero, [&](const Axi4PacketWindow &w) { return w.read_granule ? one : zero; },
         [](const Axi4PacketWindow &w) { return w.read_granule != 0; });
-    l.bind("r.burst_taken_packet",
-           l.both(rq_valid, l.pick(granular, l.either(rload, first_packet), final_now)));
+    const auto leading = l.either(rload, first_packet);
+    auto early = granular;
+    if (std::ranges::any_of(p.windows, [](const Axi4PacketWindow &w) {
+          return w.window.base % 4096 != 0 || w.window.size % 4096 != 0;
+        })) {
+      // Packets of one read may go to different windows, so the first one decides for all.
+      const auto held = l.state("r.taken_first", 1);
+      early = l.pick(leading, granular, held);
+      l.b.update(held, early);
+    }
+    l.bind("r.burst_taken_packet", l.both(rq_valid, l.pick(early, leading, final_now)));
   }
   io.out("up_rreq", "ready", ri_ready);
   io.out("down_rreq", "valid", rq_valid);
