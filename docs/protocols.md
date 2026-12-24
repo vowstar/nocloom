@@ -101,10 +101,19 @@ Later writes can enter while earlier responses wait. See
 | WID | Same width as AWID | Same width as AWID |
 | Write data order | W follows AW order | W follows AW order |
 
-AxLOCK `00` is normal and `01` is exclusive. AxLOCK `10` means locked and
-`11` is reserved. Both return SLVERR without target access. A rejected write
-consumes the declared W beats before B. A rejected read returns the declared
-zero-data beats with their original ID and RLAST.
+AxLOCK `00` selects a normal access and `01` selects an exclusive access.
+The AXI3 ingress rejects locked (`10`) and reserved (`11`) requests without
+accessing a target.
+
+| AxLOCK | Response at the ingress |
+| --- | --- |
+| `10` with other fields valid | DECERR if the start address misses every window available to the request, SLVERR on a hit |
+| `11` | SLVERR at any address |
+
+With `slverr_only`, both encodings return SLVERR. A rejected write consumes
+all declared W beats before the B response. A rejected read returns the
+declared number of zero-data beats with the same response on each beat and
+RLAST on the final beat. Both responses carry the original ID.
 
 An AXI3 locked sequence requires the interconnect to reserve the target region
 for one initiator until its unlocking transaction completes. The network

@@ -115,6 +115,8 @@ with OKAY still returns OKAY.
 | Failure | Default AXI response |
 | --- | --- |
 | Ordinary address or connectivity miss, including a gap in a decoded page | DECERR |
+| AXI3 locked request (`AxLOCK = 10`) with other fields valid | DECERR on a start address miss, SLVERR on a hit. The ingress completes both without target access |
+| AXI3 reserved request (`AxLOCK = 11`) | SLVERR at the ingress without target access |
 | Legal AXI5 atomic to a wholly unmapped page | DECERR on B and any required R |
 | Legal AXI5 atomic to an unmapped part of a decoded page | SLVERR on B and any required R |
 | Target SLVERR, APB PSLVERR, AHB ERROR | SLVERR |

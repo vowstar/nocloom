@@ -11,7 +11,8 @@ keep byte memories with an error range. An independent oracle predicts from the 
 - the bursts an AXI4 target of the source's width receives (address, length, size, type);
 - every target's final memory.
 
-Locked, reserved and malformed bursts answer SLVERR and reach no target. A WID or WLAST
+Locked and reserved bursts reach no target. An unmapped locked access gets DECERR unless the
+source requests SLVERR only. Mapped locks, reserved locks and malformed bursts get SLVERR. A WID or WLAST
 mismatch writes its beats and answers SLVERR. AWID changes once AW is taken, so WID must match
 the captured AWID. The bench checks RID, BID and RLAST on every response. It also checks the
 target descriptors of non-modifiable narrow bursts under the default packing rules.
@@ -42,6 +43,11 @@ BURST = {'FIXED': 0, 'INCR': 1, 'WRAP': 2, 'RESERVED': 3}
 # sources: name -> (protocol, data bits, id bits, max_outstanding);
 # targets: name -> (protocol, data bits, base, exclusive); concurrent sources run at once.
 MODES = {
+    'lock': {
+        'sources': {'both': ('axi3', 32, 1, 1), 'routed': ('axi3', 32, 1, 2),
+                    'only': ('axi3', 32, 1, 1)},
+        'targets': {'ram': ('axi3', 32, 0, None)},
+        'window_size': 0x800, 'unmapped': 0x10000, 'slverr_only': {'only'}},
     'switch': {
         'sources': {'s0': ('axi3', 32, 3, 1), 's1': ('axi4', 32, 2, 1)},
         'targets': {'tx': ('axi4', 32, 0x10000, 'network'), 'ta': ('apb4', 32, 0x11000, None),
@@ -80,10 +86,14 @@ def configuration(mode):
             entry['user_flags'] = {'owner0': index & 1, 'owner1': index >> 1 & 1}
         if outstanding > 1:
             entry['max_outstanding'] = outstanding
+        if name in m.get('slverr_only', ()):
+            entry['slverr_only'] = True
+        if mode == 'lock' and name == 'routed':
+            entry['default_target'] = 'ram'
         config['initiators'].append(entry)
     for name, (protocol, bits, base, exclusive) in m['targets'].items():
         entry = {'name': name, 'clock_domain': 'main', 'protocol': protocol, 'data_width': bits,
-                 'attributes': 'amba', 'mappings': [{'base': hex(base), 'size': '0x1000'}]}
+                 'attributes': 'amba', 'mappings': [{'base': hex(base), 'size': hex(m.get('window_size', 0x1000))}]}
         if protocol == 'axi4':
             entry.update(id_width=4, len_width=8)
         if protocol == 'axi3':
@@ -137,6 +147,17 @@ def directed(mode):
         # Each source keeps to its own bytes of every target, so concurrent sources never meet.
         region = 0x80 + 0x280 * index
         top = (1 << ids) - 1
+        if mode == 'lock':
+            # A hole in the same 4 KiB page must miss just like a distant address.
+            for addr in (0x40, m['window_size'], m['unmapped']):
+                for lock in (2, 3):
+                    for op in ('read', 'write'):
+                        add(src, op, addr, beats=4, axid=top, lock=lock, local_error=True)
+                        add(src, op, addr, size=0, burst='FIXED', axid=0, lock=lock, local_error=True)
+            # The same ID must still make progress after a local rejection.
+            add(src, 'write', 0x80, axid=top)
+            add(src, 'read', 0x80, axid=top)
+            continue
         for tname, (tprotocol, _, base, exclusive) in m['targets'].items():
             o = base + region
             add(src, 'write', o, axid=top)
@@ -190,6 +211,9 @@ def directed(mode):
                     add(other, 'write', x, axid=0)
                 add(src, 'write', x, beats=2, lock=1)
                 add(src, 'read', x, beats=2)
+        if protocol == 'axi3':
+            for op in ('read', 'write'):
+                add(src, op, m['unmapped'] + region, beats=4, axid=top, lock=2, local_error=True)
         add(src, 'read', m['unmapped'] + region, beats=2)
         add(src, 'write', m['unmapped'] + region)
     return out
@@ -208,7 +232,7 @@ class Oracle:
 
     def target_of(self, addr):
         for name, (_, _, base, _) in self.m['targets'].items():
-            if base <= addr < base + 0x1000:
+            if base <= addr < base + self.m.get('window_size', 0x1000):
                 return name, base
         return None, None
 
@@ -220,7 +244,8 @@ class Oracle:
         tname, base = self.target_of(t['addr'])
         write = t['op'] == 'write'
         if tname is None or t['local_error']:
-            code = SLVERR if t['local_error'] else DECERR
+            miss = tname is None and (not t['local_error'] or t['lock'] == 2)
+            code = DECERR if miss and t['src'] not in self.m.get('slverr_only', ()) else SLVERR
             return {'resp': [code] if write else [code] * n, 'data': [None] * (1 if write else n)}
         exclusive = t['lock'] == 1 and self.m['targets'][tname][3] == 'network'
         if t['lock'] == 1 and self.m['targets'][tname][3] == 'target':
@@ -266,6 +291,20 @@ class Oracle:
         return (t['seed'] + beat * 13 + lane * 7 + 0x5A) & 0xFF
 
 
+def stall_response(p, channel):
+    payload = f'{p}bid, {p}bresp' if channel == 'b' else f'{p}rid, {p}rresp, {p}rdata, {p}rlast'
+    return f'''if (g_lock[k][1]) begin
+     held = {{{payload}}};
+     for (stall = 0; stall < 3; stall = stall + 1) begin
+      check({p}{channel}valid && held == {{{payload}}}, "HELD_{channel.upper()}");
+      @(negedge clk_main);
+      {p}{channel}ready = stall == 2;
+      @(posedge clk_main);
+     end
+     check({p}{channel}valid && held == {{{payload}}}, "ACCEPT_{channel.upper()}");
+    end'''
+
+
 def driver(src, protocol, bits, ports):
     """One manager task: AW and W (or AR), then the B (or every R beat)."""
     p = f'nl_i_{src}_'
@@ -274,35 +313,56 @@ def driver(src, protocol, bits, ports):
     idw = ports[p + 'awid']['width']
     return f'''
 task automatic {src}_xfer(input integer k);
- integer b;
+ integer b, stall;
+ reg aw_done, early_w;
+ reg [{bits + idw + 2}:0] held;
  begin
   @(negedge clk_main);
   if (g_write[k]) begin
-   {p}awaddr = g_addr[k]; {p}awlen = g_beats[k] - 1; {p}awsize = g_size[k]; {p}awburst = g_burst[k];
-   {p}awid = g_id[k]; {p}awlock = g_lock[k]; {p}awcache = g_cache[k]; {p}awprot = 2; {p}awvalid = 1;
-   @(posedge clk_main); while (!{p}awready) @(posedge clk_main);
-   // AW may change once taken: WID compares with the AWID the burst was taken with.
-   @(negedge clk_main); {p}awvalid = 0; {p}awid = ~g_id[k];
-   for (b = 0; b < g_beats[k]; b = b + 1) begin
-    {p}wdata = beat_data(k, b, {B}); {p}wstrb = g_strb[g_strb_at[k] + b];
-    {p}wlast = (b == g_beats[k] - 1) ^ g_bad_last[k];{wid}
-    {p}wvalid = 1;
-    @(posedge clk_main); while (!{p}wready) @(posedge clk_main);
-    @(negedge clk_main); {p}wvalid = 0;
-   end
+   early_w = g_lock[k][1] && g_beats[k] == 4 && g_addr[k] != 'h40;
+   aw_done = 0;
+   if (g_lock[k][1]) {p}bready = 0;
+   fork
+    begin
+     if (early_w) repeat (2) @(negedge clk_main);
+     {p}awaddr = g_addr[k]; {p}awlen = g_beats[k] - 1; {p}awsize = g_size[k]; {p}awburst = g_burst[k];
+     {p}awid = g_id[k]; {p}awlock = g_lock[k]; {p}awcache = g_cache[k]; {p}awprot = 2; {p}awvalid = 1;
+     @(posedge clk_main); while (!{p}awready) @(posedge clk_main);
+     // AW may change once taken: WID compares with the AWID the burst was taken with.
+     @(negedge clk_main); {p}awvalid = 0; {p}awid = ~g_id[k];
+     aw_done = 1;
+    end
+    begin
+     if (!early_w) wait (aw_done);
+     for (b = 0; b < g_beats[k]; b = b + 1) begin
+      {p}wdata = beat_data(k, b, {B}); {p}wstrb = g_strb[g_strb_at[k] + b];
+      {p}wlast = (b == g_beats[k] - 1) ^ g_bad_last[k];{wid}
+      {p}wvalid = 1;
+      @(posedge clk_main); while (!{p}wready) @(posedge clk_main);
+      @(negedge clk_main); {p}wvalid = 0;
+     end
+    end
+   join
    @(posedge clk_main); while (!{p}bvalid) @(posedge clk_main);
+   {stall_response(p, 'b')}
    check({p}bid == g_id[k][{idw - 1}:0], "BID");
    $display("EV R %0d 0 %0d x", k, {p}bresp);
   end else begin
+   if (g_lock[k][1]) {p}rready = 0;
    {p}araddr = g_addr[k]; {p}arlen = g_beats[k] - 1; {p}arsize = g_size[k]; {p}arburst = g_burst[k];
    {p}arid = g_id[k]; {p}arlock = g_lock[k]; {p}arcache = g_cache[k]; {p}arprot = 2; {p}arvalid = 1;
    @(posedge clk_main); while (!{p}arready) @(posedge clk_main);
    @(negedge clk_main); {p}arvalid = 0;
    for (b = 0; b < g_beats[k]; b = b + 1) begin
     @(posedge clk_main); while (!{p}rvalid) @(posedge clk_main);
+    {stall_response(p, 'r')}
     check({p}rid == g_id[k][{idw - 1}:0], "RID");
     check({p}rlast == (b == g_beats[k] - 1), "RLAST");
     $display("EV R %0d %0d %0d %h", k, b, {p}rresp, {p}rdata);
+    if (g_lock[k][1] && b != g_beats[k] - 1) begin
+     @(negedge clk_main);
+     {p}rready = 0;
+    end
    end
   end
  end
@@ -454,10 +514,29 @@ def bench(mode, mapping, every):
             f'   end\n  end\n' for src, ks in own.items()) + ' join\n'
     else:
         lists = ''
+        guard = 'rejecting = g_lock[k][1];' if mode == 'lock' else ''
         loop = f''' for (k = 0; k < {len(every)}; k = k + 1) begin
   $display("EV T %0d", k);
-{calls}  repeat (2) @(posedge clk_main);
+{guard} {calls}  repeat (2) @(posedge clk_main);
  end
+'''
+    monitor = '''
+reg rejecting = 0;
+always @(posedge clk_main) if (reset_n && rejecting)
+ check(!(nl_t_ram_arvalid || nl_t_ram_awvalid || nl_t_ram_wvalid), "LOCAL_LOCK");
+''' if mode == 'lock' else ''
+    if mode == 'lock':
+        for src in m['sources']:
+            p = f'nl_i_{src}_'
+            monitor += f'''
+reg {p}complete = 0;
+always @(posedge clk_main) if (reset_n) begin
+ if ({p}wvalid && {p}wready && {p}wlast) {p}complete <= 1;
+ if ({p}bvalid) begin
+  check({p}complete, "B_BEFORE_WLAST_OR_DUPLICATE");
+  if ({p}bready) {p}complete <= 0;
+ end
+end
 '''
     drivers = ''.join(driver(src, v[0], v[1], ports).replace(
         'clk_main', ports[f'nl_i_{src}_awvalid']['clock']) for src, v in m['sources'].items())
@@ -497,6 +576,7 @@ function automatic [{widest - 1}:0] beat_data(input integer k, input integer bea
 endfunction
 {''.join(models)}
 {drivers}
+{monitor}
 initial begin : run
  integer k, a;
  reset_n = 0;
@@ -578,7 +658,7 @@ def compare(mode, log, every):
 def check_target_shape(oracle, t, bursts):
     name, base = oracle.target_of(t['addr'])
     # Only the full AXI target models report burst descriptors.
-    if oracle.m['targets'][name][0] not in ('axi3', 'axi4'):
+    if name is None or oracle.m['targets'][name][0] not in ('axi3', 'axi4'):
         return None
     addr = t['addr'] - base
     start = addr & ~((1 << t['size']) - 1)
@@ -623,7 +703,10 @@ def main():
             widths = {s: ports[f'nl_i_{src}_{s}']['width'] for s in ('awlock', 'arlock', 'awlen', 'arlen', 'wid')}
             assert widths == {'awlock': 2, 'arlock': 2, 'awlen': 4, 'arlen': 4, 'wid': ids}, widths
     if any(v[0] == 'axi3' for v in m['sources'].values()):
-        assert definition['contract']['axi3_ingress']['lock'].startswith('AxLOCK_01_exclusive'), definition['contract']
+        lock = definition['contract']['axi3_ingress']['lock']
+        assert lock == ('AxLOCK_01_exclusive_00_normal_10_locked_DECERR_on_valid_decode_miss_else_'
+                        'SLVERR_11_reserved_SLVERR_10_and_11_without_target_access_'
+                        'slverr_only_forces_SLVERR'), lock
     for name, (protocol, _, _, _) in m['targets'].items():
         if protocol == 'axi3':
             assert definition['endpoint_protocols']['targets'][name] == 'axi3', definition['endpoint_protocols']

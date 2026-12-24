@@ -73,17 +73,20 @@ struct Axi4BurstStateBits {
   unsigned source_engine[2];
   unsigned source_return[2];
 };
-Axi4BurstStateBits
-axi4_burst_state_bits(unsigned id_bits, unsigned axi_len_bits, unsigned address_bits,
-                      unsigned source_data_bits, unsigned outstanding = 1, bool exclusive = false,
-                      bool lite = false, unsigned user_bits = 0, unsigned response_user_bits = 0,
-                      unsigned level_bits = 0, unsigned beat_size = 0, unsigned result_bits = 2,
-                      unsigned resp_bits = 2, bool lean_held = false, bool page_beat = false) {
+Axi4BurstStateBits axi4_burst_state_bits(unsigned id_bits, unsigned axi_len_bits,
+                                         unsigned address_bits, unsigned source_data_bits,
+                                         unsigned outstanding = 1, bool exclusive = false,
+                                         bool lite = false, unsigned user_bits = 0,
+                                         unsigned response_user_bits = 0, unsigned level_bits = 0,
+                                         unsigned beat_size = 0, unsigned result_bits = 2,
+                                         unsigned resp_bits = 2, bool lean_held = false,
+                                         bool page_beat = false, bool axi3 = false) {
   const unsigned source_be = source_data_bits / 8;
   // Captured descriptor: addr, len, size, burst, lock, cache, prot[, id][, user][, level].
   // With port pipes and multiple bursts (without mode windows or stateful AXI5 descriptors),
   // AW/AR stay held during issue so only local-completion ID (and read LEN) need engine registers.
-  const unsigned descriptor = address_bits + 13 + axi_len_bits + id_bits + user_bits + level_bits;
+  const unsigned descriptor =
+      address_bits + 13 + (axi3 ? 1U : 0U) + axi_len_bits + id_bits + user_bits + level_bits;
   const unsigned w_desc = lean_held ? id_bits : descriptor;
   const unsigned r_desc = lean_held ? id_bits + axi_len_bits : descriptor;
   Axi4BurstStateBits bits{};
@@ -418,7 +421,7 @@ struct Obligations {
           plan.burst_user_bits + plan.burst_audit_bits +
               (coherence_checked(ports) || has_mte ? 1U : 0U) + (has_mte ? 2U : 0U),
           plan.burst_response_user_bits, sp.qos.axqos_map.empty() ? 0U : plan.burst_level_bits,
-          lite_beat_size(sp), plan.result_bits(), source_bresp_bits, lean_held, page_beat);
+          lite_beat_size(sp), plan.result_bits(), source_bresp_bits, lean_held, page_beat, sp.axi3);
       if (sp.engine_slots > 1 && sp.protocol != Protocol::Axi4Lite && !sp.apb && !sp.ahb)
         source_state.source_engine[1] += sp.engine_slots * std::countr_zero(sp.engine_bits / 8);
       if (has_match && sp.engine_slots > 1)

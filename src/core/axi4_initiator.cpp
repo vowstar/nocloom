@@ -56,6 +56,7 @@ ValueId select_size(logic::Logic &l, ValueId size, const std::array<ValueId, 8> 
 struct Descriptor {
   ValueId addr; // captured, zero-extended to the transport address width
   ValueId len, size, burst, lock, cache, prot, id;
+  ValueId axi3_lock_high{};
   ValueId user;  // the network user flags the burst drives
   ValueId audit; // the audit flags the burst drives
   ValueId level; // the scheduling level from the AxQOS map
@@ -508,7 +509,8 @@ Admission check_admission(logic::Logic &l, const Axi4InitiatorProfile &p, const 
   }
   const std::array checks{size_ok,   lock_ok,    a.exclusive_ok, a.burst_ok,
                           a.wrap_ok, a.fixed_ok, a.incr_ok};
-  const auto ordinary_legal = l.every(checks);
+  const auto shape_ok = l.every(checks);
+  const auto ordinary_legal = p.axi3 ? l.both(shape_ok, l.inv(d.axi3_lock_high)) : shape_ok;
   auto legal = ordinary_legal;
   auto admitted = ordinary_legal;
   if (d.atop) {
@@ -655,7 +657,26 @@ Admission check_admission(logic::Logic &l, const Axi4InitiatorProfile &p, const 
       a.missing = l.bind(prefix + ".missing", l.both(miss_ordinary, l.inv(mapped)));
       a.unmapped = d.atop ? l.both(l.inv(a.atomic_is), l.inv(mapped)) : l.inv(mapped);
     }
-    if (p.local_decode_miss)
+    if (p.axi3 && !p.slverr_only) {
+      // Locked requests never enter the network, even when ordinary misses use a default target.
+      // Decode their original start address before choosing the local error response.
+      auto lock_mapped = mapped;
+      if (!p.axi3_decode_windows.empty()) {
+        std::vector<ValueId> hits;
+        for (const auto &[window, flow_mask] : p.axi3_decode_windows) {
+          auto hit = l.within(d.addr, window.base, window.base + window.size);
+          if (flow_mask)
+            hit = l.both(hit, flow_in(l, p.flows, d.id, flow_mask));
+          hits.push_back(hit);
+        }
+        lock_mapped = l.any(hits);
+      }
+      const auto locked = l.both(d.axi3_lock_high, l.inv(d.lock));
+      auto miss = l.both(l.both(locked, shape_ok), l.inv(lock_mapped));
+      if (p.local_decode_miss)
+        miss = l.either(miss, l.both(legal, l.inv(mapped)));
+      a.local_miss = l.bind(prefix + ".local_miss", miss);
+    } else if (p.local_decode_miss)
       a.local_miss = l.bind(prefix + ".local_miss", l.both(legal, l.inv(mapped)));
     else if (d.atop)
       a.local_miss =
@@ -1112,7 +1133,10 @@ CapturedDescriptor capture_descriptor(logic::Logic &l, const Axi4InitiatorProfil
   cap.d.len = capture("len", p.axi_len_bits, face.len);
   cap.d.size = capture("size", 3, face.size);
   cap.d.burst = capture("burst", 2, face.burst);
-  cap.d.lock = capture("lock", 1, face.lock);
+  const auto lock = capture("lock", p.axi3 ? 2 : 1, face.lock);
+  cap.d.lock = p.axi3 ? l.b.slice(lock, 0, 1) : lock;
+  if (p.axi3)
+    cap.d.axi3_lock_high = l.b.slice(lock, 1, 1);
   cap.d.cache = capture("cache", 4, face.cache);
   cap.d.prot = capture("prot", 3, face.prot);
   cap.d.id = p.id_bits ? capture("id", p.id_bits, face.id) : face.id;
@@ -1683,10 +1707,12 @@ struct InitiatorLowering {
   std::optional<ValueId> r_chosen;
   // A local completion answers DECERR for a decode miss and SLVERR for any other failure.
   bool local_miss_decerr() const {
-    return p.local_decode_miss && !p.slverr_only && !p.apb && !p.ahb && !p.tilelink;
+    return (p.local_decode_miss || (p.axi3 && p.admitted_windows.has_value())) && !p.slverr_only &&
+           !p.apb && !p.ahb && !p.tilelink;
   }
   bool write_local_miss_decerr() const {
-    return (p.local_decode_miss || (p.axi5_ports.atomic && p.admitted_windows.has_value())) &&
+    return (p.local_decode_miss ||
+            ((p.axi3 || p.axi5_ports.atomic) && p.admitted_windows.has_value())) &&
            !p.slverr_only && !p.apb && !p.ahb && !p.tilelink;
   }
   bool sends_atomic() const { return p.axi5_ports.atomic && p.atomic; }
@@ -1814,16 +1840,14 @@ struct InitiatorLowering {
     f.len = p.lite ? l.b.constant(p.axi_len_bits, 0) : axi_input(ch + "len", p.axi_len_bits);
     f.size = p.lite ? l.b.constant(3, lite_size) : axi_input(ch + "size", 3);
     f.burst = p.lite ? l.b.constant(2, 1) : axi_input(ch + "burst", 2);
-    // AXI3 AxLOCK: 0b01 exclusive; a locked (0b10) or reserved (0b11) burst takes the reserved
-    // AxBURST, which admission refuses.
-    const auto lock = p.lite ? l.b.constant(1, 0) : axi_input(ch + "lock", p.axi3 ? 2 : 1);
-    f.lock = p.axi3 ? l.b.slice(lock, 0, 1) : lock;
+    // Keep both AXI3 lock bits and the original burst shape through capture.
+    f.lock = p.lite ? l.b.constant(1, 0) : axi_input(ch + "lock", p.axi3 ? 2 : 1);
     // An exclusive WRAP goes out as INCR from its start address (a legal one starts at its
     // container base), whatever the target.
-    if (!p.lite)
-      f.burst = l.b.select(l.both(f.lock, l.eq(f.burst, 2)), l.b.constant(2, 1), f.burst);
-    if (p.axi3)
-      f.burst = l.b.select(l.b.slice(lock, 1, 1), l.b.constant(2, 3), f.burst);
+    if (!p.lite) {
+      const auto exclusive = p.axi3 ? l.eq(f.lock, 1) : f.lock;
+      f.burst = l.b.select(l.both(exclusive, l.eq(f.burst, 2)), l.b.constant(2, 1), f.burst);
+    }
     // AXI5 ports may omit AxCACHE (zero) or replace AxPROT by AxPRIV, AxINST and AxPAS (IHI 0022
     // Issue L, A4.5.1): AxPRIV is protection bit 0, AxPAS[0] bit 1 and AxINST bit 2.
     const auto &ports = p.axi5_ports;

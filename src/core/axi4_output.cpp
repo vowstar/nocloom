@@ -1242,8 +1242,9 @@ private:
     if (any(p.sources, &SourcePlan::axi3))
       contract()["axi3_ingress"] = {
           {"bursts", "AXI4_bursts_of_at_most_16_beats"},
-          {"lock", "AxLOCK_01_exclusive_00_normal_10_locked_and_11_reserved_answer_SLVERR_"
-                   "without_target_access"},
+          {"lock", "AxLOCK_01_exclusive_00_normal_10_locked_DECERR_on_valid_decode_miss_else_"
+                   "SLVERR_11_reserved_SLVERR_10_and_11_without_target_access_"
+                   "slverr_only_forces_SLVERR"},
           {"write_data", "W_beats_follow_AW_order_no_write_interleaving_a_beat_whose_WID_differs_"
                          "from_its_AWID_is_written_and_the_burst_answers_SLVERR_as_for_WLAST"}};
     if (any(p.sources, &SourcePlan::ahb))

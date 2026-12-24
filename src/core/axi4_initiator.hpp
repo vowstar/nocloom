@@ -6,6 +6,7 @@
 #include "message.hpp"
 #include "nocloom/definition.hpp"
 #include <numeric>
+#include <utility>
 
 namespace nocloom::detail {
 // Full AXI4 initiator (ingress) endpoint: accepts AXI4 bursts on an AW/W/B/AR/R initiator port and
@@ -189,8 +190,9 @@ struct Axi4InitiatorProfile {
   // EXOKAY completion, never with HRESP.
   bool hnonsec = false, hexcl = false;
   // AMBA 3 AXI ports (IHI0022B) on a full AXI4 engine: AWLOCK and ARLOCK are two bits, and W
-  // carries WID. AxLOCK 0b01 is exclusive; 0b10 (locked) and 0b11 (reserved) take the reserved
-  // AxBURST encoding, so the burst completes locally with SLVERR. W beats follow their AW in order
+  // carries WID. AxLOCK 0b01 is exclusive. Locked (0b10) and reserved (0b11) requests
+  // complete locally. Only an otherwise legal locked request can report a decode miss.
+  // W beats follow their AW in order
   // (no write interleaving): a beat whose WID differs from its burst's AWID poisons the burst like
   // a WLAST mismatch, so B answers SLVERR.
   bool axi3 = false;
@@ -232,6 +234,9 @@ struct Axi4InitiatorProfile {
   // (bit k for route class k): a burst of another class misses there. Empty admits every route
   // class in every window.
   std::vector<std::uint64_t> admitted_flows = {};
+  // Exact routing windows for AXI3 locked requests when ordinary admission rounds to pages.
+  // A zero mask admits all route classes.
+  std::vector<std::pair<AddressWindow, std::uint64_t>> axi3_decode_windows;
   std::vector<IdClassInterval> flows = {};
   // Report every failure as SLVERR: decode and admission misses and any DECERR returned through the
   // network.

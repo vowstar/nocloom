@@ -1725,7 +1725,7 @@ foreach(mode IN ITEMS single clocked zero pipeline wrap)
 endforeach()
 # AXI3 initiators: two-bit AxLOCK, WID, width conversion and exclusive pairs; AXI3
 # targets (axi3_target): WID in AW order with two bursts in flight, AxLOCK 0b01 in target mode.
-foreach(axi3_case IN ITEMS initiator_switch:switch initiator_wide:wide target:target)
+foreach(axi3_case IN ITEMS initiator_switch:switch initiator_wide:wide target:target lock:lock)
   string(REPLACE ":" ";" axi3_parts ${axi3_case})
   list(GET axi3_parts 0 axi3_name)
   list(GET axi3_parts 1 axi3_mode)
@@ -2277,7 +2277,7 @@ endif()
 set(NOCLOOM_CI_CASES cli install verif_examples verif_soc_mixed
   axi4_public_installed multi_outstanding_graph multi_outstanding_clocked exclusive_graph
   verif_axi4_write_miss_answer verif_source_merge verif_qos_outstanding link_pipeline_network
-  axi3_initiator_switch axi3_initiator_wide axi3_target
+  axi3_initiator_switch axi3_initiator_wide axi3_target axi3_lock
   lite_outstanding_graph lite_outstanding_clocked verif_lite_cut verif_lite_unaligned
   apb_initiator_graph apb_initiator_clocked verif_apb_target_widths verif_small_address
   ahb_initiator_switch ahb_initiator_wide ahb_initiator_clocked ahb_target_protocol

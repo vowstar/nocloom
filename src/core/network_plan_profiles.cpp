@@ -2402,6 +2402,13 @@ Axi4InitiatorProfile initiator_profile(const NetworkPlan &plan, unsigned index) 
   // alone.
   auto &admitted = profile.admitted_windows.emplace();
   std::vector<std::uint64_t> masks;
+  bool rounded = false;
+  const auto record_decode = [&](AddressWindow window, std::uint64_t mask, bool rounds) {
+    if (profile.axi3 && !profile.slverr_only) {
+      rounded |= rounds;
+      profile.axi3_decode_windows.emplace_back(window, mask == all_flows(sp) ? 0 : mask);
+    }
+  };
   for (const auto &pair : plan.pairs)
     if (pair.source == index && admits_target(sp, plan.targets[pair.target]))
       for (const auto &m : plan.targets[pair.target].mappings) {
@@ -2410,6 +2417,7 @@ Axi4InitiatorProfile initiator_profile(const NetworkPlan &plan, unsigned index) 
           continue;
         for (const auto &r : m.routes) {
           const AddressWindow page{r.base / 4096 * 4096, 4096};
+          record_decode(r, mask, r.size % 4096 != 0);
           if (r.size % 4096 && !profile.lite) {
             profile.crossing = sp.outstanding > 1;
             if (const auto at = std::ranges::find(admitted, page); at == admitted.end()) {
@@ -2431,6 +2439,7 @@ Axi4InitiatorProfile initiator_profile(const NetworkPlan &plan, unsigned index) 
     if (stripe.stripe_bytes < 4096 && !profile.lite)
       profile.crossing = sp.outstanding > 1;
     const auto page = stripe.admitted_pages();
+    record_decode(stripe.window, mask, page != stripe.window);
     if (page != stripe.window && !profile.lite) {
       profile.crossing = sp.outstanding > 1;
       if (const auto at = std::ranges::find(admitted, page); at == admitted.end()) {
@@ -2444,6 +2453,10 @@ Axi4InitiatorProfile initiator_profile(const NetworkPlan &plan, unsigned index) 
       masks.push_back(mask);
     }
   }
+  if (!rounded)
+    profile.axi3_decode_windows.clear();
+  else
+    profile.flows = sp.id_ranges;
   if (std::ranges::any_of(masks, [&](std::uint64_t m) { return m != all_flows(sp); })) {
     profile.admitted_flows = masks;
     profile.flows = sp.id_ranges;

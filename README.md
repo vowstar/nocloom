@@ -157,7 +157,7 @@ burst tags) and `tilelink_uh_target.yaml` (TL-UH packet contexts).
 | Separate read and write paths | Scheduling levels, AxQOS maps, shapers and markers. TileLink and Wishbone endpoints and error logs. An initiator issue pipe and target arrival, dispatch and response pipes. Atomic transactions reaching an atomic target. These produce `NCL_READ_WRITE_PATHS`. See [read and write paths](docs/read-write-paths.md#unsupported-options) |
 | Wide transport words | Direct attachments to a 64-byte or 128-byte node accept only AXI4 and AXI3. AXI5 and ACE5-Lite routes cannot cross a 64-byte or 128-byte node or link. Scheduling levels are rejected in any network with a 64-byte or 128-byte word (`NCL_TRANSPORT_WORD_COMBINATION`). See [wide transport words](docs/width-conversion.md#wide-transport-words) |
 | APB5 optional signals | PWAKEUP, parity check signals and RME PNSE are unsupported |
-| AXI3 locked accesses and write data interleaving | AxLOCK `10` returns SLVERR without target access. W follows AW order at each port. See [AXI3](docs/protocols.md#axi3) |
+| AXI3 locked accesses and write data interleaving | The ingress rejects AxLOCK `10` without target access. If the other fields are valid, the start address selects DECERR on a miss and SLVERR on a hit. With `slverr_only`, both get SLVERR. W follows AW order at each port. See [AXI3](docs/protocols.md#axi3) |
 | Preservation of non-modifiable narrow bursts | The default `narrow_bursts: merge` can pack narrow beats regardless of AxCACHE. See [width transformation details](docs/width-conversion.md#width-transformation-details) |
 
 The CLI rejects an invalid definition before it writes files. It reports a
