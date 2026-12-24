@@ -2431,6 +2431,15 @@ foreach(cap_case IN ITEMS k32_shared k32_split local_fairness folded_ids pooled_
     ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
   nocloom_test_memory(1536 target_capacity_${cap_case})
 endforeach()
+add_test(NAME axi4_outlet_response_fairness
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/outlet_response_fairness.py
+    --fixture $<TARGET_FILE:nocloom_verif_fixture>
+    --work ${CMAKE_CURRENT_BINARY_DIR}/axi4_outlet_response_fairness)
+set_tests_properties(axi4_outlet_response_fairness PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 300 PROCESSORS 1
+  LABELS "rtl;axi4;focused;ci"
+  ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
+nocloom_test_memory(1024 axi4_outlet_response_fairness)
 foreach(cap_case IN ITEMS k64_shared k64_split k128_shared k128_split
                           separate_k128_shared separate_k128_split)
   add_test(NAME target_capacity_${cap_case}

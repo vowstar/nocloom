@@ -1375,8 +1375,8 @@ struct EngineLowering {
   };
   ParkedB park_b(ValueId bid, ValueId bresp, ValueId bcomp_in, ValueId btm_in, ValueId bpersist_in);
   // BREADY and the B taken into the stage (fire), and the B that parks in this cycle (load).
-  std::pair<ValueId, ValueId> take_b(const ParkedB &b, ValueId spare, ValueId any_local,
-                                     ValueId any_match, ValueId owed);
+  std::pair<ValueId, ValueId> take_b(const ParkedB &b, ValueId spare, ValueId local_ahead,
+                                     ValueId any_local, ValueId any_match, ValueId owed);
   std::pair<ValueId, ValueId> unaccepted_tail(ValueId alloc);
   void watchdog(ValueId rready, ValueId target_rvalid, ValueId receiving, ValueId r_owed);
   ValueId atomic_w_unaccepted(unsigned k);
@@ -1877,13 +1877,15 @@ EngineLowering::ParkedB EngineLowering::park_b(ValueId bid, ValueId bresp, Value
 
 // Without the merger BREADY takes only a B that names the oldest write of its target ID; behind
 // it BREADY reads no BID, and a B that names no write whose turn has come parks and is matched
-// from the register. After expiry BREADY stays high and a late B is taken and discarded.
+// from the register. After expiry BREADY stays high and a late B is taken and discarded. A local
+// answer that goes first (local_ahead) also holds BREADY low. The B timer stops while any local
+// answer waits (any_local), whichever goes first.
 std::pair<ValueId, ValueId> EngineLowering::take_b(const ParkedB &b, ValueId spare,
-                                                   ValueId any_local, ValueId any_match,
-                                                   ValueId owed) {
+                                                   ValueId local_ahead, ValueId any_local,
+                                                   ValueId any_match, ValueId owed) {
   // Behind the merger a B in the main entry that the merger does not offer holds BREADY low too.
   if (!p.merger_hints && !ilv) {
-    const auto bready = active(l.both(l.inv(spare), l.both(l.inv(any_local), any_match)));
+    const auto bready = active(l.both(l.inv(spare), l.both(l.inv(local_ahead), any_match)));
     out("axi", "bready", timeout ? l.either(bready, active(failed)) : bready);
     const auto valid = in("axi", "bvalid", 1);
     const auto fire = l.bind("w.b_fire", l.both(bready, valid));
@@ -1897,7 +1899,7 @@ std::pair<ValueId, ValueId> EngineLowering::take_b(const ParkedB &b, ValueId spa
   // In interleave mode the B pipe's full flag alone holds BREADY low.
   const auto unoffered =
       ilv ? zero : l.both(bf, l.inv(l.b.input("nl_hint_write_picked", 1, "hint", "write_picked")));
-  const auto room = l.both(l.inv(l.either(spare, unoffered)), l.inv(any_local));
+  const auto room = l.both(l.inv(l.either(spare, unoffered)), l.inv(local_ahead));
   const auto bready = active(l.both(room, l.inv(b.parked)));
   out("axi", "bready", timeout ? l.either(bready, active(failed)) : bready);
   const auto valid = in("axi", "bvalid", 1);
@@ -1905,9 +1907,10 @@ std::pair<ValueId, ValueId> EngineLowering::take_b(const ParkedB &b, ValueId spa
   const auto fire =
       l.bind("w.b_fire", active(l.both(l.either(b.parked, arriving), l.both(room, any_match))));
   if (timeout) {
-    b_wait = l.both(room, l.both(owed, l.inv(fire)));
+    const auto timed_room = l.both(l.inv(l.either(spare, unoffered)), l.inv(any_local));
+    b_wait = l.both(timed_room, l.both(owed, l.inv(fire)));
     // A parked B already crossed the target port. Check the current offer.
-    b_blocked = l.both(l.both(valid, owed), l.inv(bready));
+    b_blocked = l.both(l.both(valid, owed), l.inv(active(l.both(timed_room, l.inv(b.parked)))));
   }
   const auto load = l.both(arriving, l.inv(fire));
   const auto keep = l.both(l.either(b.parked, arriving), l.inv(fire));
@@ -2170,24 +2173,29 @@ void EngineLowering::write_respond_several(ValueId bresp, ValueId bid, ValueId b
     is_combined = mte_combined;
     b_ep = zero;
   }
-  // A local slot whose turn has come completes first, and a B completes only the oldest write of
-  // its target ID: a B for a burst still in the issue stage, or for no burst at all, waits
-  // (take_b; a protocol error stalls rather than completing another burst). A slot freed in
-  // the cycle the stage pushes is never the slot pushed, and the pushed slot's count of older
-  // writes leaves the freed one out.
+  // A local slot whose turn has come and a B take the stage by turns (b_turn): after a local
+  // answer the next B that matches goes first, so a stream of local answers never starves the
+  // target's B. A B completes only the oldest write of its target ID: a B for a burst still in the
+  // issue stage, or for no burst at all, waits (take_b; a protocol error stalls rather than
+  // completing another burst). A slot freed in the cycle the stage pushes is never the slot
+  // pushed, and the pushed slot's count of older writes leaves the freed one out.
   const auto any_local = any_of(l, eligible_local);
   const auto any_match = l.bind("w.id_match", any_match_expr);
+  const auto b_turn = l.state("w.b_turn", 1);
   // Responses leave face.through a two-entry stage (beat_stage.hpp): a completion enters while the
   // spare entry is empty, so BREADY reads that register and one B passes per cycle.
   auto bspare = l.state("w.response_spare", 1);
   const auto b_owed = timeout ? l.bind("timeout.b_owed", any_of(l, owed)) : zero;
-  const auto [b_fire, load] = take_b(held_b, bspare, any_local, any_match, b_owed);
+  const auto [b_fire, load] =
+      take_b(held_b, bspare, l.both(any_local, l.inv(b_turn)), any_local, any_match, b_owed);
   if (!ilv)
     bdone = bpop = l.both(active(bf), in("wrsp", "ready", 1));
   if (!(two_part))
     b_slot = first_of(l, matched, std::max(1U, index_bits));
   const auto local_slot = first_of(l, eligible_local, std::max(1U, index_bits));
-  const auto local_fire = l.bind("w.local_fire", active(l.both(l.inv(bspare), any_local)));
+  const auto local_fire =
+      l.bind("w.local_fire", active(l.both(l.inv(bspare), l.both(any_local, l.inv(b_fire)))));
+  l.b.update(b_turn, l.b.select(local_fire, one, l.b.select(b_fire, zero, b_turn)));
   const auto freed = l.b.select(local_fire, local_slot, b_slot);
   const auto b_slot_part = two_part ? pick_slot(&WriteSlot::b_part, b_slot) : zero;
   const auto b_completes =

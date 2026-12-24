@@ -3092,11 +3092,11 @@ bool axi4_outlet_control(const std::string &name) {
       "r.unissued",     "r.head",           "r.tail",          "r.issue",      "r.full",
       "r.beat",         "r.response_first", "r.response_last", "pool.count",   "w.head_pending",
       "w.head_beat_in", "pool.read_first",  "pool.write_turn"};
-  // The W, B and R stage flags and the read receive pointer.
+  // The W, B and R stage flags, the turn of B against local answers and the read receive pointer.
   static const std::set<std::string> stage_controls{
       "w.spare",           "w.beat_last",      "w.beat_drop", "w.spare_last",  "w.spare_drop",
       "r.spare",           "r.receive",        "r.received",  "r.spare_first", "r.spare_last",
-      "r.spare_exclusive", "w.response_spare", "w.b_parked",  "r.data_head"};
+      "r.spare_exclusive", "w.response_spare", "w.b_parked",  "r.data_head",   "w.b_turn"};
   // The read entries' receive state and the delayed pool releases.
   static const std::set<std::string> entry_controls{
       "r.current",     "r.response_index", "r.held_id",         "r.held_source",     "r.held_tag",

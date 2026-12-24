@@ -283,6 +283,7 @@ bool is_outlet_control(const std::string &name) {
                                            "w.spare_drop",
                                            "w.response_spare",
                                            "w.b_parked",
+                                           "w.b_turn",
                                            "w.fixed_shown",
                                            "w.b_comp_excl",
                                            "pool.count",

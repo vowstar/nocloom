@@ -1105,6 +1105,8 @@ void CompactOutletLowering::build() {
   const auto b_loc_pos = l.state("w.b_loc.pos", w_index_bits);
   const auto b_loc_key = target_id_bits ? l.state("w.b_loc.key", target_id_bits) : zero;
   const auto b_loc_is_nat = timeout ? l.state("w.b_loc.is_nat", 1) : zero;
+  // Set by a local answer, cleared by a target B: the next matching B goes before the next local.
+  const auto b_turn = !p.read_only ? l.state("w.b_turn", 1) : zero;
 
   const auto bhold_valid = l.state("w.bhold.valid", 1);
   const auto bhold_row = l.state("w.bhold.row", w_index_bits);
@@ -2462,11 +2464,16 @@ void CompactOutletLowering::build() {
                            l.both(l.both(b_row_lock, l.inv(b_row_excl_fail)), l.eq(b_cap_code, 0)))
                   : zero;
 
-  // Update registered local-write pre-selection and b_parked.
-  const auto b_loc_load = active(l.both(l.inv(b_loc_valid), any_local_b));
+  // Update registered local-write pre-selection and b_parked. After a local answer a matching
+  // target B waits for no further local answer: the pre-selection stays empty until it is taken.
+  const auto b_net_first = l.every(std::array{b_turn, b_has_cand, any_b_match});
+  const auto b_loc_load =
+      active(l.both(l.inv(b_loc_valid), l.both(any_local_b, l.inv(b_net_first))));
   const auto b_loc_pos_adj = borrow_decrement(
       l, b_local_pos_idx, l.both(b_retire_row_evt, l.below(b_done_pos, b_local_pos_idx)), zero);
   l.b.update(b_loc_valid, l.pick(b_loc_load, one, l.pick(b_use_loc_ret, zero, b_loc_valid)));
+  if (!p.read_only)
+    l.b.update(b_turn, l.pick(b_use_loc_ret, one, l.pick(b_net_fire, zero, b_turn)));
   l.b.update(b_loc_row, l.pick(b_loc_load, b_local_row_idx, b_loc_row));
   l.b.update(b_loc_pos, l.pick(b_loc_load, b_loc_pos_adj, b_loc_pos));
   if (target_id_bits)
