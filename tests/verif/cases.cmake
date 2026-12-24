@@ -119,6 +119,12 @@ nocloom_verif_case(NAME verif_refused_fixed_reads LAYER rtl TIER focused TIMEOUT
   MEMORY_MB 2048 CONTRACTS AXI.WIDTH.ENDPOINT
   COMMAND ${NLV_RUN} --case ${NLV_CASES}/refused_fixed_reads.py --cli $<TARGET_FILE:nocloom_cli>
     --jobs 4)
+# Bursts from a wide target into a narrower one of the same page.
+nocloom_verif_case(NAME verif_packet_window_width LAYER rtl TIER focused TIMEOUT 300 PROCESSORS 4
+  FEATURES axi4 apb width outstanding ci
+  MEMORY_MB 2048 CONTRACTS AXI.ROUTE.LOCAL_OFFSET AXI.WIDTH.ENDPOINT
+  COMMAND ${NLV_RUN} --case ${NLV_CASES}/packet_window_width.py --cli $<TARGET_FILE:nocloom_cli>
+    --jobs 4)
 
 nocloom_verif_case(NAME verif_qos_outstanding LAYER rtl TIER focused TIMEOUT 300
   FEATURES axi4 qos arbiter MEMORY_MB 2048

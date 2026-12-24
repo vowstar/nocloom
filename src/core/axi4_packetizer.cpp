@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <iterator>
 #include <map>
 #include <numeric>
 #include <span>
@@ -682,12 +683,64 @@ struct PacketizerLowering {
         },
         [&](const Axi4PacketWindow &w) { return read ? read_pack(w) : w.pack_bytes; });
   }
+  // The address ranges that share a 4 KiB page with a window of a larger packing word. An earlier
+  // window takes its addresses out of a later one that holds it.
+  struct PackRange {
+    std::uint64_t base, end, word;
+  };
+  std::vector<PackRange> narrower_ranges(bool read) const {
+    const auto word = [&](const Axi4PacketWindow &w) { return read ? read_pack(w) : w.pack_bytes; };
+    std::vector<PackRange> out;
+    for (std::size_t k = 0; k < p.windows.size(); ++k) {
+      const auto &w = p.windows[k];
+      std::vector<PackRange> ranges{{w.window.base, w.window.base + w.window.size, word(w)}};
+      for (std::size_t n = 0; n < k; ++n) {
+        const auto base = p.windows[n].window.base, end = base + p.windows[n].window.size;
+        std::vector<PackRange> rest;
+        for (const auto &r : ranges) {
+          if (r.base < std::min(r.end, base))
+            rest.push_back({r.base, std::min(r.end, base), r.word});
+          if (std::max(r.base, end) < r.end)
+            rest.push_back({std::max(r.base, end), r.end, r.word});
+        }
+        ranges = std::move(rest);
+      }
+      std::ranges::copy_if(ranges, std::back_inserter(out), [&](const PackRange &r) {
+        return std::ranges::any_of(p.windows, [&](const Axi4PacketWindow &x) {
+          return r.word < word(x) && r.base / 4096 <= (x.window.base + x.window.size - 1) / 4096 &&
+                 x.window.base / 4096 <= (r.end - 1) / 4096;
+        });
+      });
+    }
+    return out;
+  }
+  // The packing word of a whole INCR or split WRAP: the smallest of the windows it touches, so a
+  // later packet never leaves in words wider than its target. Other bursts stay in one window.
+  ValueId burst_pack_of(const Fields &f, ValueId cut, const Key &at, bool read) {
+    auto word = pack_of(at, read);
+    const auto ranges = narrower_ranges(read);
+    if (ranges.empty())
+      return word;
+    const auto mask = container_of(f);
+    const auto box = top_of(start_of(f), mask);
+    const auto first = l.pick(cut, box.base, widen(start_of(f)));
+    const auto last =
+        l.pick(cut, box.last, l.plus(floor_to(widen(start_of(f)), f.at("size")), mask));
+    const auto runs = l.either(l.eq(f.at("burst"), 1), cut);
+    for (const auto &r : ranges) {
+      const auto touches =
+          l.both(l.inv(l.below(last, l.num(wide, r.base))), l.below(first, l.num(wide, r.end)));
+      word =
+          l.pick(l.both(runs, touches), l.lesser(word, l.num(3, std::bit_width(r.word) - 1)), word);
+    }
+    return word;
+  }
   // Packing: an INCR (or a split WRAP run) narrower than the packing word, or of
   // one beat of it, goes out in packing words: AxADDR kept, AxLEN the words it
   // covers, AxSIZE the packing word for several words or the smallest size
   // covering the bytes of one. A folded WRAP covers its container from its base.
   ValueId packs_of(const Fields &f, ValueId cut, const Key &at, bool read) {
-    const auto word = pack_of(at, read);
+    const auto word = burst_pack_of(f, cut, at, read);
     auto eligible = l.either(l.below(f.at("size"), word),
                              l.both(l.eq(f.at("length"), 0), l.same(f.at("size"), word)));
     if (read) {
@@ -756,7 +809,7 @@ struct PacketizerLowering {
   // page (13 bits, the top included).
   // The packed packet of `packet` (its stop is the end of the bytes it covers); whole: it covers
   // its WRAP container (a folded WRAP, or a packed one from its start).
-  Packed packed_of(const Fields &f, ValueId start, const Packet &packet, ValueId fold,
+  Packed packed_of(const Fields &f, ValueId start, const Packet &packet, ValueId fold, ValueId cut,
                    const Key &window, ValueId whole, bool read = false) {
     constexpr unsigned pw = 13;
     const auto mask_of = [&](ValueId k) { return l.b.slice(low_mask(k), 0, pw); };
@@ -765,7 +818,7 @@ struct PacketizerLowering {
     const auto from = l.pick(whole, l.page_offset(box.base), at);
     const auto to = l.pick(whole, l.inc(l.page_offset(box.last)), packet.stop);
     // A folded WRAP is one source word: the width conversion gathers it back.
-    const auto word = l.pick(fold, word_size, pack_of(window, read));
+    const auto word = l.pick(fold, word_size, burst_pack_of(f, cut, window, read));
     // Words from the word holding `from` to the one holding the last byte: to's word index,
     // rounded up, less from's (known before `to`), as two differences picked by the round-up.
     const auto top_word = l.shr(to, word, lw), first_word = l.shr(from, word, lw);
@@ -856,7 +909,7 @@ struct PacketizerLowering {
     w.packet = packet_of(w.start, beat_key.at(w.start), v.at("size"), v.at("burst"), v.at("cache"),
                          rem, p.exclusive ? std::optional{v.at("lock")} : std::nullopt,
                          write_lock_hint, w.cut, w.box, w.exact, false, atomic);
-    w.packed = packed_of(v, w.start, w.packet, w.fold, start_key,
+    w.packed = packed_of(v, w.start, w.packet, w.fold, w.cut, start_key,
                          align_write_any ? l.either(w.fold, w.wrap_pack) : w.fold);
     if (align_write_any) {
       const auto sw = floor_to(widen(w.start), word_size);
@@ -1403,7 +1456,7 @@ void PacketizerLowering::write_request() {
   const auto inner_now = l.both(packet_last, l.inv(wi.at("last")));
   // Packed beats collect into one source word by strobe; the word goes out when the next beat
   // leaves it (a folded WRAP: after its last beat) or the packet ends.
-  const auto wword = pack_of(start_key);
+  const auto wword = burst_pack_of(wi, wcut, start_key, false);
   // Every beat of a decode miss packet leaves at once as one aligned four-byte fragment (the first
   // its head, see miss_counts). The window: the packet start's decode as it begins, else pstart's.
   const auto window_key = beat_key.at(pstart_now, std::pair{l.inv(begins), pstart});
@@ -1668,7 +1721,7 @@ void PacketizerLowering::read_request() {
         packet_of(start_of(ri), rstart_key, ri.at("size"), ri.at("burst"), ri.at("cache"), whole,
                   p.exclusive ? std::optional{ri.at("lock")} : std::nullopt, read_lock_hint, zero,
                   box, zero, true);
-    const auto rpacked = packed_of(ri, start_of(ri), rpacket, rfold_now, rstart_key,
+    const auto rpacked = packed_of(ri, start_of(ri), rpacket, rfold_now, zero, rstart_key,
                                    align_any ? l.either(rfold_now, rwrap_now) : rfold_now, true);
     len_now = l.pick(rpack_now, rpacked.length, rpacket.length);
     size_now = l.pick(rpack_now, rpacked.size, ri.at("size"));
@@ -1785,7 +1838,7 @@ void PacketizerLowering::read_request() {
     r.wrap_plan = align_any ? l.pick(ridle, r.wrap_now, rwrap) : zero;
     const auto fold_plan = l.pick(ridle, rfold_now, rfold);
     const auto window = start_key.at(v.at("start_address"), std::pair{busy, d.at("start_address")});
-    r.packed = packed_of(r.view, r.cur_start, r.packet, fold_plan, window,
+    r.packed = packed_of(r.view, r.cur_start, r.packet, fold_plan, r.cut_eff, window,
                          align_any ? l.either(fold_plan, r.wrap_plan) : fold_plan, true);
     r.packed.start = wrap_target_start(r.packed.start, r.wrap_plan, window);
     r.pack_plan = l.pick(ridle, r.pack_now, rpack);
@@ -1890,7 +1943,7 @@ void PacketizerLowering::read_response() {
     shape["wrap_tail_beats"] = l.pick(l.both(enabled, rwrap_now), l.fit(beats, lw), l.num(lw, 0));
   }
   if (!slim_ctx)
-    shape["word"] = pack_of(rstart_key, true);
+    shape["word"] = burst_pack_of(ri, rcut_now, rstart_key, true);
   if (slim_ctx) {
     if (align_any)
       shape["playback"] =
