@@ -89,6 +89,44 @@ initiator port is answered. Declare this as a wait of the target's `response`
 for the initiator's `request`. The graph then follows that request through the
 network to its response.
 
+## Reads of several transfers
+
+A full AXI target takes each read packet as one burst. Every other target
+takes one transfer at a time. A read packet longer than one transfer becomes
+several transfers there, for example an AXI burst at an AXI4-Lite or APB
+target, or a 64-bit read at a 32-bit one. With `fixed_bursts: single`, each
+beat of a FIXED burst is one transfer. TL-UH messages are naturally aligned, so
+an unaligned read can take several. The data returns as one response
+packet. The packet keeps every link and output of its response path, and the
+response port of its initiator, from its first word to its last.
+
+Between two of these transfers the component can wait as its declaration
+states. A response that needs one of the places then waits too. The graph has
+this wait. A declared wait on either channel of such a target also applies to
+each place of the response path of the read where one of these responses can
+be behind the packet.
+
+| Response behind the packet | Condition |
+| --- | --- |
+| To another initiator | Its route passes the same link or output |
+| A write response to the same initiator | The initiator has `max_outstanding` above 1, and its write responses return on the same path as its read data |
+| A read response to the same initiator from another target | The initiator has `max_outstanding` above 1 and an ID port |
+
+The dependency file has an `external_wait` edge from `waits_for` to each such
+link or output. A cycle through one of them is rejected like any other. Its
+note names the read, and the fix line lists what applies.
+
+```text
+note: response link sw -> cpu waits for initiator bridge_out request in a read of target bridge_in by initiator cpu that takes several transfers and keeps this path between them, external component bridge at external_components[0].waits[0]
+note: Fix: limit the read packets of cpu at bridge_in to one transfer with transport.packet_limits, set max_outstanding of cpu to 1, or change the component so that a declared wait of this cycle does not exist.
+```
+
+| Change | Effect |
+| --- | --- |
+| A [packet limit](packets.md#bounded-packets) of one target word for the pair | Each packet is one transfer. A full AXI initiator as wide as the target or narrower can have it. It does not cut FIXED bursts at a target with `fixed_bursts: single`. It also does not cut narrow reads that start inside a word at an AHB target or a TL-UL target with one context. The check ignores the limit there |
+| `max_outstanding: 1` on the initiator | No second response of this initiator exists. It helps when no other initiator shares the path |
+| `len_width: 0` on an AXI initiator that is no wider than the target | Each read is one transfer. An initiator whose protocol has no bursts needs no change |
+
 ## Requirements on the component
 
 | Requirement | Reason |
@@ -200,6 +238,9 @@ Each fix line also allows changing the component to remove a declared wait of
 the cycle. Giving the two request routes different links removes the cycle
 above. A connection from `bridge_out` to `bridge_in` closes a cycle along its
 own route, so its fix line asks to disconnect that pair.
+
+The check is conservative and rejects a few networks that cannot stop. To pass,
+remove one wait of the listed cycle. The notes name the settings that do this.
 
 ## Certificate
 

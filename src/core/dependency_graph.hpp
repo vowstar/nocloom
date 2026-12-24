@@ -97,6 +97,17 @@ struct DeclaredWait {
   std::optional<std::uint64_t> min_write_responses = std::nullopt;
   bool operator==(const DeclaredWait &) const = default;
 };
+// A read that a declared wait of its target can stop part way. One read packet of `source` becomes
+// several transfers of `target`, the response returns as one packet, and the packet keeps `node`
+// of its response path between two transfers. `declared` indexes DependencyGraph::declared. own:
+// only other responses of `source` use the node. limit: a packet limit of the pair can make each
+// read packet one transfer.
+struct HeldRead {
+  std::uint32_t declared = 0, node = 0;
+  std::string source, target;
+  bool own = false, limit = false;
+  bool operator==(const HeldRead &) const = default;
+};
 // The routes that give an endpoint level edge, by flow pair name. Kept only with declared external
 // components, whose cycle report lists them.
 struct DependencyCause {
@@ -112,6 +123,7 @@ struct DependencyGraph {
   std::vector<DependencyPremise> unmet;      // in clause, then subject order
   std::vector<ExternalComponent> components; // as declared
   std::vector<DeclaredWait> declared;        // by component, then wait
+  std::vector<HeldRead> held;                // by declared wait, then node
   std::vector<DependencyCause> causes;       // by from, then to
   // The name a cycle report gives an endpoint level node, by node; with causes only.
   std::vector<std::pair<std::uint32_t, std::string>> shown;

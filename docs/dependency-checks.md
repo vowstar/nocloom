@@ -172,6 +172,10 @@ to a write-side input, or disable a generated gate's wake.
 
 ## What acyclicity means
 
+A declared wait can reach a link or an output on the response path that a
+[read of several transfers](external-components.md#reads-of-several-transfers)
+keeps between transfers.
+
 Ranks in `nocloom_<name>.dependency.json` rise along every edge when
 `result.status` is `no_cycle`. No closed chain of modeled waits can form inside
 that graph.

@@ -643,6 +643,84 @@ TEST_CASE("A shared-link cycle through response_blocks_accept is rejected",
                           "request route: cpu to bridge_in") != diagnostics.front().notes.end());
 }
 
+TEST_CASE("A read of several transfers carries the wait of its target to its response path",
+          "[external-components]") {
+  // cpu reads the bridge inlet and mem. The inlet answers only after the network takes the request
+  // of the bridge outlet, which goes to mem. An AXI4-Lite inlet answers a burst word by word, and
+  // the words return as one packet that keeps the response port of cpu. An answer of mem to cpu
+  // then waits behind the packet, mem keeps its slot, and the request of the outlet waits for mem.
+  const auto text = [](const std::string &cpu, const std::string &inlet, const std::string &more) {
+    return "schema_version: 10\nname: held\naddress_width: 32\n"
+           "reset_ports: [{name: reset_n}]\ntest_ports: [{name: test}]\n"
+           "clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n, test_port: "
+           "test}]\n"
+           "initiators:\n"
+           "  - {name: cpu, clock_domain: main, protocol: axi4, data_width: 32, len_width: 8, " +
+           cpu +
+           "}\n"
+           "  - {name: bridge_out, clock_domain: main, protocol: axi4, data_width: 32, id_width: "
+           "2, len_width: 8}\n"
+           "targets:\n"
+           "  - {name: bridge_in, clock_domain: main, data_width: 32, attributes: amba, " +
+           inlet +
+           ", mappings: [{base: '0x0', size: '0x10000'}]}\n"
+           "  - {name: mem, clock_domain: main, protocol: axi4, data_width: 32, attributes: amba, "
+           "id_width: 4, len_width: 8, mappings: [{base: '0x10000', size: '0x10000'}]}\n"
+           "connectivity:\n  cpu: [bridge_in, mem]\n  bridge_out: [mem]\n" +
+           more +
+           "external_components:\n"
+           "  - {name: bridge, initiators: [bridge_out], targets: [bridge_in], waits: [{channel: "
+           "{target: bridge_in, direction: response}, waits_for: {initiator: bridge_out, "
+           "direction: request}}]}\n"
+           "output: {backend: verilog, language: verilog_2001}\n";
+  };
+  const auto accepted = [&](const std::string &yaml) {
+    const auto def = parsed(yaml);
+    return static_cast<bool>(validate(def.definition, def.options, &def.sources));
+  };
+  const std::string lite = "protocol: axi4_lite", several = "id_width: 2, max_outstanding: 4";
+  const auto diagnostics = rejected_yaml(text(several, lite, ""));
+  REQUIRE(diagnostics.size() == 1);
+  CHECK(diagnostics.front().code == "NCL_COMPONENT_WAIT_CYCLE");
+  CHECK(diagnostics.front().field == "external_components[0].waits[0]");
+  const auto &notes = diagnostics.front().notes;
+  CHECK(std::ranges::any_of(notes, [](const std::string &note) {
+    return note.find("waits for initiator bridge_out request in a read of target bridge_in by "
+                     "initiator cpu that takes several transfers and keeps this path between "
+                     "them, external component bridge at external_components[0].waits[0]") !=
+           std::string::npos;
+  }));
+  REQUIRE_FALSE(notes.empty());
+  CHECK(notes.back() ==
+        "Fix: limit the read packets of cpu at bridge_in to one transfer with "
+        "transport.packet_limits, set max_outstanding of cpu to 1, or change the component so "
+        "that a declared wait of this cycle does not exist.");
+  // One request in flight: no other answer to cpu exists while the read returns.
+  CHECK(accepted(text("id_width: 2, max_outstanding: 1", lite, "")));
+  // Each read packet is one transfer of the inlet.
+  CHECK(accepted(text(several, lite,
+                      "transport:\n  packet_limits:\n    - {source: cpu, target: bridge_in, "
+                      "max_bytes: 4}\n")));
+  // The limit does not cut a FIXED burst, which the inlet serves one beat at a time.
+  const auto fixed = rejected_yaml(text(several, lite + ", fixed_bursts: single",
+                                        "transport:\n  packet_limits:\n    - {source: cpu, "
+                                        "target: bridge_in, max_bytes: 4}\n"));
+  REQUIRE(fixed.size() == 1);
+  CHECK(fixed.front().code == "NCL_COMPONENT_WAIT_CYCLE");
+  REQUIRE_FALSE(fixed.front().notes.empty());
+  CHECK(fixed.front().notes.back() ==
+        "Fix: set max_outstanding of cpu to 1, or change the component so that a declared wait of "
+        "this cycle does not exist.");
+  // A full AXI inlet takes the burst as one transfer.
+  CHECK(accepted(text(several, "protocol: axi4, id_width: 4, len_width: 8", "")));
+  // Separate paths: the write answers of mem pass the read packet, a read answer of another ID
+  // does not.
+  CHECK_FALSE(accepted("read_write: separate\n" + text(several, lite, "")));
+  CHECK(accepted("read_write: separate\n" + text("id_width: 0, max_outstanding: 4", lite, "")));
+  // An APB inlet is the same as an AXI4-Lite one.
+  CHECK_FALSE(accepted(text(several, "protocol: apb4", "")));
+}
+
 TEST_CASE("Component wait cycles are checked across separate paths, route classes and target flows",
           "[external-components]") {
   // Separate read and write paths: shared request link closes a cycle; separating routes removes

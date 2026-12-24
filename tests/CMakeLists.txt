@@ -85,6 +85,14 @@ set_tests_properties(exclusive_axi3_cache PROPERTIES
   LABELS "rtl;exclusive;focused;ci"
   ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
 nocloom_test_memory(3584 exclusive_axi3_cache)
+# A read that its target answers in several transfers, and a declared wait of that target.
+add_test(NAME external_wait_held_read
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/external_wait_held_read.py
+    --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/external_wait_held_read)
+set_tests_properties(external_wait_held_read PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 900 LABELS "rtl;focused;ci")
+nocloom_test_memory(1024 external_wait_held_read)
+
 add_test(NAME exclusive_local_alias
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/exclusive_alias.py
     --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/exclusive_local_alias)

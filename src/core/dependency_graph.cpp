@@ -319,6 +319,15 @@ private:
     auto previous = endpoint(!response, route.entry, response);
     auto from = route.entry;
     auto from_name = from;
+    const bool reads = g.graph.carried != Carried::Writes && (!plan.exchange.mixed || read);
+    const bool writes = g.graph.carried != Carried::Reads && (!plan.exchange.mixed || !read);
+    const auto use = [&](std::uint32_t at) {
+      if (!response)
+        return;
+      path_users[at].push_back({route.entry, route.exit, reads, writes});
+      if (reads)
+        read_steps[{route.entry, route.exit}].push_back(at);
+    };
     for (std::size_t i = 0; i <= route.nodes.size(); ++i) {
       const bool last = i == route.nodes.size();
       const auto &to = i < route.nodes.size() ? route.nodes[i] : route.exit;
@@ -327,6 +336,7 @@ private:
       const auto link = path_step("link", path_lane(name, read && link_named(name).split), {}, g,
                                   from_name, to_name);
       endpoint_edge(link, previous, rule, routes);
+      use(link);
       previous = link;
       if (!last) {
         const bool exits = i + 1 == route.nodes.size();
@@ -336,6 +346,7 @@ private:
         const auto step =
             path_step("output", key, scope + to, g, to_name, exits ? next : switch_name(next));
         endpoint_edge(step, previous, rule, routes);
+        use(step);
         previous = step;
       }
       from = to;
@@ -343,6 +354,97 @@ private:
     }
     endpoint_edge(endpoint(response, route.exit, response), previous, rule, routes);
   }
+  // A link or an output of a response path with the routes through it, and the steps of the read
+  // responses of each pair. A graph with mixed links has a pass for writes and one for reads.
+  struct PathUser {
+    std::string target, source;
+    bool reads = false, writes = false;
+  };
+  std::unordered_map<std::uint32_t, std::vector<PathUser>> path_users;
+  std::map<Key, std::vector<std::uint32_t>> read_steps;
+  // The bytes that one transfer of a target without bursts always covers. A TL-UH message is
+  // naturally aligned, and only a TileLink initiator always sends such reads. An unaligned read
+  // takes several messages of one word or more.
+  static std::uint64_t transfer_bytes(const SourcePlan &s, const TargetPlan &t) {
+    const bool aligned =
+        s.external_protocol == Protocol::TlUl || s.external_protocol == Protocol::TlUh;
+    if (t.external_protocol == Protocol::TlUh)
+      return aligned ? t.tl_max_transfer_bytes : t.data_bits / 8;
+    const bool apb = t.external_protocol == Protocol::Apb2 ||
+                     t.external_protocol == Protocol::Apb3 ||
+                     t.external_protocol == Protocol::Apb4 || t.external_protocol == Protocol::Apb5;
+    return (apb ? t.apb_bits : t.data_bits) / 8;
+  }
+  // Packet limits do not cut a FIXED burst. A target that serves its beats one at a time gets one
+  // transfer for each beat. An AHB outlet, also behind TL-UL with one context, keeps the beats of
+  // a narrow read that starts inside a word, so one word can take several transfers.
+  static bool uncut_beats(const SourcePlan &s, const TargetPlan &t) {
+    return full_axi(s.external_protocol) && s.axi_len_bits.value_or(0) != 0 &&
+           (t.fixed_single || t.protocol == Protocol::AhbLite);
+  }
+  // Whether one read packet of a pair can become two or more transfers of its target. A full AXI
+  // target takes each packet as one burst. Every other target takes one transfer at a time, and
+  // its adapter returns the transfers of a packet as one response packet.
+  bool several_transfers(const PairPlan &pair) const {
+    const auto &s = plan.sources[pair.source];
+    const auto &t = plan.targets[pair.target];
+    if (s.write_only || full_axi(t.external_protocol))
+      return false;
+    if (uncut_beats(s, t))
+      return true;
+    auto packet = buffer_min_bytes(s);
+    if (const auto limits = pair_limits(plan, pair); limits.error.empty()) {
+      packet = std::min(packet, limits.max_bytes);
+      if (limits.boundary_bytes)
+        packet = std::min(packet, limits.boundary_bytes);
+    }
+    return packet > transfer_bytes(s, t);
+  }
+  // A response packet keeps every link and output of its path from its first word to its last.
+  // The read of several transfers gets its later words only after the target takes and answers
+  // the next transfer, so a declared wait of the target also stops what waits behind the packet:
+  // a response of another initiator on a shared step, or another response of the same initiator.
+  // The same initiator has one only with two requests in flight, a write beside the read where
+  // both return on this step, or a read of another ID.
+  void held_reads() {
+    for (std::uint32_t k = 0; k < declared.size(); ++k) {
+      const auto &wait = facts.components[declared[k].component].waits[declared[k].wait];
+      if (wait.channel.role != EndpointRole::Target)
+        continue;
+      const auto &target = wait.channel.endpoint;
+      const auto ti = plan.target_index(target);
+      for (const auto &pair : plan.pairs) {
+        if (pair.target != ti || !several_transfers(pair))
+          continue;
+        const auto &s = plan.sources[pair.source];
+        const auto steps = read_steps.find({target, s.name});
+        if (steps == read_steps.end())
+          continue;
+        const bool ids = full_axi(s.external_protocol) && s.id_bits.value_or(0) != 0;
+        const bool limit = full_axi(s.external_protocol) &&
+                           s.engine_bits / 8 <= transfer_bytes(s, plan.targets[ti]) &&
+                           !uncut_beats(s, plan.targets[ti]);
+        for (const auto at : steps->second) {
+          bool other = false, own = false;
+          for (const auto &user : path_users.at(at)) {
+            if (user.target == target)
+              continue;
+            const auto &u = plan.sources[source_index(user.source)];
+            const bool reads = user.reads && !u.write_only, writes = user.writes && !u.read_only;
+            if (user.source != s.name)
+              other = other || reads || writes;
+            else
+              own = own || (s.outstanding > 1 && (writes || (reads && ids)));
+          }
+          if (!other && !own)
+            continue;
+          edge(declared[k].from, at, DependencyRule::External);
+          held_reads_.push_back({k, at, s.name, target, !other, limit});
+        }
+      }
+    }
+  }
+  std::vector<HeldRead> held_reads_;
 
   // The stages of a link in flow order, chained toward the word before them; the node a stall
   // enters at, which is `word` itself without stages. When mirror is set (a split source's
@@ -1572,6 +1674,7 @@ private:
         }
         edge(from, declared.back().to, DependencyRule::External);
       }
+    held_reads();
   }
   std::vector<DeclaredWait> declared;
   DependencyGraph finish() {
@@ -1611,6 +1714,13 @@ private:
         wait.removed = position[*wait.removed];
     }
     g.declared = std::move(declared);
+    for (auto &read : held_reads_)
+      read.node = position[read.node];
+    std::ranges::sort(held_reads_, {}, [](const HeldRead &h) {
+      return std::tie(h.declared, h.node, h.source, h.target);
+    });
+    held_reads_.erase(std::unique(held_reads_.begin(), held_reads_.end()), held_reads_.end());
+    g.held = std::move(held_reads_);
     g.components = facts.components;
     for (auto &[ends, routes] : causes)
       g.causes.push_back(
@@ -1915,11 +2025,19 @@ EndpointViewReport check_endpoint_view(const DependencyGraph &graph) {
       return std::ranges::binary_search(original, w.from) &&
              std::ranges::binary_search(original, w.to);
     });
+    // A read that a declared wait stops part way has the wait at a step of its response path.
+    const auto read = std::ranges::find_if(graph.held, [&](const HeldRead &h) {
+      return std::ranges::binary_search(original, graph.declared[h.declared].from) &&
+             std::ranges::binary_search(original, h.node);
+    });
     std::vector<std::uint32_t> compact_cycle;
     EndpointCycle entry;
-    if (wait != graph.declared.end()) {
-      entry.declared_wait = static_cast<std::size_t>(wait - graph.declared.begin());
-      const auto from = compact(wait->from), to = compact(wait->to);
+    if (wait != graph.declared.end() || read != graph.held.end()) {
+      const bool direct = wait != graph.declared.end();
+      entry.declared_wait =
+          direct ? static_cast<std::size_t>(wait - graph.declared.begin()) : read->declared;
+      const auto from = compact(graph.declared[*entry.declared_wait].from),
+                 to = compact(direct ? wait->to : read->node);
       if (from == to) {
         compact_cycle = {from};
       } else {
@@ -1998,9 +2116,25 @@ std::vector<std::string> declared_cycle(const DependencyGraph &g, const Dependen
   std::vector<std::string> lines;
   std::vector<std::string> common_routes;
   bool declared = false, routed = false, steps = false, all_routed = true;
+  const HeldRead *read = nullptr;
   for (std::size_t i = 0; i < f.cycle.size(); ++i) {
     const auto from = f.cycle[i], to = f.cycle[(i + 1) % f.cycle.size()];
     auto cause = declarations(from, to);
+    if (cause.empty()) {
+      // The wait of a read that the target answers in several transfers, at a step of its path.
+      const auto held = std::ranges::find_if(g.held, [&](const HeldRead &h) {
+        return g.declared[h.declared].from == from && h.node == to;
+      });
+      if (held != g.held.end()) {
+        const auto &w = g.declared[held->declared];
+        cause = "a read of target " + held->target + " by initiator " + held->source +
+                " that takes several transfers and keeps this path between them, external "
+                "component " +
+                g.components[w.component].name + " at external_components[" +
+                std::to_string(w.component) + "].waits[" + std::to_string(w.wait) + "]";
+        read = read ? read : &*held;
+      }
+    }
     declared = declared || !cause.empty();
     if (cause.empty()) {
       if (const auto at =
@@ -2028,7 +2162,16 @@ std::vector<std::string> declared_cycle(const DependencyGraph &g, const Dependen
   if (!declared)
     return {};
   const bool self_loop = routed && all_routed && !common_routes.empty();
-  lines.push_back(declared_fix(steps, routed, self_loop));
+  if (read && (read->limit || read->own))
+    lines.push_back(
+        "Fix: " +
+        (read->limit ? "limit the read packets of " + read->source + " at " + read->target +
+                           " to one transfer with transport.packet_limits, "
+                     : std::string()) +
+        (read->own ? "set max_outstanding of " + read->source + " to 1, " : std::string()) +
+        "or change the component so that a declared wait of this cycle does not exist.");
+  else
+    lines.push_back(declared_fix(steps, routed, self_loop));
   return lines;
 }
 
