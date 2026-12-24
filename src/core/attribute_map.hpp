@@ -5,6 +5,15 @@
 #include <optional>
 
 namespace nocloom::detail {
+// The ordinary allocation hints depend on the channel. An exclusive pair
+// must reach its monitor with identical AxCACHE on both channels. AXI3
+// requires a non-cacheable transfer, keeping only the mapped bufferable bit.
+inline ValueId exclusive_target_cache(logic::Logic &l, bool axi3, ValueId lock, ValueId cache,
+                                      ValueId mapped) {
+  const auto locked = axi3 ? l.both(mapped, l.num(4, 1)) : cache;
+  return l.pick(lock, locked, mapped);
+}
+
 // Attribute bits of a burst: bit i follows bits[i], a constant or a flag of the
 // burst's AxCACHE, AxPROT and direction (write is 1 for writes), or bit index of
 // user (an initiator's AxUSER, or the network user flags at a target).

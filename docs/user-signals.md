@@ -56,6 +56,10 @@ PROT keeps its three initiator attributes. AHB maps instruction, privileged,
 bufferable and modifiable before inverting its instruction output. The zero
 preset therefore gives HPROT `0001`.
 
+For [exclusive accesses](exclusive-access.md#cache-attributes) handled
+by an AXI4 or AXI5 target, the incoming AxCACHE bypasses both cache maps.
+Ordinary reads and writes still use the configured maps.
+
 Missing required target attributes produce `NCL_TARGET_ATTRIBUTES`.
 
 Flag names must be distinct. Each initiator drives every flag through

@@ -1,4 +1,4 @@
-"""AXI3 exclusive output cacheability is cleared after attribute mapping."""
+"""Check paired AxCACHE values and ordinary mappings at exclusive targets."""
 
 import argparse
 from pathlib import Path
@@ -10,7 +10,8 @@ def scenario():
     targets, body, checks = [], [], []
     for i, (protocol, mode, mapped) in enumerate((
             ('axi3', 'target', False), ('axi3', 'target', True),
-            ('axi4', 'target', False), ('axi3', 'network', True))):
+            ('axi4', 'target', False), ('axi4', 'target', True),
+            ('axi3', 'network', True))):
         name, base = f't{i}', 0x10000 + 0x1000 * i
         entry = target(name, protocol, base, mode=mode)
         if mapped:
@@ -22,12 +23,16 @@ def scenario():
  check(nl_t_{name}_{channel}cache == expected_cache, "{name}_{channel.upper()}CACHE");
  check(nl_t_{name}_{channel}lock == expected_lock, "{name}_{channel.upper()}LOCK");
 end''')
+        # Exercise both directions of the allocation hint before the full sweep.
+        exclusive = (10, 6, *(c for c in range(16) if c not in (10, 6)))
         for lock in (1, 0):
-            for cache in (range(16) if lock else (0, 1, 2, 3, 6, 7, 10, 11, 14, 15)):
+            for cache in (exclusive if lock else (0, 1, 2, 3, 6, 7, 10, 11, 14, 15)):
                 low = cache & 3
                 lookup = int(bool(cache & 12))
                 read = 15 if mapped else low | (cache & 4) | (lookup << 3)
                 write = 15 if mapped else low | (lookup << 2) | (cache & 8)
+                if lock and protocol == 'axi4' and mode == 'target':
+                    read = write = cache
                 # AXI3 reserves RA or WA without C, so only bufferable remains.
                 if lock and protocol == 'axi3' and mode == 'target':
                     read &= 1
@@ -53,7 +58,19 @@ def main():
     parser.add_argument('--cli', required=True)
     parser.add_argument('--work', type=Path, required=True)
     args = parser.parse_args()
-    run(args.cli, args.work.resolve(), *scenario())
+    for source, slots in (('axi4', 1), ('axi4', 2), ('axi3', 2), ('axi5', 2)):
+        config, body, checks = scenario()
+        initiator = config['initiators'][0]
+        initiator['protocol'] = source
+        initiator['max_outstanding'] = slots
+        for dest in config['targets']:
+            dest['max_outstanding'] = slots
+        if source == 'axi3':
+            # Both tasks issue transactions with ID 1.
+            body = "nl_i_s0_wid = 1;\n" + body
+        if source == 'axi5':
+            initiator['axi5'] = {}
+        run(args.cli, args.work.resolve() / f'{source}_{slots}', config, body, checks)
 
 
 if __name__ == '__main__':

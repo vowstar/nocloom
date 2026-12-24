@@ -789,10 +789,8 @@ struct EngineLowering {
                                      d.at("cache"), d.at("protection"), write)
                     : map_attributes(l, map.prot, d.at("cache"), d.at("protection"), write);
       }
-      // An AXI3 exclusive access is non-cacheable. AXI3 reserves RA or WA without C, so only
-      // the bufferable bit remains.
-      if (field == "cache" && p.axi3 && passthrough)
-        value = l.b.select(d.at("lock"), l.both(value, l.num(4, 1)), value);
+      if (field == "cache" && passthrough)
+        value = exclusive_target_cache(l, p.axi3, d.at("lock"), d.at("cache"), value);
       if (field == "address" && windowed) {
         if (const auto tr = untranslated_desc(d)) {
           if (dynamic_translation())

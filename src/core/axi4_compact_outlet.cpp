@@ -2601,8 +2601,8 @@ void CompactOutletLowering::build() {
     const auto raw_a = w.at(p.start_address ? "start_address" : "address");
     const auto loc_a = windowed ? localized(raw_a) : raw_a;
     auto c_val = map_attributes(l, attr_map.write_cache, w.at("cache"), w.at("protection"), one);
-    if (p.axi3 && passthrough)
-      c_val = l.pick(w.at("lock"), l.both(c_val, l.num(4, 1)), c_val);
+    if (passthrough)
+      c_val = exclusive_target_cache(l, p.axi3, w.at("lock"), w.at("cache"), c_val);
     const auto p_val = map_attributes(l, attr_map.prot, w.at("cache"), w.at("protection"), one);
     l.b.update(aw_addr, l.pick(w_aw_port_load, l.fit(loc_a, p.address_bits), aw_addr));
     l.b.update(aw_len, l.pick(w_aw_port_load, l.fit(w.at("length"), axi_len_bits), aw_len));
@@ -2783,8 +2783,8 @@ void CompactOutletLowering::build() {
       ar_burst_src = l.pick(r_req_merge, rplan.kind, ar_burst_src);
     }
     auto rc_val = map_attributes(l, attr_map.read_cache, r.at("cache"), r.at("protection"), zero);
-    if (p.axi3 && passthrough)
-      rc_val = l.pick(r.at("lock"), l.both(rc_val, l.num(4, 1)), rc_val);
+    if (passthrough)
+      rc_val = exclusive_target_cache(l, p.axi3, r.at("lock"), r.at("cache"), rc_val);
     ValueId loc_ra = windowed ? localized(ar_ra_src) : ar_ra_src;
     if (has_read_cmo) {
       loc_ra = l.pick(r_req_dataless, shareable::line_base(l, loc_ra), loc_ra);

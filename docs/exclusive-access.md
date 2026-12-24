@@ -116,6 +116,22 @@ only with `on_expiry: error`. Otherwise they remain unanswered. With a target
 monitor after timeout, `on_expiry: error` returns SLVERR without EXOKAY, while
 `on_expiry: report` returns no response.
 
+## Cache attributes
+
+Use the same AxCACHE value for both requests in an exclusive pair.
+When an AXI4 or AXI5 target handles the exclusive access, the target
+receives the four incoming cache bits unchanged on both channels. This
+applies even if the target has a custom cache mapping. The interconnect
+does not compare the two requests or repair a mismatch at the initiator.
+
+For example, an exclusive read and write with AxCACHE `0xa` both reach
+the monitor with `0xa`. With the ordinary [AMBA mapping](user-signals.md),
+the same input produces ARCACHE `0xa` and AWCACHE `0xe`.
+
+An AXI3 target handling an exclusive access keeps only the mapped
+bufferable bit. When the network handles the exclusive access, it sends
+ordinary requests to the target and applies the configured mapping.
+
 ## Interaction with atomic transactions
 
 An [AXI5 atomic transaction](axi5-atomic.md) that reaches a target with

@@ -160,6 +160,8 @@ struct AttributeBit {
 // AWCACHE, full AXI and AXI4-Lite AxPROT or APB5 and APB4 PPROT, and the AHB mapping m with
 // HPROT = {m[3], m[2], m[1], ~m[0]}. A target uses the arrays of its protocol.
 struct TargetAttributes {
+  // Exclusive requests handled by AXI4 and AXI5 targets retain the incoming
+  // AxCACHE on both channels, bypassing these two cache maps.
   std::array<AttributeBit, 4> read_cache{};
   std::array<AttributeBit, 4> write_cache{};
   std::array<AttributeBit, 3> prot{};
