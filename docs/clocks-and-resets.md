@@ -71,11 +71,31 @@ Every clock must run during synchronous reset. Clock gates pass their clocks
 while their domains are in reset.
 
 Common reset asserts every reset port together and cancels in-flight
-transactions. Reset one domain alone only without boundary-crossing traffic. For
-each crossing with a reset handshake, hold a one-sided reset low for at least
-`n + 2` opposite-clock cycles. Use the synchronizer stage count for `n`. This
-duration covers `n` stages to synchronize reset assertion, one cycle to clear
-handshake enable and one cycle to observe idle counters.
+transactions. With synchronous registers, keep every port low until each domain
+has sampled its port low on two rising edges of its own clock.
+
+Reset one domain alone only without boundary-crossing traffic. For
+each crossing with a reset handshake, hold a one-sided reset port low for at
+least `n + 2` cycles of the opposite clock. Use the synchronizer stage count
+for `n`. The start of the count depends on the register reset style.
+
+| `output.register_reset` | Start of the count |
+| --- | --- |
+| `asynchronous` | The falling edge of the reset port |
+| `synchronous` | The second rising edge of the domain's own clock that samples the port low |
+
+An opposite-clock edge at the same moment as the start counts. Count only
+clock edges that reach the crossing. New traffic can start as soon as the port
+is high. The crossing accepts it after both sides have opened.
+
+With a reset handshake, each side waits for `n` local edges and a low
+acknowledgment before raising its announcement. The other side samples the
+announcement through `n` stages. Its last sample returns through another
+`n` stages as the acknowledgment. A side needs both its own acknowledged
+announcement and a high sample of the other announcement to pass words.
+
+While a side is closed, each of its rising edges clears its count and slot
+index. A stopped clock postpones these steps.
 
 Without a reset handshake, both sides must assert reset together. They can
 release separately.
@@ -160,6 +180,33 @@ of every domain clock it resets. For a domain with `ratio`, count
 divided-clock edges. With `enable_port`, count the edges the input selects.
 One-sided resets also follow the duration in [reset release](#reset-release).
 A stopped clock leaves registers unchanged, including unknown power-up values.
+
+For an asynchronous FIFO, stop new traffic, drain all transactions and
+isolate the interfaces. Keep both clocks running. Without a reset handshake,
+assert reset on both sides together. Check each direction in
+`network.cdc.cuts` in the map. For each Gray count and handshake signal,
+the old value must leave the sending register and reach the first receiving
+stage before it can sample after release. Include reset distribution,
+clear-to-output delay, data delay, clock skew, setup time and uncertainty.
+Check the minimum pulse width at every asynchronous clear pin. With a
+synchronous clear, allow for any release chain before counting the two
+effective edges.
+
+Before a one-sided reset with a handshake, drain traffic in both directions.
+For each affected FIFO, including the return path, hold reset low for at
+least `n + 2` effective peer cycles, where `n` is the FIFO's
+`synchronizer_stages` value. With synchronous registers,
+the default reset synchronizer clears on the first local rising edge and the
+FIFO clears on the second. Count from the second effective local rising edge
+that samples the port low. Counting from the port transition can lose the
+first words after reset without an error. If one port resets several FIFOs,
+use the latest required release time.
+
+Verify that the resetting side stops before its peer clears the count.
+Both sides need a clock edge that writes zero while the FIFO is
+disabled. Verify this before release. Wait for the handshake to finish before
+resetting either side again. A longer pulse cannot correct a late stop. If you
+cannot verify the sequence, reset both sides together.
 
 With the reset synchronizer, reset enters on the first input-clock edge and
 clears domain registers on the next domain edge in synchronous mode. AHB
