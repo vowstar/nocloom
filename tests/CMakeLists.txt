@@ -315,6 +315,14 @@ add_test(NAME subpage_route_classes_structure COMMAND nocloom_unit "[subpage-rou
 set_tests_properties(subpage_route_classes_structure PROPERTIES
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/unit TIMEOUT 120
   LABELS "unit;quick;ci" PROCESSORS 1)
+add_test(NAME subpage_route_classes
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/subpage_route_classes_bench.py
+    --cli $<TARGET_FILE:nocloom_cli>
+    --work ${CMAKE_CURRENT_BINARY_DIR}/subpage_route_classes)
+set_tests_properties(subpage_route_classes PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 180 PROCESSORS 1
+  LABELS "rtl;quick;ci" ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
+nocloom_test_memory(2048 subpage_route_classes)
 target_sources(nocloom_unit PRIVATE unit/subpage_destinations.cpp)
 add_test(NAME subpage_destinations_structure COMMAND nocloom_unit "[subpage-destinations]")
 set_tests_properties(subpage_destinations_structure PROPERTIES

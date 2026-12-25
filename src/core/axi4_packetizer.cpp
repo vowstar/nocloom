@@ -54,6 +54,9 @@ struct PacketizerLowering {
             std::ranges::any_of(p.windows, [](const auto &w) { return w.align_wrap_write; })),
         source_wrap_replay(
             std::ranges::any_of(p.windows, [](const auto &w) { return w.replay_wrap_at_source; })),
+        has_flow_windows(
+            !p.flows.empty() &&
+            std::ranges::any_of(p.windows, [](const auto &w) { return w.flows != 0; })),
         groups(std::max(
             p.translation_window ? p.translation_window->group + 1 : 0U,
             std::accumulate(
@@ -137,6 +140,7 @@ struct PacketizerLowering {
   const bool align_any;   // a window whose target aligns WRAP reads (Axi4PacketWindow::align_wrap)
   const bool align_write_any; // a window aligning multi-word narrow WRAP writes
   const bool source_wrap_replay;
+  const bool has_flow_windows;
   const unsigned groups, gb;
   const ValueId unlimited;
   const unsigned contexts;
@@ -204,10 +208,23 @@ struct PacketizerLowering {
     std::optional<ValueId> error{};
     std::optional<std::pair<ValueId, ValueId>> held{};
     std::optional<ValueId> untranslated{};
+    std::optional<ValueId> id{};
     Key at(ValueId a, std::optional<std::pair<ValueId, ValueId>> h = std::nullopt) const {
-      return Key{a, error, h ? h : held, untranslated};
+      return Key{a, error, h ? h : held, untranslated, id};
     }
   };
+  std::optional<ValueId> id_of(const Fields &f) const {
+    if (!has_flow_windows)
+      return std::nullopt;
+    return p.id_bits ? f.at("id") : zero;
+  }
+  ValueId flow_in(ValueId id, std::uint64_t mask) {
+    std::vector<ValueId> values;
+    values.reserve(32);
+    for (unsigned k = 0; k < 32; ++k)
+      values.push_back((mask >> k) & 1 ? one : zero);
+    return class_value(l.b, id, p.flows, values);
+  }
   std::optional<ValueId> untranslated_of(const Fields &f) {
     if (!p.translation_window)
       return std::nullopt;
@@ -248,8 +265,44 @@ struct PacketizerLowering {
         kept.push_back(classes[k]);
       }
     const bool partial = at.error && whole.size() < windows.size();
+    const bool check_flows = has_flow_windows && at.id.has_value();
+    std::vector<AddressWindow> miss_windows;
+    std::vector<unsigned> miss_classes;
+    if (check_flows)
+      for (std::size_t k = 0; k < p.windows.size(); ++k)
+        if (p.windows[k].miss) {
+          miss_windows.push_back(windows[k]);
+          miss_classes.push_back(classes[k]);
+        }
+    const bool one_miss =
+        !miss_classes.empty() &&
+        std::ranges::all_of(miss_classes, [&](unsigned c) { return c == miss_classes.front(); });
     auto decode = [&](ValueId address) {
-      const auto all = l.window_class(widen(address), windows, classes, values, beyond);
+      ValueId all{};
+      if (!check_flows) {
+        all = l.window_class(widen(address), windows, classes, values, beyond);
+      } else {
+        const auto miss_val =
+            miss_classes.empty()
+                ? (p.fallback ? value(*p.fallback) : outside)
+                : (one_miss ? values[miss_classes.front()]
+                            : l.window_class(widen(address), miss_windows, miss_classes, values,
+                                             p.fallback ? value(*p.fallback) : outside));
+        auto eff_classes = classes;
+        auto eff_values = values;
+        std::map<std::pair<unsigned, std::uint64_t>, unsigned> flow_seen;
+        for (std::size_t k = 0; k < p.windows.size(); ++k) {
+          if (!p.windows[k].flows)
+            continue;
+          const auto [it, fresh] = flow_seen.try_emplace({classes[k], p.windows[k].flows},
+                                                         static_cast<unsigned>(eff_values.size()));
+          if (fresh)
+            eff_values.push_back(
+                l.pick(flow_in(*at.id, p.windows[k].flows), values[classes[k]], miss_val));
+          eff_classes[k] = it->second;
+        }
+        all = l.window_class(widen(address), windows, eff_classes, eff_values, beyond);
+      }
       return partial ? l.pick(*at.error,
                               l.window_class(widen(address), whole, kept, values, beyond), all)
                      : all;
@@ -271,24 +324,39 @@ struct PacketizerLowering {
     auto beyond = p.fallback ? l.num(gb, p.fallback->group) : outside;
     if (p.fallback && at.error)
       beyond = l.pick(*at.error, beyond, outside);
+    const bool check_flows = has_flow_windows && at.id.has_value();
     auto decode = [&](ValueId address) {
+      ValueId miss_group = p.fallback ? l.num(gb, p.fallback->group) : outside;
+      if (check_flows) {
+        const auto mw = std::ranges::find_if(
+            p.windows, [](const Axi4PacketWindow &w) { return w.miss.has_value(); });
+        if (mw != p.windows.end())
+          miss_group = l.num(gb, mw->group);
+      }
       std::vector<AddressWindow> windows;
       std::vector<unsigned> classes;
       std::vector<ValueId> values;
-      std::map<std::pair<unsigned, std::size_t>, unsigned> seen;
+      std::map<std::pair<std::uint64_t, std::size_t>, unsigned> seen;
       for (std::size_t idx = 0; idx < p.windows.size(); ++idx) {
         const auto &w = p.windows[idx];
+        const auto fmask = check_flows ? w.flows : std::uint64_t{0};
         windows.push_back(w.window);
         if (w.stripe_groups.empty()) {
           const auto [it, fresh] =
-              seen.try_emplace({0U, w.group}, static_cast<unsigned>(values.size()));
-          if (fresh)
-            values.push_back(l.num(gb, w.group));
+              seen.try_emplace({fmask, w.group}, static_cast<unsigned>(values.size()));
+          if (fresh) {
+            auto val = l.num(gb, w.group);
+            if (fmask)
+              val = l.pick(flow_in(*at.id, fmask), val, miss_group);
+            values.push_back(val);
+          }
           classes.push_back(it->second);
         } else {
           classes.push_back(static_cast<unsigned>(values.size()));
-          values.push_back(
-              mapping_decode::member_table(l.b, address, w.stripe_bits, w.stripe_groups, gb));
+          auto val = mapping_decode::member_table(l.b, address, w.stripe_bits, w.stripe_groups, gb);
+          if (fmask)
+            val = l.pick(flow_in(*at.id, fmask), val, miss_group);
+          values.push_back(val);
         }
       }
       std::vector<AddressWindow> whole;
@@ -695,6 +763,8 @@ struct PacketizerLowering {
       const auto &w = p.windows[k];
       std::vector<PackRange> ranges{{w.window.base, w.window.base + w.window.size, word(w)}};
       for (std::size_t n = 0; n < k; ++n) {
+        if (p.windows[n].flows != 0)
+          continue;
         const auto base = p.windows[n].window.base, end = base + p.windows[n].window.size;
         std::vector<PackRange> rest;
         for (const auto &r : ranges) {
@@ -1280,8 +1350,9 @@ void PacketizerLowering::write_request() {
   up_b_ready = io.in("up_wrsp", "ready", 1);
   if (no_split) {
     const auto w_untrans = untranslated_of(wi);
-    const auto start_key = Key{start_of(wi), wi.at("error"), std::nullopt, w_untrans};
-    const auto beat_key = Key{wi.at("address"), wi.at("error"), std::nullopt, w_untrans};
+    const auto wid = id_of(wi);
+    const auto start_key = Key{start_of(wi), wi.at("error"), std::nullopt, w_untrans, wid};
+    const auto beat_key = Key{wi.at("address"), wi.at("error"), std::nullopt, w_untrans, wid};
     const auto begins = wi.at("first");
     const auto plan = plan_write(wi, start_key, beat_key, zero, l.num(lb + 1, 0));
     const auto wfold = plan.fold;
@@ -1385,8 +1456,9 @@ void PacketizerLowering::write_request() {
   }
   // The burst's start and the beat's address decode from the source's own addresses (Key).
   const auto w_untrans = untranslated_of(wi);
-  const auto start_key = Key{start_of(wi), wi.at("error"), std::nullopt, w_untrans};
-  const auto beat_key = Key{wi.at("address"), wi.at("error"), std::nullopt, w_untrans};
+  const auto wid = id_of(wi);
+  const auto start_key = Key{start_of(wi), wi.at("error"), std::nullopt, w_untrans, wid};
+  const auto beat_key = Key{wi.at("address"), wi.at("error"), std::nullopt, w_untrans, wid};
   needs =
       multi ? l.bind("w.serial_class", serial_request(wi, write_lock_hint, start_key, false)) : one;
   const auto room = piece_count::room(l, w_count);
@@ -1694,7 +1766,7 @@ void PacketizerLowering::read_request() {
   up_r_ready = io.in("up_rrsp", "ready", 1);
   if (no_split && multi) {
     const auto ri_untrans = untranslated_of(ri);
-    rstart_key = Key{start_of(ri), ri.at("error"), std::nullopt, ri_untrans};
+    rstart_key = Key{start_of(ri), ri.at("error"), std::nullopt, ri_untrans, id_of(ri)};
     rfold_now = folds(ri, rstart_key, true);
     rsplit_now = zero;
     rwrap_now = align_any ? wrap_packs(ri, zero, rstart_key) : zero;
@@ -1767,7 +1839,7 @@ void PacketizerLowering::read_request() {
   auto rstart = l.state("r.start", ab), rrem = l.state("r.remaining", lb + 1);
   r_count = piece_count::counter(l, "r.count"); // packets whose last R is out
   const auto ri_untrans = untranslated_of(ri);
-  rstart_key = Key{start_of(ri), ri.at("error"), std::nullopt, ri_untrans};
+  rstart_key = Key{start_of(ri), ri.at("error"), std::nullopt, ri_untrans, id_of(ri)};
   rfold_now = folds(ri, rstart_key, true);
   // A narrow-split burst's pieces take no piece room at a multi-burst source: the shared pool at
   // the request merge counts every such piece on its own. rsplit_now stays raw for replay_now.
@@ -1854,6 +1926,8 @@ void PacketizerLowering::read_request() {
   // As on the write side, a moved request plans from the source's own addresses.
   // A held decode reads the error flag of the burst being sent.
   rstart_key.error = l.pick(ridle, ri.at("error"), d.at("error"));
+  if (rstart_key.id && p.id_bits)
+    rstart_key.id = l.pick(ridle, ri.at("id"), d.at("id"));
   const auto rd_untrans = untranslated_of(d);
   if (ri_untrans)
     rstart_key.untranslated = l.pick(ridle, *ri_untrans, *rd_untrans);
@@ -1898,11 +1972,10 @@ void PacketizerLowering::read_request() {
   // r.group: the group of the packet sent last; a later packet's decodes from the r.start register.
   const auto rgroup = p.serialize ? l.state("r.group", gb) : zero;
   const auto rapart =
-      p.serialize
-          ? l.bind("r.apart",
-                   l.inv(l.same(group_of(Key{rstart, std::nullopt, std::nullopt, rd_untrans}),
-                                rgroup)))
-          : zero;
+      p.serialize ? l.bind("r.apart", l.inv(l.same(group_of(Key{rstart, std::nullopt, std::nullopt,
+                                                                rd_untrans, id_of(d)}),
+                                                   rgroup)))
+                  : zero;
   // Several bursts: the packets of the burst being sent, counted from its load until their last R.
   rsent = p.serialize && multi ? piece_count::counter(l, "r.burst_count", piece_bits) : r_count;
   // A later packet into another group waits until the earlier packets are answered.

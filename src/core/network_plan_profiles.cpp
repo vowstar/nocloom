@@ -1359,28 +1359,58 @@ unsigned network_len_bits(const NetworkPlan &plan) {
   return static_cast<unsigned>(std::bit_width(beats - 1));
 }
 
+// Per-4-KiB-page union of route-class masks over cut-page routing windows and stripes reached by
+// one full-AXI source. A window in page P needs per-window class gating only when
+// (masks[P] & ~reaching) != 0.
+static std::map<std::uint64_t, std::uint64_t> cut_page_flow_masks(const NetworkPlan &plan,
+                                                                  unsigned index) {
+  std::map<std::uint64_t, std::uint64_t> out;
+  const auto &sp = plan.sources[index];
+  if (sp.flows.size() < 2 || sp.protocol == Protocol::Axi4Lite)
+    return out;
+  for (const auto &pair : plan.pairs)
+    if (pair.source == index && admits_target(sp, plan.targets[pair.target]))
+      for (const auto &m : plan.targets[pair.target].mappings) {
+        const auto mask = reaching_flows(plan, sp.name, plan.targets[pair.target].name, m.flow);
+        if (!mask)
+          continue;
+        for (const auto &r : m.routes)
+          if (r.size % 4096)
+            out[r.base / 4096] |= mask;
+      }
+  for (const auto &stripe : plan.stripes)
+    if (const auto mask = stripe_reaches(plan, sp.name, stripe))
+      for (const auto page : stripe.cut_pages())
+        out[page] |= mask;
+  return out;
+}
+
 // Default routes split at exposed mapping boundaries and cap packets by target and source words.
 static std::pair<std::uint64_t, std::uint64_t> named_miss_limits(const NetworkPlan &plan,
                                                                  unsigned index, unsigned target) {
   const auto &source = plan.sources[index];
-  std::vector<AddressWindow> reached;
+  std::vector<std::pair<AddressWindow, std::uint64_t>> reached;
   for (const auto &pair : plan.pairs)
     if (pair.source == index)
       for (const auto &m : plan.targets[pair.target].mappings)
-        if (!m.plane && m.window.base >> source.address_bits == 0 &&
-            reaching_flows(plan, source.name, plan.targets[pair.target].name, m.flow))
-          reached.push_back(m.window);
+        if (!m.plane && m.window.base >> source.address_bits == 0)
+          if (const auto flows =
+                  reaching_flows(plan, source.name, plan.targets[pair.target].name, m.flow))
+            reached.emplace_back(m.window, flows);
   for (const auto &stripe : plan.stripes)
-    if (stripe.window.base >> source.address_bits == 0 && stripe_reaches(plan, source.name, stripe))
-      reached.push_back(stripe.window);
-  std::set<std::uint64_t> ends;
-  for (const auto &w : reached)
-    ends.insert(w.base + w.size);
-  const auto exposed =
-      std::accumulate(reached.begin(), reached.end(), protocol_boundary(plan.targets[target]),
-                      [&](std::uint64_t bits, const AddressWindow &w) {
-                        return ends.contains(w.base) ? bits : bits | w.base;
-                      });
+    if (stripe.window.base >> source.address_bits == 0)
+      if (const auto flows = stripe_reaches(plan, source.name, stripe))
+        reached.emplace_back(stripe.window, flows);
+  std::map<std::uint64_t, std::uint64_t> end_flows;
+  for (const auto &[w, flows] : reached)
+    end_flows[w.base + w.size] |= flows;
+  const auto exposed = std::accumulate(
+      reached.begin(), reached.end(), protocol_boundary(plan.targets[target]),
+      [&](std::uint64_t bits, const auto &item) {
+        const auto &[w, flows] = item;
+        const auto it = end_flows.find(w.base);
+        return (it != end_flows.end() && (flows & ~it->second) == 0) ? bits : bits | w.base;
+      });
   const auto boundary = exposed & (0 - exposed);
   const std::uint64_t word = target_packet_defaults(plan, target).bytes,
                       bytes = source.engine_bits / 8;
@@ -1584,6 +1614,8 @@ static void packet_windows(const NetworkPlan &plan, unsigned index,
   std::vector<std::uint64_t> window_edges;
   std::vector<std::pair<Axi4PacketWindow, std::uint64_t>> outer;
   std::map<std::uint64_t, unsigned> pages; // cut pages: a target flow's group
+  const auto page_masks = cut_page_flow_masks(plan, index);
+  std::set<std::uint64_t> flow_pages;
   std::vector<std::uint64_t> wraps(plan.targets.size());
   for (const auto &pair : plan.pairs)
     wraps[pair.target] = std::max(wraps[pair.target], source_wrap_limit(plan.sources[pair.source]));
@@ -1694,6 +1726,14 @@ static void packet_windows(const NetworkPlan &plan, unsigned index,
              plan.flow_group(pair.target, x.flow), std::nullopt},
             target, reaching != all_flows(source), aligned || replay_at_source, align_write, pack);
         policy.replay_wrap_at_source = replay_at_source;
+        for (const auto &r : x.routes)
+          if (r.size % 4096 && r.base < window.base + window.size && window.base < r.base + r.size)
+            if (const auto it = page_masks.find(r.base / 4096);
+                it != page_masks.end() && (it->second & ~reaching)) {
+              policy.flows = reaching;
+              flow_pages.insert(r.base / 4096);
+              pages.emplace(r.base / 4096, plan.flow_group(pair.target, x.flow));
+            }
         if (holds) {
           outer.emplace_back(std::move(policy), edge_limit);
         } else {
@@ -1780,6 +1820,12 @@ static void packet_windows(const NetworkPlan &plan, unsigned index,
                              all_align_write, pack);
     w.replay_wrap_at_source = all_replay;
     w.read_granule = min_granule;
+    for (const auto page : cut_pages)
+      if (const auto it = page_masks.find(page);
+          it != page_masks.end() && (it->second & ~reaching)) {
+        w.flows = reaching;
+        flow_pages.insert(page);
+      }
     profile.windows.push_back(std::move(w));
     window_edges.push_back(4096);
     if (stripe.stripe_bytes < 4096)
@@ -1793,6 +1839,8 @@ static void packet_windows(const NetworkPlan &plan, unsigned index,
     profile.windows.push_back(std::move(w));
     window_edges.push_back(limit);
   }
+  if (!flow_pages.empty())
+    profile.flows = source.id_ranges;
   std::map<std::uint64_t, unsigned> miss_edges;
   // A decode miss is cut as at the implicit_miss mapping or, when the source names its default
   // target, by the limits of a window over the whole space, and answered by the default target.
@@ -1830,16 +1878,17 @@ static void packet_windows(const NetworkPlan &plan, unsigned index,
     // ordinary packet limits and stop at that entry even when the selected default has a
     // larger mapping. A WRAP can enter a mapping in either direction.
     std::map<std::uint64_t, std::set<unsigned>> entries;
-    if (std::ranges::any_of(plan.stripes, [&](const StripePlan &s) {
-          return stripe_reaches(plan, source.name, s) != 0;
-        })) {
+    const bool has_stripes = std::ranges::any_of(plan.stripes, [&](const StripePlan &s) {
+      return stripe_reaches(plan, source.name, s) != 0;
+    });
+    if (has_stripes || !flow_pages.empty()) {
       auto record = [&](const AddressWindow &range) {
         const auto end = range.base + range.size;
-        if (range.base % 4096) {
+        if (range.base % 4096 && (has_stripes || flow_pages.contains(range.base / 4096))) {
           entries[range.base / 4096].insert(range.base % 4096);
           miss_edges[range.base / 4096] |= range.base % 4096;
         }
-        if (end % 4096)
+        if (end % 4096 && (has_stripes || flow_pages.contains(end / 4096)))
           miss_edges[end / 4096] |= end % 4096;
       };
       for (const auto &range : reached_windows_of(plan, index))
@@ -1858,6 +1907,14 @@ static void packet_windows(const NetworkPlan &plan, unsigned index,
           w.miss_stops.push_back(entry);
       profile.serialize = profile.serialize || miss.group != owner;
     }
+    if (!flow_pages.empty())
+      for (const auto &w : profile.windows)
+        if (!w.miss &&
+            (flow_pages.contains(w.window.base / 4096) ||
+             flow_pages.contains((w.window.base + w.window.size - 1) / 4096)) &&
+            (w.group != miss.group ||
+             std::ranges::any_of(w.stripe_groups, [&](unsigned g) { return g != miss.group; })))
+          profile.serialize = true;
   }
   // Cutting only at cut page edges keeps every WRAP container within its window's boundary.
   if (!profile.decompose_wrap_bursts && across) {
@@ -2561,6 +2618,44 @@ Axi4InitiatorProfile initiator_profile(const NetworkPlan &plan, unsigned index) 
           {stripe.window, static_cast<unsigned>(std::countr_zero(stripe.stripe_bytes)),
            static_cast<unsigned>(stripe.members.size()), stripe.destination_base,
            stripe_reaches(plan, source, stripe) == 0});
+    const auto page_masks = cut_page_flow_masks(plan, index);
+    if (!page_masks.empty()) {
+      std::map<std::pair<std::uint64_t, std::uint64_t>, std::uint64_t> route_flows;
+      for (const auto &pair : plan.pairs)
+        if (pair.source == index && admits_target(sp, plan.targets[pair.target]))
+          for (const auto &m : plan.targets[pair.target].mappings) {
+            const auto mask = reaching_flows(plan, source, plan.targets[pair.target].name, m.flow);
+            if (!mask)
+              continue;
+            for (const auto &r : m.routes)
+              if (r.size % 4096)
+                if (const auto it = page_masks.find(r.base / 4096);
+                    it != page_masks.end() && (it->second & ~mask))
+                  route_flows[{r.base, r.size}] = mask;
+          }
+      if (!route_flows.empty()) {
+        profile.destination_flows.resize(profile.destinations.size(), 0);
+        for (unsigned k = 0; k < profile.destinations.size(); ++k)
+          if (const auto it =
+                  route_flows.find({profile.destinations[k].base, profile.destinations[k].size});
+              it != route_flows.end())
+            profile.destination_flows[k] = it->second;
+        profile.flows = sp.id_ranges;
+      }
+      for (std::size_t si = 0; si < plan.stripes.size(); ++si) {
+        const auto &stripe = plan.stripes[si];
+        const auto mask = stripe_reaches(plan, source, stripe);
+        if (!mask)
+          continue;
+        for (const auto page : stripe.cut_pages())
+          if (const auto it = page_masks.find(page);
+              it != page_masks.end() && (it->second & ~mask)) {
+            profile.stripe_destinations[si].flows = mask;
+            profile.flows = sp.id_ranges;
+            break;
+          }
+      }
+    }
   }
   if (sp.translation_target) {
     const auto &tt = plan.target(*sp.translation_target);

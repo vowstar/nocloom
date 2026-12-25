@@ -987,7 +987,8 @@ std::pair<ValueId, ValueId> destination(logic::Logic &l, const Axi4InitiatorProf
         })))
       compared.push_back(k);
   unsigned fallback = p.miss_destination ? *p.miss_destination : targets;
-  if (p.admitted_windows && !compared.empty() && !p.crossing && p.stripe_destinations.empty()) {
+  if (p.admitted_windows && !compared.empty() && !p.crossing && p.stripe_destinations.empty() &&
+      (p.destination_flows.empty() || p.destination_flows[compared.back()] == 0)) {
     fallback = compared.back();
     compared.pop_back();
   }
@@ -997,8 +998,11 @@ std::pair<ValueId, ValueId> destination(logic::Logic &l, const Axi4InitiatorProf
     std::vector<ValueId> hits, values;
     for (auto k : compared) {
       const auto &x = p.destinations[k];
-      hits.push_back(
-          l.both(l.inv(l.below(wide, l.num(w, x.base))), l.below(wide, l.num(w, x.base + x.size))));
+      auto hit =
+          l.both(l.inv(l.below(wide, l.num(w, x.base))), l.below(wide, l.num(w, x.base + x.size)));
+      if (k < p.destination_flows.size() && p.destination_flows[k] != 0)
+        hit = l.both(hit, flow_in(l, p.flows, d.id, p.destination_flows[k]));
+      hits.push_back(hit);
       values.push_back(l.b.constant(width, k));
     }
     auto out = l.first_hit(hits, values, l.b.constant(width, fallback));
@@ -1008,11 +1012,15 @@ std::pair<ValueId, ValueId> destination(logic::Logic &l, const Axi4InitiatorProf
       std::vector<unsigned> table(sd.members);
       std::iota(table.begin(), table.end(), sd.base_dest);
       const auto dest = mapping_decode::member_table(l.b, address, sd.stripe_bits, table, width);
-      if (sd.window.size == (std::uint64_t{1} << transport_address_bits)) {
+      if (sd.window.size == (std::uint64_t{1} << transport_address_bits) && !sd.flows) {
         out = dest;
       } else {
-        const auto hit = mapping_decode::stripe_hit(l.b, address, transport_address_bits, sd.window,
+        auto hit = sd.window.size == (std::uint64_t{1} << transport_address_bits)
+                       ? l.bit(1)
+                       : mapping_decode::stripe_hit(l.b, address, transport_address_bits, sd.window,
                                                     sd.stripe_bits, sd.members);
+        if (sd.flows)
+          hit = l.both(hit, flow_in(l, p.flows, d.id, sd.flows));
         out = l.b.select(hit, dest, out);
       }
     }

@@ -1,5 +1,6 @@
 #pragma once
 #include "component.hpp"
+#include "id_class.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <nocloom/definition.hpp>
@@ -63,6 +64,8 @@ struct Axi4PacketWindow {
   // the source moved (error flag set) whose own address it holds is a decode miss as beyond every
   // window.
   bool partial = false;
+  // Route classes reaching a window in a shared 4 KiB page; zero admits every route class.
+  std::uint64_t flows = 0;
   // The target refuses writes (a read-only target): a write packet starting here goes out as its
   // first beat alone with AxLEN 0, the beats after it dropped like a decode miss's (miss_drop).
   bool refused = false;
@@ -134,6 +137,7 @@ struct Axi4PacketizerProfile : ComponentProfileBase {
   bool decompose_wrap_bursts = false;
   bool account_bytes = false; // retain the source burst's charge through packing
   std::vector<Axi4PacketWindow> windows;
+  std::vector<IdClassInterval> flows{};
   // Packets of one burst may reach different targets (windows of different groups): a packet
   // whose group differs from the previous packet's waits until every earlier packet of its
   // burst is answered, so responses keep packet order; other bursts in flight do not hold it.
@@ -221,7 +225,7 @@ inline bool packetizer_no_split(const Axi4PacketizerProfile &p) {
   const std::uint64_t bytes = p.data_bits / 8;
   const std::uint64_t max_burst = std::min<std::uint64_t>(bytes << p.packet_len_bits, 4096);
   const auto ok_window = [&](const Axi4PacketWindow &w, bool allow_miss, bool allow_align) {
-    if ((!allow_miss && w.miss) || w.exact || w.partial || w.refused ||
+    if ((!allow_miss && w.miss) || w.exact || w.partial || w.flows || w.refused ||
         (!allow_align && w.align_wrap) || w.read_granule || w.read_pack_aligned ||
         w.physical_words || w.ordered_wrap)
       return false;

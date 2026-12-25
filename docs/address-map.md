@@ -43,6 +43,9 @@ of the initiator. That class need not reach windows of the initiator's
 [default target](#decode-misses). This rule applies to [full AXI](protocols.md)
 initiators with `max_outstanding` above 1.
 
+An access from a route class to a sub-page window that the class does not reach
+returns an error and does not access the target.
+
 ## Address selectors
 
 `address_inputs` declares input ports with `name`, `width` and `clock_domain`.

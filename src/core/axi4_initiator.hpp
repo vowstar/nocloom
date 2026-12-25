@@ -139,6 +139,7 @@ struct StripeDestination {
   unsigned members = 0;
   unsigned base_dest = 0;
   bool hidden = false;
+  std::uint64_t flows = 0; // Zero admits every route class.
   bool operator==(const StripeDestination &) const = default;
 };
 struct Axi4InitiatorProfile {
@@ -287,6 +288,9 @@ struct Axi4InitiatorProfile {
   // The request routing windows in target order: the destination of an admitted burst is the target
   // whose window holds its start address.
   std::vector<AddressWindow> destinations{};
+  // Parallel to destinations when non-empty: route-class mask of each window in a shared page
+  // (zero admits every route class).
+  std::vector<std::uint64_t> destination_flows{};
   // Striped regions decoded by address[stripe_bits + log2(members) - 1 : stripe_bits].
   std::vector<StripeDestination> stripe_destinations{};
   unsigned destination_count() const {
