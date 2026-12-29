@@ -123,7 +123,7 @@ with OKAY still returns OKAY.
 | Legal AXI5 atomic to a wholly unmapped page | DECERR on B and any required R |
 | Legal AXI5 atomic to an unmapped part of a decoded page | SLVERR on B and any required R |
 | Target SLVERR, APB PSLVERR, AHB ERROR | SLVERR |
-| Refused ordinary transfer or mapped failure with `on_expiry: error` | SLVERR. An unmatched [network exclusive write](timeout-and-progress.md#timeout-edge-cases) returns OKAY |
+| Refused ordinary transfer or mapped failure with `on_expiry: error` | SLVERR. An [exclusive write](exclusive-access.md#exclusive-writes-after-timeout) without a match in the network monitor or the reader table returns OKAY |
 | Target DECERR on a read | DECERR on each initiator beat supplied by that target read |
 | Target DECERR on a write | DECERR write response |
 | Untranslated request to a target window without `axi5.untranslated` | DECERR with no target access. See [AXI5 untranslated transactions](axi5-untranslated.md#target-selection) |

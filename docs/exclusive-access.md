@@ -97,10 +97,15 @@ Remove owner flags that only copy AxID bits. The network adds the AxID itself,
 so such flags only make the key wider. At least one owner flag must remain. A
 flag that is constant at each initiator needs no extra ID bit.
 
-For `checked_owner_flags`, the outlet remembers the reader of a shared ID.
-It indexes up to 16 entries with the top four owner bits or all owner bits
-when fewer are present. A later read can displace a reservation in the same
-entry.
+For `checked_owner_flags`, the outlet remembers the reader of a shared ID in a
+reader table. It indexes up to 16 entries with the top four owner bits or all
+owner bits when fewer are present. A later read can displace a reservation in
+the same entry. When the port accepts an exclusive read, it records the owner
+and holds the entry invalid. The entry becomes valid only after every beat of
+that read returns EXOKAY from the target. If any beat returns another response,
+or the read fails or times out, the entry stays invalid. An exclusive write of
+that owner then returns OKAY and does not reach the target. Use ordinary writes
+for an address without exclusive support.
 
 The outlet compares the full target ID with all owner flags, the initiator and
 the AxID before sending an exclusive write. A displaced write completes locally
@@ -195,10 +200,19 @@ exclusive accesses can share a target ID.
 Without exclusive support, an admitted write follows ordinary strobe and error
 rules. A successful write returns OKAY, so a retry loop can repeat the write.
 
+## Exclusive writes after timeout
+
 With a network monitor after timeout, unmatched exclusive writes return OKAY
-only with `on_expiry: error`. Otherwise they remain unanswered. With a target
-monitor after timeout, `on_expiry: error` returns SLVERR without EXOKAY, while
-`on_expiry: report` returns no response.
+only with `on_expiry: error`. Otherwise they remain unanswered.
+
+With a target monitor after timeout, `on_expiry: error` returns SLVERR for an
+exclusive write, or OKAY if the reader table has no matching entry. The table
+has no match if the exclusive read did not finish with EXOKAY, or if another
+owner displaced its entry. The network never returns EXOKAY for a write that
+arrives after timeout, and the target does not receive that write.
+An exclusive write whose address the network already offered to the target
+can still complete there after its SLVERR response. `on_expiry: report`
+returns no response.
 
 ## Cache attributes
 

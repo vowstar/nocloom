@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -59,13 +60,19 @@ inline ValueId exclusive_index(logic::Logic &l, const Axi4OutletProfile &p, Valu
 // The complete tag is compared before allowing a write: the target ID with all
 // owner flags, the initiator and the AxID. Owners of one initiator and AxID
 // that differ in a flag keep separate entries.
+// Acceptance records the owner and clears valid until every beat of the read
+// returns EXOKAY from the target.
 class ExclusiveReaders {
   struct Slot {
     ValueId valid, tag;
   };
+  struct PendingStart {
+    ValueId active, key, index;
+  };
   logic::Logic &l;
   const Axi4OutletProfile &p;
   std::vector<Slot> slots;
+  std::optional<PendingStart> started;
 
   ValueId tag(const logic::Fields &request, ValueId port) const {
     auto result = port;
@@ -97,15 +104,21 @@ public:
     return found;
   }
 
-  void record(const logic::Fields &r, ValueId port, ValueId accepted) {
-    const auto key = tag(r, port);
+  void start(const logic::Fields &r, ValueId port, ValueId accepted) {
+    started =
+        PendingStart{l.both(accepted, r.at("lock")), tag(r, port), exclusive_index(l, p, port)};
+  }
+
+  void commit(ValueId port, ValueId succeeded) {
+    if (!started)
+      throw std::logic_error("ExclusiveReaders::commit called before start");
     const auto at = exclusive_index(l, p, port);
-    const auto reserve = l.both(accepted, r.at("lock"));
     for (unsigned k = 0; k < slots.size(); ++k) {
       const auto &s = slots[k];
-      const auto load = l.both(reserve, l.eq(at, k));
-      l.b.update(s.valid, l.either(load, s.valid));
-      l.b.update(s.tag, l.pick(load, key, s.tag));
+      const auto clear = l.both(started->active, l.eq(started->index, k));
+      const auto validate = l.both(succeeded, l.eq(at, k));
+      l.b.update(s.valid, l.b.select(clear, l.bit(0), l.either(validate, s.valid)));
+      l.b.update(s.tag, l.b.select(clear, started->key, s.tag));
     }
   }
 };

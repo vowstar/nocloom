@@ -661,3 +661,34 @@ TEST_CASE("Outlets reject exclusive profiles they cannot serve", "[exclusive]") 
   apb.exclusive = false;
   CHECK_FALSE(lower_apb_burst_outlet(apb));
 }
+
+TEST_CASE("Shared exclusive target ID outlets add one reader EXOKAY tracking bit", "[exclusive]") {
+  auto profile = [](unsigned max_out, bool split, bool shared) {
+    Axi4OutletProfile p{
+        "t", 32, 2, 8, 2, true, std::vector<nocloom::AddressMapping>{{0x0, 0x10000}}};
+    p.exclusive = true;
+    p.user_bits = 1;
+    p.port_id_bits = shared ? 1U : 4U;
+    p.max_outstanding = max_out;
+    p.id_sources = {0, 1};
+    p.exclusive_target = {ExclusiveAccess::Target, 0, 1, {0}};
+    p.exclusive_ids.owner_bits = 3;
+    p.exclusive_ids.sources = {{0, 2, {0}}, {1, 2, {0}}};
+    p.exclusive_ids.shared = shared;
+    if (split)
+      p.capacity_split = TargetCapacitySplit{max_out / 2, max_out / 2};
+    return p;
+  };
+  for (const auto &[max_out, split] :
+       {std::pair{1U, false}, std::pair{4U, false}, std::pair{4U, true}, std::pair{32U, false}}) {
+    const auto shared = lower_axi4_outlet(profile(max_out, split, true));
+    REQUIRE(shared);
+    REQUIRE(shared.value().bindings.contains("r.exclusive_ok"));
+    const auto &v = shared.value().ir.values.at(shared.value().bindings.at("r.exclusive_ok").index);
+    CHECK(v.op == Op::State);
+    CHECK(v.width == 1U);
+    const auto wide = lower_axi4_outlet(profile(max_out, split, false));
+    REQUIRE(wide);
+    CHECK_FALSE(wide.value().bindings.contains("r.exclusive_ok"));
+  }
+}

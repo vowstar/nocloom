@@ -3095,11 +3095,13 @@ void add_id_source(std::vector<std::string> &words, const std::string &stem, uns
 // fields are payload.
 bool axi4_outlet_control(const std::string &name) {
   static const std::set<std::string> controls{
-      "w.busy",         "w.full",           "w.done",          "w.aw_pending",    "w.reject",
-      "w.bad",          "w.remaining",      "w.response_full", "w.miss",          "r.count",
-      "r.unissued",     "r.head",           "r.tail",          "r.issue",         "r.full",
-      "r.beat",         "r.response_first", "r.response_last", "pool.count",      "w.head_pending",
-      "w.head_beat_in", "pool.read_first",  "pool.write_turn", "w.exclusive_held"};
+      "w.busy",           "w.full",          "w.done",          "w.aw_pending",
+      "w.reject",         "w.bad",           "w.remaining",     "w.response_full",
+      "w.miss",           "r.count",         "r.unissued",      "r.head",
+      "r.tail",           "r.issue",         "r.full",          "r.beat",
+      "r.response_first", "r.response_last", "pool.count",      "w.head_pending",
+      "w.head_beat_in",   "pool.read_first", "pool.write_turn", "w.exclusive_held",
+      "r.exclusive_ok"};
   // The W, B and R stage flags, the turn of B against local answers and the read receive pointer.
   static const std::set<std::string> stage_controls{
       "w.spare",           "w.beat_last",      "w.beat_drop", "w.spare_last",  "w.spare_drop",

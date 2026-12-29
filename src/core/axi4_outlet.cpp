@@ -1408,6 +1408,7 @@ struct EngineLowering {
   std::optional<ValueId> b_user(const ParkedB &b, ValueId fire, ValueId load);
   std::optional<ValueId> b_trace(const ParkedB &b, ValueId fire, ValueId load);
   void read_accept();
+  void commit_exclusive_reader(ValueId r_fire, ValueId first, ValueId rresp, ValueId rfault);
   ValueId issue_ready_now();
   void read_issue();
   void segment_response(ValueId kept);
@@ -3035,8 +3036,10 @@ void EngineLowering::read_accept() {
   rreject = domain_reject(r, rreject);
   if (indexed)
     rreject = l.either(rreject, unknown_source(r.at("source"), 1));
-  if (readers)
-    readers->record(r, id_to_port(descriptor_id(r, 1)), l.both(take_r, l.inv(rreject)));
+  if (readers) {
+    const auto rreject_eff = timeout ? l.either(rreject, failed) : rreject;
+    readers->start(r, id_to_port(descriptor_id(r, 1)), l.both(take_r, l.inv(rreject_eff)));
+  }
   // An exclusive read records its reservation at its head; every write that goes to the target
   // drops the reservations it overlaps. With one burst the in-flight pool admits the read only once
   // no write is in flight, so no write can overlap its head. With several, a read changes no
@@ -3107,6 +3110,20 @@ void EngineLowering::read_accept() {
   }
   if (timeout)
     rreject = l.either(rreject, failed);
+}
+
+void EngineLowering::commit_exclusive_reader(ValueId r_fire, ValueId first, ValueId rresp,
+                                             ValueId rfault) {
+  if (!readers)
+    return;
+  const auto excl_ok = l.state("r.exclusive_ok", 1);
+  const auto beat_ok = exclusive_success(l, rresp, rfault, recv.at("lock"));
+  const auto take_excl = l.both(r_fire, recv.at("lock"));
+  const auto next_ok = l.b.select(first, beat_ok, l.both(excl_ok, beat_ok));
+  const auto clear_ok =
+      timeout ? l.either(l.both(take_excl, rlast), failed) : l.both(take_excl, rlast);
+  l.b.update(excl_ok, l.b.select(clear_ok, zero, l.b.select(take_excl, next_ok, excl_ok)));
+  readers->commit(id_to_port(descriptor_id(recv, 1)), l.both(l.both(take_excl, rlast), next_ok));
 }
 
 ValueId EngineLowering::issue_ready_now() {
@@ -3363,6 +3380,7 @@ void EngineLowering::read_receive() {
     return groups::gather(l, mask, p.data_bits / 8, p.data_user_bits_per_byte);
   };
   const auto first = l.eq(rk, 0);
+  commit_exclusive_reader(r_fire, first, rresp, rfault);
   current = l.b.select(first, recv.at("address"), ra);
   // A silent beat is dropped here; the burst still advances.
   auto kept = report_only ? l.both(rpush, l.inv(silent)) : rpush;
@@ -3758,6 +3776,7 @@ void EngineLowering::read_receive_joined() {
                                        ? piece_count::read_result_ok(l, rcode, p.extended_read_ok)
                                        : data_ok);
   const auto first = l.eq(beat_now, 0);
+  commit_exclusive_reader(r_fire, first, rresp, rfault);
   current = several ? beat_address(recv, beat_now) : l.b.select(first, recv.at("address"), ra);
   auto kept = report_only ? l.both(rpush, l.inv(silent)) : rpush;
   const auto entry_of = [&](unsigned k) { return several ? l.eq(rsel, k) : one; };

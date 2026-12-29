@@ -1573,8 +1573,10 @@ void CompactOutletLowering::build() {
     auto reading = zero;
     for (unsigned k = 0; k < r_cap; ++k) {
       const auto &row = r_rows[k];
+      const auto live_row =
+          l.both(row.occupied, l.inv(l.both(read_release, l.eq(read_release_row, k))));
       reading = l.either(
-          reading, l.both(l.both(l.both(row.is_read, row.occupied), row.lock),
+          reading, l.both(l.both(l.both(row.is_read, live_row), row.lock),
                           same_initiator(stored_source_bits ? row.source : const_r_src,
                                          p.id_bits ? std::optional{row.id} : std::nullopt, w)));
     }
@@ -1691,7 +1693,7 @@ void CompactOutletLowering::build() {
   const auto r_reject_eff = timeout ? l.either(r_reject, failed) : r_reject;
   const auto take_r_native = l.both(take_r, l.inv(r_reject_eff));
   if (readers)
-    readers->record(r, id_to_port(r_req_key), take_r_native);
+    readers->start(r, id_to_port(r_req_key), take_r_native);
 
   // Incoming physical R -> logical RID (with fused R-side ID pool if pooled).
   ValueId r_pool_owned = one, r_in_key = target_id_bits ? id_from_port(target_rid_raw) : zero;
@@ -2027,6 +2029,15 @@ void CompactOutletLowering::build() {
   const auto r_excl_in = passthrough ? exclusive_success(l, target_rresp, rfault, r_desc_lock)
                          : network   ? l.both(r_desc_lock, l.eq(r_code_in, 0))
                                      : zero;
+  if (readers) {
+    const auto excl_ok = l.state("r.exclusive_ok", 1);
+    const auto take_excl = l.both(receive, r_desc_lock);
+    const auto next_ok = l.pick(cur_first, r_excl_in, l.both(excl_ok, r_excl_in));
+    const auto clear_ok = timeout ? l.either(l.both(receive_tail, r_desc_lock), failed)
+                                  : l.both(receive_tail, r_desc_lock);
+    l.b.update(excl_ok, l.pick(clear_ok, zero, l.pick(take_excl, next_ok, excl_ok)));
+    readers->commit(id_to_port(r_desc_key), l.both(l.both(receive_tail, r_desc_lock), next_ok));
+  }
   ValueId r_user_in = zero;
   if (has_ruser && !p.write_only) {
     const auto port_u =

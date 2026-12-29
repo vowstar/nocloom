@@ -124,9 +124,10 @@ that ends the wait on that cycle prevents expiry from that wait.
 After expiry, system logic must observe the status output when `on_expiry` is
 `report`.
 
-With `on_expiry: error`, a mapped [network exclusive write](exclusive-access.md)
-without a matching reservation returns OKAY. A match returns SLVERR. Neither
-write accesses the target.
+With `on_expiry: error`, a mapped exclusive write that arrives after timeout
+does not reach the target. It returns OKAY if the network monitor has no
+matching reservation or the reader table has no matching entry. Otherwise it
+returns SLVERR. See [Exclusive writes after timeout](exclusive-access.md#exclusive-writes-after-timeout).
 
 With this setting, failed reads continue from their current beat with zero
 data. Writes return one B after consuming remaining W. AXI initiators
