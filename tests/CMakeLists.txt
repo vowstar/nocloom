@@ -359,6 +359,16 @@ set_tests_properties(subpage_route_classes PROPERTIES
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 180 PROCESSORS 1
   LABELS "rtl;quick;ci" ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
 nocloom_test_memory(2048 subpage_route_classes)
+foreach(case IN ITEMS two_target same_target meter_no_pipe backward_cdc)
+  add_test(NAME packetizer_miss_lag_${case}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/packetizer_miss_lag_bench.py
+      --cli $<TARGET_FILE:nocloom_cli> --case ${case}
+      --work ${CMAKE_CURRENT_BINARY_DIR}/packetizer_miss_lag_${case})
+  set_tests_properties(packetizer_miss_lag_${case} PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 180 PROCESSORS 1
+    LABELS "rtl;axi4;focused;quick;ci" ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
+  nocloom_test_memory(2048 packetizer_miss_lag_${case})
+endforeach()
 target_sources(nocloom_unit PRIVATE unit/subpage_destinations.cpp)
 add_test(NAME subpage_destinations_structure COMMAND nocloom_unit "[subpage-destinations]")
 set_tests_properties(subpage_destinations_structure PROPERTIES

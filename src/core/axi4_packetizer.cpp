@@ -1144,6 +1144,7 @@ struct PacketizerLowering {
   ValueId write_key{}, write_moved{};
   ValueId up_b_ready{};
   ValueId w_count{};
+  ValueId w_miss_ahead{};
   std::vector<ValueId> w_used, w_opened, w_split, w_pieces;
   // counted: the beat's packet counts as it leaves (its last beat; a decode miss packet's head).
   ValueId needs{}, wsplit_now{}, load{}, fills{}, packet_last{}, counted{}, dropped{}, sent{},
@@ -1433,6 +1434,8 @@ void PacketizerLowering::write_request() {
   }
   // count: context packets whose last beat has left and whose B has not come back.
   w_count = piece_count::counter(l, "w.count");
+  if (miss_entered)
+    w_miss_ahead = piece_count::counter(l, "w.miss_ahead", piece_count::kBits);
   auto opening = l.state("w.opening", 1); // the next beat starts a packet
   auto end = l.state("w.end", wide), remaining = l.state("w.remaining", lb + 1);
   auto plen = l.state("w.length", lb), pstart = l.state("w.start", ab);
@@ -1461,7 +1464,8 @@ void PacketizerLowering::write_request() {
   const auto beat_key = Key{wi.at("address"), wi.at("error"), std::nullopt, w_untrans, wid};
   needs =
       multi ? l.bind("w.serial_class", serial_request(wi, write_lock_hint, start_key, false)) : one;
-  const auto room = piece_count::room(l, w_count);
+  const auto room = miss_entered ? piece_count::room(l, l.plus(w_count, w_miss_ahead))
+                                 : piece_count::room(l, w_count);
   // A narrow-split burst's pieces take no piece room: the shared pool at the request merge
   // counts every such piece on its own.
   wsplit_now = multi && p.split_narrow
@@ -1473,7 +1477,9 @@ void PacketizerLowering::write_request() {
       l.bind("w.burst_admit", l.either(l.inv(needs), l.both(vacant, l.either(room, wsplit_now))));
   // A later packet of the burst into another group waits for the earlier packets' B (several
   // bursts: those of its open context).
-  ValueId group = zero, apart = zero, waiting = l.inv(l.eq(w_count, 0));
+  ValueId group = zero, apart = zero,
+          waiting = miss_entered ? l.either(l.inv(l.eq(w_count, 0)), l.inv(l.eq(w_miss_ahead, 0)))
+                                 : l.inv(l.eq(w_count, 0));
   w_pieces = std::vector<ValueId>(contexts, w_count);
   if (p.serialize) {
     group = l.state("w.group", gb);
@@ -1653,9 +1659,13 @@ void PacketizerLowering::write_response() {
   ValueId mine = zero, final_any = zero, earlier = one, waits = zero;
   // With miss_entered a miss packet counts at the network entry: from its head leaving here until
   // then (w.miss_ahead) no B of its burst is the final one.
-  const auto ahead = miss_entered ? l.state("w.miss_ahead", 1) : zero;
-  if (miss_entered)
-    l.b.update(ahead, l.pick(*miss_entered, zero, l.pick(l.both(sent, miss_head), one, ahead)));
+  const auto ahead = miss_entered ? l.inv(l.eq(w_miss_ahead, 0)) : zero;
+  if (miss_entered) {
+    // A head that reaches the entry in the cycle it leaves was never ahead.
+    const auto leaving = l.both(sent, miss_head);
+    piece_count::step(l, w_miss_ahead, l.both(leaving, l.inv(*miss_entered)),
+                      l.both(*miss_entered, l.inv(leaving)));
+  }
   for (unsigned k = 0; k < contexts; ++k) {
     const auto name = "w.context" + std::to_string(k);
     load_of[k] = l.both(l.both(first_beat, needs), l.both(l.inv(w_used[k]), earlier));
@@ -1736,10 +1746,25 @@ void PacketizerLowering::write_response() {
     }
   }
   const auto final_b = l.either(l.inv(mine), final_any), b_fire = l.both(b_valid, b_ready);
-  auto counts = l.both(l.both(staged, current), l.inv(current_split));
-  if (miss_entered)
-    counts = l.either(counts, *miss_entered);
-  piece_count::step(l, w_count, counts, l.both(l.both(b_fire, mine), l.inv(hit_split)));
+  const auto counts = l.both(l.both(staged, current), l.inv(current_split));
+  const auto b_done = l.both(l.both(b_fire, mine), l.inv(hit_split));
+  if (miss_entered) {
+    // A packet leaving the splitter and an earlier multi-beat miss head reaching the network entry
+    // can both count in the same cycle.
+    const auto bits = l.width(w_count);
+    const auto down = l.both(b_done, l.inv(l.eq(w_count, 0)));
+    const auto both_up = l.both(counts, *miss_entered);
+    const auto one_up = l.either(counts, *miss_entered);
+    const auto plus2 = l.plus(w_count, l.num(bits, 2));
+    const auto plus1 = l.plus(w_count, l.num(bits, 1));
+    const auto minus1 = l.minus(w_count, l.num(bits, 1));
+    const auto next =
+        l.pick(both_up, l.pick(down, plus1, plus2),
+               l.pick(one_up, l.pick(down, w_count, plus1), l.pick(down, minus1, w_count)));
+    l.b.update(w_count, next);
+  } else {
+    piece_count::step(l, w_count, counts, b_done);
+  }
   Fields wr = wb;
   wr["result"] = p.result_bits > 2
                      ? l.pick(held_valid, merge(held, wb.at("result")), wb.at("result"))
