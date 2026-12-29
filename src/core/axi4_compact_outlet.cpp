@@ -277,6 +277,7 @@ struct CompactOutletLowering {
   ValueId miss(ValueId address);
   ValueId unknown_source(ValueId source, unsigned direction);
   ValueId localized(ValueId address);
+  ValueId same_initiator(ValueId source, std::optional<ValueId> id, const Fields &other);
   ValueId owner_order(ValueId src_a, std::optional<ValueId> id_a, ValueId lock_a,
                       const Fields &arriving);
   ValueId expand_address(ValueId low, unsigned width);
@@ -564,6 +565,19 @@ ValueId CompactOutletLowering::owner_order(ValueId src_a, std::optional<ValueId>
     same = l.both(same, l.same(src_a, arriving.at("source")));
   if (p.id_bits)
     same = l.both(same, l.same(*id_a, arriving.at("id")));
+  return same;
+}
+
+// Whether a read and a write have one initiator and one AxID. The low bit of a
+// source number is the direction.
+ValueId CompactOutletLowering::same_initiator(ValueId source, std::optional<ValueId> id,
+                                              const Fields &other) {
+  auto same = one;
+  if (stored_source_bits > 1)
+    same = l.same(l.b.slice(source, 1, stored_source_bits - 1),
+                  l.b.slice(other.at("source"), 1, stored_source_bits - 1));
+  if (p.id_bits)
+    same = l.both(same, l.same(*id, other.at("id")));
   return same;
 }
 
@@ -1546,7 +1560,24 @@ void CompactOutletLowering::build() {
     readers.emplace(l, p);
     exclusive_writes.emplace(l, p);
     const auto matches = readers->matches(w, id_to_port(w_req_key));
-    w_failing = l.both(w.at("lock"), l.both(l.inv(matches), l.inv(w_head_reject)));
+    // An exclusive read can reach the outlet before an exclusive write that
+    // its initiator started first. The table then names the owner of the
+    // write while the target can still hold the reservation of another owner.
+    // The write fails here while that read holds a row.
+    auto reading = zero;
+    for (unsigned k = 0; k < r_cap; ++k) {
+      const auto &row = r_rows[k];
+      reading = l.either(
+          reading, l.both(l.both(l.both(row.is_read, row.occupied), row.lock),
+                          same_initiator(stored_source_bits ? row.source : const_r_src,
+                                         p.id_bits ? std::optional{row.id} : std::nullopt, w)));
+    }
+    const auto verdict =
+        l.both(w.at("lock"), l.both(l.either(l.inv(matches), reading), l.inv(w_head_reject)));
+    // The first beat of a write can enter before its head, and the read can
+    // leave its row between the two. The beat and the head use one verdict.
+    w_failing = l.pick(
+        head_in, l.latch("w.exclusive_held", verdict, l.both(w_head_word, w_beat_room)), verdict);
     w_head_reject = l.either(w_head_reject, w_failing);
   }
   const auto w_seen_reject = w_head_reject;

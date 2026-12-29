@@ -483,6 +483,17 @@ struct EngineLowering {
       same = l.both(same, l.b.binary(Op::Equal, earlier.at("id"), arriving.at("id")));
     return same;
   }
+  // Whether a read and a write have one initiator and one AxID. The low bit of a source number
+  // is the direction.
+  ValueId same_initiator(const Fields &a, const Fields &b) {
+    auto same = one;
+    if (p.source_bits > 1)
+      same = l.same(l.b.slice(a.at("source"), 1, p.source_bits - 1),
+                    l.b.slice(b.at("source"), 1, p.source_bits - 1));
+    if (p.id_bits)
+      same = l.both(same, l.same(a.at("id"), b.at("id")));
+    return same;
+  }
   // The target ID of a descriptor (no source field without sources).
   ValueId descriptor_id(const Fields &d, unsigned direction) {
     if (d.contains("target_id"))
@@ -1230,6 +1241,8 @@ struct EngineLowering {
   Fields w;
   ValueId wb{}, wf{}, wd{}, wp{}, reject{}, bad{}, remaining{}, bf{};
   ValueId collecting{}, wr_ready{}, take_w{}, head{}, head_beat{}, head_pending{}, head_in{};
+  // The first beat of a head word enters before its head.
+  ValueId first_in{};
   ValueId w_load{}, w_room{}, admit{}, main_beat{}, in_last{};
   // The write a B completed in the previous cycle (owner_order).
   ValueId owner_gone{}, gone_lock{};
@@ -1290,6 +1303,8 @@ struct EngineLowering {
   // received in full (received); the entry receiving a burst, the entry selected for this cycle's
   // beat and whether it streams local beats.
   std::vector<ValueId> rvalid, rissued, rdone;
+  // Read slot states that the write side makes first (shared exclusive IDs, several slots).
+  std::vector<Fields> reader_slots;
   ValueId rcur{}, rsel{}, rlocal{}, rout{};
   // WRAP read alignment: the held answer is the next main entry load (purging).
   ValueId purging{};
@@ -1692,8 +1707,8 @@ void EngineLowering::write_accept() {
     head_pending = l.state("w.head_pending", 1);
     l.b.update(head_pending, l.b.select(l.both(head, l.inv(l.either(head_in, room))), one,
                                         l.b.select(take_w, zero, head_pending)));
-    l.b.update(head_in,
-               l.b.select(take_w, zero, l.b.select(l.both(head_word, beat_room), one, head_in)));
+    first_in = l.both(head_word, beat_room);
+    l.b.update(head_in, l.b.select(take_w, zero, l.b.select(first_in, one, head_in)));
   }
   // A beat after the head belongs to the main burst.
   main_beat = l.both(take_w, collecting);
@@ -1737,8 +1752,34 @@ void EngineLowering::write_reject() {
   }
   if (p.exclusive_ids.shared) {
     readers.emplace(l, p);
-    const auto matches = readers->matches(w, id_to_port(descriptor_id(w, 0)));
+    auto matches = readers->matches(w, id_to_port(descriptor_id(w, 0)));
+    if (several) {
+      // An exclusive read can reach the outlet before an exclusive write that
+      // its initiator started first. The table then names the owner of the
+      // write while the target can still hold the reservation of another
+      // owner. The write fails here while that read holds a slot.
+      // read_accept() takes these slot states.
+      auto reading = zero;
+      for (unsigned k = 0; k < depth; ++k) {
+        const auto at = "r.slot" + std::to_string(k) + ".";
+        if (!atomic_native)
+          rvalid.push_back(l.state(at + "valid", 1));
+        Fields slot{{"lock", l.state(at + "lock", 1)}};
+        if (p.source_bits)
+          slot["source"] = l.state(at + "source", p.source_bits);
+        if (p.id_bits)
+          slot["id"] = l.state(at + "id", p.id_bits);
+        reading =
+            l.either(reading, l.both(l.both(rvalid[k], slot.at("lock")), same_initiator(slot, w)));
+        reader_slots.push_back(std::move(slot));
+      }
+      matches = l.both(matches, l.inv(reading));
+    }
     failing = l.both(w.at("lock"), l.both(l.inv(matches), l.inv(wreject)));
+    if (several)
+      // The first beat of a write can enter before its head, and the read can
+      // leave its slot between the two. The beat and the head use one verdict.
+      failing = l.b.select(head_in, l.latch("w.exclusive_held", failing, first_in), failing);
     wreject = l.either(wreject, failing);
   }
   // A write timer exists only where writes reach the target. The monitor
@@ -2865,8 +2906,10 @@ void EngineLowering::read_accept() {
   rs.resize(depth);
   for (unsigned k = 0; k < depth; ++k) {
     const auto at = "r.slot" + std::to_string(k) + ".";
-    for (const auto &name : descriptor)
-      rs[k][name] = l.state_like(at + name, r.at(name));
+    for (const auto &name : descriptor) {
+      const auto made = k < reader_slots.size() && reader_slots[k].contains(name);
+      rs[k][name] = made ? reader_slots[k].at(name) : l.state_like(at + name, r.at(name));
+    }
     rejects.push_back(l.state(at + "reject", 1));
     misses.push_back(l.state(at + "miss", 1));
   }
@@ -2902,7 +2945,7 @@ void EngineLowering::read_accept() {
   if (several) {
     for (unsigned k = 0; k < depth; ++k) {
       const auto at = "r.slot" + std::to_string(k) + ".";
-      if (!atomic_native)
+      if (!atomic_native && reader_slots.empty())
         rvalid.push_back(l.state(at + "valid", 1));
       rissued.push_back(l.state(at + "issued", 1));
       rdone.push_back(l.state(at + "received", 1));

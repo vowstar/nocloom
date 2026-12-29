@@ -100,7 +100,10 @@ entry.
 
 The outlet compares the full target ID with all owner flags, the initiator and
 the AxID before sending an exclusive write. A displaced write completes locally
-with OKAY and sends no write to the target. Ordinary requests use their usual
+with OKAY and sends no write to the target. An exclusive write can also
+complete this way if its initiator sent an exclusive read with the same AxID
+after it started the write. The write then reports OKAY, and the initiator
+retries the sequence as usual. Ordinary requests use their usual
 ID encoding and leave these entries alone. The target still checks the address
 and intervening writes.
 
