@@ -110,6 +110,18 @@ set_tests_properties(exclusive_commit PROPERTIES
   LABELS "rtl;exclusive;focused;ci"
   ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
 nocloom_test_memory(3584 exclusive_commit)
+
+foreach(monitor IN ITEMS network shared wide)
+  add_test(NAME exclusive_timeout_${monitor}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/exclusive_timeout.py
+      --monitor ${monitor}
+      --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/exclusive_timeout_${monitor})
+  set_tests_properties(exclusive_timeout_${monitor} PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 60 PROCESSORS 1
+    LABELS "rtl;exclusive;focused;ci"
+    ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
+  nocloom_test_memory(3584 exclusive_timeout_${monitor})
+endforeach()
 add_test(NAME exclusive_read_order
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/exclusive_read_order.py
     --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/exclusive_read_order)
