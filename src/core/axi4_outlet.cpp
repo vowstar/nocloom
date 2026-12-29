@@ -1746,9 +1746,14 @@ void EngineLowering::write_reject() {
     monitor.emplace(l, "exclusive",
                     monitor_profile(p.exclusive_target, address_bits, p.source_bits, p.id_bits));
     const auto region = monitor->region(localized(w.at("address")), w.at("length"), w.at("size"));
-    failing = l.bind("w.exclusive_failing",
-                     l.both(w.at("lock"), l.both(l.inv(monitor->holds(monitor->key(w), region)),
-                                                 l.inv(wreject))));
+    failing = l.both(w.at("lock"),
+                     l.both(l.inv(monitor->holds(monitor->key(w), region)), l.inv(wreject)));
+    if (several)
+      // The first beat of a write can enter before its head, and an exclusive
+      // read can change the reservation between the two. The beat and the
+      // head use one verdict.
+      failing = l.b.select(head_in, l.latch("w.exclusive_held", failing, first_in), failing);
+    failing = l.bind("w.exclusive_failing", failing);
   }
   if (p.exclusive_ids.shared) {
     readers.emplace(l, p);

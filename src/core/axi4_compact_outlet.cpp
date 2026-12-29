@@ -1550,9 +1550,15 @@ void CompactOutletLowering::build() {
   ValueId w_failing = zero;
   if (network) {
     const auto region = monitor->region(localized(w.at("address")), w.at("length"), w.at("size"));
-    w_failing = l.bind("w.exclusive_failing",
-                       l.both(w.at("lock"), l.both(l.inv(monitor->holds(monitor->key(w), region)),
-                                                   l.inv(w_head_reject))));
+    const auto verdict = l.both(
+        w.at("lock"), l.both(l.inv(monitor->holds(monitor->key(w), region)), l.inv(w_head_reject)));
+    // The first beat of a write can enter before its head, and an exclusive
+    // read can change the reservation between the two. The beat and the head
+    // use one verdict.
+    w_failing = l.bind(
+        "w.exclusive_failing",
+        l.pick(head_in, l.latch("w.exclusive_held", verdict, l.both(w_head_word, w_beat_room)),
+               verdict));
   }
   std::optional<ExclusiveReaders> readers;
   std::optional<ExclusiveWrites> exclusive_writes;

@@ -118,6 +118,14 @@ set_tests_properties(exclusive_read_order PROPERTIES
   LABELS "rtl;exclusive;focused;ci"
   ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
 nocloom_test_memory(3584 exclusive_read_order)
+add_test(NAME exclusive_first_beat
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/exclusive_first_beat.py
+    --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/exclusive_first_beat)
+set_tests_properties(exclusive_first_beat PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 300 PROCESSORS 4
+  LABELS "rtl;exclusive;focused;ci"
+  ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
+nocloom_test_memory(3584 exclusive_first_beat)
 add_test(NAME exclusive_owner
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/exclusive_owner.py
     --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/exclusive_owner)

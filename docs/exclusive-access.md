@@ -59,6 +59,10 @@ every entry is in use, it replaces the entry that a 5-bit LFSR selects
 (polynomial `x^5 + x^3 + 1`, value modulo the entry count). The LFSR runs on
 every clock edge, so the choice does not follow the order of the reads.
 
+The target port tests an exclusive write once, when its first data beat or
+its address enters the port, whichever is first. An entry that an exclusive
+read takes after that does not change the result of the write.
+
 Timeout behavior still applies to exclusive traffic. With a network monitor,
 reservation rules continue even after target failure. With a target monitor, no
 new access reaches the failed target.
