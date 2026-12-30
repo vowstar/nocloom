@@ -36,6 +36,7 @@ struct PacketizerLowering {
             std::max(piece_count::kBits, static_cast<unsigned>(std::bit_width(p.max_outstanding)))),
         misses(p.fallback ||
                std::ranges::any_of(p.windows, [](const auto &w) { return !!w.miss; })),
+        window_misses(std::ranges::any_of(p.windows, [](const auto &w) { return !!w.miss; })),
         refusals(p.write &&
                  (std::ranges::any_of(p.windows, [](const auto &w) { return w.refused; }) ||
                   (p.translation_window && p.translation_window->refused))),
@@ -133,6 +134,7 @@ struct PacketizerLowering {
   // context's piece counter may have to hold that many.
   const unsigned piece_bits;
   const bool misses;
+  const bool window_misses;
   const bool refusals;  // a window of a target that refuses writes (Axi4PacketWindow::refused)
   const bool exact_any; // a window with exact packets
   const bool ordered_wrap_any;
@@ -404,10 +406,27 @@ struct PacketizerLowering {
     return l.either(l.num(l.width(a), p.source_miss->base & ~*p.miss_kept_bits),
                     l.both(a, l.num(l.width(a), *p.miss_kept_bits)));
   }
-  // A non-modifiable narrow INCR of a splitting source without AxLOCK goes one beat per packet.
-  ValueId split_one(ValueId kind, ValueId size, ValueId cache, ValueId hint) {
-    return l.both(l.both(l.eq(kind, 1), l.below(size, word_size)),
-                  l.both(l.inv(l.b.slice(cache, 1, 1)), l.inv(hint)));
+  // Whether a packet decoded by `at` is an unmapped miss (marked by the source or falling into a
+  // sub-page, stripe, or route-class miss window).
+  ValueId miss_of(const Key &at) {
+    auto m = at.error.value_or(zero);
+    if (window_misses)
+      m = l.either(m, per_window(
+                          at, zero, [&](const Axi4PacketWindow &w) { return w.miss ? one : zero; },
+                          [](const Axi4PacketWindow &w) { return w.miss.has_value(); }));
+    return m;
+  }
+  // A non-modifiable narrow INCR of a splitting source without AxLOCK or atomic. A mapped start
+  // splits each beat in the shared pool; an unmapped start (input error or miss at the burst
+  // start) stays one pool unit and is never packed, keeping hole runs whole and mapped-tail beats
+  // single-beat at the source AxSIZE.
+  ValueId narrow_nonmod(ValueId kind, ValueId size, ValueId cache, ValueId hint,
+                        std::optional<ValueId> atomic = std::nullopt) {
+    auto s = l.both(l.both(l.eq(kind, 1), l.below(size, word_size)),
+                    l.both(l.inv(l.b.slice(cache, 1, 1)), l.inv(hint)));
+    if (atomic)
+      s = l.both(s, l.inv(*atomic));
+    return s;
   }
   // Exact packets preserve non-modifiable INCR and ordered WRAP byte ranges at targets with read
   // side effects. AxLOCK and atomic requests remain whole.
@@ -462,10 +481,11 @@ struct PacketizerLowering {
   // so the end is planned as an offset in the start's page (13 bits): a limit at or past the page
   // top leaves every remaining beat to this packet, whatever its full address. The full end joins
   // the page to the offset (the next page for an offset past the top).
-  Packet packet_of(ValueId start, const Key &at, ValueId size, ValueId burst_kind, ValueId cache,
-                   ValueId remaining, std::optional<ValueId> lock, std::optional<ValueId> lock_hint,
-                   ValueId cut, const Container &box, ValueId exact, bool read,
-                   std::optional<ValueId> atomic = std::nullopt) {
+  Packet packet_of(ValueId start, const Key &at, ValueId size, ValueId burst_kind,
+                   ValueId remaining, std::optional<ValueId> lock, ValueId cut,
+                   const Container &box, ValueId exact, bool read, ValueId one_beat,
+                   std::optional<ValueId> atomic = std::nullopt,
+                   std::optional<ValueId> unpacked_miss = std::nullopt) {
     constexpr unsigned pw = 13;
     const auto s = widen(start);
     const auto o = l.page_offset(s);
@@ -534,13 +554,12 @@ struct PacketizerLowering {
       end = l.lesser(end, block_top);
       first_last = l.either(first_last, reaches(block_top));
     }
-    auto one_beat = zero;
+    ValueId beat_cut = one_beat;
     if (p.split_narrow) {
-      one_beat = split_one(burst_kind, size, cache, *lock_hint);
-      if (atomic)
-        one_beat = l.both(one_beat, l.inv(*atomic));
-      end = l.pick(one_beat, next_floor, end);
-      first_last = l.either(one_beat, first_last);
+      if (unpacked_miss)
+        beat_cut = l.either(one_beat, l.both(*unpacked_miss, l.inv(miss_of(at))));
+      end = l.pick(beat_cut, next_floor, end);
+      first_last = l.either(beat_cut, first_last);
     }
     // An exact packet is the largest naturally aligned power-of-two block from its start: at most
     // the start's alignment, the bytes left (rounded down to a power of two) and the window's
@@ -549,7 +568,7 @@ struct PacketizerLowering {
     if (exact_any) {
       sub_size = l.num(3, 0);
       const auto stop = p.split_narrow
-                            ? l.pick(one_beat, l.lesser(next_floor, burst_stop), burst_stop)
+                            ? l.pick(beat_cut, l.lesser(next_floor, burst_stop), burst_stop)
                             : burst_stop;
       auto left = l.minus(stop, o);
       for (const unsigned n : {1U, 2U, 4U, 8U})
@@ -916,17 +935,20 @@ struct PacketizerLowering {
                packed.stop));
   }
   ValueId serial_request(const Fields &f, std::optional<ValueId> lock_hint, const Key &at,
-                         bool read) {
+                         bool read, ValueId one_beat,
+                         std::optional<ValueId> unpacked_miss = std::nullopt) {
     const auto beats = l.plus(l.zext(f.at("length"), lb + 1), l.num(lb + 1, 1));
     const auto cut = cut_of(f, at, read);
     const auto atomic =
         p.atomic && !read ? std::optional{l.inv(l.eq(f.at("atomic"), 0))} : std::nullopt;
-    const auto packet = packet_of(start_of(f), at, f.at("size"), f.at("burst"), f.at("cache"),
-                                  beats, p.exclusive ? std::optional{f.at("lock")} : std::nullopt,
-                                  lock_hint, cut, top_of(start_of(f), container_of(f)),
-                                  exact_of(f, at, lock_hint, read), read, atomic);
+    const auto packet = packet_of(start_of(f), at, f.at("size"), f.at("burst"), beats,
+                                  p.exclusive ? std::optional{f.at("lock")} : std::nullopt, cut,
+                                  top_of(start_of(f), container_of(f)),
+                                  exact_of(f, at, lock_hint, read), read, one_beat, atomic);
     // Splitting, folding and packing several beats need a reassembly context.
     auto packs = packs_of(f, cut, at, read);
+    if (p.split_narrow && unpacked_miss)
+      packs = l.both(packs, l.inv(*unpacked_miss));
     if (read && align_any)
       packs = l.either(packs, wrap_packs(f, cut, at));
     if (!read && align_write_any)
@@ -956,7 +978,9 @@ struct PacketizerLowering {
     return out;
   }
   WritePlan plan_write(const Fields &v, const Key &start_key, const Key &beat_key, ValueId opening,
-                       ValueId remaining) {
+                       ValueId remaining, ValueId one_beat,
+                       std::optional<ValueId> unpacked_miss = std::nullopt,
+                       std::optional<ValueId> unpacked_tail = std::nullopt) {
     WritePlan w;
     // A packet begins at the burst's start or, after an open packet (a register), at the beat's
     // address; the start does not wait for the up face's first flag.
@@ -974,11 +998,13 @@ struct PacketizerLowering {
     w.fold = folds(v, start_key, false);
     w.wrap_pack = wrap_packs_write(v, w.cut, start_key);
     w.pack = packs_of(v, w.cut, start_key, false);
+    if (p.split_narrow && unpacked_miss)
+      w.pack = l.both(w.pack, l.inv(*unpacked_miss));
     w.box = top_of(w.start, container_of(v));
     const auto atomic = p.atomic ? std::optional{l.inv(l.eq(v.at("atomic"), 0))} : std::nullopt;
-    w.packet = packet_of(w.start, beat_key.at(w.start), v.at("size"), v.at("burst"), v.at("cache"),
-                         rem, p.exclusive ? std::optional{v.at("lock")} : std::nullopt,
-                         write_lock_hint, w.cut, w.box, w.exact, false, atomic);
+    w.packet = packet_of(w.start, beat_key.at(w.start), v.at("size"), v.at("burst"), rem,
+                         p.exclusive ? std::optional{v.at("lock")} : std::nullopt, w.cut, w.box,
+                         w.exact, false, one_beat, atomic, unpacked_tail);
     w.packed = packed_of(v, w.start, w.packet, w.fold, w.cut, start_key,
                          align_write_any ? l.either(w.fold, w.wrap_pack) : w.fold);
     if (align_write_any) {
@@ -1074,8 +1100,11 @@ struct PacketizerLowering {
   // The write plan; with the source's hints a moved request (the error flag) plans from the
   // source's own addresses, each packet a decode miss through the fallback.
   WritePlan write_outcomes(const Key &start_key, const Key &beat_key, ValueId opening,
-                           ValueId remaining) {
-    const auto plan = plan_write(wi, start_key, beat_key, opening, remaining);
+                           ValueId remaining, ValueId one_beat,
+                           std::optional<ValueId> unpacked_miss = std::nullopt,
+                           std::optional<ValueId> unpacked_tail = std::nullopt) {
+    const auto plan = plan_write(wi, start_key, beat_key, opening, remaining, one_beat,
+                                 unpacked_miss, unpacked_tail);
     write_key = plan.start;
     write_moved = write_length_hint ? wi.at("error") : zero;
     return plan;
@@ -1355,7 +1384,7 @@ void PacketizerLowering::write_request() {
     const auto start_key = Key{start_of(wi), wi.at("error"), std::nullopt, w_untrans, wid};
     const auto beat_key = Key{wi.at("address"), wi.at("error"), std::nullopt, w_untrans, wid};
     const auto begins = wi.at("first");
-    const auto plan = plan_write(wi, start_key, beat_key, zero, l.num(lb + 1, 0));
+    const auto plan = plan_write(wi, start_key, beat_key, zero, l.num(lb + 1, 0), zero);
     const auto wfold = plan.fold;
     const auto wpack = align_write_any ? l.either(plan.pack, plan.wrap_pack) : plan.pack;
     const auto packet = plan.packet;
@@ -1462,17 +1491,24 @@ void PacketizerLowering::write_request() {
   const auto wid = id_of(wi);
   const auto start_key = Key{start_of(wi), wi.at("error"), std::nullopt, w_untrans, wid};
   const auto beat_key = Key{wi.at("address"), wi.at("error"), std::nullopt, w_untrans, wid};
+  const auto w_atomic = p.atomic ? std::optional{l.inv(l.eq(wi.at("atomic"), 0))} : std::nullopt;
+  const auto w_narrow_nm =
+      p.split_narrow
+          ? narrow_nonmod(wi.at("burst"), wi.at("size"), wi.at("cache"), *write_lock_hint, w_atomic)
+          : zero;
+  const auto w_burst_miss = p.split_narrow ? miss_of(start_key) : zero;
+  const auto w_burst_split = p.split_narrow ? l.both(w_narrow_nm, l.inv(w_burst_miss)) : zero;
+  const auto w_unpacked_now = p.split_narrow ? l.both(w_narrow_nm, w_burst_miss) : zero;
   needs =
-      multi ? l.bind("w.serial_class", serial_request(wi, write_lock_hint, start_key, false)) : one;
+      multi ? l.bind("w.serial_class",
+                     serial_request(wi, write_lock_hint, start_key, false, w_burst_split,
+                                    p.split_narrow ? std::optional{w_unpacked_now} : std::nullopt))
+            : one;
   const auto room = miss_entered ? piece_count::room(l, l.plus(w_count, w_miss_ahead))
                                  : piece_count::room(l, w_count);
   // A narrow-split burst's pieces take no piece room: the shared pool at the request merge
   // counts every such piece on its own.
-  wsplit_now = multi && p.split_narrow
-                   ? split_one(wi.at("burst"), wi.at("size"), wi.at("cache"), *write_lock_hint)
-                   : zero;
-  if (p.atomic && multi && p.split_narrow)
-    wsplit_now = l.both(wsplit_now, l.eq(wi.at("atomic"), 0));
+  wsplit_now = multi ? w_burst_split : zero;
   const auto admitted =
       l.bind("w.burst_admit", l.either(l.inv(needs), l.both(vacant, l.either(room, wsplit_now))));
   // A later packet of the burst into another group waits for the earlier packets' B (several
@@ -1498,6 +1534,13 @@ void PacketizerLowering::write_request() {
   }
   // The burst's first packet (not a later block of its first beat).
   const auto heading = exact_any ? l.both(wi.at("first"), l.inv(*write_sub)) : wi.at("first");
+  const auto w_split_reg = p.split_narrow ? l.state("w.split_burst", 1) : zero;
+  const auto w_unpacked_reg = p.split_narrow ? l.state("w.unpacked_miss", 1) : zero;
+  const auto w_split_eff = p.split_narrow ? l.pick(heading, w_burst_split, w_split_reg) : zero;
+  const auto w_unpacked_eff =
+      p.split_narrow ? l.pick(heading, w_unpacked_now, w_unpacked_reg) : zero;
+  const auto w_unpacked_tail =
+      p.split_narrow ? std::optional{l.both(l.inv(heading), w_unpacked_reg)} : std::nullopt;
   // The up face may hand a beat over (the down face's ready aside).
   auto offer = io.active(
       l.both(p.serialize ? l.inv(apart) : one,
@@ -1506,7 +1549,9 @@ void PacketizerLowering::write_request() {
   const auto begins = l.either(wi.at("first"), opening);
   const auto rem =
       l.pick(wi.at("first"), l.plus(l.zext(wi.at("length"), lb + 1), l.num(lb + 1, 1)), remaining);
-  const auto plan = write_outcomes(start_key, beat_key, opening, remaining);
+  const auto plan = write_outcomes(start_key, beat_key, opening, remaining, w_split_eff,
+                                   p.split_narrow ? std::optional{w_unpacked_eff} : std::nullopt,
+                                   w_unpacked_tail);
   const auto start = plan.start;
   const auto wcut = l.bind("w.cut", plan.cut);
   const auto wfold = plan.fold;
@@ -1620,6 +1665,12 @@ void PacketizerLowering::write_request() {
                l.pick(l.both(sent, partial), narrow_address(packet.end), *write_sub_start));
     l.b.update(*write_exact,
                l.pick(l.both(l.either(load, sent), wi.at("first")), plan.exact, *write_exact));
+  }
+  if (p.split_narrow) {
+    const auto first_take =
+        exact_any ? l.both(l.either(load, sent), heading) : l.both(load, heading);
+    l.b.update(w_split_reg, l.pick(first_take, w_burst_split, w_split_reg));
+    l.b.update(w_unpacked_reg, l.pick(first_take, w_unpacked_now, w_unpacked_reg));
   }
   // Exported marker: the valid down beat belongs to its burst's last packet.
   l.bind("w.burst_final_packet", l.both(valid, beat_final));
@@ -1814,10 +1865,9 @@ void PacketizerLowering::read_request() {
     rr_valid = io.active(rr.at("valid"));
     const auto whole = l.plus(l.zext(ri.at("length"), lb + 1), l.num(lb + 1, 1));
     const auto box = top_of(start_of(ri), container_of(ri));
-    const auto rpacket =
-        packet_of(start_of(ri), rstart_key, ri.at("size"), ri.at("burst"), ri.at("cache"), whole,
-                  p.exclusive ? std::optional{ri.at("lock")} : std::nullopt, read_lock_hint, zero,
-                  box, zero, true);
+    const auto rpacket = packet_of(start_of(ri), rstart_key, ri.at("size"), ri.at("burst"), whole,
+                                   p.exclusive ? std::optional{ri.at("lock")} : std::nullopt, zero,
+                                   box, zero, true, zero);
     const auto rpacked = packed_of(ri, start_of(ri), rpacket, rfold_now, zero, rstart_key,
                                    align_any ? l.either(rfold_now, rwrap_now) : rfold_now, true);
     len_now = l.pick(rpack_now, rpacked.length, rpacket.length);
@@ -1868,9 +1918,12 @@ void PacketizerLowering::read_request() {
   rfold_now = folds(ri, rstart_key, true);
   // A narrow-split burst's pieces take no piece room at a multi-burst source: the shared pool at
   // the request merge counts every such piece on its own. rsplit_now stays raw for replay_now.
-  rsplit_now = p.split_narrow
-                   ? split_one(ri.at("burst"), ri.at("size"), ri.at("cache"), *read_lock_hint)
-                   : zero;
+  const auto r_narrow_nm =
+      p.split_narrow ? narrow_nonmod(ri.at("burst"), ri.at("size"), ri.at("cache"), *read_lock_hint)
+                     : zero;
+  const auto r_burst_miss = p.split_narrow ? miss_of(rstart_key) : zero;
+  rsplit_now = p.split_narrow ? l.both(r_narrow_nm, l.inv(r_burst_miss)) : zero;
+  const auto r_unpacked_now = p.split_narrow ? l.both(r_narrow_nm, r_burst_miss) : zero;
   // Each packed read holds a context through its final source beat.
   r_used = std::vector<ValueId>(read_contexts, one);
   ValueId vacant = zero, admitted = one;
@@ -1879,7 +1932,10 @@ void PacketizerLowering::read_request() {
     vacant =
         l.either(vacant, l.inv(r_used[k] = l.state("r.context" + std::to_string(k) + ".used", 1)));
   if (multi) {
-    serial_now = l.bind("r.serial_class", serial_request(ri, read_lock_hint, rstart_key, true));
+    serial_now =
+        l.bind("r.serial_class",
+               serial_request(ri, read_lock_hint, rstart_key, true, rsplit_now,
+                              p.split_narrow ? std::optional{r_unpacked_now} : std::nullopt));
     admitted = l.bind("r.burst_admit", l.either(l.inv(serial_now), vacant));
   }
   ri_ready = multi ? io.active(l.both(l.inv(busy), admitted)) : io.active(l.inv(busy));
@@ -1899,6 +1955,13 @@ void PacketizerLowering::read_request() {
   const auto rfold = l.latch("r.fold", rfold_now, rload), rpack = l.state("r.pack", 1);
   const auto rwrap = align_any ? l.state("r.wrap_pack", 1) : zero;
   rsplit = multi ? l.latch("r.split", rsplit_now, rload) : zero;
+  const auto rsplit_held =
+      p.split_narrow ? (multi ? rsplit : l.latch("r.split_one", rsplit_now, rload)) : zero;
+  const auto rsplit_eff = p.split_narrow ? l.pick(ridle, rsplit_now, rsplit_held) : zero;
+  const auto r_unpacked_reg =
+      p.split_narrow ? l.latch("r.unpacked_miss", r_unpacked_now, rload) : zero;
+  const auto r_unpacked_tail =
+      p.split_narrow ? std::optional{l.both(busy, r_unpacked_reg)} : std::nullopt;
   const auto rbox = top_of(start_of(d), container_of(d));
   const auto whole = l.plus(l.zext(ri.at("length"), lb + 1), l.num(lb + 1, 1));
   const auto cur_rem = l.pick(ridle, whole, rrem);
@@ -1916,6 +1979,8 @@ void PacketizerLowering::read_request() {
     r.cut_now = cut_of(v, start_key, true);
     r.wrap_now = wrap_packs(v, r.cut_now, start_key);
     r.pack_now = packs_of(v, r.cut_now, start_key, true);
+    if (p.split_narrow)
+      r.pack_now = l.both(r.pack_now, l.inv(r_unpacked_now));
     if (align_any)
       r.pack_now = l.either(r.pack_now, r.wrap_now);
     const auto box = top_of(start_of(v), container_of(v));
@@ -1929,9 +1994,9 @@ void PacketizerLowering::read_request() {
     // The packet's window: the burst start's own decode while idle, else the resume point's.
     r.packet = packet_of(
         r.cur_start, start_key.at(start_of(v), std::pair{busy, rstart}), r.view.at("size"),
-        r.view.at("burst"), l.pick(ridle, v.at("cache"), d.at("cache")), cur_rem,
+        r.view.at("burst"), cur_rem,
         p.exclusive ? std::optional{l.pick(ridle, v.at("lock"), d.at("lock"))} : std::nullopt,
-        rlock_hint, r.cut_eff, r.box, r.exact, true);
+        r.cut_eff, r.box, r.exact, true, rsplit_eff, std::nullopt, r_unpacked_tail);
     r.wrap_plan = align_any ? l.pick(ridle, r.wrap_now, rwrap) : zero;
     const auto fold_plan = l.pick(ridle, rfold_now, rfold);
     const auto window = start_key.at(v.at("start_address"), std::pair{busy, d.at("start_address")});

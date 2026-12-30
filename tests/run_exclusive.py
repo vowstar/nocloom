@@ -44,9 +44,16 @@ def contract(mode, mapping, outstanding=None):
         assert 'narrow_exclusive' not in definition['contract']['packets']
     if 'packets' in definition['contract']:
         assert 'exclusive_WRAP_sent_as_INCR' in definition['contract']['packets']['wrap']
-        assert definition['contract']['packets']['narrow'] == (
-            'narrow_bursts_merge_modifiable_sources_send_each_beat_of_a_narrow_INCR_with_'
-            'AxCACHE1_and_AxLOCK_clear_and_no_atomic_as_a_packet_each_piece_one_unit_of_the_source_pool')
+        if mode in SPLIT_MODES:
+            assert definition['contract']['packets']['narrow'] == (
+                'narrow_bursts_merge_modifiable_sources_send_each_beat_of_a_mapped_narrow_INCR_'
+                'with_AxCACHE1_and_AxLOCK_clear_and_no_atomic_as_a_packet_each_piece_one_unit_'
+                'of_the_source_pool_unmapped_starts_stay_one_pool_unit_unpacked_with_mapped_tail_'
+                'beats_kept_at_source_AxSIZE')
+        else:
+            assert definition['contract']['packets']['narrow'] == (
+                'narrow_bursts_merge_modifiable_sources_send_each_beat_of_a_narrow_INCR_with_'
+                'AxCACHE1_and_AxLOCK_clear_and_no_atomic_as_a_packet_each_piece_one_unit_of_the_source_pool')
     if not expected:
         assert 'exclusive_targets' not in definition and \
             'exclusive_access' not in definition['contract']

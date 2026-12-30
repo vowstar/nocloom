@@ -372,6 +372,23 @@ set_tests_properties(subpage_route_classes PROPERTIES
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 180 PROCESSORS 1
   LABELS "rtl;quick;ci" ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
 nocloom_test_memory(2048 subpage_route_classes)
+add_test(NAME narrow_unmapped_burst
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/narrow_unmapped_burst_bench.py
+    --cli $<TARGET_FILE:nocloom_cli>
+    --work ${CMAKE_CURRENT_BINARY_DIR}/narrow_unmapped_burst
+    --case async_protocols --case sync_4hop --case mo8_async --case target_shape)
+set_tests_properties(narrow_unmapped_burst PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 60 PROCESSORS 1
+  LABELS "rtl;axi4;focused;quick;ci" ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
+nocloom_test_memory(2048 narrow_unmapped_burst)
+add_test(NAME narrow_unmapped_tail
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/narrow_unmapped_burst_bench.py
+    --cli $<TARGET_FILE:nocloom_cli> --case long_tail
+    --work ${CMAKE_CURRENT_BINARY_DIR}/narrow_unmapped_tail)
+set_tests_properties(narrow_unmapped_tail PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 60 PROCESSORS 1
+  LABELS "rtl;axi4;focused;quick;ci" ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
+nocloom_test_memory(2048 narrow_unmapped_tail)
 foreach(case IN ITEMS two_target same_target meter_no_pipe backward_cdc)
   add_test(NAME packetizer_miss_lag_${case}
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/packetizer_miss_lag_bench.py

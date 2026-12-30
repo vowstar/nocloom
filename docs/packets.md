@@ -74,11 +74,17 @@ Exclusives, [tagged requests to tag-capable targets](axi5-mte.md) and
 exceeding the pair packet or window limit returns SLVERR locally.
 
 Narrow INCR normally packs to the narrower endpoint word. With
-`merge_modifiable`, ordinary narrow INCR sends each beat separately when
-AxCACHE[1] and AxLOCK are clear. With `read_side_effects`, the aligned blocks
-stay within that beat. Modifiable bursts can still pack into words. This option
-changes non-modifiable transaction shapes beyond AXI A4.3 permissions. Use it
-only with targets that accept those transformations.
+`merge_modifiable`, a mapped ordinary narrow INCR sends each beat separately
+when AxCACHE[1] and AxLOCK are clear. When such a burst starts at an unmapped
+address, including a hole inside a mapped 4 KiB page, it stays one burst in
+the source pool without narrow packing: the unmapped run stays a miss packet,
+and each beat in a mapped tail leaves as its own packet at the source AxSIZE
+covering only the requested bytes.
+
+With `read_side_effects`, the aligned blocks stay within that beat. Modifiable
+bursts can still pack into words. This option changes non-modifiable
+transaction shapes beyond AXI A4.3 permissions. Use it only with targets that
+accept those transformations.
 
 ## Packet length width
 

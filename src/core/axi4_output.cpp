@@ -934,9 +934,15 @@ private:
                      "local_space_then_the_largest_power_of_two_dividing_window_base_and_size"},
         {"wide_to_32", "admitted_wide_INCR_downsizing_skips_words_below_the_start_word_see_docs/"
                        "width-conversion.md"},
-        {"narrow", "narrow_bursts_merge_modifiable_sources_send_each_beat_of_a_narrow_INCR_with_"
-                   "AxCACHE1_and_AxLOCK_clear_and_no_atomic_as_a_packet_each_piece_one_unit_of_the_"
-                   "source_pool"},
+        {"narrow",
+         split.empty()
+             ? "narrow_bursts_merge_modifiable_sources_send_each_beat_of_a_narrow_INCR_with_"
+               "AxCACHE1_and_AxLOCK_clear_and_no_atomic_as_a_packet_each_piece_one_unit_of_the_"
+               "source_pool"
+             : "narrow_bursts_merge_modifiable_sources_send_each_beat_of_a_mapped_narrow_INCR_"
+               "with_AxCACHE1_and_AxLOCK_clear_and_no_atomic_as_a_packet_each_piece_one_unit_"
+               "of_the_source_pool_unmapped_starts_stay_one_pool_unit_unpacked_with_mapped_tail_"
+               "beats_kept_at_source_AxSIZE"},
         {"issue", "up_to_four_packets_of_one_burst_in_flight_per_direction"},
         {"pool",
          "reads_and_writes_share_max_outstanding_transactions_in_flight_the_last_"

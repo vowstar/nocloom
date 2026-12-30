@@ -17,8 +17,11 @@ namespace nocloom::detail {
 // container fits one source word folds into one INCR beat of the container's size at its base.
 // decompose_wrap_bursts: another WRAP runs as INCR when it starts at its container base, or as two
 // INCR runs (start to top, base to start) when its container exceeds the window's
-// wrap_container_limit. split_narrow: a narrow INCR with AxCACHE[1] and AxLOCK clear goes one
-// packet per beat; AxLOCK comes on the "hint" face from the initiator descriptor, since the Weft
+// wrap_container_limit. split_narrow: a mapped narrow INCR with AxCACHE[1] and AxLOCK clear goes
+// one packet per beat. When such a burst starts at an unmapped address or sub-page hole, it
+// stays one unsplit burst in the source pool and is not packed: each unmapped run stays a miss
+// packet and each beat in a mapped tail leaves as a single packet at the source AxSIZE.
+// AxLOCK comes on the "hint" face from the initiator descriptor, since the Weft
 // lock field is clear at targets without exclusive support. Every packet of an INCR (or split WRAP
 // run) narrower than the window's packing word, or of one beat of it, goes out in packing words:
 // AxADDR kept, AxLEN the words covered, AxSIZE the packing word for several words or the smallest

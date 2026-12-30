@@ -58,8 +58,11 @@ Use this profile only with targets that accept those transformations. Without
 a target merger, the target receives the INCR descriptor from the initiator's
 packetizer.
 
-`narrow_bursts: merge_modifiable` sends each eligible non-modifiable narrow INCR
-beat as a separate packet. It also changes the transaction shape. See
+`narrow_bursts: merge_modifiable` sends each beat of an eligible mapped
+non-modifiable narrow INCR as a separate packet. When such a burst starts at
+an unmapped address, including a page hole, it uses one source pool unit and
+does not pack data: unmapped runs stay miss packets and any mapped tail beats
+leave singly at the source AxSIZE. It also changes the transaction shape. See
 [bounded packets](packets.md#bounded-packets) for the scope of this option.
 
 A merged INCR keeps its start address and counts covered target words. Several
