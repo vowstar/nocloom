@@ -757,20 +757,35 @@ private:
     }
     return at;
   }
-  // Stages between a request exit link and a target's context pool (arrival, then dispatch).
-  std::uint32_t target_request_pipe(const TargetPlan &t, std::uint32_t pool) {
+  // The front stage blocks the exit link. Admission is where the next request head
+  // waits for pool space, or for an empty pool on a decode miss.
+  struct TargetRequest {
+    std::uint32_t front, admission;
+  };
+  TargetRequest target_request_pipe(const TargetPlan &t, std::uint32_t pool) {
     const auto component = "target/" + t.name;
-    auto at = pool;
-    for (const char *suffix : {"/pipe/dispatch", "/pipe/arrival"}) {
+    const auto stage = [&](std::string_view suffix, std::uint32_t next) {
       const auto pipe =
           std::ranges::find_if(t.pipes, [&](const auto &p) { return p.name.ends_with(suffix); });
       if (pipe == t.pipes.end())
-        continue;
-      const auto next = node("occupancy.endpoint_pipe", pipe->name, component, pipe->name);
-      edge(at, next, DependencyRule::Occupancy);
-      at = next;
-    }
-    return at;
+        return next;
+      const auto at = node("occupancy.endpoint_pipe", pipe->name, component, pipe->name);
+      edge(next, at, DependencyRule::Occupancy);
+      return at;
+    };
+    const auto dispatch = stage("/pipe/dispatch", pool);
+    const auto arrival = stage("/pipe/arrival", dispatch);
+    if (dispatch == pool || t.protocol != Protocol::Axi4 || t.upsize || t.tilelink_packet_outlet())
+      return {arrival, pool};
+
+    // gate_dispatch counts the head as it enters dispatch. It can wait in arrival,
+    // or directly at the exit link when there is no arrival register.
+    if (arrival != dispatch)
+      return {arrival, arrival};
+    const auto gate = node("target.pool", t.name + "/dispatch", component,
+                           "burst_service/" + t.name + "/pool_dispatch");
+    edge(dispatch, gate, DependencyRule::Occupancy);
+    return {gate, gate};
   }
   // The target's front request stage (arrival/dispatch pipe or pool), or the word of one direction
   // at the packet arbiter joining both paths (joins()).
@@ -781,7 +796,7 @@ private:
                   "burst_service/" + route.exit + "/join" + way);
     const auto pool = node("target.pool", route.exit, "target/" + route.exit,
                            "burst_service/" + route.exit + "/pool");
-    return target_request_pipe(t, pool);
+    return target_request_pipe(t, pool).front;
   }
   // The target's own word for this source, of one direction with separate paths.
   std::uint32_t response_start(const SwitchRoute &route, const std::string &way) {
@@ -1116,6 +1131,11 @@ private:
     edge(ahead, crossing, DependencyRule::Occupancy);
     edge(crossing, waiting, DependencyRule::Occupancy);
   }
+  // Compact outlets still need a free descriptor row after dispatch. A network
+  // atomic engine allocates its internal requests at the outlet as well.
+  bool checks_outlet_capacity(const TargetPlan &t) const {
+    return compact_axi_target(t) || (plan.atomic && t.atomic == AtomicAccess::Network);
+  }
   void target_side(const TargetPlan &t) {
     const auto component = "target/" + t.name;
     const auto service = "burst_service/" + t.name;
@@ -1145,14 +1165,17 @@ private:
         edge(node("env.bank_done", t.name, component), output, DependencyRule::Occupancy);
         edge(output, pool, DependencyRule::Occupancy);
       }
-    (void)target_request_pipe(t, pool);
+    const auto request = target_request_pipe(t, pool);
     for (const auto &pipe : t.pipes) {
       const auto place = pipe.name.substr(pipe.name.rfind("/pipe/") + 6);
       if (place == "response" || place == "arrival" || place == "dispatch" || place == "b")
         continue;
       const auto at = node("occupancy.endpoint_pipe", pipe.name, component, pipe.name);
       if (place == "aw" || place == "w" || place == "ar") {
-        edge(at, pool, DependencyRule::Occupancy);
+        // With one context, an admitted head already has its address stage.
+        // Only W can still stall its following beats at the dispatch output.
+        const bool reserved = t.outstanding == 1 && place != "w" && !checks_outlet_capacity(t);
+        edge(at, reserved ? request.admission : pool, DependencyRule::Occupancy);
         edge(done, at, DependencyRule::Environment);
       } else {
         edge(pool, at, DependencyRule::Occupancy);
@@ -1170,7 +1193,10 @@ private:
     else
       edge(node(t.log_bank ? "env.bank_done" : "env.target_response", t.name, component), head,
            DependencyRule::Environment);
-    edge(head, pool, DependencyRule::PoolWait);
+    const auto admission = target_request_pipe(t, pool).admission;
+    edge(head, admission, DependencyRule::PoolWait);
+    if (admission != pool && checks_outlet_capacity(t))
+      edge(head, pool, DependencyRule::PoolWait);
     edge(head, node("source.return", source, "source/" + source, "source/" + source + "/return"),
          DependencyRule::SourceUnit);
     if (t.upsize) {
@@ -2317,6 +2343,8 @@ std::string hardware_node_name(const DependencyGraph &g, std::uint32_t id) {
   }
   if (k == "target.head")
     return format_target_pair(key, "response head");
+  if (k == "target.pool" && key.ends_with("/dispatch"))
+    return "dispatch admission of target " + std::string(key.substr(0, key.rfind('/')));
   if (k == "target.pool")
     return "context pool of target " + std::string(key);
   if (k == "source.merge")

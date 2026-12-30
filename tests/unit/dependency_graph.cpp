@@ -4184,6 +4184,76 @@ TEST_CASE("Hardware wait graph matches lowered netlist cones in both directions"
                     " pipes: {arrival: {slice: full}, dispatch: true, request: {slice: full},"
                     " response: {slice: full}}, mappings: [{base: '0x0', size: '0x1000'}]}],"
                     " connectivity: all, output: {backend: verilog, language: verilog_2001}}"));
+  // A single-slot source can answer misses locally or send them to the target.
+  // Vary the target capacity independently of the position of the admission gate.
+  struct AdmissionCase {
+    std::string_view protocol = "axi4";
+    unsigned slots = 2;
+    bool fallback = true, arrival = true, dispatch = true, ports = true, split = false;
+  };
+  const auto check_admission = [&](const AdmissionCase &config) {
+    const auto &[protocol, slots, fallback, arrival, dispatch, ports, split] = config;
+    CAPTURE(protocol, slots, fallback, arrival, dispatch, ports, split);
+    std::ostringstream y;
+    y << "{schema_version: 10, name: admission, address_width: 32, clock_gating: false, "
+         "reset_ports: [{name: reset_n}], test_ports: [{name: test}], "
+         "clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n, "
+         "test_port: test}], initiators: [{name: s0, clock_domain: main, protocol: axi4, "
+         "data_width: 32, id_width: 2, len_width: 4, max_outstanding: 1"
+      << (fallback ? ", default_target: t0" : "")
+      << "}], targets: [{name: t0, clock_domain: main, protocol: " << protocol
+      << ", data_width: 32, "
+         "attributes: amba, id_width: 4, len_width: 4, max_outstanding: "
+      << slots << (split ? ", capacity_split: {reads: 1, writes: 1}" : "")
+      << ", pipes: {dispatch: " << (dispatch ? "true" : "false")
+      << (arrival ? ", arrival: {slice: full}" : "")
+      << (ports ? ", request: {slice: full}, response: {slice: full}" : "")
+      << "}, mappings: [{base: '0x0', size: '0x1000'}]}], connectivity: all, "
+         "output: {backend: verilog, language: verilog_2001}}";
+    const auto plan = plan_of(y.str());
+    REQUIRE(default_target(plan, "s0").has_value() == fallback);
+    check_one("target_admission", plan);
+    const auto &g = plan.dependency;
+    const std::string_view expected = !dispatch ? "t0"
+                                      : arrival ? "target/t0/pipe/arrival"
+                                                : "t0/dispatch";
+    const auto waits_at = [&](std::string_view key) {
+      return std::ranges::any_of(g.edges, [&](const DependencyEdge &e) {
+        return e.rule == DependencyRule::PoolWait && g.nodes[e.from].kind == "target.head" &&
+               g.nodes[e.to].key == key;
+      });
+    };
+    CHECK(waits_at(expected));
+    if (dispatch)
+      CHECK(waits_at("t0") == (slots == 32 || split));
+  };
+  for (const auto slots : {1U, 2U, 32U})
+    for (const bool fallback : {false, true})
+      for (const bool arrival : {false, true})
+        for (const bool dispatch : {false, true})
+          for (const bool ports : {false, true})
+            check_admission({.slots = slots,
+                             .fallback = fallback,
+                             .arrival = arrival,
+                             .dispatch = dispatch,
+                             .ports = ports});
+  check_admission({.split = true});
+  for (const auto protocol : {"axi3", "axi5", "ace5_lite"}) {
+    check_admission({.protocol = protocol, .arrival = false, .ports = false});
+    check_admission({.protocol = protocol});
+  }
+  check_one(
+      "dispatch_atomic_engine",
+      plan_of("{schema_version: 10, name: atomic_dispatch, address_width: 32, "
+              "reset_ports: [{name: reset_n}], test_ports: [{name: test}], "
+              "clock_domains: [{name: main, clock_port: clk_main, reset_port: reset_n, "
+              "test_port: test}], initiators: [{name: s0, clock_domain: main, protocol: axi5, "
+              "data_width: 64, id_width: 4, len_width: 8, max_outstanding: 4, "
+              "axi5: {atomic: true}}], targets: [{name: t0, clock_domain: main, protocol: axi4, "
+              "data_width: 64, len_width: 8, attributes: amba, max_outstanding: 4, "
+              "atomic: network, pipes: {dispatch: true}, "
+              "mappings: [{base: '0x0', size: '0x10000'}]}], connectivity: all, "
+              "output: {backend: verilog, language: verilog_2001}}"));
   check_one("separate_lite_join",
             plan_of("{schema_version: 10, name: sep_join, address_width: 32, clock_gating: false,"
                     " read_write: separate, reset_ports: [{name: reset_n}],"

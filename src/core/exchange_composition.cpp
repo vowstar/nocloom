@@ -5643,8 +5643,10 @@ private:
     return t.cut;
   }
   // An AXI4 outlet's dispatch stage sits after admission: a head enters it only while the outlet
-  // pool has room for it, and counts there (Axi4OutletProfile::admitted).
-  Channel gate_dispatch(TargetSide &t, const TargetPlan &tp, Channel arrived) {
+  // pool has room for it, and counts there (Axi4OutletProfile::admitted). A default target's miss
+  // gate stands here too, so a waiting miss head is not counted in the pool it waits to drain.
+  Channel gate_dispatch(unsigned o, TargetSide &t, const TargetPlan &tp, Channel arrived,
+                        ValueId &pending) {
     if (!t.shared_bus && !t.upsize && tp.protocol == Protocol::Axi4 &&
         std::ranges::any_of(tp.pipes,
                             [](const EndpointPipe &e) { return pipe_place(e) == "dispatch"; })) {
@@ -5655,8 +5657,12 @@ private:
       const auto upgrade = plan.has_marker()
                                ? arrived.data[c.burst_field_index(false, t.word, "upgrade")]
                                : c.bit(0);
-      const auto allowed = c.or_(c.or_(c.not_(starts), upgrade),
-                                 b.select(writes, (*t.admit_ok)[0], (*t.admit_ok)[1]));
+      auto open = *t.admit_ok;
+      pending = miss_gate(o, t, arrived, open);
+      if (t.miss_answer && plan.has_marker())
+        pending = c.and_(pending, c.not_(upgrade));
+      const auto allowed =
+          c.or_(c.or_(c.not_(starts), upgrade), b.select(writes, open[0], open[1]));
       auto gated = c.like(arrived);
       c.drive(gated.valid, c.and_(arrived.valid, allowed));
       for (std::size_t f = 0; f < arrived.data.size(); ++f)
@@ -5721,6 +5727,9 @@ private:
   // acquisition and release; at an AXI4 target its outlet's in-flight pool). From then on
   // it takes no packet head until it is empty again and the miss's response tail has left
   // (miss_answer; miss_replied: the tail has left while it is not empty yet).
+  // With a dispatch stage the gate stands in front of it (gate_dispatch). A target with a network
+  // atomic engine counts a packet only when it leaves that stage, so a miss head right behind a
+  // packet can pass before the target is empty. The outlet still answers each ID in order.
   ValueId miss_gate(unsigned o, TargetSide &t, const Channel &taken, std::array<ValueId, 2> &open) {
     ValueId pending{};
     if (!fallbacks) {
@@ -5875,10 +5884,12 @@ private:
     const auto object = "target/" + target;
     auto arrived = endpoint_pipe(tp.pipes, "arrival", object, arriving, false, t.word);
     const auto arrival = arrived;
-    arrived = gate_dispatch(t, tp, arrived);
+    ValueId pending{};
+    arrived = gate_dispatch(o, t, tp, arrived, pending);
     if (t.admits) {
       const auto id = t.key + "/pool_dispatch";
       c.bind_pool_face(id, arrival);
+      c.bind("dep/" + id + ".ready", arrival.ready);
       for (const auto *field : {"first", "last", "length", "write"})
         c.bind(id + "." + field, arrival.data[c.burst_field_index(false, t.word, field)]);
       if (plan.has_marker())
@@ -5887,7 +5898,8 @@ private:
     const auto taken = discard_upgrades(
         endpoint_pipe(tp.pipes, "dispatch", object, arrived, false, t.word), t.word);
     auto open = bus_open(t, tp, taken);
-    const auto pending = miss_gate(o, t, taken, open);
+    if (!t.admits)
+      pending = miss_gate(o, t, taken, open);
     const auto faces =
         c.steer(taken, c.not_(taken.data[c.burst_field_index(false, t.word, "write")]), open, 1,
                 false, t.word);
@@ -5957,7 +5969,7 @@ private:
       b.update(*feedback, b.concat(*next_offer, b.select(sent.valid, c.not_(sent.ready),
                                                          b.slice(*feedback, 0, 1))));
     if (t.miss_answer)
-      close_miss(t, pending, taken, sent);
+      close_miss(t, pending, t.admits ? arrival : taken, sent);
     observe_target(o, t, rejoined);
     c.bind(t.key + "/emit_valid", sent.valid);
     c.bind(t.key + "/emit_result", sent.data[c.burst_field_index(true, t.word, "result")]);

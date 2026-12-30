@@ -345,6 +345,19 @@ foreach(kind IN ITEMS apb3 apb4 apb5 wb_classic wb_pipelined ahb_lite tl_ul
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 40 PROCESSORS 1
     LABELS "rtl;focused;precommit" ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
 endforeach()
+add_test(NAME target_dispatch_miss
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/target_dispatch_miss.py
+    --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/target_dispatch_miss)
+set_tests_properties(target_dispatch_miss PROPERTIES TIMEOUT 60 PROCESSORS 1
+  LABELS "rtl;focused;quick;ci" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+  ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
+add_test(NAME target_dispatch_miss_arrival
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/target_dispatch_miss.py
+    --network arrival --cli $<TARGET_FILE:nocloom_cli>
+    --work ${CMAKE_CURRENT_BINARY_DIR}/target_dispatch_miss_arrival)
+set_tests_properties(target_dispatch_miss_arrival PROPERTIES TIMEOUT 60 PROCESSORS 1
+  LABELS "rtl;focused;ci" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+  ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
 add_executable(nocloom_unit unit/core.cpp unit/message.cpp unit/wishbone.cpp)
 target_sources(nocloom_unit PRIVATE unit/subpage_route_classes.cpp)
 add_test(NAME subpage_route_classes_structure COMMAND nocloom_unit "[subpage-route-classes]")
