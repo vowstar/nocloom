@@ -4421,6 +4421,35 @@ private:
     return {c.and_(r, c.and_(c.not_(paired), finished_r)), finished_w, rt, write_tag};
   }
 
+  // Where a source's transfer goes, as an upgrade packet for it repeats: the address, then the
+  // target index and the route class, each where the source has a choice.
+  ValueId transfer_route(const Channel &ch, const SourcePlan &sp, unsigned word) {
+    const auto field = [&](const char *name) {
+      return ch.data[c.burst_field_index(false, word, name)];
+    };
+    auto route = field("address");
+    if (plan.target_bits)
+      route = b.concat(field("target"), route);
+    const auto bits = plan.route_class_bits(sp);
+    return bits ? b.concat(b.slice(field("path"), 0, bits), route) : route;
+  }
+  void route_upgrade(Channel &out, const Marker &r, const SourcePlan &sp, unsigned word) {
+    unsigned at = 0;
+    const auto take = [&](const char *name, unsigned width) {
+      if (!width)
+        return;
+      auto &value = out.data[c.burst_field_index(false, word, name)];
+      auto kept = b.slice(r.route, at, width);
+      if (const auto field_bits = b.ir.values.at(value.index).width; field_bits > width)
+        kept = b.unary(Op::ZeroExtend, kept, field_bits);
+      value = b.select(r.upgrade, kept, value);
+      at += width;
+    };
+    take("address", plan.transport_address_bits);
+    take("target", plan.target_bits);
+    take("path", plan.route_class_bits(sp));
+  }
+
   Channel schedule_piped(unsigned si, const Channel &in, const SourceSide &side, unsigned word,
                          ValueId bytes, const std::optional<Compose::Pool> &pool,
                          MarkerFront *front, const LinkPipeline &packets_mode,
@@ -4487,13 +4516,10 @@ private:
     Channel out{c.wire(1), c.wire(1), normal.data};
     if (pipe.issue)
       out.data.resize(in.data.size());
-    const auto address = normal.data[field("address")];
-    const auto route = plan.target_bits ? b.concat(normal.data[field("target")], address) : address;
+    const auto route = transfer_route(normal, sp, word);
     const auto [done_r, done_w, read_tag, write_tag] = retire(side, pool);
     if (pipe.issue) {
-      const auto alloc_address = allocated.data[field("address")];
-      pipe.alloc_route = plan.target_bits ? b.concat(allocated.data[field("target")], alloc_address)
-                                          : alloc_address;
+      pipe.alloc_route = transfer_route(allocated, sp, word);
       pipe.alloc_write = allocated.data[field("write")];
       pipe.alloc_tag = plan.burst_tag_bits ? allocated.data[field("tag")] : c.bit(0);
       pipe.alloc_charge = bytes;
@@ -4503,8 +4529,8 @@ private:
     if (plan.burst_id_bits)
       wait_id = allocated.data[field("id")];
     auto r = lower_marker_contexts(
-        b, c.clock, c.reset, normal.valid, normal.data[field("last")], route, plan.target_bits,
-        normal.data[field("write")], tag,
+        b, c.clock, c.reset, normal.valid, normal.data[field("last")], route,
+        plan.target_bits + plan.route_class_bits(sp), normal.data[field("write")], tag,
         {sp.outstanding > 1 && pool ? pool->head_waits : c.bit(0),
          sp.outstanding > 1 && pool ? pool->lacks_unit : c.bit(0), wait_id},
         out.ready, {done_r, read_tag}, {done_w, write_tag},
@@ -4521,11 +4547,7 @@ private:
     r.words.insert(r.words.end(), qos_words.begin(), qos_words.end());
     c.drive(out.valid, r.valid);
     c.drive(normal.ready, r.ready);
-    const auto low = plan.transport_address_bits;
-    out.data[field("address")] = b.select(r.upgrade, b.slice(r.route, 0, low), address);
-    if (plan.target_bits)
-      out.data[field("target")] = b.select(r.upgrade, b.slice(r.route, low, plan.target_bits),
-                                           normal.data[field("target")]);
+    route_upgrade(out, r, sp, word);
     out.data[field("last")] = c.or_(r.upgrade, normal.data[field("last")]);
     if (!sp.apb)
       out.data[field("first")] = c.or_(r.upgrade, normal.data[field("first")]);
@@ -4558,18 +4580,17 @@ private:
     const auto key = "source/" + plan.sources[si].name;
     const auto field = [&](const char *name) { return c.burst_field_index(false, word, name); };
     Channel out{c.wire(1), c.wire(1), in.data};
-    // An upgrade packet goes where the transfer went: its route holds the target index too.
-    const auto address = in.data[field("address")];
-    const auto route = plan.target_bits ? b.concat(in.data[field("target")], address) : address;
     const auto &sp = plan.sources[si];
+    const auto route = transfer_route(in, sp, word);
     const auto [done_r, done_w, read_tag, write_tag] = retire(side, pool);
     // A source with several transfers in flight keeps a context per transfer, found again by the
     // response's direction and slot (tag).
     const auto r =
         sp.outstanding > 1 && !sp.apb
             ? lower_marker_contexts(
-                  b, c.clock, c.reset, in.valid, in.data[field("last")], route, plan.target_bits,
-                  in.data[field("write")], in.data[field("tag")],
+                  b, c.clock, c.reset, in.valid, in.data[field("last")], route,
+                  plan.target_bits + plan.route_class_bits(sp), in.data[field("write")],
+                  in.data[field("tag")],
                   {pool ? pool->head_waits : c.bit(0), pool ? pool->lacks_unit : c.bit(0),
                    plan.burst_id_bits ? std::optional{in.data[field("id")]} : std::nullopt},
                   out.ready, {done_r, read_tag}, {done_w, write_tag},
@@ -4579,11 +4600,7 @@ private:
                            bytes);
     c.drive(out.valid, r.valid);
     c.drive(in.ready, r.ready);
-    const auto low = plan.transport_address_bits;
-    out.data[field("address")] = b.select(r.upgrade, b.slice(r.route, 0, low), address);
-    if (plan.target_bits)
-      out.data[field("target")] =
-          b.select(r.upgrade, b.slice(r.route, low, plan.target_bits), in.data[field("target")]);
+    route_upgrade(out, r, sp, word);
     out.data[field("last")] = c.or_(r.upgrade, in.data[field("last")]);
     if (!plan.sources[si].apb)
       out.data[field("first")] = c.or_(r.upgrade, in.data[field("first")]);

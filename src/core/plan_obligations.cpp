@@ -515,8 +515,8 @@ struct Obligations {
       if (sp.qos.picks()) {
         // Each context keeps its route, and the committed control slot freezes another.
         resource("source/" + source + "/marker", "marker",
-                 plan.transport_address_bits + plan.target_bits, "charged response bytes",
-                 "an upgrade packet leaves through its switch outputs");
+                 plan.transport_address_bits + plan.target_bits + plan.route_class_bits(sp),
+                 "charged response bytes", "an upgrade packet leaves through its switch outputs");
         graph.resources.back().capacity = sp.outstanding + 1;
         wait("source/" + source + "/marker", "domain/" + plan.domain.name + "/clock",
              CrossWaitKind::Environment,

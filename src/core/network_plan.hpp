@@ -670,6 +670,13 @@ struct NetworkPlan {
   // or a request split between the route classes of one initiator), enough bits for the most route
   // classes of an initiator and the most return paths into one; zero otherwise.
   unsigned burst_path_bits = 0;
+  // The low bits of the route path that tell the route classes of `source` apart. Zero without the
+  // field, else at most burst_path_bits, which fits the most classes of any initiator.
+  unsigned route_class_bits(const SourcePlan &source) const {
+    return burst_path_bits && source.flows.size() > 1
+               ? static_cast<unsigned>(std::bit_width(source.flows.size() - 1))
+               : 0;
+  }
   // Weft scheduling level width of the endpoint request faces (message.hpp point 15): three bits
   // when some source maps its AxQOS to levels (InitiatorQos::axqos_map), zero otherwise. The
   // transport carries it on every packet of a network with levels (transport_level_bits).
