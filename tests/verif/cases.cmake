@@ -32,6 +32,12 @@ nocloom_verif_case(NAME verif_axi4_timeout_write_drain LAYER negative TIER focus
     --cli $<TARGET_FILE:nocloom_cli> --negative)
 set_property(TEST verif_axi4_timeout_write_drain APPEND PROPERTY LABELS ci)
 
+nocloom_verif_case(NAME verif_axi4_timeout_merged_write LAYER negative TIER focused TIMEOUT 300
+  FEATURES axi4 width timeout MEMORY_MB 1024 CONTRACTS AXI.TIMEOUT.EXACT
+  COMMAND ${NLV_RUN} --case ${NLV_CASES}/axi4_timeout_merged_write.py
+    --cli $<TARGET_FILE:nocloom_cli> --negative)
+set_property(TEST verif_axi4_timeout_merged_write APPEND PROPERTY LABELS ci)
+
 nocloom_verif_case(NAME verif_axi3_shared_wrap_read LAYER negative TIER focused TIMEOUT 300
   FEATURES axi3 axi4 width timeout MEMORY_MB 1024 CONTRACTS AXI.OUTLET.FRAMING
   COMMAND ${NLV_RUN} --case ${NLV_CASES}/axi3_shared_wrap_read.py

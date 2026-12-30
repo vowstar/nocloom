@@ -1474,9 +1474,10 @@ void CompactOutletLowering::build() {
   const auto w_beat_room = l.both(l.both(w_room, l.inv(head_in)), w_pool_head);
   const auto wr_ready =
       active(l.pick(collecting, w_room, l.both(w_head_ok, l.either(head_in, w_room))));
-  const auto w_merge_room = write_timer ? l.both(w_room, l.inv(l.both(failed, held_w))) : w_room;
+  // After expiry nothing loads the W register, so a W beat still offered at the target
+  // keeps its payload while later beats drain.
   const auto w_in_ready =
-      use_w_merge ? active(l.pick(w_merge_emits, wr_ready, l.pick(wm.keep_word, w_merge_room, one)))
+      use_w_merge ? active(l.pick(w_merge_emits, wr_ready, l.pick(wm.keep_word, w_room, one)))
                   : wr_ready;
   out("wreq", "ready", w_in_ready);
   const auto take_w = l.bind("w.accept", l.both(w.at("valid"), wr_ready));
