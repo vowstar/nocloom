@@ -391,6 +391,12 @@ Result<NodeHardware> lower_width_serializer(const WidthAdapterParameters &parame
   ValueId reach{};
   if (runs(plan.parameters)) {
     reach = reach_of(l, plan.parameters, wide, k + 1);
+    // An upgrade packet carries no bytes. Its size and extent belong to whatever request its source
+    // shows at the time and can change while it waits, so it always leaves as one word.
+    if (!plan.parameters.response && plan.parameters.burst->upgrade) {
+      const auto upgrade = wide.control[control_index(plan.parameters, "upgrade")];
+      reach = l.b.concat(l.both(l.b.slice(reach, k, 1), l.inv(upgrade)), l.b.slice(reach, 0, k));
+    }
     low_used = l.inv(l.b.slice(wide.control[0], k, 1));
     high_used = l.either(l.inv(low_used), l.b.slice(reach, k, 1));
   } else {

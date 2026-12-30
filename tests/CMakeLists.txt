@@ -2226,6 +2226,15 @@ add_test(NAME fixed_qos_axi
     --network-fixture $<TARGET_FILE:nocloom_verif_fixture> --only axi
     --work ${CMAKE_CURRENT_BINARY_DIR}/fixed_qos_axi)
 set_tests_properties(fixed_qos_axi PROPERTIES TIMEOUT 300 PROCESSORS 2 LABELS "rtl;arbiter;focused;ci")
+# An upgrade packet waits in the network entry while the next request replaces its other fields.
+foreach(width IN ITEMS 64 128)
+  add_test(NAME qos_upgrade_width_${width}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/qos_upgrade_width_bench.py
+      --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/qos_upgrade_width
+      --width ${width})
+  set_tests_properties(qos_upgrade_width_${width} PROPERTIES TIMEOUT 60 PROCESSORS 1
+    LABELS "rtl;arbiter;focused;ci")
+endforeach()
 add_test(NAME qos_endpoint_combinations
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/qos_endpoint_combinations.py
     --cli $<TARGET_FILE:nocloom_cli> --fixture $<TARGET_FILE:nocloom_verif_fixture>
