@@ -177,6 +177,14 @@ set_tests_properties(exclusive_packet_limits PROPERTIES
   LABELS "rtl;exclusive;focused;ci"
   ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
 nocloom_test_memory(3584 exclusive_packet_limits)
+add_test(NAME exclusive_merged_write
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/exclusive_merged_write.py
+    --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/exclusive_merged_write)
+set_tests_properties(exclusive_merged_write PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 60 PROCESSORS 1
+  LABELS "rtl;exclusive;focused;ci"
+  ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
+nocloom_test_memory(3584 exclusive_merged_write)
 add_executable(nocloom_tilelink_uh_target_fixture tilelink_uh_target_fixture.cpp)
 target_link_libraries(nocloom_tilelink_uh_target_fixture PRIVATE nocloom_core)
 target_include_directories(nocloom_tilelink_uh_target_fixture PRIVATE ${PROJECT_SOURCE_DIR}/src)

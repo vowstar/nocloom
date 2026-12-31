@@ -724,6 +724,7 @@ void CompactOutletLowering::build() {
   const unsigned bytes = p.data_bits / 8;
   const unsigned t_word = std::bit_width(bytes) - 1;
   const bool use_w_merge = p.fused_merge && !p.read_only;
+  const bool merge_net_orig = use_w_merge && network;
 
   // Fused write-side beat gatherer (shares w.data/w.strobes as its gathering word; only shifted
   // multi-word narrow WRAP writes keep a hold word; zero states when !use_w_merge).
@@ -860,10 +861,13 @@ void CompactOutletLowering::build() {
     }
     if (p.level_bits)
       w["level"] = l.pick(in_first, w_in.at("level"), wm.level);
-    if (w_addr_bits)
+    if (w_addr_bits) {
       w_orig_addr =
           l.pick(w_merge_pass, w_in.at("address"),
                  l.pick(in_first, w_in.at("address"), expand_address(wm.orig_addr, w_addr_bits)));
+      if (w_is_global)
+        w_orig_addr = l.global(w_orig_addr);
+    }
   }
   const auto target_awready = in("axi", "awready", 1);
   const auto target_wready = in("axi", "wready", 1);
@@ -1106,6 +1110,8 @@ void CompactOutletLowering::build() {
   const auto aw_key_seq_reg = q_bits ? l.state("w.aw.key", q_bits) : zero;
   const auto aw_w_addr = w_addr_bits ? l.state("w.aw.w_addr", w_addr_bits) : zero;
   const auto aw_net_len = network ? l.state("w.aw.length", p.packet_len_bits) : zero;
+  const auto aw_net_size = merge_net_orig ? l.state("w.aw.orig_size", 3) : aw_size;
+  const auto aw_net_burst = merge_net_orig ? l.state("w.aw.orig_burst", 2) : aw_burst;
   const auto held_aw = write_timer ? l.state("timeout.awvalid", 1) : zero;
   const auto held_w = write_timer ? l.state("timeout.wvalid", 1) : zero;
 
@@ -1550,7 +1556,10 @@ void CompactOutletLowering::build() {
   const auto w_head_missed = l.either(w_req_miss, w.at("error"));
   ValueId w_failing = zero;
   if (network) {
-    const auto region = monitor->region(localized(w.at("address")), w.at("length"), w.at("size"));
+    const auto w_mon_addr = merge_net_orig && w_addr_bits ? w_orig_addr : w.at("address");
+    const auto w_mon_len = merge_net_orig && w_addr_bits ? w_in.at("length") : w.at("length");
+    const auto w_mon_size = merge_net_orig && w_addr_bits ? w_in.at("size") : w.at("size");
+    const auto region = monitor->region(localized(w_mon_addr), w_mon_len, w_mon_size);
     const auto verdict = l.both(
         w.at("lock"), l.both(l.inv(monitor->holds(monitor->key(w), region)), l.inv(w_head_reject)));
     // The first beat of a write can enter before its head, and an exclusive
@@ -2744,7 +2753,12 @@ void CompactOutletLowering::build() {
   if (w_addr_bits)
     l.b.update(aw_w_addr, l.pick(w_aw_load, l.fit(w_orig_addr, w_addr_bits), aw_w_addr));
   if (network)
-    l.b.update(aw_net_len, l.pick(w_aw_load, w.at("length"), aw_net_len));
+    l.b.update(aw_net_len,
+               l.pick(w_aw_load, merge_net_orig ? w_in.at("length") : w.at("length"), aw_net_len));
+  if (merge_net_orig) {
+    l.b.update(aw_net_size, l.pick(w_aw_load, w_in.at("size"), aw_net_size));
+    l.b.update(aw_net_burst, l.pick(w_aw_load, w_in.at("burst"), aw_net_burst));
+  }
 
   // W stage & unaccepted_tail.
   const auto w_drop_now = l.pick(collecting, w_reject, w_reject_eff);
@@ -3139,15 +3153,19 @@ void CompactOutletLowering::build() {
   // ---------------- 14. Update exclusive network monitor ----------------
   if (network) {
     const auto r_region = monitor->region(localized(r.at("address")), r.at("length"), r.at("size"));
+    const auto w_mon_addr = merge_net_orig && w_addr_bits ? w_orig_addr : w.at("address");
+    const auto w_mon_len = merge_net_orig && w_addr_bits ? w_in.at("length") : w.at("length");
+    const auto w_mon_size = merge_net_orig && w_addr_bits ? w_in.at("size") : w.at("size");
+    const auto w_mon_burst = merge_net_orig && w_addr_bits ? w_in.at("burst") : w.at("burst");
     const auto w_incoming =
-        packet_range(l, localized(w.at("address")), w.at("length"), w.at("size"), w.at("burst"));
+        packet_range(l, localized(w_mon_addr), w_mon_len, w_mon_size, w_mon_burst);
     const auto reaching = l.both(w_head, l.both(l.inv(w_seen_reject), l.inv(w_failing)));
     const auto r_excl_evt = l.bind("r.exclusive_read", l.both(take_r, r.at("lock")));
     const auto w_excl_clr = l.bind("w.exclusive_clear", reaching);
     auto contaminated = l.both(reaching, monitor->overlaps(w_incoming, r_region));
     const auto aw_held = l.both(wb, l.inv(l.either(w_reject, w_excl)));
     const auto aw_rng = packet_range(l, localized(expand_address(aw_w_addr, w_addr_bits)),
-                                     aw_net_len, aw_size, aw_burst);
+                                     aw_net_len, aw_net_size, aw_net_burst);
     contaminated = l.either(contaminated, l.both(aw_held, monitor->overlaps(aw_rng, r_region)));
     for (unsigned k = 0; k < w_cap; ++k) {
       const auto &row = w_table[k];
@@ -3358,8 +3376,8 @@ void CompactOutletLowering::build() {
       if (need_sep_w_code) {
         l.b.update(row.w_bad, l.pick(w_arm, w_bad_now, row.w_bad));
         l.b.update(row.w_code, l.pick(w_arm, w_local_code, row.w_code));
-        l.b.update(row.size,
-                   l.pick(tr, r.at("size"), network ? l.pick(w_arm, aw_size, row.size) : row.size));
+        l.b.update(row.size, l.pick(tr, r.at("size"),
+                                    network ? l.pick(w_arm, aw_net_size, row.size) : row.size));
       } else {
         const auto w_packed = l.b.concat(w_bad_now, w_local_code);
         l.b.update(row.size, l.pick(tr, r.at("size"), l.pick(w_arm, w_packed, row.size)));
@@ -3382,11 +3400,12 @@ void CompactOutletLowering::build() {
                                   : l.pick(nat_prog, zero, row.first)));
       }
       if (has_shape) {
-        const auto w_sh = network ? (row_burst_only ? aw_burst : l.zext(aw_burst, 3)) : row.shape;
+        const auto w_sh =
+            network ? (row_burst_only ? aw_net_burst : l.zext(aw_net_burst, 3)) : row.shape;
         l.b.update(row.shape,
                    l.pick(tr, r_req_shape, network ? l.pick(w_arm, w_sh, row.shape) : row.shape));
       } else if (network) {
-        l.b.update(row.w_burst, l.pick(w_arm, aw_burst, row.w_burst));
+        l.b.update(row.w_burst, l.pick(w_arm, aw_net_burst, row.w_burst));
       }
       if (cursor_bits)
         l.b.update(row.cursor, use_keyed_progress
@@ -3462,9 +3481,9 @@ void CompactOutletLowering::build() {
         l.b.update(row.lock, l.pick(w_arm, aw_lock, row.lock));
       if (network) {
         l.b.update(row.w_excl_fail, l.pick(w_arm, w_excl, row.w_excl_fail));
-        l.b.update(row.w_size, l.pick(w_arm, aw_size, row.w_size));
+        l.b.update(row.w_size, l.pick(w_arm, aw_net_size, row.w_size));
         l.b.update(row.w_length, l.pick(w_arm, aw_net_len, row.w_length));
-        l.b.update(row.w_burst, l.pick(w_arm, aw_burst, row.w_burst));
+        l.b.update(row.w_burst, l.pick(w_arm, aw_net_burst, row.w_burst));
       }
       if (w_addr_bits)
         l.b.update(row.w_addr, l.pick(w_arm, aw_w_addr, row.w_addr));
@@ -3738,7 +3757,8 @@ std::pair<unsigned, unsigned> axi4_compact_outlet_outstanding_bits(const Axi4Out
     write_bits += 3U + 2U;
   }
   write_bits += p.id_bits + stored_source_bits + flow_bits + q_bits + p.write_address_bits +
-                (network ? p.packet_len_bits : 0U);
+                (network ? p.packet_len_bits : 0U) +
+                (p.fused_merge && !p.read_only && network ? 3U + 2U : 0U);
   // Single B hold payload.
   write_bits += p.result_bits + p.id_bits + stored_source_bits + flow_bits +
                 (has_buser ? p.response_user_bits : 0U) + (has_btrace ? 1U : 0U) +

@@ -2370,3 +2370,154 @@ TEST_CASE("Compact outlet enforces illegal RID frontiers, direct bypass, and CMO
     }
   }
 }
+
+TEST_CASE("Compact fused-merge outlet monitors pre-merge write ranges", "[axi4-outlet]") {
+  for (const bool split : {true, false}) {
+    Axi4OutletProfile p;
+    p.name = split ? "unit_merge_split" : "unit_merge_deep";
+    p.data_bits = 64;
+    p.id_bits = 2;
+    p.packet_len_bits = 4;
+    p.axi_len_bits = 4;
+    p.source_bits = 2;
+    p.start_address = true;
+    p.address_bits = 16;
+    p.transport_address_bits = 32;
+    p.write_address_bits = 32;
+    p.read_cursor_bits = 3;
+    p.id_sources = {0, 1};
+    p.max_outstanding = split ? 4U : 32U;
+    if (split)
+      p.capacity_split = nocloom::TargetCapacitySplit{2, 2};
+    p.compact_rows = true;
+    p.fused_merge = true;
+    p.interleave = true;
+    p.separate = true;
+    p.exclusive = true;
+    p.exclusive_target = {ExclusiveAccess::Network, 4, 1};
+    p.mappings = {nocloom::AddressMapping{0x10000ULL, 0x1000ULL, 0x0000ULL}};
+
+    const auto hw = lower_axi4_outlet(p);
+    REQUIRE(hw);
+    REQUIRE(verify(hw.value().ir));
+    const auto &b = hw.value().bindings;
+    REQUIRE(b.contains("w.aw.orig_size"));
+    REQUIRE(b.contains("w.aw.orig_burst"));
+    CHECK(hw.value().ir.values.at(b.at("w.aw.orig_size").index).width == 3U);
+    CHECK(hw.value().ir.values.at(b.at("w.aw.orig_burst").index).width == 2U);
+
+    // Without network exclusive monitor, no extra pre-merge AW registers are added.
+    auto plain = p;
+    plain.exclusive = false;
+    plain.exclusive_target = {};
+    const auto hw_plain = lower_axi4_outlet(plain);
+    REQUIRE(hw_plain);
+    CHECK_FALSE(hw_plain.value().bindings.contains("w.aw.orig_size"));
+    CHECK_FALSE(hw_plain.value().bindings.contains("w.aw.orig_burst"));
+
+    const auto eval_contaminated = [&](OutletStepper &s, std::uint64_t r_addr, unsigned r_size) {
+      s.set("nl_rreq_valid", 1);
+      s.set("nl_rreq_source", 1);
+      s.set("nl_rreq_id", 2);
+      s.set("nl_rreq_address", r_addr);
+      s.set("nl_rreq_start_address", r_addr);
+      s.set("nl_rreq_length", 0);
+      s.set("nl_rreq_size", r_size);
+      s.set("nl_rreq_burst", 1);
+      s.set("nl_rreq_lock", 1);
+      s.set("nl_rreq_count", 1ULL << r_size);
+      s.set("nl_rreq_first", 1);
+      s.set("nl_rreq_last", 1);
+      const auto v =
+          evaluate_cone(hw.value().ir, b.at("r.exclusive_contaminated").index, s.state, s.in);
+      REQUIRE(v);
+      s.set("nl_rreq_valid", 0);
+      return *v;
+    };
+
+    // 1. 2-beat 32-bit WRAP starting at 0x10004 wraps to 0x10000: must contaminate 0x10000
+    //    while waiting in AW and while waiting in the row table.
+    {
+      OutletStepper s(hw.value().ir);
+      s.set("nl_wrsp_ready", 1);
+      s.set("nl_rrsp_ready", 1);
+      s.set("nl_axi_awready", 0);
+      s.set("nl_axi_wready", 0);
+      s.set("nl_axi_arready", 1);
+      // Beat 0: 0x10004 (gathered).
+      s.set("nl_wreq_valid", 1);
+      s.set("nl_wreq_source", 2);
+      s.set("nl_wreq_id", 1);
+      s.set("nl_wreq_address", 0x10004);
+      s.set("nl_wreq_start_address", 0x10004);
+      s.set("nl_wreq_length", 1);
+      s.set("nl_wreq_size", 2);
+      s.set("nl_wreq_burst", 2);
+      s.set("nl_wreq_be", 0xf0);
+      s.set("nl_wreq_count", 4);
+      s.set("nl_wreq_first", 1);
+      s.set("nl_wreq_last", 0);
+      REQUIRE(s.out("nl_wreq_ready") == 1);
+      s.tick();
+      // Beat 1: 0x10000 (emits merged 64-bit word into AW).
+      s.set("nl_wreq_address", 0x10000);
+      s.set("nl_wreq_be", 0x0f);
+      s.set("nl_wreq_first", 0);
+      s.set("nl_wreq_last", 1);
+      REQUIRE(s.out("nl_wreq_ready") == 1);
+      s.tick();
+      s.set("nl_wreq_valid", 0);
+      REQUIRE(s.out("nl_axi_awvalid") == 1);
+      CHECK(eval_contaminated(s, 0x10000, 2) == 1U);
+      CHECK(eval_contaminated(s, 0x10004, 2) == 1U);
+      CHECK(eval_contaminated(s, 0x10008, 2) == 0U);
+      // Accept AW and W so write moves from AW register to row table.
+      s.set("nl_axi_awready", 1);
+      s.set("nl_axi_wready", 1);
+      s.tick();
+      s.set("nl_axi_awready", 0);
+      s.set("nl_axi_wready", 0);
+      REQUIRE(s.out("nl_axi_awvalid") == 0);
+      CHECK(eval_contaminated(s, 0x10000, 2) == 1U);
+      CHECK(eval_contaminated(s, 0x10004, 2) == 1U);
+      CHECK(eval_contaminated(s, 0x10008, 2) == 0U);
+    }
+
+    // 2. Unaligned 1-beat INCR at 0x10007 (size 2, beat container 0x10004): must contaminate
+    //    0x10007 (size 0) in AW and row table, and must not contaminate 0x10000.
+    {
+      OutletStepper s(hw.value().ir);
+      s.set("nl_wrsp_ready", 1);
+      s.set("nl_rrsp_ready", 1);
+      s.set("nl_axi_awready", 0);
+      s.set("nl_axi_wready", 0);
+      s.set("nl_axi_arready", 1);
+      s.set("nl_wreq_valid", 1);
+      s.set("nl_wreq_source", 2);
+      s.set("nl_wreq_id", 1);
+      s.set("nl_wreq_address", 0x10004);
+      s.set("nl_wreq_start_address", 0x10007);
+      s.set("nl_wreq_length", 0);
+      s.set("nl_wreq_size", 2);
+      s.set("nl_wreq_burst", 1);
+      s.set("nl_wreq_be", 0x80);
+      s.set("nl_wreq_count", 1);
+      s.set("nl_wreq_first", 1);
+      s.set("nl_wreq_last", 1);
+      REQUIRE(s.out("nl_wreq_ready") == 1);
+      s.tick();
+      s.set("nl_wreq_valid", 0);
+      REQUIRE(s.out("nl_axi_awvalid") == 1);
+      CHECK(eval_contaminated(s, 0x10007, 0) == 1U);
+      CHECK(eval_contaminated(s, 0x10000, 2) == 0U);
+      s.set("nl_axi_awready", 1);
+      s.set("nl_axi_wready", 1);
+      s.tick();
+      s.set("nl_axi_awready", 0);
+      s.set("nl_axi_wready", 0);
+      REQUIRE(s.out("nl_axi_awvalid") == 0);
+      CHECK(eval_contaminated(s, 0x10007, 0) == 1U);
+      CHECK(eval_contaminated(s, 0x10000, 2) == 0U);
+    }
+  }
+}
