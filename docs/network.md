@@ -199,13 +199,13 @@ limit. Every aligned mapping block must be reachable by at least one connected
 initiator. Connectivity order does not affect generation, and the map lists
 admitted pairs with each route's `source_path` and `target_path`.
 
-Misses sent to a target from one initiator share one request route, whatever
-their route class. Without a named
-[default target](address-map.md#decode-misses), the miss
-uses the selected aligned block's mapping. With one, it uses that target's
-smallest reached mapping. It takes that mapping's target flow and the lowest
-reaching route class. The answer returns on the request's route class and that
-target flow, or falls back to the miss request's pair if connectivity omits it.
+Misses that one initiator sends to a target go to the target flow of its
+[miss route](address-map.md#default-target-behavior). A miss keeps the route
+class of its AxID in both directions, so it stays in order with mapped
+requests of the same AxID. A class that does not reach that target flow uses
+the lowest-numbered class that reaches it. With target logs, an answer can
+take the response path of that class if the initiator reaches one flow of a
+target with several flows. The answers still arrive in order.
 
 ## Route and word behavior
 

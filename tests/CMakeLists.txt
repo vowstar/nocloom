@@ -2243,6 +2243,14 @@ foreach(shape IN ITEMS plain packets issue single unreachable common common_pack
   set_tests_properties(qos_upgrade_class_${shape} PROPERTIES TIMEOUT 60 PROCESSORS 1
     LABELS "rtl;arbiter;focused;ci")
 endforeach()
+foreach(shape IN ITEMS miss_first hit_first unreachable)
+  add_test(NAME miss_class_order_${shape}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/miss_class_order_bench.py
+      --cli $<TARGET_FILE:nocloom_cli> --work ${CMAKE_CURRENT_BINARY_DIR}/miss_class_order
+      --shape ${shape})
+  set_tests_properties(miss_class_order_${shape} PROPERTIES TIMEOUT 60 PROCESSORS 1
+    LABELS "rtl;axi4;focused;ci")
+endforeach()
 add_test(NAME qos_endpoint_combinations
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/qos_endpoint_combinations.py
     --cli $<TARGET_FILE:nocloom_cli> --fixture $<TARGET_FILE:nocloom_verif_fixture>

@@ -4026,14 +4026,27 @@ private:
     // (the endpoint drives a reserved zero field by contract).
     auto stamp_w = b.constant(plan.source_bits, 2 * si);
     auto stamp_r = b.constant(plan.source_bits, 2 * si + 1);
-    // A decode miss (an error request) takes the flow pair of the source's miss route.
+    // A decode miss (an error request) keeps its own route class when that class reaches the flow
+    // of the source's miss route. It then stays behind earlier requests of its AxID to that
+    // window. Other classes send no mapped request there and take the class of the miss route.
     std::array<std::optional<ValueId>, 2> paths;
     if (plan.burst_path_bits)
       for (unsigned d = 0; d < 2; ++d) {
         paths[d] = flow_of(si, requests[d].data[c.endpoint_field_index(false, "id")]);
-        if (const auto missed = miss_route(plan, sp.name); missed && sp.flows.size() > 1)
-          paths[d] = b.select(requests[d].data[c.endpoint_field_index(false, "error")],
-                              b.constant(plan.burst_path_bits, missed->source_path), *paths[d]);
+        const auto missed = miss_route(plan, sp.name);
+        if (!missed || sp.flows.size() < 2)
+          continue;
+        const auto reach =
+            reaching_flows(plan, sp.name, plan.targets[missed->target].name, missed->target_path);
+        if (reach == all_flows(sp))
+          continue;
+        std::vector<ValueId> classes;
+        for (unsigned k = 0; k < sp.flows.size(); ++k)
+          classes.push_back(
+              b.constant(plan.burst_path_bits, (reach >> k) & 1 ? k : missed->source_path));
+        const auto id = requests[d].data[c.endpoint_field_index(false, "id")];
+        paths[d] = b.select(requests[d].data[c.endpoint_field_index(false, "error")],
+                            class_value(b, id, sp.id_ranges, classes), *paths[d]);
       }
     std::array<std::optional<ValueId>, 2> targets;
     if (plan.target_bits)
