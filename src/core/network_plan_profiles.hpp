@@ -92,6 +92,9 @@ bool clamp_reassembles(const NetworkPlan &plan, unsigned source);
 std::vector<bool> interleaved_targets(const NetworkPlan &plan);
 std::vector<bool> reassembling_sources(const NetworkPlan &plan,
                                        const std::vector<bool> &interleaved);
+// Whether a source reaches a window or a translation target narrower than its own words. A narrower
+// target whose mappings are all covered by smaller ones receives none of its bursts.
+bool reaches_narrower(const NetworkPlan &plan, unsigned source);
 Axi4WidthClampProfile clamp_profile(const NetworkPlan &plan, unsigned source,
                                     bool fixed_reject = false);
 // Packet bytes, limit and boundary of a target or a (source, target) pair.

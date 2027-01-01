@@ -1190,21 +1190,44 @@ std::vector<bool> reassembling_sources(const NetworkPlan &plan,
   return out;
 }
 
+bool reaches_narrower(const NetworkPlan &plan, unsigned index) {
+  const auto &source = plan.sources[index];
+  const auto narrower = [&](const TargetPlan &t) { return t.data_bits < source.engine_bits; };
+  return (source.translation_target && narrower(plan.target(*source.translation_target))) ||
+         std::ranges::any_of(plan.targets,
+                             [&](const TargetPlan &t) {
+                               return narrower(t) &&
+                                      std::ranges::any_of(t.mappings, [&](const auto &m) {
+                                        return !m.routes.empty() &&
+                                               reaching_flows(plan, source.name, t.name, m.flow);
+                                      });
+                             }) ||
+         std::ranges::any_of(plan.stripes, [&](const StripePlan &stripe) {
+           return narrower(plan.targets[stripe.members.front().target]) &&
+                  stripe_reaches(plan, source.name, stripe);
+         });
+}
+
 Axi4WidthClampProfile clamp_profile(const NetworkPlan &plan, unsigned index, bool fixed_reject) {
   const auto &source = plan.sources[index];
   auto profile = burst_fields<Axi4WidthClampProfile>(plan, "s" + std::to_string(index));
   profile.data_bits = source.engine_bits;
   const unsigned source_log = std::bit_width(profile.data_bits / 8) - 1;
+  // Only the windows this source reaches: targets of other sources can share their addresses.
   for (const auto &t : plan.targets) {
     const auto width = std::min(
         source_log, static_cast<unsigned>(std::bit_width(endpoint_word(plan, t.name)) - 1));
-    for (const auto &route : t.routes())
-      profile.windows.emplace_back(route, width);
-    if (t.axi_len_bits && *t.axi_len_bits < profile.packet_len_bits)
-      for (const auto &route : t.routes())
-        profile.piece_len_bits.emplace_back(route, *t.axi_len_bits);
-    if (fixed_reject && width < source_log)
-      std::ranges::copy(t.routes(), std::back_inserter(profile.fixed_reject));
+    for (const auto &m : t.mappings) {
+      if (!reaching_flows(plan, source.name, t.name, m.flow))
+        continue;
+      for (const auto &route : m.routes) {
+        profile.windows.emplace_back(route, width);
+        if (t.axi_len_bits && *t.axi_len_bits < profile.packet_len_bits)
+          profile.piece_len_bits.emplace_back(route, *t.axi_len_bits);
+        if (fixed_reject && width < source_log)
+          profile.fixed_reject.push_back(route);
+      }
+    }
   }
   if (source.translation_target) {
     const auto &tt = plan.target(*source.translation_target);
@@ -1222,6 +1245,8 @@ Axi4WidthClampProfile clamp_profile(const NetworkPlan &plan, unsigned index, boo
   }
   for (const auto &stripe : plan.stripes) {
     const auto &t0 = plan.targets[stripe.members.front().target];
+    if (!stripe_reaches(plan, source.name, stripe))
+      continue;
     const auto width = std::min(
         source_log, static_cast<unsigned>(std::bit_width(endpoint_word(plan, t0.name)) - 1));
     profile.windows.emplace_back(stripe.window, width);

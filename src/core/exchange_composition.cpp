@@ -2895,12 +2895,11 @@ Status plan_composition(NetworkPlan &plan) {
   if (plan.per_endpoint) {
     // Per-endpoint widths: every endpoint attaches at its own width and the
     // adapter ladder places each beat by address. A source wider than a
-    // target it reaches clamps its bursts to that target's width, including a
+    // window it reaches clamps its bursts to that target's width, including a
     // single-beat AXI4-Lite source.
-    for (const auto &pair : plan.pairs)
-      if (auto &source = plan.sources[pair.source];
-          source.engine_bits > plan.targets[pair.target].data_bits)
-        source.clamp.emplace();
+    for (unsigned si = 0; si < plan.sources.size(); ++si)
+      if (reaches_narrower(plan, si))
+        plan.sources[si].clamp.emplace();
     // 64- and 128-byte endpoint words widen the ladder-global occupancy.
     for (const auto &source : plan.sources)
       plan.occupancy_bits = std::max(plan.occupancy_bits, burst_count_bits(source.engine_bits));

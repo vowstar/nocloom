@@ -412,6 +412,22 @@ add_test(NAME subpage_destinations_structure COMMAND nocloom_unit "[subpage-dest
 set_tests_properties(subpage_destinations_structure PROPERTIES
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/unit TIMEOUT 120
   LABELS "unit;quick;ci" PROCESSORS 1)
+target_sources(nocloom_unit PRIVATE unit/clamp_own_window.cpp)
+add_test(NAME clamp_own_window_structure COMMAND nocloom_unit "[clamp-own-window]")
+set_tests_properties(clamp_own_window_structure PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/unit TIMEOUT 120
+  LABELS "unit;quick;focused;ci" PROCESSORS 1)
+foreach(case IN ITEMS apb4 ahb_lite axi4_lite axi4 axi4_write axi4_piece_len
+                      reverse_fixed stripe)
+  add_test(NAME clamp_own_window_${case}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/clamp_own_window_bench.py
+      --cli $<TARGET_FILE:nocloom_cli> --case ${case}
+      --work ${CMAKE_CURRENT_BINARY_DIR}/clamp_own_window_${case})
+  set_tests_properties(clamp_own_window_${case} PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 180 PROCESSORS 1
+    LABELS "rtl;width_adapter;axi4;focused;ci" ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
+  nocloom_test_memory(2048 clamp_own_window_${case})
+endforeach()
 add_test(NAME cdc_shaper_structure COMMAND nocloom_unit "[cdc-shaper]")
 set_tests_properties(cdc_shaper_structure PROPERTIES
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/unit TIMEOUT 120

@@ -803,8 +803,9 @@ Status verify_axi4_exchange_obligations(const NetworkPlan &plan, bool clocked) {
     }
   }
   // Packetized sources are exactly the AXI4 sources and clamped sources exactly those with a
-  // narrowing route, with budgets matching an independent lowering of their splitters and clamps
-  // (the clamp error mode only selects response data and adds no state, so it is not needed here).
+  // route to a narrower window, with budgets matching an independent lowering of their splitters
+  // and clamps (the clamp error mode only selects response data and adds no state, so it is not
+  // needed here).
   for (unsigned si = 0; si < plan.sources.size(); ++si) {
     const auto &s = plan.sources[si];
     if (s.packets.has_value() != (s.protocol != Protocol::Axi4Lite))
@@ -812,8 +813,19 @@ Status verify_axi4_exchange_obligations(const NetworkPlan &plan, bool clocked) {
     if (s.packets && axi4_packetizer_state_bits(packet_profile(plan, si)) != *s.packets)
       return fail("Packet splitter budget differs from its lowered state for " + s.name);
     const bool narrowing = std::ranges::any_of(plan.exchange.request.routes, [&](const auto &r) {
-      return plan.per_endpoint && r.entry == s.name &&
-             endpoint_word(plan, r.entry) > endpoint_word(plan, r.exit);
+      if (!plan.per_endpoint || r.entry != s.name ||
+          endpoint_word(plan, r.entry) <= endpoint_word(plan, r.exit))
+        return false;
+      const auto ti = plan.target_index(r.exit);
+      const auto flow = r.target_path.value_or(0);
+      return s.translation_target == r.exit ||
+             std::ranges::any_of(
+                 plan.targets[ti].mappings,
+                 [&](const auto &m) { return m.flow == flow && !m.routes.empty(); }) ||
+             std::ranges::any_of(plan.stripes, [&](const StripePlan &stripe) {
+               return std::ranges::any_of(
+                   stripe.members, [&](const auto &m) { return m.target == ti && m.flow == flow; });
+             });
     });
     if (s.clamp.has_value() != narrowing)
       return fail("Width clamp sources differ from the narrowing routes");

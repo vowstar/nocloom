@@ -227,6 +227,22 @@ def build_groups():
         ],
         {"target:t0": (0, 0), "target:t1": (2, 2)},
     )
+    # Narrower target completely shadowed: the wide initiator never reaches a narrower window.
+    for slots in (1, 2):
+        add_sim(
+            "basic",
+            f"nondef_narrow_shadowed_{slots}",
+            base_doc(
+                f"sh_narrow_{slots}",
+                [axi4_i("m0", dw=64, mo=slots)],
+                [
+                    axi4_t("t0", [dict(base="0x00000000", size="0x00002000")], dw=32, iw=5),
+                    cover_t1(dw=64, iw=5),
+                ],
+            ),
+            std_ops_rw_t1(),
+            {"target:t0": (0, 0), "target:t1": (2, 2)},
+        )
     # Compact row-table target (max_outstanding: 32) completely shadowed.
     add_sim(
         "basic",
@@ -1209,8 +1225,8 @@ def build_groups():
         "NCL_CONNECTIVITY_REFERENCE",
         "connectivity",
     )
-    # Outlet/composition rejections retained without crashing: narrowed address_width, all-modes
-    # shadowed conditional target, and width-clamped shadowed target.
+    # Outlet/composition rejections retained without crashing: narrowed address_width and all-modes
+    # shadowed conditional target.
     add_rej(
         "rejections",
         "rej_narrow_aw28_shadowed",
@@ -1246,19 +1262,6 @@ def build_groups():
             ),
         ),
         "NCL_EXCHANGE_COMPOSE",
-    )
-    add_rej(
-        "rejections",
-        "rej_width_clamp_shadowed",
-        base_doc(
-            "sh_rej_13",
-            [axi4_i("m0", dw=64, mo=2)],
-            [
-                axi4_t("t0", [dict(base="0x00000000", size="0x00002000")], dw=32, iw=5),
-                cover_t1(dw=64, iw=5),
-            ],
-        ),
-        "NCL_INTERNAL_PLAN",
     )
 
     # ---- Group: unified (unified miss & default-target planning, error-log steering, address table) ----
