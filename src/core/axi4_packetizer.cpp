@@ -2069,11 +2069,14 @@ void PacketizerLowering::read_request() {
   // Several bursts: the packets of the burst being sent, counted from its load until their last R.
   rsent = p.serialize && multi ? piece_count::counter(l, "r.burst_count", piece_bits) : r_count;
   // A later packet into another group waits until the earlier packets are answered.
+  auto rnext = p.split_narrow ? l.either(room, rsplit) : room;
   if (p.serialize)
-    room = l.both(room, l.either(l.inv(rapart), l.eq(rsent, 0)));
+    rnext = l.both(rnext, l.either(l.inv(rapart), l.eq(rsent, 0)));
+  if (!p.split_narrow)
+    rnext = l.either(rnext, rsplit);
   // An idle side offers in the load cycle: the terms of the load, off its registers' fanout.
   rq_valid =
-      io.active(l.pick(busy, l.both(pending, l.either(room, rsplit)),
+      io.active(l.pick(busy, l.both(pending, rnext),
                        l.both(ri.at("valid"), multi ? head_room : l.both(admitted, head_room))));
   rq_fire = l.both(rq_valid, down_r_ready);
   const auto resumed = rp.resumed;
@@ -2471,11 +2474,14 @@ void PacketizerLowering::read_packet() {
     // A moved request keeps its own beat address, moved likewise, at a four-byte word.
     read_gap = rgap;
     ro["size"] = l.pick(rgap, l.num(3, 2), ro.at("size"));
-    auto address = rmoved;
+    const bool unaligned_miss = std::ranges::any_of(p.windows, [&](const Axi4PacketWindow &w) {
+      return w.miss && (p.miss_kept_bits.value_or(w.miss->size < 4096 ? 0 : 4095) & 3) != 0;
+    });
+    auto address = unaligned_miss ? narrow_address(floor_to(widen(rmoved), l.num(3, 2))) : rmoved;
     if (p.source_miss)
       address = l.pick(
           ro.at("error"),
-          narrow_address(floor_to(widen(moved_by_source(ro.at("address"))), l.num(3, 2))), rmoved);
+          narrow_address(floor_to(widen(moved_by_source(ro.at("address"))), l.num(3, 2))), address);
     ro["address"] = l.pick(rgap, address, ro.at("address"));
     ro["error"] = l.either(rgap, ro.at("error")), ro["start_address"] = rmoved;
   }

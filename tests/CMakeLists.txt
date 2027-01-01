@@ -397,6 +397,14 @@ set_tests_properties(narrow_unmapped_tail PROPERTIES
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 60 PROCESSORS 1
   LABELS "rtl;axi4;focused;quick;ci" ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
 nocloom_test_memory(2048 narrow_unmapped_tail)
+add_test(NAME narrow_merge_miss
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/narrow_merge_miss_bench.py
+    --cli $<TARGET_FILE:nocloom_cli>
+    --work ${CMAKE_CURRENT_BINARY_DIR}/narrow_merge_miss)
+set_tests_properties(narrow_merge_miss PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 180 PROCESSORS 1
+  LABELS "rtl;axi4;focused;quick;ci" ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
+nocloom_test_memory(2048 narrow_merge_miss)
 foreach(case IN ITEMS two_target same_target meter_no_pipe backward_cdc)
   add_test(NAME packetizer_miss_lag_${case}
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/packetizer_miss_lag_bench.py
