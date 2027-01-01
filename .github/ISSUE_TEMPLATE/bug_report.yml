@@ -41,7 +41,7 @@ body:
     attributes:
       label: NocLoom version
       description: The output of `nocloom --version`, or the commit you built.
-      placeholder: 0.13.6
+      placeholder: 0.13.7
     validations:
       required: true
 
