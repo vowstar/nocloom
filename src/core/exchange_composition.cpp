@@ -5703,6 +5703,14 @@ private:
     }
     return arrived;
   }
+  // The width of a shared-bus target's arrival count: the packets of one direction between
+  // acquisition and release. An AXI4-Lite outlet (also pipelined Wishbone) holds max_outstanding
+  // packets in its table and one more in its response stage (ahb_outlet.cpp, LiteOutlet). A
+  // TileLink outlet holds at most max_outstanding, as bus_open keeps a head out at that count.
+  unsigned arrival_count_bits(const TargetPlan &tp) const {
+    const auto most = lite_target(plan, tp.name) ? tp.outstanding + 1U : tp.outstanding;
+    return std::max(3U, static_cast<unsigned>(std::bit_width(most)));
+  }
   // Packet-head admission depends on shared-bus capacity and direction, target flow,
   // and single-context occupancy.
   std::array<ValueId, 2> bus_open(TargetSide &t, const TargetPlan &tp, const Channel &taken) {
@@ -5897,11 +5905,8 @@ private:
     // direction (turn) are between acquisition and release (count, at most four).
     t.shared_bus = ahb_target(plan, target) || apb_target(plan, target) ||
                    lite_target(plan, target) || tp.tilelink_packet_outlet();
-    // The arrival count holds the packets of one direction between
-    // acquisition and release: a pipelined AXI4-Lite outlet holds up to its
-    // packet capacity.
     if (lite_target(plan, target) || tp.tilelink_packet_outlet())
-      t.count_bits = std::max(3U, static_cast<unsigned>(std::bit_width(tp.outstanding)));
+      t.count_bits = arrival_count_bits(tp);
     t.count = t.shared_bus ? b.state(t.count_bits, c.clock, c.reset) : c.bit(0);
     t.turn = t.shared_bus ? b.state(1, c.clock, c.reset) : c.bit(0);
     // Formal-observation anchors: the request packet as it leaves the network
@@ -6051,7 +6056,7 @@ private:
                             [](const EndpointPipe &e) { return !socket_channel(pipe_place(e)); }))
       throw std::logic_error("Separate read and write paths reach an unsupported target " + target);
     if (lite_target(plan, target))
-      t.count_bits = std::max(3U, static_cast<unsigned>(std::bit_width(tp.outstanding)));
+      t.count_bits = arrival_count_bits(tp);
     t.count = t.shared_bus ? b.state(t.count_bits, c.clock, c.reset) : c.bit(0);
     t.turn = t.shared_bus ? b.state(1, c.clock, c.reset) : c.bit(0);
     std::array<Channel, 2> faces;

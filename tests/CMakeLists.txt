@@ -415,6 +415,16 @@ foreach(group IN ITEMS boundary control)
     LABELS "rtl;axi4;focused;quick;ci" ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
   nocloom_test_memory(2048 narrow_packets_pipe_${group})
 endforeach()
+foreach(group IN ITEMS boundary control)
+  add_test(NAME lite_count_${group}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/lite_count_bench.py
+      --cli $<TARGET_FILE:nocloom_cli> --group ${group}
+      --work ${CMAKE_CURRENT_BINARY_DIR}/lite_count_${group})
+  set_tests_properties(lite_count_${group} PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 300 PROCESSORS 1
+    LABELS "rtl;axi4;focused;quick;ci" ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
+  nocloom_test_memory(2048 lite_count_${group})
+endforeach()
 foreach(case IN ITEMS two_target same_target meter_no_pipe backward_cdc)
   add_test(NAME packetizer_miss_lag_${case}
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/packetizer_miss_lag_bench.py
