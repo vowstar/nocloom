@@ -166,6 +166,10 @@ struct Axi4PacketizerProfile : ComponentProfileBase {
   // Above one, single-packet bursts pass independently; splitting, folding or
   // packing takes a reassembly context of its own until done.
   unsigned max_outstanding = 1;
+  // With split_narrow: the packets that can leave the splitter before they take a unit of the
+  // source's shared pool (the slots of a packets pipe). Zero with a width clamp behind, which
+  // holds each burst to its own few packets.
+  unsigned unpooled_packets = 0;
   // The source's admission miss window (Axi4InitiatorProfile::miss_window). With it the splitter
   // takes the source's own addresses and write AxLEN from the hint face (write_start,
   // write_address, write_length, read_start) in place of the moved ones and the source sends

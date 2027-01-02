@@ -2002,6 +2002,11 @@ Axi4PacketizerProfile packet_profile(const NetworkPlan &plan, unsigned index) {
   };
   if (profile.serialize && std::ranges::any_of(source.pipes, packets_pipe))
     std::tie(profile.serialize, profile.merger_holds) = std::pair{false, true};
+  // The pipe lies ahead of the pool. A width clamp keeps at most packet_depth packets of a burst.
+  if (source.split_narrow && !source.clamp)
+    for (const auto &pipe : source.pipes)
+      if (pipe.name.ends_with("packets/write"))
+        profile.unpooled_packets = pipe.mode.slot_count();
   const bool atomic_face = source.external_protocol == Protocol::Axi5 && source.atomics();
   const bool shared_payload = (!profile.atomic && !source.atomics()) || atomic_face;
   profile.reuse_r_data =

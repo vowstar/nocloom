@@ -405,6 +405,16 @@ set_tests_properties(narrow_merge_miss PROPERTIES
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 180 PROCESSORS 1
   LABELS "rtl;axi4;focused;quick;ci" ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
 nocloom_test_memory(2048 narrow_merge_miss)
+foreach(group IN ITEMS boundary control)
+  add_test(NAME narrow_packets_pipe_${group}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/narrow_packets_pipe_bench.py
+      --cli $<TARGET_FILE:nocloom_cli> --group ${group}
+      --work ${CMAKE_CURRENT_BINARY_DIR}/narrow_packets_pipe_${group})
+  set_tests_properties(narrow_packets_pipe_${group} PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} TIMEOUT 180 PROCESSORS 1
+    LABELS "rtl;axi4;focused;quick;ci" ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
+  nocloom_test_memory(2048 narrow_packets_pipe_${group})
+endforeach()
 foreach(case IN ITEMS two_target same_target meter_no_pipe backward_cdc)
   add_test(NAME packetizer_miss_lag_${case}
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/packetizer_miss_lag_bench.py
@@ -436,6 +446,11 @@ foreach(case IN ITEMS apb4 ahb_lite axi4_lite axi4 axi4_write axi4_piece_len
     LABELS "rtl;width_adapter;axi4;focused;ci" ENVIRONMENT "NOCLOOM_TEST_DEPS_REQUIRED=1")
   nocloom_test_memory(2048 clamp_own_window_${case})
 endforeach()
+target_sources(nocloom_unit PRIVATE unit/packets_pipe_count.cpp)
+add_test(NAME packets_pipe_count_structure COMMAND nocloom_unit "[packets-pipe-count]")
+set_tests_properties(packets_pipe_count_structure PROPERTIES
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/unit TIMEOUT 120
+  LABELS "unit;quick;focused;ci" PROCESSORS 1)
 add_test(NAME cdc_shaper_structure COMMAND nocloom_unit "[cdc-shaper]")
 set_tests_properties(cdc_shaper_structure PROPERTIES
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/unit TIMEOUT 120

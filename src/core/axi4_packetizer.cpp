@@ -32,8 +32,8 @@ struct PacketizerLowering {
         one(l.bind("c.one", l.bit(1))), burst{p.id_bits, lb, true, ab},
         multi(p.max_outstanding > 1), io{l, burst, p.source_bits}, word_size(l.num(3, lw)),
         count_bits(burst_count_bits(p.data_bits)),
-        piece_bits(
-            std::max(piece_count::kBits, static_cast<unsigned>(std::bit_width(p.max_outstanding)))),
+        piece_bits(std::max(piece_count::kBits, static_cast<unsigned>(std::bit_width(
+                                                    p.max_outstanding + p.unpooled_packets)))),
         misses(p.fallback ||
                std::ranges::any_of(p.windows, [](const auto &w) { return !!w.miss; })),
         window_misses(std::ranges::any_of(p.windows, [](const auto &w) { return !!w.miss; })),
@@ -129,9 +129,9 @@ struct PacketizerLowering {
   BurstFaces io;
   const ValueId word_size;
   const unsigned count_bits;
-  // A narrow-split burst's pieces in flight are bounded by the source's shared pool of
-  // max_outstanding transactions, each piece one of them, not by piece_count::kInFlight: a
-  // context's piece counter may have to hold that many.
+  // piece_count::kInFlight does not bound the pieces of a narrow-split burst. Each piece takes one
+  // of the max_outstanding units of the source's shared pool, and unpooled_packets more can wait
+  // in the pipe ahead of that pool. A context's piece counter may have to hold all of them.
   const unsigned piece_bits;
   const bool misses;
   const bool window_misses;
@@ -2548,9 +2548,10 @@ Result<NodeHardware> lower_axi4_packetizer(const Axi4PacketizerProfile &p) {
   if (!valid_name(p.name) || p.id_bits > 16 || (p.packet_len_bits < 4 || p.packet_len_bits > 10) ||
       p.source_bits > max_source_bits || p.tag_bits > 6 || p.pair_tag_bits > 6 ||
       (p.pair_tag_bits && !p.atomic) || p.max_outstanding < 1 || p.max_outstanding > 64 ||
-      (p.max_outstanding > 1 && p.tag_bits < tag_need) || ab < 32 || ab > 48 ||
-      !std::has_single_bit(p.data_bits) || p.data_bits < 32 || p.data_bits > 1024 ||
-      (p.result_bits != 2 && p.result_bits != 3) ||
+      p.unpooled_packets > LinkPipeline{.slice = PipeSlice::Full}.slot_count() ||
+      (p.unpooled_packets && !p.split_narrow) || (p.max_outstanding > 1 && p.tag_bits < tag_need) ||
+      ab < 32 || ab > 48 || !std::has_single_bit(p.data_bits) || p.data_bits < 32 ||
+      p.data_bits > 1024 || (p.result_bits != 2 && p.result_bits != 3) ||
       std::ranges::any_of(
           p.windows,
           [&](const auto &w) {

@@ -9,8 +9,9 @@ namespace nocloom::detail::piece_count {
 // waiting for the previous one's response: a piece is counted when it is
 // sent and uncounted when its response packet ends (a B, or the last R).
 // At most kInFlight pieces are in flight per direction — except the pieces
-// of a narrow-split burst, which the source's shared in-flight pool counts
-// instead: a counter that may hold those takes a wider width. Every piece
+// of a narrow-split burst. The source's shared in-flight pool limits those,
+// and a packets pipe ahead of the pool holds more that the pool has not
+// counted yet: a counter of such pieces has room for both. Every piece
 // of one segment reaches one target over one route; a route splitter drains
 // each routing segment before switching targets. A target that receives
 // pieces serves one burst per direction in arrival order, so the responses
